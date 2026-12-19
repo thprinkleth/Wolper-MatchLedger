@@ -1,0 +1,134 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+#include "Assets/MatchLedgerGameFiles.h"
+#include "Hud/MatchLedgerSwfShapes.h"
+
+namespace GamePackage {
+    class Package;
+}
+
+// Rasterized layers and vector outlines read from the game's own HUD SWF movies at run time.
+namespace MatchLedger::MovieArt {
+
+    enum class Art : std::uint8_t {
+        SniperScope,
+        OwlScope,
+        DamageMarks,
+        CastBar,
+        Binoculars,
+        SevenUlt,
+        PlayOfTheGame,
+        ChampionFrame,
+        Moonlight,
+        Count
+    };
+
+    namespace BinocularsParts {
+        enum : int {
+            Notches,
+            HeadingMeter,
+            BarrageFrame0,
+            BarrageFrame1,
+            BarrageFrame2,
+            InnerArrow0,
+            OuterArrow0,
+            InnerArrow1,
+            OuterArrow1,
+            InnerArrow2,
+            OuterArrow2,
+            InnerArrow3,
+            OuterArrow3,
+            Reticule,
+            Refire,
+            Count
+        };
+    } // namespace BinocularsParts
+
+    namespace SevenParts {
+        enum : int {
+            Shadow,
+            CircleTarget,
+            Eye,
+            Fire2,
+            Fire1,
+            Fire0,
+            Count
+        };
+    } // namespace SevenParts
+
+    namespace PlayOfTheGameParts {
+        enum : int {
+            Band,
+            Portrait,
+            Count
+        };
+    } // namespace PlayOfTheGameParts
+
+    // UIHudIo's crescent, its backdrop drawn as the movie's base: the bar, and the threshold the bar has to reach before a
+    // heal can start, which pulses white under it.
+    namespace MoonlightParts {
+        enum : int {
+            Bar,
+            Threshold,
+            Count
+        };
+    } // namespace MoonlightParts
+
+    using SwfShapes::Outline;
+
+    // One movie layer in stage pixels, either rasterized RGBA8 (straight alpha, top to bottom) or vector outlines.
+    struct Layer {
+        float left = 0;
+        float top = 0;
+        float width = 0;
+        float height = 0;
+        int index = -1;
+        int part = -1;
+        int frame = 0;
+        std::optional<std::array<float, 4>> clip;
+        unsigned pixelWidth = 0;
+        unsigned pixelHeight = 0;
+        std::vector<std::uint8_t> rgba;
+        std::vector<Outline> outlines;
+    };
+
+    struct SwfImageInfo {
+        std::string texture;
+        float width = 0;
+        float height = 0;
+    };
+
+    struct SwfCharacterInfo {
+        std::string kind;
+        std::vector<int> deps;
+        std::optional<std::array<float, 4>> rect;
+    };
+
+    struct SwfMetadata {
+        int namedSprite = -1;
+        std::map<int, SwfCharacterInfo> characters;
+        std::map<int, SwfImageInfo> images;
+    };
+
+    // Converts a UTF-8 string into a filesystem path without relying on the active ANSI code page.
+    std::filesystem::path PathFromUtf8(std::string_view utf8);
+
+    // Case-insensitive export lookup by full package object path ("group.object").
+    std::optional<std::size_t> FindExport(const GamePackage::Package& package, std::string_view objectPath);
+
+    // Loads swf.tree character metadata and swf.info image texture names for an opened SWF movie export.
+    std::optional<SwfMetadata> ReadSwfMetadata(const GameFiles::Call& call, const nlohmann::json& movieAt, std::string_view spriteName, std::string_view textureGroup);
+
+    // Reads and renders art from hudPackage (GameUI_SF.upk) or a sibling package. Empty on failure.
+    std::vector<Layer> Read(const GameFiles::Call& call, const std::filesystem::path& hudPackage, Art art);
+
+} // namespace MatchLedger::MovieArt

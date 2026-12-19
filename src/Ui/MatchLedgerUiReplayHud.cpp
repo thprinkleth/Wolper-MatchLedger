@@ -1,0 +1,1865 @@
+#include "Ui/MatchLedgerUiReplayHud.h"
+
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <numbers>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "Anticheat/DeviceCatalogue.h"
+#include "Product/MatchLedgerRuntime.h"
+#include "src/Overlay/ChampionPortraits.h"
+
+namespace MatchLedger::Ui::Detail {
+
+    namespace {
+        void FightMarkers(const Snapshot& s, std::span<const FightEvent> events, const std::map<int, FightWalker>& walkers, double clock, ImVec2 at, ImVec2 size, double headHeight, bool tooltips, const std::function<std::optional<ImVec2>(const Position&)>& screen, std::vector<FightMark>* marks = nullptr, std::span<const FightBar> bars = {}, bool throughEyes = false) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha, font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight();
+            draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
+            const bool inView = headHeight > 0;
+            const auto teamColor = [&](const Player& p) { return inView ? ViewTeamColor(s, p) : TeamColor(s, p); };
+            std::map<int, ImVec2> standing;
+            for (const auto& [id, walker] : walkers) {
+                const auto* bar = BarOfPlayer(bars, id);
+                // In 3D an opponent's icon follows their bar, so it shows only where their model could be seen.
+                if (headHeight > 0 && bar && !bar->throughWalls && bar->shown <= 0.5f) continue;
+                std::vector<ImVec2> trail;
+                for (const auto& point : walker.trail)
+                    if (const auto spot = screen(point)) trail.push_back(*spot);
+                if (trail.size() >= 2) draw->AddPolyline(trail.data(), static_cast<int>(trail.size()), UiColor::ScaleAlpha(teamColor(KnownPlayer(s, id)), alpha * 0.6f), ImDrawFlags_None, 2);
+                const float raise = headHeight > 0 ? std::round(font * 1.25f) * 0.5f + 2 : 0;
+                if (const auto spot = screen({walker.at.x, walker.at.y, walker.at.z + headHeight})) standing[id] = {spot->x, spot->y - raise};
+                if (const auto anchor = bar && bar->shown > 0.5f && !throughEyes ? screen(bar->anchor) : std::nullopt) {
+                    const BarPlace place = PlaceBar(*bar, *anchor, size.y);
+                    constexpr float IconGapToBar = 4;
+                    standing[id] = {place.left - std::round(font * 1.25f) * 0.5f - IconGapToBar, std::round((place.nameTop + place.top + place.height) * 0.5f)};
+                }
+            }
+
+            // Kills that have happened stay as crosses; a fresh one flashes from its killer.
+            constexpr double FlashSeconds = 1.2;
+            for (const auto& event : events) {
+                if (event.at > clock) break;
+                const auto victim = s.players.find(event.victim);
+                const double age = clock - event.at;
+                const float fresh = static_cast<float>(1 - (std::min)(age / FlashSeconds, 1.0));
+                if (event.kind == FightEventKind::Ultimate) {
+                    if (const auto where = standing.find(event.player); where != standing.end() && fresh > 0) draw->AddCircle(where->second, font * 1.1f, UiColor::ScaleAlpha(Palette::Warning, alpha * fresh), 0, 2);
+                    continue;
+                }
+                if (event.kind != FightEventKind::Kill || victim == s.players.end() || !KnownSpot(event.where)) continue;
+                const auto projected = screen(event.where);
+                if (!projected) continue;
+                const ImVec2 spot = *projected;
+                const ImU32 color = UiColor::ScaleAlpha(teamColor(victim->second), alpha);
+                const float arm = font * 0.32f;
+                draw->AddLine({spot.x - arm, spot.y - arm}, {spot.x + arm, spot.y + arm}, color, 2);
+                draw->AddLine({spot.x - arm, spot.y + arm}, {spot.x + arm, spot.y - arm}, color, 2);
+                if (fresh <= 0) continue;
+                const float ring = ReduceMotion() ? font : font * (0.5f + (1 - fresh) * 1.2f);
+                draw->AddCircle(spot, ring, UiColor::ScaleAlpha(Palette::Text, alpha * fresh), 0, 2);
+                if (const auto killer = standing.find(event.player); killer != standing.end()) draw->AddLine(killer->second, spot, UiColor::ScaleAlpha(Palette::Text, alpha * fresh * 0.8f), 2);
+            }
+
+            // You first, then whoever just killed, died or used an ultimate. They get
+            // their names placed first and icons on top.
+            constexpr double NamedSeconds = 2;
+            const auto priority = [&](int id) {
+                if (KnownPlayer(s, id).local) return 0;
+                for (const auto& event : events)
+                    if (event.kind != FightEventKind::Respawn && event.at <= clock && clock - event.at < NamedSeconds && (event.player == id || event.victim == id)) return 1;
+                return 2;
+            };
+
+            std::vector<std::pair<int, int>> order;
+            for (const auto& [id, spot] : standing)
+                order.push_back({priority(id), id});
+            std::sort(order.begin(), order.end());
+            const float icon = std::round(font * 1.25f), half = icon * 0.5f, nameScale = 0.75f, nameHeight = line * nameScale;
+            std::vector<ImRect> taken;
+            for (const auto& [id, spot] : standing)
+                taken.push_back({{spot.x - half, spot.y - half}, {spot.x + half, spot.y + half}});
+            const ImRect mapArea(at, {at.x + size.x, at.y + size.y});
+            for (auto entry = order.rbegin(); entry != order.rend(); ++entry) {
+                const auto& p = KnownPlayer(s, entry->second);
+                const auto spot = standing.at(entry->second);
+                if (throughEyes && BarOfPlayer(bars, p.id)) continue;
+                TeamPortrait(s, p, {spot.x - half, spot.y - half}, icon, inView);
+                if (tooltips && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect({spot.x - half, spot.y - half}, {spot.x + half, spot.y + half})) PlayerTooltip(s, p, inView);
+                if (marks) marks->push_back({{{spot.x - half, spot.y - half}, {spot.x + half, spot.y + half}}, p.id});
+            }
+
+            // A name goes on the first free side of its icon. In a crowd it waits for the tooltip.
+            for (const auto& [rank, id] : order) {
+                const auto& p = KnownPlayer(s, id);
+                const auto spot = standing.at(id);
+                if (const auto* bar = BarOfPlayer(bars, id)) {
+                    const auto anchor = marks && bar->shown > 0.5f ? screen(bar->anchor) : std::nullopt;
+                    if (anchor) {
+                        const BarPlace place = PlaceBar(*bar, *anchor, size.y);
+                        marks->push_back({{{place.left, place.nameTop}, {place.left + place.width, place.top + place.height}}, id});
+                    }
+                    continue;
+                }
+                const float nameWidth = (std::min)(TextWidth(PlayerName(p), true, nameScale) + 2, font * 6);
+                ImVec2 spots[] = {{spot.x - nameWidth * 0.5f, spot.y + half + 1}, {spot.x - nameWidth * 0.5f, spot.y - half - nameHeight - 1}, {spot.x + half + 3, spot.y - nameHeight * 0.5f}, {spot.x - half - 3 - nameWidth, spot.y - nameHeight * 0.5f}};
+                // Under the icon is the player's own place when they stand beneath it.
+                if (headHeight > 0) std::swap(spots[0], spots[1]);
+                for (const auto& place : spots) {
+                    const ImRect box(place, {place.x + nameWidth, place.y + nameHeight});
+                    if (!mapArea.Contains(box) || std::any_of(taken.begin(), taken.end(), [&box](const ImRect& other) { return other.Overlaps(box); })) continue;
+                    TextAt(place, nameWidth, PlayerName(p), NameColor(p), true, nameScale);
+                    taken.push_back(box);
+                    if (marks) marks->push_back({box, p.id});
+                    break;
+                }
+            }
+            draw->PopClipRect();
+        }
+
+        void DrawFightBar(const FightBar& bar, const Player& p, ImU32 team, const BarPlace& place) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = bar.shown * Playback::DistanceOpacity(bar.distance), quadAlpha = alpha * ImGui::GetStyle().Alpha;
+            const Playback::BarShape shape = Playback::BarOf(bar.vitals, bar.trail);
+            if (shape.ticks == 0 || alpha <= 0) return;
+            constexpr float Lean = 0.1736f;
+            const auto leaning = [&](float left, float right, float top, float height, ImU32 color) {
+                const float shift = Lean * height;
+                draw->AddQuadFilled({left + shift, top}, {right + shift, top}, {right, top + height}, {left, top + height}, UiColor::ScaleAlpha(color, quadAlpha));
+            };
+
+            constexpr ImU32 ShieldColor = IM_COL32(0xff, 0xcc, 0x33, 255);
+            const ImU32 empty = IM_COL32((team & 0xff) / 4, ((team >> 8) & 0xff) / 4, ((team >> 16) & 0xff) / 4, 0xbf);
+            leaning(place.left + 1, place.left + place.width + 1, place.top + 1, place.height, IM_COL32(0, 0, 0, 0x40));
+            // Sharp edges: at this size, softened ones would close the gaps between ticks.
+            const auto flags = draw->Flags;
+            draw->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+            constexpr float TickGap = 1;
+            const float tick = (place.width - TickGap * static_cast<float>(shape.ticks - 1)) / static_cast<float>(shape.ticks);
+            const std::array<float, 4> ends{shape.health, shape.health + shape.shield, shape.health + shape.shield + shape.trail, 1};
+            const std::array<ImU32, 4> colors{team, ShieldColor, IM_COL32_WHITE, empty};
+            for (int index = 0; index < shape.ticks; ++index) {
+                const float first = static_cast<float>(index) / static_cast<float>(shape.ticks), last = static_cast<float>(index + 1) / static_cast<float>(shape.ticks);
+                const float tickLeft = place.left + static_cast<float>(index) * (tick + TickGap);
+                float from = first;
+                for (std::size_t part = 0; part < ends.size() && from < last; ++part) {
+                    const float to = part + 1 == ends.size() ? last : (std::min)(ends[part], last);
+                    if (to <= from) continue;
+                    const auto x = [&](float share) { return tickLeft + (share - first) * static_cast<float>(shape.ticks) * tick; };
+                    leaning(x(from), x(to), place.top, place.height, colors[part]);
+                    from = to;
+                }
+            }
+            if (place.armorHeight > 0) {
+                leaning(place.left, place.left + place.width * shape.armorRoom, place.armorTop, place.armorHeight, empty);
+                leaning(place.left, place.left + place.width * shape.armor, place.armorTop, place.armorHeight, IM_COL32_WHITE);
+            }
+            draw->Flags = flags;
+            const std::string name = PlayerName(p);
+            const float scale = place.namePixels / ImGui::GetFontSize(), widest = (std::max)(place.width * 1.5f, place.namePixels * 8), left = place.left + place.width * 0.5f - widest * 0.5f;
+            CenterText(left + 1, widest, place.nameTop + 1, name, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 255), alpha * 0.45f), true, scale);
+            CenterText(left, widest, place.nameTop, name, UiColor::ScaleAlpha(team, alpha), true, scale);
+        }
+
+    } // namespace
+
+    void FightBars(const Snapshot& s, std::span<const FightBar> bars, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen, int watching) {
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
+        const Player* eyes = PlayerById(s, watching);
+        const int viewersTeam = eyes ? eyes->team : -1;
+        for (const auto& bar : bars) {
+            const Player& player = KnownPlayer(s, bar.player);
+            if (const auto anchor = bar.shown > 0 ? screen(bar.anchor) : std::nullopt) DrawFightBar(bar, player, ViewTeamColor(s, player, viewersTeam), PlaceBar(bar, *anchor, size.y));
+        }
+
+        draw->PopClipRect();
+    }
+
+    namespace {
+        void LockSkull(ImDrawList* draw, ImVec2 at, float size, float alpha) {
+            const ImU32 bone = UiColor::ScaleAlpha(IM_COL32(0xff, 0xdc, 0x2e, 255), alpha), hollow = UiColor::ScaleAlpha(IM_COL32(0x3a, 0x2c, 0x08, 255), alpha);
+            const float r = size * 0.5f;
+            draw->AddCircleFilled({at.x, at.y - r * 0.15f}, r, bone, 24);
+            draw->AddRectFilled({at.x - r * 0.55f, at.y + r * 0.35f}, {at.x + r * 0.55f, at.y + r * 1.05f}, bone, r * 0.2f);
+            draw->AddCircleFilled({at.x - r * 0.4f, at.y - r * 0.05f}, r * 0.28f, hollow, 12);
+            draw->AddCircleFilled({at.x + r * 0.4f, at.y - r * 0.05f}, r * 0.28f, hollow, 12);
+            draw->AddTriangleFilled({at.x, at.y + r * 0.22f}, {at.x - r * 0.12f, at.y + r * 0.45f}, {at.x + r * 0.12f, at.y + r * 0.45f}, hollow);
+            for (const float side : {-0.2f, 0.2f})
+                draw->AddLine({at.x + r * side, at.y + r * 0.7f}, {at.x + r * side, at.y + r * 1.05f}, hollow, (std::max)(1.0f, r * 0.08f));
+        }
+
+    } // namespace
+
+    void LockedHeadsOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen) {
+        constexpr ImU32 Gold = IM_COL32(0xe8, 0xc0, 0x5c, 235);
+        constexpr float HalfSide = 18, TurnsPerSecond = 0.25f, FullTurn = 6.2831853f, Corner = 0.7853982f;
+        if (picture.lockedHeads.empty()) return;
+        auto* draw = ImGui::GetWindowDrawList();
+        const float alpha = ImGui::GetStyle().Alpha;
+        const float turn = std::fmod(picture.lockedFor * TurnsPerSecond, 1.0f) * FullTurn;
+        const auto& camera = picture.camera;
+        const Position up{-std::sin(camera.pitch) * std::cos(camera.yaw), -std::sin(camera.pitch) * std::sin(camera.yaw), std::cos(camera.pitch)};
+        for (const Position& head : picture.lockedHeads) {
+            const auto at = screen(head);
+            const auto above = screen({head.x + up.x * HalfSide, head.y + up.y * HalfSide, head.z + up.z * HalfSide});
+            if (!at || !above) continue;
+            const float half = std::hypot(above->x - at->x, above->y - at->y);
+            ImVec2 corners[4];
+            for (int each = 0; each < 4; ++each) {
+                const float angle = turn + Corner + each * FullTurn / 4;
+                corners[each] = {at->x + half * std::sqrt(2.0f) * std::cos(angle), at->y + half * std::sqrt(2.0f) * std::sin(angle)};
+            }
+            draw->AddPolyline(corners, 4, UiColor::ScaleAlpha(Gold, alpha), ImDrawFlags_Closed, std::clamp(half * 0.05f, 1.5f, 4.0f));
+            LockSkull(draw, at.value(), half * 0.75f, alpha);
+        }
+    }
+
+    namespace {
+        void TargetPicture(HudArt::Piece piece, ImVec2 middle, float scale, float left, float top, float right, float bottom, float alpha, bool mirrored = false) {
+            const auto picture = HudArt::Get(piece);
+            if (!picture || alpha <= 0) return;
+            const ImVec2 from(middle.x + left * scale, middle.y + top * scale), to(middle.x + right * scale, middle.y + bottom * scale);
+            ImGui::GetWindowDrawList()->AddImage(picture.texture, from, to, {mirrored ? picture.uv1.x : 0, 0}, {mirrored ? 0 : picture.uv1.x, picture.uv1.y}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
+        }
+
+        // OverlayTargeterHealing: the green diamond, a copy of it that swells to 1.8 and fades over the first half of each
+        // second, and the "+" in the middle, on a 30-frame loop. The movie's dark disc behind them doesn't show in the game.
+        void HealingTargeter(ImVec2 middle, float scale, float alpha, double clock) {
+            using HudArt::Piece;
+            const float frame = static_cast<float>(std::fmod(clock * 30, 30.0));
+            const float rise = (std::min)(frame / 3, 1.0f), fall = std::clamp((frame - 3) / 13, 0.0f, 1.0f);
+            const auto diamond = [&](float grown, float shown) { TargetPicture(Piece::TargetDiamond, middle, scale * grown, -59, -59, 59, 59, alpha * shown); };
+            diamond(1 + 0.8f * fall, frame < 3 ? 0.65f * rise : 0.65f * (1 - fall));
+            diamond(1, 0.35f + 0.24f * rise * (1 - fall));
+            diamond(1, 0.65f);
+            TargetPicture(Piece::TargetPlus, middle, scale, -26.5f, -26.5f, 26.5f, 26.5f, alpha * 0.85f);
+        }
+
+        // A bracket on each side, the one on the left mirrored.
+        void BracketTargeter(HudArt::Piece piece, ImVec2 middle, float scale, float alpha, float inner, float outer, float top, float bottom) {
+            TargetPicture(piece, middle, scale, inner, top, outer, bottom, alpha);
+            TargetPicture(piece, middle, scale, -outer, top, -inner, bottom, alpha, true);
+        }
+
+    } // namespace
+
+    void TargetMarksOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen, float k) {
+        const auto& camera = picture.camera;
+        const Position up{-std::sin(camera.pitch) * std::cos(camera.yaw), -std::sin(camera.pitch) * std::sin(camera.yaw), std::cos(camera.pitch)};
+        for (const TargetMark& mark : picture.targetMarks) {
+            const auto at = screen(mark.middle);
+            const auto above = screen({mark.middle.x + up.x * mark.halfHeight, mark.middle.y + up.y * mark.halfHeight, mark.middle.z + up.z * mark.halfHeight});
+            if (!at || !above) continue;
+            // Each targeter's height in the movie, fitted to the body and kept within the targeter's 0.5 to 2 times its size.
+            const float body = 2 * std::hypot(above->x - at->x, above->y - at->y);
+            const float tall = mark.look == TargetLook::Healing ? 162 : mark.look == TargetLook::Kasumi ? 220 : 256;
+            const float scale = std::clamp(body / tall, 0.5f * k, 2 * k), alpha = mark.alpha * ImGui::GetStyle().Alpha;
+            switch (mark.look) {
+                case TargetLook::Healing:
+                    HealingTargeter(*at, scale, alpha, picture.clock);
+                    break;
+                case TargetLook::Kasumi:
+                    BracketTargeter(HudArt::Piece::KasumiBracket, *at, scale, alpha, 30, 104.7f, -98.9f, 121.1f);
+                    break;
+                case TargetLook::Jenos:
+                    BracketTargeter(HudArt::Piece::JenosBracket, *at, scale, alpha, 54, 112, -128, 128);
+                    break;
+            }
+        }
+    }
+
+    ImRect ImmersiveRectOn(ImVec2 display) {
+        constexpr float Margin = 0.03f;
+        const ImVec2 inset(std::round(display.x * Margin), std::round(display.y * Margin));
+        return {inset, {inset.x + std::floor(display.x - inset.x * 2), inset.y + std::floor(display.y - inset.y * 2)}};
+    }
+
+    ImRect ImmersiveRect() {
+        return ImmersiveRectOn(ImGui::GetIO().DisplaySize);
+    }
+
+    ImRect FloatingRect(const ImRect& menu) {
+        ImRect area = ImmersiveRect();
+        area.Add(menu);
+        area.ClipWithFull({{0, 0}, ImGui::GetIO().DisplaySize});
+        return {{std::floor(area.Min.x), std::floor(area.Min.y)}, {std::floor(area.Max.x), std::floor(area.Max.y)}};
+    }
+
+    void ImmersiveRim(const ImRect& area) {
+        ImGui::GetWindowDrawList()->AddRect({area.Min.x + 0.5f, area.Min.y + 0.5f}, {area.Max.x - 0.5f, area.Max.y - 0.5f}, UiColor::ScaleAlpha(Palette::Rim, ImGui::GetStyle().Alpha), Metrics::WindowRounding);
+    }
+
+    namespace {
+        float FadedToward(float value, float target) {
+            constexpr float FadeSpeed = 18, Settled = 0.005f;
+            value += (target - value) * UiColor::Clamp01(FadeSpeed * FrameDelta());
+            return std::abs(target - value) < Settled ? target : value;
+        }
+
+    } // namespace
+
+    float UpdateFloating() {
+        const int frame = ImGui::GetFrameCount();
+        if (fightFloatingFrame != frame - 1) fightFloating = 0;
+        fightFloatingFrame = frame;
+        fightFloating = FadedToward(fightFloating, Flying() ? 1.0f : 0.0f);
+        return fightFloating;
+    }
+
+    float HudPartShown(float shown, int order) {
+        constexpr float Stagger = 0.14f;
+        const float share = std::clamp((shown - Stagger * static_cast<float>(order)) / (1 - Stagger * HudLastPart), 0.0f, 1.0f);
+        return 1 - (1 - share) * (1 - share) * (1 - share);
+    }
+
+    void FightCrosshair(ImVec2 middle) {
+        const float font = ImGui::GetFontSize(), alpha = ImGui::GetStyle().Alpha;
+        const float gap = std::round(font * 0.25f), end = gap + std::round(font * 0.4f), half = (std::max)(1.0f, std::round(font / 16));
+        auto* draw = ImGui::GetWindowDrawList();
+        const auto bar = [&](float left, float top, float right, float bottom, float edge, ImU32 color) {
+            const ImVec2 from(middle.x + left - edge, middle.y + top - edge), to(middle.x + right + edge, middle.y + bottom + edge);
+            draw->AddQuadFilled(from, {to.x, from.y}, to, {from.x, to.y}, UiColor::ScaleAlpha(color, alpha));
+        };
+
+        const auto arms = [&](float edge, ImU32 color) {
+            bar(gap, -half, end, half, edge, color);
+            bar(-end, -half, -gap, half, edge, color);
+            bar(-half, gap, half, end, edge, color);
+            bar(-half, -end, half, -gap, edge, color);
+        };
+
+        arms(1, Palette::WindowBg);
+        arms(0, Palette::Text);
+    }
+
+    float FontPixels(float pixels) {
+        return (std::max)(6.0f, std::round(pixels * 0.5f) * 2);
+    }
+
+    float MovieAscent(HudFace face) {
+        switch (face) {
+            case HudFace::Regular:
+                return 1.0059f;
+            case HudFace::Timer:
+                return 0.666f;
+            default:
+                return 0.9678f;
+        }
+    }
+
+    HudFont HudFontFor(HudFace face, float em) {
+        if (ImFont* game = HudFonts::Get(face)) return {game, (std::max)(6.0f, std::round(em))};
+        const float glyphs = face == HudFace::Timer ? 0.73f : 1.0f;
+        return {face == HudFace::Regular ? ImGui::GetFont() : StrongFont(), (std::max)(6.0f, std::round(em * MovieEm * glyphs))};
+    }
+
+    float HudTextWidth(float em, const std::string& text, HudFace face) {
+        const HudFont hud = HudFontFor(face, em);
+        return hud.font->CalcTextSizeA(hud.size, FLT_MAX, 0, text.c_str()).x;
+    }
+
+    namespace {
+        void HudTextOn(float x, float baseline, float em, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold) {
+            const float shown = alpha * ImGui::GetStyle().Alpha;
+            if (shown <= 0) return;
+            const HudFont hud = HudFontFor(face, em);
+            const ImVec2 at(std::round(x), std::round(baseline - hud.font->GetFontBaked(hud.size)->Ascent));
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->AddText(hud.font, hud.size, {at.x + 1, at.y + 1}, UiColor::ScaleAlpha(IM_COL32(0x11, 0x11, 0x11, 0x40), shown), text.c_str());
+            draw->AddText(hud.font, hud.size, at, UiColor::ScaleAlpha(color, shown), text.c_str());
+        }
+
+        enum class HudAlign : std::uint8_t {
+            Left,
+            Center,
+            Right
+        };
+
+        void HudFieldText(float left, float right, float baseline, float em, HudAlign align, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold) {
+            const float width = align == HudAlign::Left ? 0 : HudTextWidth(em, text, face);
+            const float x = align == HudAlign::Left ? left : align == HudAlign::Right ? right - width : (left + right - width) * 0.5f;
+            HudTextOn(x, baseline, em, text, color, alpha, face);
+        }
+
+    } // namespace
+
+    void HudText(ImVec2 at, float em, const std::string& text, ImU32 color, float alpha, HudFace face) {
+        HudTextOn(at.x, at.y + 1.08f * em, em, text, color, alpha, face);
+    }
+
+    namespace {
+        void Diamond(ImVec2 middle, float half, ImU32 color) {
+            ImGui::GetWindowDrawList()->AddQuadFilled({middle.x, middle.y - half}, {middle.x + half, middle.y}, {middle.x, middle.y + half}, {middle.x - half, middle.y}, color);
+        }
+
+        struct NumberStyle {
+            float fieldX = 0, fieldY = 0, fieldWidth = 200; // Where the field's text starts and how wide it is.
+            bool centred = true;
+            float em = 44;
+            ImU32 color = 0, shadow = IM_COL32(0x11, 0x11, 0x11, 63);
+            int markFrame = -1;
+            bool hasText = true, glows = false;
+        };
+
+        NumberStyle StyleOf(NumberLook look) {
+            switch (look) {
+                case NumberLook::Immune:
+                    return {-98, -21.9f, 196, true, 36, IM_COL32(0xcc, 0xcc, 0xcc, 255), IM_COL32(0, 0, 0, 63)};
+                case NumberLook::Crit:
+                    return {-38, -26.8f, 136, false, 44, IM_COL32(0xee, 0xee, 0xee, 255), IM_COL32(0x11, 0x11, 0x11, 63), 2};
+                case NumberLook::Headshot:
+                    return {-38, -26.8f, 136, false, 44, IM_COL32(0xee, 0xee, 0xee, 255), IM_COL32(0x11, 0x11, 0x11, 63), 3};
+                case NumberLook::Shield:
+                    return {-98, -26.8f, 196, true, 44, IM_COL32(0xff, 0xcc, 0x00, 255)};
+                case NumberLook::Capped:
+                    return {0, 0, 0, true, 44, 0, 0, 6, false};
+                case NumberLook::Healing:
+                    return {-98, -26.8f, 196, true, 44, IM_COL32(0x33, 0xcc, 0x33, 255)};
+                case NumberLook::CritText:
+                    return {-148, -36.5f, 296, true, 60, IM_COL32(0xff, 0xdf, 0x00, 255), 0, -1, true, true};
+                default:
+                    return {-98, -26.8f, 196, true, 44, IM_COL32(0xf7, 0x33, 0x33, 255)};
+            }
+        }
+
+        void NumberText(float x, float baseline, float unit, float em, const std::string& text, const NumberStyle& style, float alpha) {
+            const float shown = alpha * ImGui::GetStyle().Alpha;
+            if (shown <= 0) return;
+            const HudFont hud = HudFontFor(HudFace::SemiBold, em);
+            const float top = baseline - hud.font->GetFontBaked(hud.size)->Ascent;
+            auto* draw = ImGui::GetWindowDrawList();
+            const auto copy = [&](float dx, float dy, ImU32 color, float strength) { draw->AddText(hud.font, hud.size, {x + dx, top + dy}, UiColor::ScaleAlpha(color, shown * strength), text.c_str()); };
+            if (style.glows) {
+                constexpr int Around = 8;
+                for (int step = 0; step < Around; ++step) {
+                    const float angle = 6.2831853f * static_cast<float>(step) / Around, reach = 2.5f * unit;
+                    copy(std::cos(angle) * reach, std::sin(angle) * reach, IM_COL32(0xff, 0x99, 0x33, 255), 0.3f);
+                }
+            } else {
+                const float shadowAlpha = static_cast<float>((style.shadow >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;
+                for (const auto [dx, dy] : {std::pair{0.5f, 0.5f}, std::pair{1.5f, 0.5f}, std::pair{0.5f, 1.5f}, std::pair{1.5f, 1.5f}})
+                    copy(dx * unit, dy * unit, style.shadow | IM_COL32_A_MASK, shadowAlpha * 0.4f);
+            }
+            copy(0, 0, style.color, 1);
+        }
+
+    } // namespace
+
+    void FightNumbers(std::span<const FightNumber> numbers, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen, std::span<const ImRect> keepOut) {
+        constexpr float StageHeight = 1080, SmallestScale = 0.5f;
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
+        const float styleAlpha = ImGui::GetStyle().Alpha;
+        std::optional<std::vector<HudArt::MovieLayer>> marks;
+        for (const auto& number : numbers) {
+            const float alpha = number.motion.alpha;
+            const auto spot = alpha > 0 && number.motion.scale > 0 ? screen(number.at) : std::nullopt;
+            if (!spot) continue;
+            const NumberStyle style = StyleOf(number.look);
+            const float place = (std::max)(size.y / StageHeight * Playback::DistanceScale(number.distance), SmallestScale);
+            const ImVec2 middle(spot->x + number.motion.screenX * place, spot->y + number.motion.screenY * place);
+            const float unit = number.motion.scale * place, em = FontPixels(style.em * unit);
+            const ImRect box({middle.x - em * 2, middle.y - em * 0.67f}, {middle.x + em * 2, middle.y + em * 0.67f});
+            if (std::any_of(keepOut.begin(), keepOut.end(), [&box](const ImRect& hud) { return hud.Overlaps(box); })) continue;
+            if (style.markFrame >= 0) {
+                if (!marks) {
+                    HudArt::RequestMovieArt(MovieArt::Art::DamageMarks);
+                    marks = HudArt::MovieLayers(MovieArt::Art::DamageMarks);
+                }
+                // At the movie's own size and place.
+                for (const auto& mark : *marks) {
+                    if (mark.index != style.markFrame) continue;
+                    const ImVec2 from(middle.x + mark.left * unit, middle.y + mark.top * unit);
+                    draw->AddImage(mark.picture.texture, from, {from.x + mark.picture.width * unit, from.y + mark.picture.height * unit}, {0, 0}, mark.picture.uv1, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * styleAlpha));
+                }
+            }
+            if (!style.hasText) continue;
+            std::string text = std::to_string(number.amount);
+            if (number.look == NumberLook::Immune) text = "Immune";
+            if (number.look == NumberLook::Healing) text = number.amount > 0 ? "+" + text : "+";
+            if (number.look == NumberLook::CritText) text = "CRIT!";
+            const float width = HudTextWidth(em, text);
+            const float x = style.centred ? middle.x + (style.fieldX + style.fieldWidth * 0.5f) * unit - width * 0.5f : middle.x + style.fieldX * unit;
+            const float baseline = middle.y + (style.fieldY + MovieAscent(HudFace::SemiBold) * style.em) * unit;
+            NumberText(x, baseline, unit, em, text, style, alpha);
+        }
+
+        draw->PopClipRect();
+    }
+
+    float HudScale(ImVec2 size) {
+        return (std::min)(size.y / 1080, size.x / 1920);
+    }
+
+    namespace {
+        SceneStage FitTall(ImVec2 at, ImVec2 size) {
+            const float k = size.y / 1080;
+            return {at.x + (size.x - 1920 * k) * 0.5f, at.y, k};
+        }
+
+    } // namespace
+
+    void ScopeOverlay(MovieArt::Art scope, ImVec2 at, ImVec2 size, int ammo) {
+        const auto layers = HudArt::MovieLayers(scope);
+        if (layers.empty()) return;
+        auto* draw = ImGui::GetWindowDrawList();
+        const ImU32 tint = UiColor::ScaleAlpha(IM_COL32_WHITE, ImGui::GetStyle().Alpha);
+        const SceneStage stage = FitTall(at, size);
+        for (const auto& layer : layers) {
+            if (layer.index >= 0 && ammo >= 0 && layer.index >= ammo) continue;
+            draw->AddImage(layer.picture.texture, stage.At(layer.left, layer.top), stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height), {0, 0}, layer.picture.uv1, tint);
+        }
+    }
+
+    int AmmoShown(const FightPicture& picture) {
+        return picture.hud && picture.hud->state && picture.hud->ammoRecorded ? (std::max)(0, static_cast<int>(picture.hud->state->ammo)) : -1;
+    }
+
+    namespace {
+        // HudWhite, HudMuted, HealthWhite, ShieldGold live in MatchLedgerUiReplayHud.h.
+
+        void HudPicture(const HudArt::Picture& picture, ImVec2 from, ImVec2 to, float alpha = 1, bool mirrored = false, std::optional<ImRect> clip = std::nullopt) {
+            if (!picture || to.x <= from.x || to.y <= from.y) return;
+            ImRect shown(from, to);
+            if (clip) shown.ClipWithFull(*clip);
+            if (shown.Min.x >= shown.Max.x || shown.Min.y >= shown.Max.y) return;
+            const auto u = [&](float x) {
+                const float share = (x - from.x) / (to.x - from.x);
+                return (mirrored ? 1 - share : share) * picture.uv1.x;
+            };
+
+            const auto v = [&](float y) { return (y - from.y) / (to.y - from.y) * picture.uv1.y; };
+            ImGui::GetWindowDrawList()->AddImage(picture.texture, shown.Min, shown.Max, {u(shown.Min.x), v(shown.Min.y)}, {u(shown.Max.x), v(shown.Max.y)}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * ImGui::GetStyle().Alpha));
+        }
+
+        void CurveSince(int from, float scale, ImVec2 pivot, float outward, float height = 1, float lift = 0) {
+            constexpr float Lean = 0.115f, Grow = 2.9e-4f;
+            auto& vertices = ImGui::GetWindowDrawList()->VtxBuffer;
+            for (int index = from; index < vertices.Size; ++index) {
+                ImVec2& position = vertices[index].pos;
+                const float out = (position.x - pivot.x) * outward;
+                position.y = pivot.y + (position.y - pivot.y) * (height + Grow * out / scale) + Lean * out - lift * scale;
+            }
+        }
+
+        int HudVertexCount() {
+            return ImGui::GetWindowDrawList()->VtxBuffer.Size;
+        }
+
+        void HudPictureWithin(const HudArt::Picture& picture, std::span<const ImVec2> outline, ImVec2 from, ImVec2 to, float alpha) {
+            if (!picture || outline.size() < 3) return;
+            auto* draw = ImGui::GetWindowDrawList();
+            const ImU32 color = UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * ImGui::GetStyle().Alpha);
+            const int count = static_cast<int>(outline.size());
+            draw->PushTexture(picture.texture);
+            draw->PrimReserve((count - 2) * 3, count);
+            const auto first = static_cast<ImDrawIdx>(draw->_VtxCurrentIdx);
+            for (const ImVec2& point : outline)
+                draw->PrimWriteVtx(point, {(point.x - from.x) / (to.x - from.x) * picture.uv1.x, (point.y - from.y) / (to.y - from.y) * picture.uv1.y}, color);
+            for (int index = 1; index + 1 < count; ++index) {
+                draw->PrimWriteIdx(first);
+                draw->PrimWriteIdx(static_cast<ImDrawIdx>(first + index));
+                draw->PrimWriteIdx(static_cast<ImDrawIdx>(first + index + 1));
+            }
+            draw->PopTexture();
+        }
+
+        std::vector<ImVec2> OutlinePart(std::span<const ImVec2> outline, float cut, bool below) {
+            std::vector<ImVec2> kept;
+            const auto inside = [&](const ImVec2& point) { return below ? point.y >= cut : point.y <= cut; };
+            for (std::size_t index = 0; index < outline.size(); ++index) {
+                const ImVec2 a = outline[index], b = outline[(index + 1) % outline.size()];
+                if (inside(a)) kept.push_back(a);
+                if (inside(a) != inside(b)) kept.push_back({a.x + (b.x - a.x) * (cut - a.y) / (b.y - a.y), cut});
+            }
+            return kept;
+        }
+
+        void HudTextCentered(float middleX, float middleY, float em, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold) {
+            HudTextOn(middleX - HudTextWidth(em, text, face) * 0.5f, middleY + 0.28f * em, em, text, color, alpha, face);
+        }
+
+        void HudTextRight(float rightX, float middleY, float em, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold) {
+            HudTextOn(rightX - HudTextWidth(em, text, face), middleY + 0.28f * em, em, text, color, alpha, face);
+        }
+
+        std::string CooldownText(float left) {
+            constexpr float TenthsBelow = 3;
+            char text[16];
+            if (left < TenthsBelow)
+                std::snprintf(text, sizeof(text), "%.1f", left);
+            else
+                std::snprintf(text, sizeof(text), "%.0f", std::ceil(left));
+            return text;
+        }
+
+        void SpectatorName(const HudStage& stage, const Player& player, bool blueTeam) {
+            constexpr float Left = -61.75f, Top = 823.45f, Width = 461.85f, Height = 86;
+            constexpr float PictureWidth = 314, PictureHeight = 66, GridLeft = 5, GridRight = 4.55f, GridTop = 2.5f, GridBottom = 5.5f;
+            if (const auto glow = HudArt::Get(blueTeam ? HudArt::Piece::SpectatorBlue : HudArt::Piece::SpectatorRed)) {
+                const std::array<float, 4> xs{Left, Left + GridLeft, Left + Width - GridRight, Left + Width}, ys{Top, Top + GridTop, Top + Height - GridBottom, Top + Height};
+                const std::array<float, 4> us{0, GridLeft / PictureWidth, 1 - GridRight / PictureWidth, 1}, vs{0, GridTop / PictureHeight, 1 - GridBottom / PictureHeight, 1};
+                const ImU32 color = UiColor::ScaleAlpha(IM_COL32_WHITE, 0.5f * ImGui::GetStyle().Alpha);
+                for (std::size_t row = 0; row < 3; ++row)
+                    for (std::size_t column = 0; column < 3; ++column)
+                        ImGui::GetWindowDrawList()->AddImage(glow.texture, {stage.Left(xs[column]), stage.Bottom(ys[row])}, {stage.Left(xs[column + 1]), stage.Bottom(ys[row + 1])}, {us[column] * glow.uv1.x, vs[row] * glow.uv1.y}, {us[column + 1] * glow.uv1.x, vs[row + 1] * glow.uv1.y}, color);
+            }
+            const auto line = [&](float left, float lineTop, float em, const std::string& text, ImU32 color) { HudTextOn(stage.Left(left), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * stage.scale, text, color); };
+            line(22.95f, 837.2f, 18, blueTeam ? "Blue Team" : "Red Team", blueTeam ? IM_COL32(0x80, 0xbf, 0xff, 0xff) : IM_COL32(0xfa, 0x5f, 0x5f, 0xff));
+            line(27.95f, 854.2f, 22, player.name, IM_COL32_WHITE);
+        }
+
+        void SceneLayer(const SceneStage& stage, const HudArt::MovieLayer& layer, float dx = 0, float dy = 0) {
+            std::optional<ImRect> clip;
+            if (layer.clip) clip = ImRect(stage.At((*layer.clip)[0], (*layer.clip)[1]), stage.At((*layer.clip)[2], (*layer.clip)[3]));
+            HudPicture(layer.picture, stage.At(layer.left + dx, layer.top + dy), stage.At(layer.left + dx + layer.picture.width, layer.top + dy + layer.picture.height), 1, false, clip);
+        }
+
+        void SceneOutlines(const SceneStage& stage, const std::vector<MovieArt::Outline>& outlines) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            std::vector<ImVec2> points;
+            for (const auto& outline : outlines) {
+                const ImU32 color = ImGui::ColorConvertFloat4ToU32({outline.color[0], outline.color[1], outline.color[2], outline.color[3] * alpha});
+                if (outline.points.size() < 2 || !(color & IM_COL32_A_MASK)) continue;
+                points.clear();
+                for (const auto& [x, y] : outline.points)
+                    points.push_back(stage.At(x, y));
+                if (outline.width <= 0)
+                    draw->AddConcavePolyFilled(points.data(), static_cast<int>(points.size()), color);
+                else
+                    draw->AddPolyline(points.data(), static_cast<int>(points.size()), color, outline.closed ? ImDrawFlags_Closed : ImDrawFlags_None, (std::max)(1.0f, outline.width * stage.k));
+            }
+        }
+
+        void SceneText(const SceneStage& stage, float left, float right, float lineTop, float em, HudAlign align, const std::string& text, ImU32 color, HudFace face) {
+            HudFieldText(stage.At(left, 0).x, stage.At(right, 0).x, stage.At(0, lineTop + MovieAscent(face) * em).y, em * stage.k, align, text, color, 1, face);
+        }
+
+        void BinocularsOverlay(const BinocularsView& view, ImVec2 at, ImVec2 size) {
+            namespace Parts = MovieArt::BinocularsParts;
+            const auto layers = HudArt::MovieLayers(MovieArt::Art::Binoculars);
+            if (layers.empty()) return;
+            const SceneStage stage = FitTall(at, size);
+            const bool locked = view.Locked();
+            const int lockedFrame = locked ? 1 : 0;
+            // m_ReticuleArrowPositions: from where each arrow is placed to where a lock puts it.
+            constexpr std::array<ImVec2, 4> InnerLocked{{{36, 36}, {-36, 36}, {-36, -36}, {36, -36}}}, OuterLocked{{{43, 43}, {-43, 43}, {-43, -43}, {43, -43}}};
+            const float closed = locked ? view.arrowsMoved : 1 - view.arrowsMoved;
+            // The scene puts the notches at yaw * 0.015 - 1000 in HeadingMeter; the movie places them at -350.
+            const float notches = static_cast<float>(view.yaw) * 0.015f - 1000 + 350;
+            for (const auto& layer : layers) {
+                const int part = layer.part;
+                if (part == Parts::Notches) {
+                    SceneLayer(stage, layer, notches);
+                } else if (part >= Parts::BarrageFrame0 && part <= Parts::BarrageFrame2) {
+                    if (layer.frame == (part - Parts::BarrageFrame0 < view.shellsUsed ? 1 : 0)) SceneLayer(stage, layer);
+                } else if (part >= Parts::InnerArrow0 && part <= Parts::OuterArrow3) {
+                    const int arrow = (part - Parts::InnerArrow0) / 2;
+                    const ImVec2 lockedAt = (part - Parts::InnerArrow0) % 2 == 0 ? InnerLocked[static_cast<std::size_t>(arrow)] : OuterLocked[static_cast<std::size_t>(arrow)];
+                    if (layer.frame == lockedFrame) SceneLayer(stage, layer, lockedAt.x * closed, lockedAt.y * closed);
+                } else if (part == Parts::Reticule) {
+                    if (layer.frame == lockedFrame) SceneLayer(stage, layer);
+                } else if (part == Parts::Refire) {
+                    // RefireMask, mirrored about the stage's middle, shows a wedge of the ring from 12 o'clock anticlockwise,
+                    // as wide as the share of the wait left.
+                    constexpr float MaskX = 960.5f, MaskY = 539.5f, Reach = 110, Up = -1.5707963f, Turn = 6.2831853f;
+                    if (view.refire <= 0) continue;
+                    std::vector<ImVec2> wedge{stage.At(MaskX, MaskY)};
+                    const int steps = (std::max)(2, static_cast<int>(std::ceil(view.refire * 64)));
+                    for (int step = 0; step <= steps; ++step) {
+                        const float angle = Up - view.refire * Turn * static_cast<float>(step) / static_cast<float>(steps);
+                        wedge.push_back(stage.At(MaskX + std::cos(angle) * Reach, MaskY + std::sin(angle) * Reach));
+                    }
+                    HudPictureWithin(layer.picture, wedge, stage.At(layer.left, layer.top), stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height), 1);
+                } else {
+                    SceneLayer(stage, layer);
+                }
+            }
+            constexpr ImU32 MeterBlue = IM_COL32(0x00, 0x6c, 0xab, 0xff), StatusTeal = IM_COL32(0x00, 0xcf, 0xa1, 0xff), StatusLocked = IM_COL32(0x00, 0xff, 0xc6, 0xff);
+            char text[48];
+            std::snprintf(text, sizeof(text), "RANGE: %.1fM", view.range);
+            SceneText(stage, 719.45f, 835.95f, 255.3f, 14, HudAlign::Left, text, MeterBlue, HudFace::Regular);
+            std::snprintf(text, sizeof(text), "%.2f\xC2\xB0", static_cast<float>(view.yaw) * 360.0f / 65536.0f);
+            SceneText(stage, 912, 1008, 254.7f, 14, HudAlign::Center, text, MeterBlue, HudFace::Regular);
+            std::snprintf(text, sizeof(text), "TARGETS: %d", view.target ? 1 : 0);
+            SceneText(stage, 1088.95f, 1200.45f, 254.7f, 14, HudAlign::Right, text, MeterBlue, HudFace::Regular);
+            if (view.refire <= 0) SceneText(stage, 809, 1111.95f, 717.7f, 26, HudAlign::Center, locked ? "STAY ON TARGET" : "NO TARGET", locked ? StatusLocked : StatusTeal, HudFace::SemiBold);
+        }
+
+        void SevenOverlay(const SevenView& view, ImVec2 at, ImVec2 size) {
+            namespace Parts = MovieArt::SevenParts;
+            constexpr int Modes = 3;
+            const auto layers = HudArt::MovieLayers(MovieArt::Art::SevenUlt);
+            if (layers.empty()) return;
+            const SceneStage stage = FitTall(at, size);
+            // Fire[i] goes to its second frame for the mode in use and its third for the next one.
+            const auto frameOf = [&view](int mode) { return mode == view.fireMode ? 1 : mode == (view.fireMode + 1) % Modes ? 2 : 0; };
+            for (const auto& layer : layers) {
+                if (layer.part == Parts::Shadow || layer.part == Parts::Eye) {
+                    if (view.ult) SceneLayer(stage, layer);
+                } else if (layer.part == Parts::CircleTarget) {
+                    if (view.ult && layer.frame == view.circleFrame && layer.outlines) SceneOutlines(stage, *layer.outlines);
+                } else if (layer.part >= Parts::Fire2 && layer.part <= Parts::Fire0) {
+                    if (!view.ult && layer.frame == frameOf(Parts::Fire0 - layer.part)) SceneLayer(stage, layer);
+                }
+            }
+            if (view.ult) return;
+            // SevenFireMode's TF, in SevenFireMode at (958.15, 610.55) scaled 0.775.
+            constexpr std::array<const char*, Modes> Names{"Burst", "Mag Dump", "Automatic"};
+            constexpr float Scale = 0.775f, X = 958.15f, Y = 610.55f;
+            SceneText(stage, X - 141.9f * Scale, X + 143.1f * Scale, Y + 6.5f * Scale, 14 * Scale, HudAlign::Center, Names[static_cast<std::size_t>(std::clamp(view.fireMode, 0, Modes - 1))], IM_COL32_WHITE, HudFace::Regular);
+        }
+
+        // UIComponent_DruidMoonJuiceBar: Bar1's mask, hudoverlays' wedge of one degree a frame clockwise from 12 o'clock
+        // about the crosshair, stands at frame 192 empty and 350 full, so the crescent fills from its foot up.
+        void MoonlightOverlay(float moonlight, double clock, ImVec2 at, ImVec2 size) {
+            namespace Parts = MovieArt::MoonlightParts;
+            const auto layers = HudArt::MovieLayers(MovieArt::Art::Moonlight);
+            if (layers.empty()) return;
+            const SceneStage stage = FitTall(at, size);
+            constexpr float CentreX = 961, CentreY = 539, Reach = 160, EmptyFrame = 192, FullFrame = 350, Degree = 0.017453293f;
+            // TgDevice_DruidRMB.m_fMinMoonJuiceToFire; below it the threshold pulses white over its 48 frames at 24 a second.
+            constexpr float Least = 0.25f, PulseSeconds = 2, PulseLow = 0.52f;
+            const auto wedge = [&](float share) {
+                // The crescent lies left of the crosshair, so the wedge's first half turn holds none of it.
+                constexpr float From = 180 * Degree;
+                const float to = (EmptyFrame - 1 + (FullFrame - EmptyFrame) * std::clamp(share, 0.0f, 1.0f)) * Degree;
+                std::vector<ImVec2> points{stage.At(CentreX, CentreY)};
+                const int steps = (std::max)(2, static_cast<int>(std::ceil((to - From) / (4 * Degree))));
+                for (int step = 0; step <= steps; ++step) {
+                    const float angle = From + (to - From) * static_cast<float>(step) / static_cast<float>(steps);
+                    points.push_back(stage.At(CentreX + std::sin(angle) * Reach, CentreY - std::cos(angle) * Reach));
+                }
+                return points;
+            };
+            const auto from = [&](const HudArt::MovieLayer& layer) { return stage.At(layer.left, layer.top); };
+            const auto to = [&](const HudArt::MovieLayer& layer) { return stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height); };
+            for (const auto& layer : layers) {
+                if (layer.part == Parts::Bar) {
+                    HudPictureWithin(layer.picture, wedge(moonlight), from(layer), to(layer), 1);
+                } else if (layer.part == Parts::Threshold) {
+                    if (moonlight >= Least) continue;
+                    const float phase = std::fmod(static_cast<float>(clock), PulseSeconds) / PulseSeconds;
+                    HudPictureWithin(layer.picture, wedge(Least), from(layer), to(layer), 1 - (1 - PulseLow) * (1 - std::abs(2 * phase - 1)));
+                } else {
+                    SceneLayer(stage, layer);
+                }
+            }
+        }
+
+    } // namespace
+
+    void AbilityScenes(const FightPicture& picture, ImVec2 at, ImVec2 size) {
+        if (picture.binoculars) BinocularsOverlay(*picture.binoculars, at, size);
+        if (picture.seven) SevenOverlay(*picture.seven, at, size);
+        if (picture.moonlight) MoonlightOverlay(*picture.moonlight, picture.clock, at, size);
+    }
+
+    namespace {
+        bool PlayerPanelArt(const HudStage& stage, const Player& player, const VitalsRecord& vitals, float trail, bool ally, bool blueTeam) {
+            using HudArt::Piece;
+            constexpr float LowHealth = 0.33f;
+            const bool low = vitals.maxHealth > 0 && static_cast<float>(vitals.health) < LowHealth * static_cast<float>(vitals.maxHealth);
+            const auto health = HudArt::Get(ally && !low ? Piece::TickBlue : Piece::TickRed), frame = HudArt::Get(Piece::PlayerFrame);
+            if (!health || !frame) return false;
+            const float k = stage.scale;
+            const auto at = [&](float x, float y) { return ImVec2(stage.Left(x), stage.Bottom(y)); };
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const int leanFrom = HudVertexCount();
+            HudPicture(HudArt::Get(Piece::PlayerPlate), at(55, 1021.6f), at(482, 1061.6f), 0.85f);
+            if (const ImTextureID portrait = ChampionPortraits::Get(player.champion)) draw->AddImage(portrait, at(55, 921.6f), at(155, 1021.6f), {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
+            HudPicture(frame, at(45, 919.6f), at(164, 1047.6f));
+
+            // One tick per 250 of the game's sum, each the 26 by 59 picture stretched to its share of the width.
+            const Playback::BarShape shape = Playback::BarOf(vitals, trail);
+            if (shape.ticks > 0) {
+                constexpr float Left = 161, Width = 315, Top = 970, Height = 59, Gap = 2;
+                // The pictures' top 5 and bottom 4 rows are a grey rim that showed as a line over the bar, so each picture
+                // reaches past its tick and is clipped to it.
+                constexpr float RimTop = 5, RimBottom = 4, Row = Height / (59 - RimTop - RimBottom);
+                const auto ticks = static_cast<float>(shape.ticks);
+                const float tickWidth = (Width - Gap * (ticks - 1)) / ticks;
+                const std::array<float, 3> ends{shape.health, shape.health + shape.shield, shape.health + shape.shield + shape.trail};
+                const std::array<HudArt::Picture, 3> parts{health, HudArt::Get(Piece::TickShield), HudArt::Get(Piece::TickTrail)};
+                const auto missing = HudArt::Get(Piece::TickTrail);
+                for (int index = 0; index < shape.ticks; ++index) {
+                    const float tickLeft = Left + static_cast<float>(index) * (tickWidth + Gap);
+                    const ImVec2 from = at(tickLeft, Top), to = at(tickLeft + tickWidth, Top + Height);
+                    const ImVec2 pictureFrom = at(tickLeft, Top - RimTop * Row), pictureTo = at(tickLeft + tickWidth, Top + Height + RimBottom * Row);
+                    draw->AddRectFilled(from, to, UiColor::ScaleAlpha(IM_COL32(0x33, 0x33, 0x33, 0xff), alpha));
+                    HudPicture(missing, pictureFrom, pictureTo, 0.3f, false, ImRect(from, to));
+                    const float first = static_cast<float>(index) / ticks;
+                    float start = first;
+                    for (std::size_t part = 0; part < parts.size(); ++part) {
+                        const float end = std::clamp(ends[part], first, first + 1 / ticks);
+                        if (end > start) HudPicture(parts[part], pictureFrom, pictureTo, 1, false, ImRect({from.x + (start - first) * ticks * (to.x - from.x), from.y}, {from.x + (end - first) * ticks * (to.x - from.x), to.y}));
+                        start = (std::max)(start, end);
+                    }
+                }
+            }
+
+            // The movie's Now and Max fields and the shield's pair over them, as placed in the panel's group at (55, 1021.65).
+            const auto field = [&](float left, float right, float lineTop, float em, HudAlign align, const std::string& text, ImU32 color) { HudFieldText(stage.Left(left), stage.Left(right), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * k, align, text, color); };
+            HudPicture(HudArt::Get(Piece::HealthMark), at(170, 936.6f), at(199, 965.6f));
+            field(180.55f, 296.55f, 931.6f, 31, HudAlign::Right, std::to_string(vitals.health), low ? Palette::Danger : HealthWhite);
+            field(300, 396, 943.65f, 18, HudAlign::Left, "/" + std::to_string(vitals.maxHealth), HealthWhite);
+            if (vitals.shield > 0) {
+                HudPicture(HudArt::Get(Piece::ShieldMark), at(178.2f, 913.2f), at(191.7f, 934.95f));
+                field(179.6f, 295.6f, 909.2f, 24, HudAlign::Right, std::to_string(vitals.shield), ShieldGold);
+                if (vitals.maxShield > 0) field(301.6f, 397.6f, 916.2f, 16, HudAlign::Left, "/" + std::to_string(vitals.maxShield), ShieldGold);
+            }
+            SpectatorName(stage, player, blueTeam);
+            CurveSince(leanFrom, k, {stage.Left(264), stage.Bottom(1000)}, -1);
+            return true;
+        }
+
+        void AbilityKey(const HudStage& stage, float left, float right, float baseline, float em, const char* key, ImU32 color) {
+            const float pixels = em * stage.scale;
+            if (pixels >= AbilityBar::SmallestKey) HudFieldText(stage.Middle(left), stage.Middle(right), stage.Bottom(baseline), pixels, HudAlign::Center, key, color);
+        }
+
+        void MouseKey(const HudStage& stage, float middleX, float middleY, bool rightButton) {
+            const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
+            if (AbilityBar::SmallestKey > 18 * k) return;
+            auto* draw = ImGui::GetWindowDrawList();
+            const ImVec2 middle(stage.Middle(middleX), stage.Bottom(middleY)), radius(6 * k, 9.45f * k);
+            constexpr float Up = -IM_PI * 0.5f;
+            draw->AddEllipseFilled(middle, radius, UiColor::ScaleAlpha(IM_COL32(0xee, 0xee, 0xee, 0xff), alpha), 0, 24);
+            draw->PathLineTo(middle);
+            draw->PathEllipticalArcTo(middle, radius, 0, rightButton ? Up : 2 * Up, rightButton ? 0 : Up, 8);
+            draw->PathFillConvex(UiColor::ScaleAlpha(IM_COL32(0x66, 0x66, 0x66, 0xff), alpha));
+            draw->AddEllipse(middle, radius, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0x7f), alpha), 0, 24, (std::max)(1.0f, k));
+        }
+
+        void CastBars(const HudStage& stage, const FightHud& hud) {
+            if (hud.castBars.empty()) return;
+            HudArt::RequestMovieArt(MovieArt::Art::CastBar);
+            const auto layers = HudArt::MovieLayers(MovieArt::Art::CastBar);
+            constexpr float Lowest = 800, Apart = 45, TrackLeft = -200.25f, TrackTop = 29.75f, TrackWidth = 400.5f, TrackHeight = 12.5f;
+            constexpr float FillLeft = -199, FillTop = 31, FillWidth = 398, FillHeight = 10, LineTop = 2, Em = 18;
+            constexpr ImU32 Bone = IM_COL32(0xec, 0xe6, 0xda, 0xff);
+            const float alpha = ImGui::GetStyle().Alpha;
+            auto* draw = ImGui::GetWindowDrawList();
+            for (std::size_t index = 0; index < hud.castBars.size(); ++index) {
+                const FightHud::CastBar& bar = hud.castBars[index];
+                const float top = Lowest - Apart * static_cast<float>(index), share = std::clamp(bar.share, 0.0f, 1.0f);
+                const auto at = [&](float x, float y) { return ImVec2(stage.Middle(960 + x), stage.Bottom(top + y)); };
+                if (layers.empty()) {
+                    draw->AddRectFilled(at(TrackLeft, TrackTop), at(TrackLeft + TrackWidth, TrackTop + TrackHeight), UiColor::ScaleAlpha(IM_COL32(0x11, 0x11, 0x11, 0xb0), alpha));
+                    draw->AddRectFilled(at(FillLeft, FillTop), at(FillLeft + FillWidth * share, FillTop + FillHeight), UiColor::ScaleAlpha(Bone, alpha));
+                }
+                for (const auto& layer : layers) {
+                    // The fill is squeezed toward its own left edge, as setting its width does.
+                    const float squeeze = layer.index == 0 ? share : 1.0f;
+                    HudPicture(layer.picture, at(FillLeft + (layer.left - FillLeft) * squeeze, layer.top), at(FillLeft + (layer.left + layer.picture.width - FillLeft) * squeeze, layer.top + layer.picture.height));
+                }
+                std::string name(LocalAnticheat::DeviceCatalogue::NameFor(bar.device));
+                std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+                HudFieldText(stage.Middle(960 - 200), stage.Middle(960 + 200), stage.Bottom(top + LineTop + MovieAscent(HudFace::SemiBold) * Em), Em * stage.scale, HudAlign::Center, name, Bone);
+            }
+        }
+
+        bool AbilitiesArt(const HudStage& stage, const FightHud& hud, int champion) {
+            using HudArt::Piece;
+            const auto tile = HudArt::Get(Piece::SkillTile), frame = HudArt::Get(Piece::SkillFrame);
+            if (!tile || !frame) return false;
+            const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
+            const auto at = [&](float x, float y) { return ImVec2(stage.Middle(x), stage.Bottom(y)); };
+            auto* draw = ImGui::GetWindowDrawList();
+            // The device in use, else the loadout's, else the one the tables give the champion: the recording names the
+            // weapon and the alternate fire only once used, and a form of a slot may have no icon of its own.
+            const HudArt::ChampionDevices table = HudArt::DevicesOf(champion);
+            const auto iconOf = [&](const Playback::AbilityState* ability, std::size_t loadoutSlot, int tableDevice) {
+                for (const int device : {ability ? ability->device : 0, hud.loadout ? hud.loadout->devices[loadoutSlot] : 0, tableDevice})
+                    if (const auto icon = HudArt::DeviceIcon(device)) return icon;
+                return HudArt::Picture{};
+            };
+
+            struct Square {
+                float x;
+                const char* key;
+                const Playback::AbilityState* ability;
+                HudArt::Picture icon;
+            };
+
+            // Loadout devices are weapon, ultimate, Q, F and alternate fire. A square's own pixels: the icon covers 80 by 80 from
+            // its corner and shows through the 72 by 72 window of the tile.
+            const std::array<Square, 4> squares{{{AbilityBar::Lmb, "LMB", nullptr, iconOf(nullptr, 0, table.weapon)}, {AbilityBar::Q, "Q", &hud.abilities[2], iconOf(&hud.abilities[2], 2, table.q)}, {AbilityBar::F, "F", &hud.abilities[3], iconOf(&hud.abilities[3], 3, table.f)}, {AbilityBar::Rmb, "RMB", &hud.abilities[0], iconOf(&hud.abilities[0], 4, table.altFire)}}};
+            constexpr float Top = AbilityBar::Top, Icon = 80, Middle = AbilityBar::IconMiddle;
+            for (const Square& square : squares) {
+                const float x = square.x;
+                const int leanFrom = HudVertexCount();
+                const ImRect window(at(x + 3, Top + 3.5f), at(x + 75, Top + 75.5f));
+                HudPicture(tile, at(x + 2.35f, Top + 2.4f), at(x + 75.35f, Top + 75.4f));
+                const auto& icon = square.icon;
+                const bool cooling = square.ability && square.ability->cooldownLeft > 0 && square.ability->cooldownLength > 0;
+                // The square's text fields in its own pixels: Timer in $Monotserrat 48 centred over 6.35 to 69.8 from a line
+                // top of 19.15, Ammo (charges, or the weapon's ammo) in $MontserratRegular 28 from 8 at 44.6, Key in 18 over
+                // 2 to 78 at 92, and the mouse at (40, 106).
+                if (icon) {
+                    HudPicture(icon, at(x, Top), at(x + Icon, Top + Icon), 1, false, window);
+                } else if (!cooling) {
+                    HudTextCentered(stage.Middle(x + Middle), stage.Bottom(Top + Middle), 20 * k, square.key, HudWhite);
+                }
+                if (cooling) {
+                    // Greyed while cooling down, as the game does: a neutral wash takes most of the colour and some light out of the whole icon.
+                    if (icon) draw->AddRectFilled(window.Min, window.Max, UiColor::ScaleAlpha(IM_COL32(0x3c, 0x3c, 0x3c, 0x9c), alpha));
+                    const float share = std::clamp(square.ability->cooldownLeft / square.ability->cooldownLength, 0.0f, 1.0f);
+                    ImRect dark(at(x, Top + Icon * (1 - share)), at(x + Icon, Top + Icon));
+                    dark.ClipWithFull(window);
+                    if (dark.Min.y < dark.Max.y) draw->AddRectFilled(dark.Min, dark.Max, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0xbf), alpha));
+                    HudFieldText(stage.Middle(x + 6.35f), stage.Middle(x + 69.8f), stage.Bottom(Top + 19.15f + MovieAscent(HudFace::Timer) * 48), 48 * k, HudAlign::Center, CooldownText(square.ability->cooldownLeft), HudWhite, 1, HudFace::Timer);
+                }
+                if (square.ability && square.ability->active) draw->AddRect(window.Min, window.Max, UiColor::ScaleAlpha(IM_COL32(0xff, 0xff, 0xff, 0xa0), alpha), 0, ImDrawFlags_None, (std::max)(1.5f, 2.5f * k));
+                HudPicture(frame, at(x - 6, Top - 3), at(x + 81, Top + 83));
+                const int count = square.ability ? (square.ability->charges > 1 ? square.ability->charges : -1) : (hud.state && hud.ammoRecorded ? (std::max)(0, static_cast<int>(hud.state->ammo)) : -1);
+                if (count >= 0) HudFieldText(stage.Middle(x + 8), stage.Middle(x + 73.3f), stage.Bottom(Top + 44.6f + MovieAscent(HudFace::Regular) * 28), 28 * k, HudAlign::Left, std::to_string(count), HudWhite, 1, HudFace::Regular);
+                if (square.ability == &hud.abilities[0] || !square.ability) {
+                    MouseKey(stage, x + 40, Top + 106, square.ability != nullptr);
+                } else {
+                    AbilityKey(stage, x + 2, x + 78, Top + 92 + MovieAscent(HudFace::SemiBold) * 18, 18, square.key, HudMuted);
+                }
+                // Bent from 80 either side of the middle, so the hexagon stays upright. Against the hexagon the game's
+                // squares sit 18 higher than the movie's layout puts them.
+                constexpr float BendFrom = 80, HeightThere = 1.057f, Lift = 18;
+                const float outward = x + Middle < 960 ? -1.0f : 1.0f;
+                CurveSince(leanFrom, k, {stage.Middle(960 + outward * BendFrom), stage.Bottom(Top + Middle)}, outward, HeightThere, Lift);
+            }
+
+            // The ultimate's own pixels, placed at (960, 895.05) at a scale of 0.78. Without its charge recorded it shows dimmed, with no percentage.
+            const auto ult = [&](float x, float y) { return at(960 + 0.7816f * x, 895.05f + 0.7811f * y); };
+            HudPicture(HudArt::Get(Piece::UltBase), ult(-57, 13.6f), ult(57, 144.6f));
+            const std::array<ImVec2, 6> hexagon{ult(-56.8f, 113.3f), ult(-56.8f, 46.95f), ult(-0.3f, 11.95f), ult(58.7f, 45.75f), ult(56.2f, 112.55f), ult(-0.1f, 145.05f)};
+            const bool charged = hud.state && hud.state->ultRequired > 0;
+            const float share = charged ? std::clamp(static_cast<float>(hud.state->ult) / static_cast<float>(hud.state->ultRequired), 0.0f, 1.0f) : 0;
+            const bool ready = hud.state && UltReady(*hud.state);
+            const auto icon = iconOf(&hud.abilities[1], 1, table.ultimate);
+            const ImVec2 iconFrom = ult(-60, 18), iconTo = ult(60, 138);
+            if (icon && ready) {
+                HudPictureWithin(icon, hexagon, iconFrom, iconTo, 1);
+            } else if (icon) {
+                // The movie shows the icon at half strength until the ultimate is ready.
+                const float cut = std::round(hexagon[5].y - (hexagon[5].y - hexagon[2].y) * share);
+                HudPictureWithin(icon, OutlinePart(hexagon, cut, false), iconFrom, iconTo, 0.35f);
+                HudPictureWithin(icon, OutlinePart(hexagon, cut, true), iconFrom, iconTo, 0.75f);
+                // Alpha alone keeps the icon's colours; the game washes it grey until the ultimate is ready.
+                draw->AddConvexPolyFilled(hexagon.data(), static_cast<int>(hexagon.size()), UiColor::ScaleAlpha(IM_COL32(0x6b, 0x70, 0x78, 0x99), alpha));
+            }
+
+            // Its Timer field in $MontserratSemiBold 48 centred over -48 to 48 from a line top of 48.75, the "%" in 14 from
+            // 31.55 at 87, and its key in 18 at 163.75, all at the hexagon's scale.
+            constexpr float UltScale = 0.7811f;
+            const float ascent = MovieAscent(HudFace::SemiBold);
+            if (!ready && charged) {
+                HudFieldText(ult(-48, 0).x, ult(48, 0).x, ult(0, 48.75f + ascent * 48).y, 48 * UltScale * k, HudAlign::Center, std::to_string(static_cast<int>(std::floor(share * 100))), HudWhite);
+                HudFieldText(ult(31.55f, 0).x, ult(50, 0).x, ult(0, 87 + ascent * 14).y, 14 * UltScale * k, HudAlign::Left, "%", HudWhite);
+            }
+            if (hud.abilities[1].active) draw->AddPolyline(hexagon.data(), static_cast<int>(hexagon.size()), UiColor::ScaleAlpha(IM_COL32(0xff, 0xff, 0xff, 0xa0), alpha), ImDrawFlags_Closed, (std::max)(1.5f, 2.5f * k));
+            HudPicture(HudArt::Get(Piece::UltFrame), ult(-69, 0), ult(69, 159));
+            AbilityKey(stage, 960 - 48 * UltScale, 960 + 48 * UltScale, 895.05f + UltScale * (163.75f + ascent * 18), 18 * UltScale, "E", ready ? HudWhite : HudMuted);
+            return true;
+        }
+
+        bool ItemsArt(const HudStage& stage, const LoadoutRecord& loadout) {
+            using HudArt::Piece;
+            const auto frame = HudArt::Get(Piece::ItemFrame);
+            if (!frame) return false;
+            const auto at = [&](float x, float y) { return ImVec2(stage.Right(x), stage.Bottom(y)); };
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const int leanFrom = HudVertexCount();
+            HudPicture(HudArt::Get(Piece::PlayerPlate), at(1438, 1020), at(1865, 1060), 0.85f, true);
+            HudPicture(HudArt::Get(Piece::ItemTrack), at(1520, 1013.1f), at(1836.5f, 1020));
+            const auto on = HudArt::Get(Piece::ItemRankOn), off = HudArt::Get(Piece::ItemRankOff);
+            for (std::size_t index = 0; index < 4; ++index) {
+                const int id = loadout.items[index];
+                const auto icon = id > 0 ? HudArt::ItemIcon(id) : HudArt::Picture{};
+                if (!icon) continue;
+                // Each item's own pixels, placed at a scale of 0.708, 80 apart.
+                const float left = 1760 - 80 * static_cast<float>(index);
+                const auto item = [&](float x, float y) { return at(left + 0.708f * x, 975 + 0.708f * y); };
+                const ImRect window(item(3.4f, 4.8f), item(104.6f, 67.6f));
+                draw->AddRectFilled(window.Min, window.Max, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0xd9), alpha));
+                HudPicture(icon, item(5, -2), item(105.1f, 73.07f), 1, false, window);
+                HudPicture(frame, item(0, 0), item(108, 71));
+                for (int rank = 0; rank < 3; ++rank) {
+                    const float x = 5.4f + 32.4f * static_cast<float>(rank);
+                    HudPicture(rank < loadout.itemRanks[index] ? on : off, item(x, 71.65f), item(x + 32.4f, 84.65f));
+                }
+            }
+            CurveSince(leanFrom, stage.scale, {stage.Right(1650), stage.Bottom(1000)}, 1);
+            return true;
+        }
+
+        // Smaller than the game's own feed, which crowds the crosshair in a replay.
+        constexpr float HealFeedSize = 0.7f;
+
+        // UIHudHealFeed's container sits at (851.2, 650.15) of the stage, and each place's portrait 42 further left than
+        // the one before, from (-32, -32) in it.
+        ImVec2 HealPlaceMiddle(const HudStage& stage, int place) {
+            return {stage.Middle(819.2f - 42 * HealFeedSize * static_cast<float>(place)), stage.Center(618.15f)};
+        }
+
+        // The portrait's glow: one 60 by 88 picture, standing on its foot, drawn four times, one of them upside down, each
+        // twice as the clip stretches it taller and back over 27 frames at 30 a second.
+        void HealGlow(ImVec2 middle, float scale, float alpha, double clock) {
+            const auto glow = HudArt::Get(HudArt::Piece::HealGlow);
+            if (!glow || alpha <= 0) return;
+            struct Placed {
+                float across, tall, x, y;
+            };
+
+            constexpr Placed Copies[] = {{1, -1, 0, 1.25f}, {0.4334f, 1, -8.7f, 3.4f}, {0.4334f, 1, 16.3f, 14.9f}, {1, 1, 0, -1.3f}};
+            constexpr float GroupX = -0.25f, GroupY = -1.45f, HalfWidth = 30, Height = 88;
+            const int frame = static_cast<int>(std::fmod(clock * 30, 27.0));
+            const float t = static_cast<float>(frame <= 13 ? frame : 26 - frame) / 13;
+            const std::array<std::pair<float, float>, 2> stretches{{{1, 0.682f + 0.304f * t}, {0.75f - 0.033f * t, 0.605f + 0.551f * t}}};
+            const ImU32 color = UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * ImGui::GetStyle().Alpha);
+            const auto at = [&](float x, float y) { return ImVec2(middle.x + (GroupX + x) * scale, middle.y + (GroupY + y) * scale); };
+            for (const Placed& copy : Copies) {
+                for (const auto& [wide, tall] : stretches) {
+                    const float halfWidth = HalfWidth * copy.across * wide, reach = Height * copy.tall * tall;
+                    const bool flipped = reach < 0;
+                    const ImVec2 from = at(copy.x - halfWidth, copy.y + (flipped ? 0 : -reach)), to = at(copy.x + halfWidth, copy.y + (flipped ? -reach : 0));
+                    ImGui::GetWindowDrawList()->AddImage(glow.texture, from, to, {0, flipped ? glow.uv1.y : 0}, {glow.uv1.x, flipped ? 0 : glow.uv1.y}, color);
+                }
+            }
+        }
+
+        // A light disc behind the champion's picture, both cut to a 61.4 circle, under the 68.5 green ring.
+        void HealPortraitOver(const Snapshot& s, const Playback::HealPortrait& portrait, ImVec2 middle, float k, double clock) {
+            const float scale = portrait.scale * k, alpha = portrait.alpha * ImGui::GetStyle().Alpha;
+            HealGlow(middle, scale, portrait.alpha * portrait.glow, clock);
+            auto* draw = ImGui::GetWindowDrawList();
+            const float radius = 30.7f * scale;
+            draw->AddCircleFilled(middle, radius, UiColor::ScaleAlpha(IM_COL32(0xd2, 0xd2, 0xd2, 0xff), alpha), 48);
+            const Player* healer = PlayerById(s, PlayerOfSlot(s, portrait.healer));
+            if (const ImTextureID picture = healer ? ChampionPortraits::Get(healer->champion) : ImTextureID_Invalid) {
+                // The picture is 62.45 across under the circle.
+                constexpr float Trim = (62.45f - 61.4f) * 0.5f / 62.45f;
+                draw->AddImageRounded(picture, {middle.x - radius, middle.y - radius}, {middle.x + radius, middle.y + radius}, {Trim, Trim}, {1 - Trim, 1 - Trim}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), radius);
+            }
+            const float ring = 34.25f * scale;
+            HudPicture(HudArt::Get(HudArt::Piece::HealRing), {middle.x - ring, middle.y - ring}, {middle.x + ring, middle.y + ring}, portrait.alpha);
+        }
+
+        // Green, 18 high in the movie's font, its left edge 3.2 right of the mark's place and its line 8.65 above it.
+        std::string HealMarkText(const Playback::HealMark& mark) {
+            switch (Runtime::GameHealFeedMode()) {
+                case 0:
+                    return "+" + std::to_string(static_cast<int>(mark.raw));
+                case 1:
+                    return mark.change > 0 ? "+" + std::to_string(static_cast<int>(mark.change)) : "+";
+                default:
+                    return "+";
+            }
+        }
+
+        void HealFeedOver(const Snapshot& s, const Playback::HealFeedShown& feed, const HudStage& stage, double clock) {
+            const float k = stage.scale * HealFeedSize;
+            for (const auto& portrait : feed.portraits)
+                HealPortraitOver(s, portrait, HealPlaceMiddle(stage, portrait.place), k, clock);
+            constexpr float Em = 18, Left = 3.2f, LineTop = -8.65f;
+            for (const auto& mark : feed.marks) {
+                const ImVec2 place = HealPlaceMiddle(stage, mark.place);
+                const float x = place.x + (mark.x + Left * mark.scale) * k, lineTop = place.y + (mark.y + LineTop * mark.scale) * k, em = Em * mark.scale * k;
+                HudTextOn(x, lineTop + MovieAscent(HudFace::SemiBold) * em, em, HealMarkText(mark), IM_COL32(0x00, 0xff, 0x00, 0xff), mark.alpha);
+            }
+        }
+
+        // The game's rings about the crosshair: a reload's fills counterclockwise from the top, and a held charge's
+        // circle shrinks as the charge builds, to a lit dot in the middle once it is full. Each over a dark edge, as the
+        // crosshair's arms are.
+        void CrosshairRings(const FightHud& hud, ImVec2 middle, float k, bool scoped) {
+            constexpr float Pi = 3.14159265f, Top = -Pi / 2, EdgeAlpha = 0.6f;
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha, thickness = (std::max)(2.0f, std::round(3 * k));
+            const ImU32 edge = UiColor::ScaleAlpha(Palette::WindowBg, alpha * EdgeAlpha);
+            if (hud.reloadLength > 0) {
+                constexpr int WholeRing = 64;
+                const float radius = std::round(26 * k), done = std::clamp(1 - hud.reloadLeft / hud.reloadLength, 0.0f, 1.0f);
+                draw->AddCircle(middle, radius, edge, WholeRing, thickness + 2);
+                if (done > 0) {
+                    const int segments = (std::max)(2, static_cast<int>(std::ceil(WholeRing * done)));
+                    draw->PathArcTo(middle, radius, Top, Top - 2 * Pi * done, segments);
+                    draw->PathStroke(UiColor::ScaleAlpha(Palette::Text, alpha), ImDrawFlags_None, thickness);
+                }
+            }
+            if (hud.charge >= 0 && !scoped) {
+                // Inside the ammo count at its widest; the dot fits the gap between the crosshair's arms.
+                const float widest = 60 * k, dot = (std::max)(2.0f, std::round(3 * k));
+                if (hud.charge >= 1) {
+                    draw->AddCircleFilled(middle, dot + 1, edge);
+                    draw->AddCircleFilled(middle, dot, UiColor::ScaleAlpha(Palette::Accent, alpha));
+                    return;
+                }
+                const float radius = std::round(dot + (widest - dot) * (1 - hud.charge));
+                draw->AddCircle(middle, radius, edge, 0, thickness + 2);
+                draw->AddCircle(middle, radius, UiColor::ScaleAlpha(Palette::Text, alpha * (0.55f + 0.45f * hud.charge)), 0, thickness);
+            }
+        }
+
+    } // namespace
+
+    void HealthPanelOver(const Snapshot& s, const Player& player, const FightHud& hud, const HudStage& stage) {
+        // The game's own panel, which its player sees in their team's colours.
+        const bool blueTeam = player.team == Sides(s).first;
+        if (!hud.vitals || PlayerPanelArt(stage, player, *hud.vitals, hud.trail, true, blueTeam)) return;
+        const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
+        auto* draw = ImGui::GetWindowDrawList();
+        const VitalsRecord& vitals = *hud.vitals;
+        const Playback::BarShape shape = Playback::BarOf(vitals, hud.trail);
+        const float left = stage.Left(161), width = 315 * k, top = stage.Bottom(977), height = std::round(22 * k);
+        constexpr float LowHealth = 0.33f;
+        const bool low = vitals.maxHealth > 0 && static_cast<float>(vitals.health) < LowHealth * static_cast<float>(vitals.maxHealth);
+        const ImU32 team = ViewTeamColor(s, player, player.team), healthColor = low ? Palette::Danger : team;
+        const ImU32 empty = IM_COL32((team & 0xff) / 4, ((team >> 8) & 0xff) / 4, ((team >> 16) & 0xff) / 4, 0xbf);
+        if (shape.ticks > 0) {
+            const std::array<float, 4> ends{shape.health, shape.health + shape.shield, shape.health + shape.shield + shape.trail, 1};
+            const std::array<ImU32, 4> colors{healthColor, IM_COL32(0xff, 0xcc, 0x33, 255), IM_COL32_WHITE, empty};
+            const float gap = (std::max)(1.0f, std::round(2 * k)), tick = (width - gap * static_cast<float>(shape.ticks - 1)) / static_cast<float>(shape.ticks);
+            for (int index = 0; index < shape.ticks; ++index) {
+                const float first = static_cast<float>(index) / static_cast<float>(shape.ticks), last = static_cast<float>(index + 1) / static_cast<float>(shape.ticks);
+                const float tickLeft = left + static_cast<float>(index) * (tick + gap);
+                float from = first;
+                for (std::size_t part = 0; part < ends.size() && from < last; ++part) {
+                    const float to = part + 1 == ends.size() ? last : (std::min)(ends[part], last);
+                    if (to <= from) continue;
+                    const auto x = [&](float share) { return tickLeft + (share - first) * static_cast<float>(shape.ticks) * tick; };
+                    draw->AddRectFilled({x(from), top}, {x(to), top + height}, UiColor::ScaleAlpha(colors[part], alpha));
+                    from = to;
+                }
+            }
+        }
+
+        const std::string now = std::to_string(vitals.health), most = "/" + std::to_string(vitals.maxHealth);
+        const float nowEm = 30 * k, mostEm = 18 * k;
+        HudText({stage.Left(124), stage.Bottom(930)}, nowEm, now, low ? Palette::Danger : Palette::Text);
+        HudText({stage.Left(124) + HudTextWidth(nowEm, now) + 4 * k, stage.Bottom(941)}, mostEm, most, Palette::TextMuted);
+        if (vitals.shield > 0) HudText({stage.Left(124), stage.Bottom(900)}, mostEm, "+" + std::to_string(vitals.shield), IM_COL32(0xff, 0xcc, 0x33, 255));
+        SpectatorName(stage, player, blueTeam);
+    }
+
+    void FightHudOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot) {
+        const Player* player = picture.hud ? PlayerById(s, picture.watching) : nullptr;
+        if (!player) return;
+        const FightHud& hud = *picture.hud;
+        const ImVec2 stageSize(size.x, size.y - foot);
+        const HudStage stage{at, stageSize, HudScale(stageSize)};
+        const float k = stage.scale, shown = picture.hudShown;
+        const auto label = [k](float stagePixels) {
+            constexpr float SmallestLabel = 11;
+            return FontPixels((std::max)(stagePixels * k, SmallestLabel));
+        };
+
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
+        const ImVec2 middle(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
+        // The game's sizes split at 350 and 700 damage.
+        constexpr float DirectionSeconds = 1, HitMarkerSeconds = 0.25f, HalfPi = 1.5707963f;
+        HudPart(shown, 0, {}, [&] {
+            const float alpha = ImGui::GetStyle().Alpha;
+            if (picture.scope) ScopeOverlay(*picture.scope, at, size, AmmoShown(picture));
+            AbilityScenes(picture, at, size);
+            for (const auto& direction : hud.directions) {
+                const float severity = direction.amount < 350 ? 0 : direction.amount < 700 ? 1 : 2;
+                const float span = 0.3f + 0.12f * severity, thickness = (4 + 2 * severity) * k, angle = direction.angle - HalfPi;
+                draw->PathArcTo(middle, 140 * k, angle - span * 0.5f, angle + span * 0.5f, 16);
+                draw->PathStroke(UiColor::ScaleAlpha(Palette::Danger, alpha * (1 - direction.age / DirectionSeconds)), ImDrawFlags_None, thickness);
+            }
+            if (hud.hitAge >= 0) {
+                const ImU32 color = UiColor::ScaleAlpha(hud.hitKilled ? Palette::Danger : Palette::Text, alpha * (1 - hud.hitAge / HitMarkerSeconds));
+                for (int corner = 0; corner < 4; ++corner) {
+                    const float angle = HalfPi * 0.5f + HalfPi * static_cast<float>(corner), x = std::cos(angle), y = std::sin(angle);
+                    draw->AddLine({middle.x + x * 10 * k, middle.y + y * 10 * k}, {middle.x + x * 22 * k, middle.y + y * 22 * k}, color, (std::max)(1.5f, 2.5f * k));
+                }
+            }
+            CrosshairRings(hud, middle, k, static_cast<bool>(picture.scope));
+        });
+        if (!hud.healFeed.portraits.empty()) HudPart(shown, 1, {}, [&] { HealFeedOver(s, hud.healFeed, stage, picture.clock); });
+        HudPart(shown, 1, {-60 * k, 0}, [&] { HealthPanelOver(s, *player, hud, stage); });
+        if (hud.state && hud.ammoRecorded)
+            HudPart(shown, 2, {40 * k, 0}, [&] {
+                const float alpha = ImGui::GetStyle().Alpha;
+                // The game doesn't send the magazine's size: the tables' is the base, which cards and items can raise.
+                const int left = (std::max)(0, static_cast<int>(hud.state->ammo)), clip = hud.state->maxAmmo > 0 ? hud.state->maxAmmo : hud.clip;
+                const std::string ammo = std::to_string(left);
+                const float ammoEm = 25.5f * k, mostEm = 15 * k, x = stage.Middle(1008), y = stage.Center(590);
+                HudText({x, y}, ammoEm, ammo, left <= 0 ? Palette::Danger : Palette::Text);
+                if (clip > 0 && left <= clip) HudText({x + HudTextWidth(ammoEm, ammo) + 3 * k, y + (ammoEm - mostEm) * MovieEm - 2 * k}, mostEm, "/" + std::to_string(clip), Palette::TextMuted);
+            });
+        const float rounding = Metrics::ControlRounding * k;
+        HudPart(shown, 2, {0, 70 * k}, [&] {
+            const float alpha = ImGui::GetStyle().Alpha;
+            // A flat tile with the key in place of the game's icon, darkened for as much of the cooldown as is left, where
+            // the game's would be.
+            const float side = std::round(72 * k);
+            const auto tile = [&](float squareX, const char* key, const Playback::AbilityState* ability) {
+                const float centerX = squareX + AbilityBar::IconMiddle;
+                const ImVec2 from(std::round(stage.Middle(centerX) - side * 0.5f), std::round(stage.Bottom(AbilityBar::Top + AbilityBar::IconMiddle) - side * 0.5f)), to(from.x + side, from.y + side);
+                draw->AddRectFilled(from, to, UiColor::ScaleAlpha(Palette::BoxBg, alpha * 0.85f), rounding);
+                draw->AddRect(from, to, UiColor::ScaleAlpha(Palette::Rim, alpha), rounding);
+                const bool cooling = ability && ability->cooldownLeft > 0;
+                if (cooling) {
+                    const float share = std::clamp(ability->cooldownLeft / ability->cooldownLength, 0.0f, 1.0f);
+                    draw->AddRectFilled(from, {to.x, from.y + side * share}, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.75f), rounding, share > 0.95f ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersTop);
+                    // The game's timer digits, thin and half an em tall.
+                    HudTextCentered((from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f, 48 * k, CooldownText(ability->cooldownLeft), Palette::Text, 1, HudFace::Timer);
+                    const float keyEm = label(14) / MovieEm;
+                    HudText({from.x + 6 * k, to.y - keyEm * MovieEm - 5 * k}, keyEm, key, Palette::TextMuted);
+                } else {
+                    HudTextCentered((from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f, 20 * k, key, Palette::Text);
+                }
+                if (ability && ability->charges > 1) {
+                    const std::string charges = std::to_string(ability->charges);
+                    const float em = label(16) / MovieEm;
+                    HudText({to.x - HudTextWidth(em, charges) - 6 * k, from.y + 4 * k}, em, charges, Palette::Text);
+                }
+                if (ability && ability->active) draw->AddRect({from.x + 1, from.y + 1}, {to.x - 1, to.y - 1}, UiColor::ScaleAlpha(Palette::Accent, alpha), rounding, ImDrawFlags_None, 2);
+            };
+
+            const bool flatAbilities = !AbilitiesArt(stage, hud, player->profile);
+            CastBars(stage, hud);
+            if (flatAbilities) {
+                tile(AbilityBar::Lmb, "LMB", nullptr);
+                tile(AbilityBar::Q, "Q", &hud.abilities[2]);
+                tile(AbilityBar::F, "F", &hud.abilities[3]);
+                tile(AbilityBar::Rmb, "RMB", &hud.abilities[0]);
+            }
+            if (flatAbilities && hud.state) {
+                const PlayerStateRecord& state = *hud.state;
+                const ImVec2 center(stage.Middle(960), stage.Bottom(925));
+                const float radius = std::round(44 * k);
+                const float share = state.ultRequired > 0 ? std::clamp(static_cast<float>(state.ult) / static_cast<float>(state.ultRequired), 0.0f, 1.0f) : 0;
+                const bool ready = UltReady(state);
+                draw->AddCircleFilled(center, radius, UiColor::ScaleAlpha(ready ? Palette::Accent : Palette::BoxBg, alpha * (ready ? 1 : 0.85f)), 48);
+                if (hud.abilities[1].active) draw->AddCircle(center, radius + 3 * k, UiColor::ScaleAlpha(Palette::Accent, alpha), 48, 2);
+                if (!ready && share > 0) {
+                    draw->PathArcTo(center, radius - 3 * k, -HalfPi, -HalfPi + share * 4 * HalfPi, 48);
+                    draw->PathStroke(UiColor::ScaleAlpha(Palette::Accent, alpha), ImDrawFlags_None, (std::max)(2.0f, 4 * k));
+                }
+                const std::string percent = std::to_string(static_cast<int>(std::floor(share * 100))) + "%";
+                const float em = 20 * k, keyEm = label(14) / MovieEm;
+                const ImU32 ink = ready ? Palette::OnAccent : Palette::Text;
+                if (state.ultRequired > 0) HudText({center.x - HudTextWidth(em, percent) * 0.5f, center.y - em * 0.8f}, em, percent, ink);
+                HudText({center.x - HudTextWidth(keyEm, "E") * 0.5f, center.y + em * 0.6f}, keyEm, "E", ready ? Palette::OnAccent : Palette::TextMuted);
+            }
+        });
+        if (hud.loadout)
+            HudPart(shown, 3, {-60 * k, 0}, [&] {
+                if (ItemsArt(stage, *hud.loadout)) return;
+                const float alpha = ImGui::GetStyle().Alpha;
+                const float pixels = label(14), chipWidth = std::round(84 * k), chipHeight = std::round((std::max)(34 * k, pixels + 14)), pip = std::round((std::max)(5 * k, 3.0f));
+                float x = stage.Left(124);
+                for (std::size_t index = 0; index < 4; ++index) {
+                    const int item = hud.loadout->items[index];
+                    if (item <= 0) continue;
+                    const ImVec2 from(std::round(x), std::round(stage.Bottom(866))), to(from.x + chipWidth, from.y + chipHeight);
+                    draw->AddRectFilled(from, to, UiColor::ScaleAlpha(Palette::BoxBg, alpha * 0.85f), rounding);
+                    std::string name(LocalAnticheat::DeviceCatalogue::NameFor(item));
+                    if (name.empty()) name = "Item";
+                    TextAt({from.x + 6 * k, from.y + 3 * k}, chipWidth - 12 * k, name, Palette::Text, true, pixels / ImGui::GetFontSize());
+                    for (int rank = 0; rank < 3; ++rank) {
+                        const ImVec2 pipAt(from.x + 6 * k + static_cast<float>(rank) * (pip + 3 * k), to.y - pip - 5 * k);
+                        draw->AddRectFilled(pipAt, {pipAt.x + pip, pipAt.y + pip}, UiColor::ScaleAlpha(rank < hud.loadout->itemRanks[index] ? Palette::Accent : Palette::Fill, alpha));
+                    }
+                    x += chipWidth + 6 * k;
+                }
+            });
+        draw->PopClipRect();
+    }
+
+    void PictureLabel(ImVec2 at, ImVec2 size) {
+        auto* draw = ImGui::GetWindowDrawList();
+        const float alpha = ImGui::GetStyle().Alpha;
+        const ImVec2 end(at.x + size.x, at.y + size.y);
+        draw->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::WindowBg, alpha), Metrics::ControlRounding);
+        draw->AddRect({at.x + 0.5f, at.y + 0.5f}, {end.x - 0.5f, end.y - 0.5f}, UiColor::ScaleAlpha(Palette::Rim, alpha), Metrics::ControlRounding);
+    }
+
+    void DeadLabel(const FightPicture& picture, ImVec2 at, ImVec2 size) {
+        if (!picture.watching || !picture.watchedDead) return;
+        auto* draw = ImGui::GetWindowDrawList();
+        const float alpha = ImGui::GetStyle().Alpha;
+        if (picture.deathFlash > 0) draw->AddRectFilled(at, {at.x + size.x, at.y + size.y}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * picture.deathFlash));
+        constexpr float TextScale = 1.15f;
+        const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale;
+        const auto label = [&](const std::string& text, float x, float y, bool centred) {
+            const float width = TextWidth(text, true, TextScale) + 2;
+            const ImVec2 box(width + font * 1.6f, line + font * 0.8f);
+            const ImVec2 from(std::round(centred ? x - box.x * 0.5f : x), std::round(y));
+            PictureLabel(from, box);
+            TextAt({from.x + font * 0.8f, std::round(from.y + (box.y - line) * 0.5f)}, width, text, Palette::Text, true, TextScale);
+        };
+
+        const float k = HudScale(size);
+        label(picture.respawnIn >= 0 ? "Respawning in " + std::to_string(static_cast<int>(std::ceil(picture.respawnIn))) : "Dead", at.x + 82 * k, at.y + size.y - 150 * k, false);
+        if (!picture.spectating.empty()) label("Spectating " + picture.spectating, at.x + size.x * 0.5f, at.y + 190 * k, true);
+    }
+
+    std::vector<ImRect> NumberKeepOut(const FightPicture& picture, ImVec2 at, ImVec2 size, float foot, bool topBar) {
+        std::vector<ImRect> rects;
+        if (topBar) {
+            const HudStage stage{at, size, HudScale(size)};
+            const float cards = stage.Top(100);
+            rects.push_back({{at.x, at.y}, {stage.Left(470), cards}});
+            rects.push_back({{stage.Right(1450), at.y}, {at.x + size.x, cards}});
+            rects.push_back({{stage.Middle(760), at.y}, {stage.Middle(1160), stage.Top(166)}});
+            if (!picture.notices.feed.empty()) rects.push_back({{stage.Right(1150), cards}, {at.x + size.x, stage.Top(280)}});
+        }
+
+        const float bottom = at.y + size.y;
+        const ImVec2 stageSize(size.x, size.y - foot);
+        const HudStage hudStage{at, stageSize, HudScale(stageSize)};
+        // The kill lines and the notify clip, as wide as they can grow.
+        if (!picture.notices.rewards.empty()) rects.push_back({{hudStage.Middle(660), hudStage.Center(610)}, {hudStage.Middle(1260), hudStage.Center(815)}});
+        if (picture.notices.notify) rects.push_back({{hudStage.Middle(420), hudStage.Center(250)}, {hudStage.Middle(1500), hudStage.Center(395)}});
+        if (picture.hud) {
+            rects.push_back({{at.x, hudStage.Bottom(880)}, {at.x + size.x, bottom}});
+        } else if (foot > 0) {
+            rects.push_back({{at.x, bottom - foot}, {at.x + size.x, bottom}});
+        }
+        return rects;
+    }
+
+    std::pair<ImVec2, ImVec2> PictureCrop(ImVec2 rendered, ImVec2 size) {
+        const float renderedShape = rendered.x / rendered.y, shape = size.x / size.y;
+        const ImVec2 shown(shape < renderedShape ? shape / renderedShape : 1, shape > renderedShape ? renderedShape / shape : 1);
+        return {{(1 - shown.x) * 0.5f, (1 - shown.y) * 0.5f}, shown};
+    }
+
+    void FrameRateLabel(ImVec2 at) {
+        constexpr float TextScale = 0.82f;
+        const float font = ImGui::GetFontSize(), inset = std::round(font * 0.6f), padding = std::round(font * 0.4f);
+        char text[24];
+        std::snprintf(text, sizeof(text), "%.0f FPS", ImGui::GetIO().Framerate);
+        const float line = ImGui::GetTextLineHeight() * TextScale, width = TextWidth(text, false, TextScale) + 2;
+        const ImVec2 labelAt(at.x + inset, at.y + inset), labelSize(width + padding * 2, std::round(line + padding));
+        PictureLabel(labelAt, labelSize);
+        TextAt({labelAt.x + padding, labelAt.y + std::floor((labelSize.y - line) * 0.5f)}, width, text, Palette::TextMuted, false, TextScale);
+    }
+
+    std::optional<ImVec2> OnPicture(const FightView::Camera& camera, ImVec2 rendered, ImVec2 at, ImVec2 size, const Position& where) {
+        const auto spot = FightView::Project(camera, rendered, where);
+        if (!spot) return std::nullopt;
+        const auto [start, shown] = PictureCrop(rendered, size);
+        return ImVec2(at.x + (spot->x / rendered.x - start.x) / shown.x * size.x, at.y + (spot->y / rendered.y - start.y) / shown.y * size.y);
+    }
+
+    void ShowFightPicture(const Snapshot& s, std::span<const FightEvent> events, ImTextureID texture, ImVec2 rendered, ImVec2 at, ImVec2 size, float rounding, bool tooltips, float hudFoot, bool marked) {
+        const auto [start, shown] = PictureCrop(rendered, size);
+        ImGui::GetWindowDrawList()->AddImageRounded(texture, at, {at.x + size.x, at.y + size.y}, start, {start.x + shown.x, start.y + shown.y}, UiColor::ScaleAlpha(IM_COL32_WHITE, ImGui::GetStyle().Alpha), rounding);
+        constexpr double HeadHeight = 75;
+        const auto screen = [&](const Position& where) { return OnPicture(fightPicture.camera, rendered, at, size, where); };
+        const float hud = fightPicture.hudShown;
+        // Bars show from outside the eyes too, so they stay as the camera goes into them.
+        FightBars(s, fightPicture.bars, at, size, screen, fightPicture.watching);
+        HudPart(hud, HudLastPart, {}, [&] {
+            LockedHeadsOver(fightPicture, screen);
+            TargetMarksOver(fightPicture, screen, HudScale(size));
+            FightNumbers(fightPicture.numbers, at, size, screen, NumberKeepOut(fightPicture, at, size, hudFoot, hudFoot > 0));
+            FightMarkers(s, events, fightPicture.walkers, fightPicture.clock, at, size, HeadHeight, tooltips, screen, tooltips || marked ? &fightMarks : nullptr, fightPicture.bars, fightPicture.watching != 0);
+        });
+        FightHudOver(s, fightPicture, at, size, hudFoot);
+        KillRewardsOver(s, fightPicture, at, size, hudFoot);
+        DeadLabel(fightPicture, at, size);
+        const ImVec2 middle(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
+        if (fightPicture.watching && !fightPicture.watchedDead) HudPart(hud, 0, {}, [&] { FightCrosshair(middle); }, middle, CrosshairGrown);
+    }
+
+    float EasedLoaded(float loaded) {
+        constexpr float Speed = 14;
+        const bool startedOver = loaded < fightBarShown;
+        fightBarShown = startedOver || loaded >= 1 || ReduceMotion() ? loaded : fightBarShown + (loaded - fightBarShown) * UiColor::Clamp01(Speed * FrameDelta());
+        return fightBarShown;
+    }
+
+    namespace {
+        void LoadingBar(ImVec2 at, float width, float loaded) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha, height = (std::max)(2.0f, std::round(ImGui::GetFontSize() * 0.25f));
+            draw->AddRectFilled(at, {at.x + width, at.y + height}, UiColor::ScaleAlpha(Palette::Fill, alpha), height * 0.5f);
+            draw->AddRectFilled(at, {at.x + width * loaded, at.y + height}, UiColor::ScaleAlpha(Palette::Accent, alpha), height * 0.5f);
+        }
+
+        const char* LoadingText(const FightView::Frame& frame) {
+            return *frame.loading ? frame.loading : "Starting";
+        }
+
+    } // namespace
+
+    void LoadingWithNoPicture(ImVec2 at, ImVec2 size, const FightView::Frame& frame) {
+        const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight(), gap = font * 0.5f, barWidth = std::round(font * 12);
+        const float textY = at.y + std::floor((size.y - line - gap) * 0.5f);
+        CenterText(at.x, size.x, textY, LoadingText(frame), Palette::TextMuted);
+        if (frame.loadedOpacity > 0) LoadingBar({std::floor(at.x + (size.x - barWidth) * 0.5f), textY + line + gap}, barWidth, frame.loaded);
+    }
+
+    void LoadingOverPicture(ImVec2 at, ImVec2 size, const FightView::Frame& frame) {
+        if (frame.loadedOpacity <= 0) return;
+        constexpr float TextScale = 0.88f;
+        const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale, padding = font * 0.6f, inset = font * 0.8f, gap = font * 0.7f;
+        const char* text = LoadingText(frame);
+        const float height = line + font * 0.6f, textWidth = TextWidth(text, false, TextScale) + 2, barWidth = std::round(std::clamp(size.x * 0.16f, font * 3, font * 5)), width = padding * 2 + textWidth + gap + barWidth;
+        const ImVec2 labelAt(std::floor(at.x + size.x - inset - width), at.y + inset);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * frame.loadedOpacity);
+        PictureLabel(labelAt, {width, height});
+        TextAt({labelAt.x + padding, labelAt.y + (height - line) * 0.5f}, textWidth, text, Palette::TextMuted, false, TextScale);
+        LoadingBar({labelAt.x + padding + textWidth + gap, std::floor(labelAt.y + height * 0.5f) - 1}, barWidth, frame.loaded);
+        ImGui::PopStyleVar();
+    }
+
+    ImU32 SideColor(std::size_t side) {
+        return side == 0 ? GameAllyColor : GameEnemyColor;
+    }
+
+    namespace {
+        ImU32 Quarter(ImU32 color) {
+            return IM_COL32((color & 0xff) / 4, ((color >> 8) & 0xff) / 4, ((color >> 16) & 0xff) / 4, 0xbf);
+        }
+
+        struct TileSizes {
+            float portrait = 0, gap = 0, pad = 0, bar = 0, height = 0;
+            bool details = false;
+        };
+
+        constexpr float UltScale = 0.72f;
+
+        TileSizes TeamTileSizes(const TopBar& top) {
+            const float font = ImGui::GetFontSize();
+            TileSizes sizes;
+            sizes.portrait = std::round(font * 2.6f);
+            sizes.gap = std::round(font * 0.35f);
+            sizes.pad = std::round(font * 0.45f);
+            sizes.bar = (std::max)(3.0f, std::round(font * 0.3f));
+            for (const auto& side : top.sides)
+                for (const auto& tile : side)
+                    sizes.details = sizes.details || tile.vitals || tile.ult >= 0;
+            sizes.height = sizes.pad * 2 + sizes.portrait + (sizes.details ? 3 + sizes.bar + 2 + ImGui::GetTextLineHeight() * UltScale : 0);
+            return sizes;
+        }
+
+    } // namespace
+
+    void TeamRowOver(const Snapshot& s, const FightPicture& picture, std::size_t side, float x, float y, bool fromRight, bool keys) {
+        const auto& tiles = picture.top.sides[side];
+        if (tiles.empty()) return;
+        const TileSizes sizes = TeamTileSizes(picture.top);
+        const float count = static_cast<float>(tiles.size()), width = sizes.pad * 2 + count * sizes.portrait + (count - 1) * sizes.gap;
+        const ImVec2 at(fromRight ? x - width : x, y);
+        PictureLabel(at, {width, sizes.height});
+        auto* draw = ImGui::GetWindowDrawList();
+        const float alpha = ImGui::GetStyle().Alpha, line = ImGui::GetTextLineHeight(), p = sizes.portrait;
+        const ImU32 team = SideColor(side);
+        constexpr std::size_t KeysPerSide = 5;
+        for (std::size_t index = 0; index < tiles.size(); ++index) {
+            const TeamTile& tile = tiles[index];
+            const Player* player = PlayerById(s, tile.player);
+            if (!player) continue;
+            const ImVec2 icon(at.x + sizes.pad + static_cast<float>(index) * (p + sizes.gap), at.y + sizes.pad);
+            const ImVec2 iconEnd(icon.x + p, icon.y + p);
+            TeamPortrait(s, *player, icon, p);
+            if (tile.dead) {
+                draw->AddRectFilled(icon, iconEnd, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.7f), PortraitRounding(p));
+                if (tile.respawnIn >= 0) {
+                    const std::string seconds = std::to_string(static_cast<int>(std::ceil(tile.respawnIn)));
+                    CenterText(icon.x, p, std::round(icon.y + (p - line * 1.2f) * 0.5f), seconds, Palette::Text, true, 1.2f);
+                }
+            }
+            if (tile.player == picture.watching) draw->AddRect({icon.x + 1, icon.y + 1}, {iconEnd.x - 1, iconEnd.y - 1}, UiColor::ScaleAlpha(Palette::Accent, alpha), PortraitRounding(p), ImDrawFlags_None, 2);
+            if (keys) fightCards.push_back({ImRect(icon, {iconEnd.x, at.y + sizes.height}), tile.player});
+            if (keys && index < KeysPerSide) {
+                const std::string key = std::to_string((side * KeysPerSide + index + 1) % 10);
+                const float keyScale = 0.62f, keySize = std::round(line * keyScale + 2);
+                draw->AddRectFilled(icon, {icon.x + keySize, icon.y + keySize}, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.85f), PortraitRounding(p) * 0.6f, ImDrawFlags_RoundCornersTopLeft | ImDrawFlags_RoundCornersBottomRight);
+                CenterText(icon.x, keySize, icon.y + 1, key, Palette::TextMuted, true, keyScale);
+            }
+            if (!sizes.details || tile.hidden) continue;
+            const float barTop = iconEnd.y + 3;
+            if (tile.vitals) {
+                const Playback::BarShape shape = Playback::BarOf(*tile.vitals, 0);
+                draw->AddRectFilled({icon.x, barTop}, {iconEnd.x, barTop + sizes.bar}, UiColor::ScaleAlpha(Quarter(team), alpha));
+                const float healthEnd = icon.x + p * shape.health, shieldEnd = healthEnd + p * shape.shield;
+                if (shape.health > 0) draw->AddRectFilled({icon.x, barTop}, {healthEnd, barTop + sizes.bar}, UiColor::ScaleAlpha(team, alpha));
+                if (shape.shield > 0) draw->AddRectFilled({healthEnd, barTop}, {shieldEnd, barTop + sizes.bar}, UiColor::ScaleAlpha(IM_COL32(0xff, 0xcc, 0x33, 255), alpha));
+            }
+            if (tile.ult >= 0) {
+                const bool ready = tile.ult >= 1;
+                CenterText(icon.x, p, barTop + sizes.bar + 2, std::to_string(static_cast<int>(std::floor(tile.ult * 100))) + "%", ready ? Palette::Text : Palette::TextMuted, ready, UltScale);
+            }
+        }
+    }
+
+    namespace {
+        std::pair<std::string, ImU32> ObjectiveLabel(const FightPicture& picture) {
+            const TopBar& bar = picture.top;
+            std::string state = bar.points[0] >= 0 ? "" : "Kills";
+            ImU32 stateColor = Palette::TextMuted;
+            const auto& objective = bar.objective;
+            if (!objective) return {state, stateColor};
+            const auto phase = Playback::PhaseOf(*objective);
+            const auto clock = static_cast<float>(picture.clock);
+            const auto active = std::find_if(std::begin(objective->points), std::end(objective->points), [](const CapturePointRecord& point) { return point.status == Playback::PointActive; });
+            switch (phase) {
+                case Playback::Phase::Capture:
+                    state = active != std::end(objective->points) && active->contesting ? "Contested" : "Capture";
+                    break;
+                case Playback::Phase::Unlocking:
+                    state = "Point unlocks";
+                    break;
+                case Playback::Phase::Payload:
+                    state = "Push";
+                    break;
+                case Playback::Phase::RoundOver:
+                    state = "Round over";
+                    break;
+                case Playback::Phase::MatchOver:
+                    state = "Match over";
+                    break;
+                default:
+                    break;
+            }
+            const bool over = phase == Playback::Phase::RoundOver || phase == Playback::Phase::MatchOver;
+            if (Playback::Overtime(*objective) && !over) {
+                state = "Overtime";
+                stateColor = Palette::Warning;
+            } else if (const float timer = Playback::TimerAt(*objective, clock); timer > 0 && !over) {
+                state += (state.empty() ? "" : " ") + Duration(timer);
+            }
+            return {state, stateColor};
+        }
+
+        float TopCenterOver(const FightPicture& picture, float middleX, float top) {
+            const TopBar& bar = picture.top;
+            const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight(), pad = std::round(font * 0.45f);
+            const float width = std::round(font * 17), column = std::round(width * 0.27f);
+            constexpr float BigScale = 1.45f, SmallScale = 0.78f;
+            const bool points = bar.points[0] >= 0;
+            const auto phase = bar.objective ? Playback::PhaseOf(*bar.objective) : Playback::Phase::None;
+            const bool progress = phase == Playback::Phase::Capture || phase == Playback::Phase::Payload;
+            const float bigLine = std::round(line * BigScale), smallLine = std::round(line * SmallScale), barHeight = (std::max)(4.0f, std::round(font * 0.3f));
+            const float height = pad * 2 + bigLine + smallLine + (progress ? 4 + smallLine : 0);
+            const ImVec2 at(std::round(middleX - width * 0.5f), top);
+            PictureLabel(at, {width, height});
+            const auto& big = points ? bar.points : bar.kills;
+            for (std::size_t side = 0; side < 2; ++side) {
+                const float left = side == 0 ? at.x : at.x + width - column;
+                CenterText(left, column, at.y + pad, std::to_string(big[side]), SideColor(side), true, BigScale);
+                if (points) CenterText(left, column, at.y + pad + bigLine, Counted(static_cast<std::uint64_t>(bar.kills[side]), "kill", "kills"), Palette::TextMuted, false, SmallScale);
+            }
+            CenterText(at.x + column, width - column * 2, at.y + pad, Duration(picture.clock), Palette::Text, true, BigScale);
+            const auto [state, stateColor] = ObjectiveLabel(picture);
+            CenterText(at.x + column, width - column * 2, at.y + pad + bigLine, state, stateColor, false, SmallScale);
+            if (!progress) return at.y + height;
+
+            const ObjectiveRecord& objective = *bar.objective;
+            const float rowY = at.y + pad + bigLine + smallLine + 4, barY = std::round(rowY + (smallLine - barHeight) * 0.5f);
+            const auto percent = [](float share) { return std::to_string(static_cast<int>(std::floor(share * 100))) + "%"; };
+            const float percentWidth = TextWidth("100%", true, SmallScale) + 4;
+            if (phase == Playback::Phase::Capture) {
+                const float half = (width - pad * 3) * 0.5f;
+                for (std::size_t side = 0; side < 2; ++side) {
+                    const float share = Playback::CaptureShareOf(objective, bar.teams[side]);
+                    if (share < 0) continue;
+                    const float left = side == 0 ? at.x + pad : at.x + pad * 2 + half, barWidth = half - percentWidth;
+                    const float barLeft = side == 0 ? left : left + percentWidth;
+                    Bar({barLeft, barY}, barWidth, share, 1, SideColor(side), barHeight, side == 1);
+                    const std::string text = percent(share);
+                    if (side == 0)
+                        RightText(left + half, rowY, text, SideColor(side), true, SmallScale);
+                    else
+                        TextAt({left, rowY}, percentWidth, text, SideColor(side), true, SmallScale);
+                }
+            } else {
+                const int attackers = objective.attackers;
+                const std::size_t side = attackers == bar.teams[1] ? 1 : 0;
+                const float share = Playback::TrackShare(objective.payload), left = at.x + pad, barWidth = width - pad * 2 - percentWidth;
+                Bar({left, barY}, barWidth, share, 1, SideColor(side), barHeight);
+                auto* draw = ImGui::GetWindowDrawList();
+                const float alpha = ImGui::GetStyle().Alpha;
+                const std::array<std::pair<float, std::uint32_t>, 2> checkpoints{std::pair{objective.checkpoint1, static_cast<std::uint32_t>(ObjectiveCheckpoint1)}, std::pair{objective.checkpoint2, static_cast<std::uint32_t>(ObjectiveCheckpoint2)}};
+                for (const auto& [where, reached] : checkpoints) {
+                    if (where <= 0) continue;
+                    const float x = std::round(left + barWidth * Playback::TrackShare(where));
+                    draw->AddRectFilled({x - 1, barY - 3}, {x + 1, barY + barHeight + 3}, UiColor::ScaleAlpha(objective.flags & reached ? Palette::Text : Palette::TextMuted, alpha));
+                }
+                RightText(at.x + width - pad, rowY, percent(share), SideColor(side), true, SmallScale);
+            }
+            return at.y + height;
+        }
+
+    } // namespace
+
+    void TeamCardsArt(const Snapshot& s, const FightPicture& picture, const HudStage& stage, std::size_t side, bool keys) {
+        using HudArt::Piece;
+        const auto& tiles = picture.top.sides[side];
+        const bool left = side == 0;
+        const ImU32 box = IM_COL32(0x19, 0x21, 0x28, 0xff), well = left ? IM_COL32(0x03, 0x1f, 0x38, 0xd9) : IM_COL32(0x2b, 0x00, 0x00, 0xd9);
+        const auto health = HudArt::Get(left ? Piece::TeamHealthBlue : Piece::TeamHealthRed), crossed = HudArt::Get(Piece::DeadMark);
+        auto* draw = ImGui::GetWindowDrawList();
+        const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
+        constexpr std::size_t KeysPerSide = 5;
+        constexpr ImU32 UltReadyGold = IM_COL32(0xe6, 0xc4, 0x6a, 0xff);
+        for (std::size_t index = 0; index < tiles.size(); ++index) {
+            const TeamTile& tile = tiles[index];
+            const Player* player = PlayerById(s, tile.player);
+            if (!player) continue;
+            const float edge = left ? 17 + 90 * static_cast<float>(index) : 1823 - 90 * static_cast<float>(tiles.size() - 1 - index);
+            const auto at = [&](float x, float y) { return ImVec2(std::round(left ? stage.Left(edge + x) : stage.Right(edge + x)), std::round(stage.Top(y))); };
+            const ImVec2 boxFrom = at(0, 7), boxTo = at(80, 57), portraitFrom = at(1, 8), portraitTo = at(79, 56);
+            draw->AddRectFilled(boxFrom, boxTo, UiColor::ScaleAlpha(box, alpha));
+            // The square portrait is placed 78 high from y -7, and its box shows the band from 8 to 56.
+            if (const ImTextureID portrait = ChampionPortraits::Get(player->champion)) draw->AddImage(portrait, portraitFrom, portraitTo, {0, 15.0f / 78}, {1, 63.0f / 78}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
+            if (tile.dead) {
+                draw->AddRectFilled(portraitFrom, portraitTo, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0x8c), alpha));
+                HudPicture(crossed, at(22.8f, 18), at(57.2f, 52), tile.respawnIn >= 0 ? 0.6f : 1.0f);
+                if (tile.respawnIn >= 0) HudTextCentered((boxFrom.x + boxTo.x) * 0.5f, stage.Top(36), 22.5f * k, std::to_string(static_cast<int>(std::ceil(tile.respawnIn))), HudWhite);
+            }
+            if (tile.player == picture.watching) draw->AddRect(boxFrom, boxTo, UiColor::ScaleAlpha(Palette::Accent, alpha), 0, ImDrawFlags_None, 2);
+            if (keys) fightCards.push_back({ImRect(boxFrom, at(80, 70)), tile.player});
+            if (keys && index < KeysPerSide) {
+                const std::string key = std::to_string((side * KeysPerSide + index + 1) % 10);
+                const float keyScale = 0.62f, keySize = std::round(ImGui::GetTextLineHeight() * keyScale + 2);
+                draw->AddRectFilled(boxFrom, {boxFrom.x + keySize, boxFrom.y + keySize}, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.85f));
+                CenterText(boxFrom.x, keySize, boxFrom.y + 1, key, Palette::TextMuted, true, keyScale);
+            }
+            if (tile.hidden) continue;
+            draw->AddRectFilled(at(0, 57), at(80, 70), UiColor::ScaleAlpha(box, alpha));
+            draw->AddRectFilled(at(1, 58), at(79, 69), UiColor::ScaleAlpha(well, alpha));
+            // The movie's bar is flipped about its left end, so it fills from the left, stretching its picture.
+            if (tile.vitals && tile.vitals->maxHealth > 0) {
+                const float share = std::clamp(static_cast<float>(tile.vitals->health) / static_cast<float>(tile.vitals->maxHealth), 0.0f, 1.0f);
+                HudPicture(health, at(1, 58), at(1 + 78 * share, 69), 1, true);
+            }
+
+            // The ult mark is a diamond in the team's colour; once ready the movie lays its gold diamond over it and
+            // the charge turns gold. The text is as big as measured on the game's cards, 15.8 pixels of em.
+            if (tile.ult >= 0) {
+                const bool ready = tile.ult >= 1;
+                const ImVec2 markMiddle(std::round(left ? stage.Left(edge + 9.6f) : stage.Right(edge + 9.6f)), std::round(stage.Top(81.8f)));
+                Diamond(markMiddle, (ready ? 7.2f : 5.5f) * k, UiColor::ScaleAlpha(ready ? UltReadyGold : SideColor(side), alpha));
+                const float em = (std::max)(9.0f, 15.8f * k);
+                HudTextOn(at(18, 0).x, stage.Top(81.8f) + 0.28f * em, em, std::to_string(static_cast<int>(std::floor(tile.ult * 100))) + "%", ready ? UltReadyGold : HudWhite);
+            }
+        }
+    }
+
+    namespace {
+        float TopCenterArt(const FightPicture& picture, const HudStage& stage) {
+            using HudArt::Piece;
+            const TopBar& bar = picture.top;
+            const float k = stage.scale;
+            const auto at = [&](float x, float y) { return ImVec2(stage.Middle(x), stage.Top(y)); };
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const bool points = bar.points[0] >= 0;
+            const auto phase = bar.objective ? Playback::PhaseOf(*bar.objective) : Playback::Phase::None;
+            const float foot = phase == Playback::Phase::Capture ? 162 : phase == Playback::Phase::Payload ? 148 : points ? 116 : 92;
+            HudPicture(HudArt::Get(Piece::ScoreWings), at(767, 0), at(1152, 63), 0.5f);
+            HudPicture(HudArt::Get(Piece::ScoreShade), at(895.5f, 4), at(1023.5f, 36), 0.215f);
+            // The Siege clip's fields, from its place at (960, 0): Time in 18 centred from a line top of 9, each side's Score
+            // in 36 ending at 900 or 1020 from 14, its "/" in 14 ending at 909 or 1029 from 33.5, and what wins in 18 from
+            // 912 or 1032 at 31.
+            const float ascent = MovieAscent(HudFace::SemiBold);
+            const auto field = [&](float left, float right, float lineTop, float em, HudAlign align, const std::string& text) { HudFieldText(stage.Middle(left), stage.Middle(right), stage.Top(lineTop + ascent * em), (std::max)(em * 0.5f, em * k), align, text, HudWhite); };
+            field(912, 1008, 9, 18, HudAlign::Center, Duration(picture.clock));
+            const auto& big = points ? bar.points : bar.kills;
+            for (std::size_t side = 0; side < 2; ++side) {
+                const float shift = side == 0 ? 0.0f : 120.0f;
+                field(872 + shift, 900 + shift, 14, 36, HudAlign::Right, std::to_string(big[side]));
+                if (!points || bar.goal <= 0) continue;
+                field(897 + shift, 909 + shift, 33.5f, 14, HudAlign::Right, "/");
+                field(912 + shift, 940 + shift, 31, 18, HudAlign::Left, std::to_string(bar.goal));
+            }
+            const auto [state, stateColor] = ObjectiveLabel(picture);
+            const float labelEm = (std::max)(9.0f, 13.5f * k);
+            if (phase == Playback::Phase::Capture) {
+                const ObjectiveRecord& objective = *bar.objective;
+                HudPicture(HudArt::Get(Piece::CapturePoint), at(935, 85), at(985, 135));
+                // Both bars fill from their outer ends toward the point, the right one a mirror of the left.
+                for (std::size_t side = 0; side < 2; ++side) {
+                    const float share = Playback::CaptureShareOf(objective, bar.teams[side]);
+                    if (share < 0) continue;
+                    const bool right = side == 1;
+                    HudPicture(HudArt::Get(Piece::CaptureTrack), at(right ? 972 : 760, 60), at(right ? 1160 : 948, 98), 1, right);
+                    const ImVec2 from = at(right ? 975.8f : 763.2f, 61.8f), to = at(right ? 1156.8f : 944.2f, 95.8f);
+                    const float filled = (to.x - from.x) * share;
+                    // The red fill is drawn for the right in the game's art already, so unlike the track it isn't mirrored.
+                    HudPicture(HudArt::Get(right ? Piece::CaptureRed : Piece::CaptureBlue), from, to, 1, false, right ? ImRect({to.x - filled, from.y}, to) : ImRect(from, {from.x + filled, to.y}));
+                    HudTextCentered(stage.Middle(right ? 1022 : 898), stage.Top(112), labelEm, std::to_string(static_cast<int>(std::floor(share * 100))) + "%", HudWhite);
+                }
+                HudTextCentered(stage.Middle(960), stage.Top(150), labelEm, state, stateColor);
+                return stage.Top(foot);
+            }
+            if (phase == Playback::Phase::Payload) {
+                const ObjectiveRecord& objective = *bar.objective;
+                const std::size_t side = objective.attackers == bar.teams[1] ? 1 : 0;
+                const float share = Playback::TrackShare(objective.payload);
+                HudPicture(HudArt::Get(Piece::PushTrack), at(794, 94), at(1126, 113));
+                const ImVec2 from = at(798, 96.8f), to = at(1122, 109.8f);
+                HudPicture(HudArt::Get(side == 1 ? Piece::PushRed : Piece::PushBlue), from, to, 1, false, ImRect(from, {from.x + (to.x - from.x) * share, to.y}));
+                const std::array<std::pair<float, std::uint32_t>, 2> checkpoints{std::pair{objective.checkpoint1, static_cast<std::uint32_t>(ObjectiveCheckpoint1)}, std::pair{objective.checkpoint2, static_cast<std::uint32_t>(ObjectiveCheckpoint2)}};
+                for (const auto& [where, reached] : checkpoints) {
+                    if (where <= 0) continue;
+                    const float x = std::round(stage.Middle(798 + 324 * Playback::TrackShare(where)));
+                    draw->AddRectFilled({x - 1, stage.Top(92)}, {x + 1, stage.Top(115)}, UiColor::ScaleAlpha(objective.flags & reached ? HudWhite : HudMuted, alpha));
+                }
+                const float tip = 798 + 324 * share;
+                HudPicture(HudArt::Get(Piece::PushTip), at(tip - 11, 93), at(tip + 7, 114));
+                HudTextCentered(stage.Middle(960), stage.Top(136), labelEm, state + " " + std::to_string(static_cast<int>(std::floor(share * 100))) + "%", stateColor);
+                return stage.Top(foot);
+            }
+            if (points)
+                for (std::size_t side = 0; side < 2; ++side)
+                    HudTextCentered(stage.Middle(side == 0 ? 888 : 1027), stage.Top(80), labelEm, Counted(static_cast<std::uint64_t>(bar.kills[side]), "kill", "kills"), HudMuted);
+            HudTextCentered(stage.Middle(960), stage.Top(points ? 104 : 80), labelEm, state, stateColor);
+            return stage.Top(foot);
+        }
+
+    } // namespace
+
+    std::pair<float, float> TopOver(const Snapshot& s, const FightPicture& picture, const ImRect& area, bool keys) {
+        const HudStage stage{area.Min, area.GetSize(), HudScale(area.GetSize())};
+        if (HudArt::Get(HudArt::Piece::TeamHealthBlue) && HudArt::Get(HudArt::Piece::TeamHealthRed) && HudArt::Get(HudArt::Piece::ScoreWings)) {
+            TeamCardsArt(s, picture, stage, 0, keys);
+            TeamCardsArt(s, picture, stage, 1, keys);
+            return {TopCenterArt(picture, stage), stage.Top(98)};
+        }
+
+        const float inset = std::round(ImGui::GetFontSize() * 0.8f);
+        TeamRowOver(s, picture, 0, area.Min.x + inset, area.Min.y + inset, false, keys);
+        TeamRowOver(s, picture, 1, area.Max.x - inset, area.Min.y + inset, true, keys);
+        const float middle = TopCenterOver(picture, std::round((area.Min.x + area.Max.x) * 0.5f), area.Min.y + inset);
+        return {middle, area.Min.y + inset + TeamTileSizes(picture.top).height};
+    }
+
+    namespace {
+        constexpr ImU32 NoticeWhite = IM_COL32(0xec, 0xe6, 0xda, 0xff), NoticeOwn = IM_COL32(0xe6, 0xc4, 0x6a, 0xff);
+
+        std::string HudName(const Player& player) {
+            std::string name = player.name;
+            for (char& letter : name)
+                if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
+            return name;
+        }
+
+        ImU32 NoticeColor(const Snapshot& s, const Player& player, const KillNotices& notices, int watching) {
+            if (player.id == watching) return NoticeOwn;
+            if (notices.viewersTeam < 0) return ViewTeamColor(s, player);
+            return player.team == notices.viewersTeam ? GameAllyColor : GameEnemyColor;
+        }
+
+    } // namespace
+
+    float KillFeedOver(const Snapshot& s, const FightPicture& picture, const ImRect& area) {
+        constexpr float NewestTop = 235, NameEnd = 1733, Lowest = NewestTop + Playback::FeedRise + Playback::FeedSpacing;
+        const HudStage stage{area.Min, area.GetSize(), HudScale(area.GetSize())};
+        const float k = stage.scale, styleAlpha = ImGui::GetStyle().Alpha, em = (std::max)(8.0f, 18 * k);
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(area.Min, area.Max, true);
+        for (const auto& line : picture.notices.feed) {
+            const Player* killer = PlayerById(s, line.killer);
+            const Player* victim = PlayerById(s, line.victim);
+            if (!killer || !victim || line.alpha <= 0) continue;
+            const std::string killerName = HudName(*killer), victimName = HudName(*victim);
+            const float victimWidth = HudTextWidth(em, victimName) / k, end = NameEnd + victimWidth * 0.5f, top = NewestTop + line.y;
+            const auto at = [&](float x, float y) { return ImVec2(std::round(stage.Right(x)), std::round(stage.Top(y))); };
+            const float textMiddle = stage.Top(top + 15);
+            const auto portrait = [&](const Player& player, float right) {
+                const ImVec2 from = at(right - 50, top + 3.35f), to = at(right, top + 39.35f);
+                if (const ImTextureID texture = ChampionPortraits::Get(player.champion)) draw->AddImage(texture, from, to, {0, 7.0f / 50}, {1, 43.0f / 50}, UiColor::ScaleAlpha(IM_COL32_WHITE, line.alpha * styleAlpha));
+                draw->AddRect({from.x - 0.5f, from.y - 0.5f}, {to.x + 0.5f, to.y + 0.5f}, UiColor::ScaleAlpha(NoticeColor(s, player, picture.notices, 0), line.alpha * styleAlpha));
+            };
+
+            HudTextRight(stage.Right(end), textMiddle, em, victimName, NoticeColor(s, *victim, picture.notices, picture.watching), line.alpha);
+            portrait(*victim, end - victimWidth - 10);
+            const ImVec2 crossFrom = at(end - victimWidth - 94, top + 12), crossTo = at(end - victimWidth - 72, top + 32);
+            const ImU32 cross = UiColor::ScaleAlpha(NoticeWhite, line.alpha * styleAlpha);
+            const float stroke = (std::max)(1.5f, 3.5f * k);
+            draw->AddLine(crossFrom, crossTo, cross, stroke);
+            draw->AddLine({crossFrom.x, crossTo.y}, {crossTo.x, crossFrom.y}, cross, stroke);
+            portrait(*killer, end - victimWidth - 110);
+            HudTextRight(stage.Right(end - victimWidth - 170), textMiddle, em, killerName, NoticeColor(s, *killer, picture.notices, picture.watching), line.alpha);
+        }
+
+        draw->PopClipRect();
+        return stage.Top(Lowest);
+    }
+
+    std::string AccoladeText(Accolade what) {
+        switch (what) {
+            case Accolade::FirstBlood:
+                return "FIRST BLOOD";
+            case Accolade::DoubleKill:
+                return "DOUBLE KILL";
+            case Accolade::TripleKill:
+                return "TRIPLE KILL";
+            case Accolade::QuadraKill:
+                return "QUADRA KILL";
+            case Accolade::PentaKill:
+                return "PENTA KILL";
+            case Accolade::HexaKill:
+                return "HEXA KILL";
+            case Accolade::KillingSpree:
+                return "KILLING SPREE (X3)";
+            case Accolade::Rampage:
+                return "RAMPAGE (X5)";
+            case Accolade::Unstoppable:
+                return "UNSTOPPABLE (X7)";
+            case Accolade::Savage:
+                return "SAVAGE (X9)";
+            case Accolade::Immortal:
+                return "IMMORTAL (X11)";
+            case Accolade::Godlike:
+                return "GODLIKE (X13)";
+            case Accolade::Annihilation:
+                return "ANNIHILATION!! (X15)";
+            case Accolade::Shutdown:
+                return "SHUTDOWN";
+        }
+        return {};
+    }
+
+    void KillRewardsOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot, float lowest) {
+        const KillNotices& notices = picture.notices;
+        if (notices.rewards.empty() && !notices.notify) return;
+        const ImVec2 stageSize(size.x, size.y - foot);
+        const HudStage stage{at, stageSize, HudScale(stageSize)};
+        const float k = stage.scale;
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
+        const auto emOf = [k](float scale) { return FontPixels(24 * k * scale); };
+        const auto topOf = [&](const KillNotices::RewardLine& line) { return stage.Center(line.y - 8 * line.scale) - emOf(line.scale) * 0.8f; };
+        float raised = 0;
+        for (const auto& line : notices.rewards)
+            if (line.alpha > 0) raised = (std::max)(raised, topOf(line) + emOf(line.scale) * 1.6f - lowest);
+        for (const auto& line : notices.rewards) {
+            const Player* victim = PlayerById(s, line.victim);
+            if (!victim || line.alpha <= 0) continue;
+            const std::string title = line.assist ? "ELIMINATED" : "KILLED", name = HudName(*victim);
+            const float em = emOf(line.scale), gap = 10 * k * line.scale;
+            const float titleWidth = HudTextWidth(em, title), left = stage.Middle(960) - (titleWidth + gap + HudTextWidth(em, name)) * 0.5f;
+            const float top = std::round(topOf(line) - raised);
+            HudText({left, top}, em, title, NoticeWhite, line.alpha);
+            HudText({left + titleWidth + gap, top}, em, name, NoticeColor(s, *victim, notices, picture.watching), line.alpha);
+        }
+        if (const auto& notify = notices.notify; notify && notify->alpha > 0) {
+            constexpr float ClipY = 320, TextMiddle = 2;
+            HudTextCentered(stage.Middle(960), stage.Center(ClipY + TextMiddle * notify->scale), FontPixels(72 * k * notify->scale), notify->text, NoticeWhite, notify->alpha);
+        }
+
+        draw->PopClipRect();
+    }
+
+} // namespace MatchLedger::Ui::Detail

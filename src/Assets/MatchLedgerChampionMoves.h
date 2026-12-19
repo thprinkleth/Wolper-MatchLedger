@@ -1,0 +1,721 @@
+#pragma once
+
+#include <array>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+#include "Assets/MatchLedgerChampionModel.h"
+
+// Which of a champion's clips does what, worked out from their names so that no champion needs
+// an entry of its own. -1 stands for a clip the champion doesn't have.
+namespace MatchLedger::ChampionMoves {
+    constexpr int RunDirections = 8;
+    constexpr int MostFireClips = 4;
+
+    // What a champion does while holding one weapon or form.
+    struct Stance {
+        // Clockwise from straight ahead. A direction without a clip uses the nearest that has one.
+        std::array<int, RunDirections> run{-1, -1, -1, -1, -1, -1, -1, -1};
+        int idle = -1, jumpUp = -1, jumpDown = -1, land = -1;
+        std::array<int, MostFireClips> fire{-1, -1, -1, -1};
+        int fires = 0;
+        int reload = -1, death = -1;
+        int aimCentre = -1, aimUp = -1, aimDown = -1;
+        int aimLeft = -1, aimRight = -1; // First person only, where these are how the weapon leads a turn.
+        int stunned = -1, feared = -1, lifted = -1, pulled = -1;
+        // First person: the stun clip is no loop, so it plays once as the stun begins and holds its end. The trees loop
+        // "stun_loop"; Atlas's, Caspian's and Nyx's sets keep only a "stunned" that drops the hands and ends there.
+        bool stunnedOnce = false;
+        int climb = -1; // What the tree plays in PHYS_Custom: Koga's wall climb.
+    };
+
+    // Evie's flight, whose clips the tree plays by how she moves and turns.
+    struct Soar {
+        int intro = -1, idle = -1, run = -1, outro = -1;
+        int bankCentre = -1, bankLeft = -1, bankRight = -1, bankUp = -1, bankDown = -1;
+    };
+
+    // The slots of the node that picks a clip by which device fires, in the order of its children, in
+    // either viewpoint's tree. The four abilities are equip slots 16, 3, 4 and 2, and the support device equip slot 18.
+    enum class TreeSlot {
+        Idle,
+        Fire,
+        Alt,
+        Q,
+        F,
+        Ultimate,
+        Reload,
+        Retrieve,
+        Emote,
+        Support, // "Fire supporting device": Strix's pistol, Koga's claws, Imani's fire stance.
+        Count
+    };
+
+    constexpr std::uint8_t SupportEquipSlot = 18;
+    // A clip the tree stretches or squeezes to a time the game gives it (TgAnimNodeFitToDuration): a reload's length, or the
+    // weapon's refire time for a shot. The clip takes that time times lengthScale, where the rate that needs is one the node allows.
+    struct DurationFit {
+        bool fits = false, mayQuicken = true, maySlow = false;
+        float lengthScale = 1;
+        // The rate a clip of this length plays at to fit the time, 1 for no fit and for a time of 0, which is one not known.
+        float RateFor(float clipSeconds, float seconds) const {
+            if (!fits || clipSeconds <= 0 || seconds * lengthScale <= 0) return 1;
+            const float rate = clipSeconds / (seconds * lengthScale);
+            return (rate > 1 ? mayQuicken : maySlow) ? rate : 1;
+        }
+    };
+
+    // A stance as the tree's own nodes name it: what it loops standing, its runs clockwise from straight ahead, and its
+    // jump's rise, fall and landing. Empty where the tree has none.
+    struct StanceNames {
+        std::string idle, jumpUp, jumpDown, land;
+        std::array<std::string, RunDirections> run;
+    };
+
+    // What a slot plays, by clip name: a lead-in, what follows it while the device stays in use, and a way
+    // out, as the game's channel and grenade nodes chain them. A plain slot has only a start. Empty names
+    // where there is none or nothing could be read.
+    struct SlotNames {
+        std::string start, hold, end;
+        // A slot that is a device-slot node of its own (m_SubNodeEquipSlot) plays its fire child on each of the device's shots,
+        // as Androxus's Accursed Arm.
+        std::string fire;
+        // The start in the pawn's secondary stance, where a stance node picks it (TgAnimNodeBlendBySimpleStance): Imani's
+        // swap into fire, where start is the swap into frost.
+        std::string secondStance;
+        // What a stance transitioner's other child plays (TgAnimNodeStanceTransitionerSynchronized), which takes every other
+        // use in a row: Androxus's dashes swing one arm, then the other. Empty where the slot has none. See AbilityClips.
+        std::string startAlternate, holdAlternate, endAlternate;
+        float alternateReset = 0;
+        // What a node that picks by whether an ability's device is in use (TgAnimNodeBlendByAbilitySimple) plays while it is,
+        // usedAbility the ability's place among them, -1 for none: Strix's flashbang from his pistol while his Q has it out.
+        std::string startWhileUsed, holdWhileUsed, endWhileUsed;
+        int usedAbility = -1;
+        // A sequence chain's children in order, where it steps on with each play and not as a clip ends (TgAnimSequenceChain's
+        // m_bAdvanceOnReplay without m_bAdvanceOnAnimEnd): Rei's fire_initial, then fire_chain_01 to 03, then fire_initial
+        // again. Empty for any other slot.
+        std::vector<std::string> chain;
+        bool chainResets = false; // m_bResetOnRelevant: back to its first child as it becomes relevant again.
+        // What the slot's own fall node plays in its place while the player is in the air and as they land, as Viktor's
+        // Hustle under him: its rise loop, its fall and its landing. airOnly where it holds nothing on the ground (Ash's leap).
+        std::string jumpUp, jumpDown, land;
+        bool airOnly = false;
+        // A fall node's pre-down (TgAnimBlendByFallTransition): as Terminus's Shatterfall raises the hammer at the top of
+        // its leap. See FallApex.
+        std::string jumpApex;
+        float apexVelocity = 0;
+        float apexBlend = 0;
+        // Where the device's Generic1 moves the slot on, as Khan's grab (TgAnimNodeBlendByAbilityVanguardGrab) dashes as its
+        // hold: the lift and the hold once it caught someone, until it throws them as its end, or its stumble on a miss.
+        std::string caught, caughtHold, missed;
+        // A hook's other stages (TgAnimNodeBlendByAbilityDrag, Makoa's Dredge Anchor), where caught is its catch and
+        // caughtHold the wait before the pull, missed its miss, hold the pull loop and end letting go of the pull.
+        std::string pull, missedEnd, invalid, invalidEnd;
+        bool drags = false;
+        // The end plays from the device's first Generic1 of the use and not as the use ends: Viktor's grenade
+        // (TgAnimNodeBlendByAbilityFragGrenade) is thrown as the cook ends (TgDevice_FragGrenade.StartThrow), its shot a
+        // pre-hit delay later and the device's stop after that.
+        bool endsOnGeneric1 = false;
+        // A node that plays the states its device's Generic1 sets, in the order of the device's state enum (the form's
+        // SetAnimState with the ring's extra byte): Azaan's ultimate flies up, hovers, fires, travels and lands. Each state's
+        // lead-in and the loop after it; nothing plays as the use ends. Where the device's own events set a state and no
+        // flash does: stateOnFire its first shot (only one a hit of the device follows, with fireStateNeedsHit),
+        // stateOnHit its first hit (Khan's pull, Drogoz's punch), stateInAir the start in place of the first state where
+        // the player is in the air as the use starts.
+        struct StateNames {
+            std::string start, hold;
+        };
+        std::vector<StateNames> states;
+        int stateOnFire = -1, stateOnHit = -1, stateInAir = -1;
+        bool fireStateNeedsHit = false;
+        std::uint8_t stateFlash = 0x50; // The ring code that carries the state: Generic1, Talus's Generic3, 0 for none.
+        // The joint the slot's clips play from down, where a blend over part of the body keeps the body's own standing,
+        // running and jumps on everything else (TgAnimBlendPerBone's BranchStartBoneName): Seven fires his ultimate from
+        // the spine up over whatever his legs do. Empty for the whole body, or where no such blend says.
+        std::string overJoint;
+        // The stance of the legs under such a blend where it gives the hold legs of its own and not the body's: Atlas's
+        // ultimate runs on ult_run_com and jumps on ult_ads_jump. Empty for none.
+        StanceNames legs;
+        // What a hold that waits for the weapon to spin up plays first (TgAnimBlendByPercent over the barrels' spin, Raum's
+        // channel loop): the clips of its child below full spin in turn, the last held on its last frame, and the seconds the
+        // node blends to the hold over once the spin is up. Empty for any other hold.
+        std::vector<std::string> spinningUp;
+        float spunBlend = 0;
+        bool startLoops = false, holdLoops = false;
+        bool channel = false; // From a TgAnimNodeChannelFire, which holds its loop while the device fires.
+        DurationFit fit;      // Of the start, from a fit node above it.
+    };
+
+    // How the tree's device-slot node plays what a slot holds, from its ChildAnimParameters and blend times: the seconds
+    // to blend in from standing and back out to it, whether a new start of the device plays the clip again from its
+    // beginning, and whether the slot stays until its device stops and not only until its clip has ended. FitsDuration
+    // plays the clip in the time the game gives it, a reload's length or the refire time, at rateScale times that rate.
+    // StartsOnFire waits for the shot itself, as a bow's clip is its release and not its draw. The defaults are the
+    // node class's own.
+    struct SlotPlay {
+        float blendIn = 0.15f, blendOut = 0.15f;
+        bool replays = true, fitsDuration = false;
+        bool untilStopped = false, untilClipEnds = true;
+        bool startsOnFire = false;
+        float rateScale = 1;
+    };
+
+    // What must hold for one of a reload's clips, as the nodes above it pick their children, -1 where none of them asks.
+    struct ReloadWhen {
+        int part = -1;                     // Of a reload that goes shell by shell, as a Reload event's mode: the first, each further one, the end.
+        int toggled = -1;                  // 1 while the tree's toggle is on, as with a scope up.
+        int moving = -1, direction = -1;   // Standing or running, and which way, clockwise from straight ahead.
+        int mode = -1;                     // The weapon's fire mode.
+        int used = -1, usedAbility = -1;   // 1 while that ability's device is in use, as Strix's pistol reload. See SlotNames.
+        int leastAmmo = -1, mostAmmo = -1; // Rounds left as it starts.
+        float rate = 1;                    // The clip's own, where nothing fits it to the reload's length.
+    };
+
+    struct ReloadClipName {
+        std::string name;
+        ReloadWhen when;
+    };
+
+    // The reload slot's branch, every clip it can come to in the tree's order.
+    struct ReloadNames {
+        std::vector<ReloadClipName> clips;
+        DurationFit fit;
+    };
+
+    // First person: what the tree's nodes above its additives switch on, as bits of TreeSlot, or of a champion's own child of
+    // the device-slot node (DeviceSlot::child) taken as one. While a slot in stillsRun plays, the run additive (add_run_*)
+    // gives way to a still one, and the same for the jump additive (add_jump*, or add_fire_jump's few centimetres); a fall
+    // stills the run where the physics node above it says so. The weapon leads a turn only in the slots the tree wraps in
+    // its aim offset.
+    struct HandGates {
+        bool read = false;
+        unsigned stillsRun = 0, stillsJump = 0, leads = 0;
+        bool fallStillsRun = false;
+        float fallBlend = 0.35f; // The seconds that physics node blends over: most trees' 0.35, 0.1 on Ying's, 0.5 on Grover's.
+        // The device-slot node's children each half of the bits holds.
+        static constexpr int Children = 16;
+        // A slot as it plays with the tree's toggles off.
+        static constexpr unsigned Bit(TreeSlot slot) {
+            return 1u << static_cast<unsigned>(slot);
+        }
+
+        // The same slot with the toggles on. A toggle's two branches name their nodes apart: Viktor's shot is "fire" from
+        // the hip, which his jump gate names, and "ads" down the sights, which nothing names.
+        static constexpr unsigned Toggled(TreeSlot slot) {
+            return ToggledIdle << static_cast<unsigned>(slot);
+        }
+
+        // A node of the idle slot's toggled branch: Imani's charged flame stills her jump.
+        static constexpr unsigned ToggledIdle = 1u << 16;
+    };
+
+    // One of the gates over the first-person jump additive, innermost first: the slots it names, and the jump its other
+    // branch plays instead while they do, as Viktor's shot swaps in add_fire_jump, add_fire_jump_apex and add_fire_land.
+    // Empty names where that branch holds still. These additives are the set's bare differences, which layer against the
+    // branch's still one (add_idle, its standing child) exactly as their whole-pose siblings do against the idle.
+    struct JumpSwapNames {
+        unsigned slots = 0;
+        std::string up, upLoop, down, land, still;
+    };
+
+    struct JumpSwap {
+        unsigned slots = 0;
+        int up = -1, upLoop = -1, down = -1, land = -1, still = -1;
+    };
+
+    // The seconds a fall node (TgAnimBlendByFall) blends its children over, from its SpecificChildBlendTimes: standing to
+    // the jump, the fall to the landing, and the landing, once its clip is over, back to standing. The values nearly every
+    // first-person tree keeps, for a tree whose node could not be found.
+    struct FallBlends {
+        float toAir = 0.1f;
+        float toLand = 0.1f;
+        float toStanding = 0.25f;
+    };
+
+    // The seconds a first-person tree's posture node (TgAnimBlendByPosture) blends from its default child to its stunned
+    // one and back: its SpecificChildBlendTimes for the pair, else its DefaultBlendTime, the class's 0.2 where it keeps none.
+    struct HelplessBlend {
+        float in = 0.2f;
+        float out = 0.2f;
+    };
+
+    // What the tree's toggles (TgAnimNodeToggleWithTransition) switch to while on, as Kinessa's scope: the stance, the clips
+    // into it and back, and what a shot plays. Empty names where the tree has none or it is as with the toggle off.
+    struct ToggleNames {
+        // The alternate fire switches the toggles: the tree has them and holds no clip of its own for that device.
+        bool withAltFire = false;
+        StanceNames stance;
+        std::string intro, outro;
+        SlotNames fire;
+        // First person: the toggles over the run and jump additives blend over this long (TgAnimNodeBlendList's
+        // DefaultBlendTime where the node keeps none), and one whose switched-on branch holds only a still additive
+        // leaves no run or no jump while on, as Lex's slide has no jump.
+        float additiveBlend = 0.25f;
+        bool stillsRun = false;
+        bool stillsJump = false;
+        // The toggle over the jump additive holds a clip on the way in, which plays before its switched-on side does:
+        // Sha Lin's add_draw, a still one, so neither jump shows while he draws.
+        bool jumpAfterIntro = false;
+    };
+
+    // A branch of the tree's posture node (TgAnimBlendByPosture) of its own, by ETG_POSTURE number, as Grohk's ultimate is the
+    // enraged posture: what it plays standing and running, clockwise from straight ahead, and the node's transition clips into
+    // it from the default posture and back. Empty names where there is none.
+    struct PostureNames {
+        int posture = 0;
+        std::string idle, intro, outro, moving;
+        std::array<std::string, RunDirections> run;
+        // The idle of a stance transitioner's other stance, which the posture rests in after every other support shot until
+        // alternateReset seconds without one: Makoa's anchor on his other shoulder. Empty for none.
+        std::string idleAlternate;
+        float alternateReset = 0;
+        // The seconds the node blends to this posture's child over (its ChildBlendTimes), and back to the default one's.
+        float blend = 0;
+        float blendToDefault = 0;
+    };
+
+    // One of the champion's own children of the device-slot node after the usual ones (TgAnimBlendByPaladinsCharacter's
+    // CharacterSpecific slots), which plays as the device at an equip slot its node class names fires: Imani's flame cannon,
+    // Koga's claw dash, Strix's flare, Nyx's aura reactivation, Tiberius's ult slam. Equip is 0 until that is read.
+    struct DeviceSlotNames {
+        int child = 0;
+        std::uint8_t equip = 0;
+        SlotNames names;
+        SlotPlay play;
+        int aim = -1; // As TreeSlots::slotAims.
+    };
+
+    // A bone of an aim node's profile by name, as ChampionModel::AimBone.
+    struct AimBoneName {
+        std::string bone;
+        ChampionModel::AimBone offsets;
+    };
+
+    using AimNames = std::vector<AimBoneName>;
+
+    // A first-person run additive the tree swaps in while an ability fires (TgAnimNodeBlendByAbilitySimple, or a device-slot
+    // node over the run): Maeve's Prowl sprints on "add_sprint_*", Viktor's Hustle on "add_hustle_*".
+    struct AbilityRunNames {
+        std::uint8_t equip = 0;
+        std::array<std::string, RunDirections> run;
+    };
+
+    // A drone the first-person tree poses on joints of its own (TgAnimBlendByChurchillDrone, Vivian's ultimate): the joint its
+    // branch starts at and what its node plays inactive, as the ultimate spawns it, while it lives and as it dies.
+    struct DroneNames {
+        bool left = false;
+        std::string joint, inactive, spawned, idle, destroyed;
+    };
+
+    struct Drone {
+        bool left = false;
+        int joint = -1, inactive = -1, spawned = -1, idle = -1, destroyed = -1;
+        // The joints that carry this drone and no other, which the game's native node hides while it is inactive.
+        std::vector<int> own;
+    };
+
+    // A joint one of the tree's skeletal controls rolls as the pawn travels (TgSkelCon_YagorathSpinner, the wheel of
+    // Yagorath's travel form): by the engine's rotator about the control's axis in the joint's own frame, while one of the
+    // clips plays, at degreesPerSecond times the pawn's speed's share of its fastest. An empty joint for none.
+    struct RollNames {
+        std::string joint;
+        std::array<float, 3> axis{};
+        float degreesPerSecond = 0;
+        std::vector<std::string> clips;
+    };
+
+    // As RollNames. The model's loader fills in the degrees for each unit along the floor, from the pawn's fastest speed.
+    struct Roll {
+        int joint = -1;
+        std::array<float, 3> axis{};
+        float degreesPerSecond = 0;
+        float degreesPerUnit = 0;
+        std::vector<int> clips;
+    };
+
+    // A joint one of the tree's spinner controls (TgSkelCon_Spinner) turns in its own frame about an axis, by the engine's
+    // rotator as RollNames: one set spinning in the package turns at its rate all along (Grohk's crystal, Inara's rocks);
+    // Raum's and Ruckus's barrels, and those the weapon's form spins by name as it fires (Vivian's crystal), speed up over
+    // spinUp seconds while their weapon fires and slow down over spinDown after. Any other stands still.
+    struct SpinnerNames {
+        std::string joint;
+        std::string name; // ControlName, lowercase, by which a device form finds it.
+        std::array<float, 3> axis{};
+        float degreesPerSecond = 0;
+        bool spinning = false;
+        bool whileFiring = false;
+        float spinUp = 0;
+        float spinDown = 0;
+    };
+
+    struct Spinner {
+        int joint = -1;
+        std::array<float, 3> axis{};
+        float degreesPerSecond = 0;
+        bool whileFiring = false;
+        float spinUp = 0;
+        float spinDown = 0;
+    };
+
+    // The tree's turn in place (TgAnimTurnInPlace). Standing, the legs keep their facing as the player turns and the upper
+    // body turns back to where they look; once the turn passes a transition's angle less the threshold, that transition's
+    // clip steps the legs round while the turn left winds down by the angle over the clip. Angles in degrees, right
+    // positive; times in seconds. No transitions where the tree has no such node or turns nothing.
+    template <typename Clip>
+    struct TurnInPlaceOf {
+        struct Transition {
+            float degrees = 0;
+            Clip clip{};
+        };
+        std::vector<Transition> transitions;
+        float threshold = 22.5f; // TransitionThresholdAngle.
+        float blend = 0.1f;      // TransitionBlendTime, in and out of a transition's clip.
+        // m_fChooseNewTransitionPercent: the share of a transition's clip before which the turn can switch to another.
+        float switchShare = 0.5f;
+        bool Any() const {
+            return !transitions.empty();
+        }
+    };
+
+    using TurnNames = TurnInPlaceOf<std::string>;
+    using TurnInPlace = TurnInPlaceOf<int>;
+
+    struct TreeSlots {
+        std::array<SlotNames, static_cast<std::size_t>(TreeSlot::Count)> slots;
+        RollNames roll;                     // Third person only.
+        std::vector<SpinnerNames> spinners; // Third person only.
+        TurnNames turn;                     // Third person only.
+        // First person only.
+        std::vector<AbilityRunNames> abilityRuns;
+        std::string nodeClass; // The device-slot node's class, lowercase.
+        std::vector<DeviceSlotNames> deviceSlots;
+        // What firing plays in each of the weapon's fire modes, when the tree picks by mode: Seven's burst, mag dump and
+        // automatic fire, Vora's stages, Viktor's Burst talent. Empty when it doesn't.
+        std::vector<SlotNames> fireModes;
+        std::vector<PostureNames> postures;
+        // First person only: the speeds between which the tree's run additive (add_run_*) takes over from standing, from
+        // the speed node above it (500 to 640 on Makoa's and Viktor's). None when the tree has no such node.
+        std::optional<std::pair<float, float>> runSpeeds;
+        // First person only: that additive's clips by direction as its direction node names them, which aren't always the
+        // ones named for the direction (Vora's runs forward right on add_run_r). Empty where it names none.
+        std::array<std::string, RunDirections> runAdditives;
+        HandGates gates;                      // First person only.
+        std::vector<JumpSwapNames> jumpSwaps; // First person only.
+        // First person: the jump additive's fall node. Third person: the fall node of the idle slot's stance.
+        FallBlends fallBlends;
+        HelplessBlend helplessBlend;          // First person only.
+        std::vector<DroneNames> drones;       // First person only, the left first.
+        // Whether the tree could be read. Without it the plays keep the class's defaults and the rest stays empty.
+        bool read = false;
+        std::array<SlotPlay, static_cast<std::size_t>(TreeSlot::Count)> plays;
+        StanceNames stance; // What the idle slot plays.
+        // Third person only: what the idle slot's speed node plays where its children are plain loops (AnimNodeBlendBySpeed),
+        // each with the speed along the floor it plays whole at, as Imani's dragon flies slower and faster. And the clip
+        // of the tree's introduction node (TgAnimNodeBlendByIntroduction), which a pawn plays once as it arrives.
+        std::vector<std::pair<float, std::string>> stanceBySpeed;
+        std::string introduction;
+        // What the tree's root plays once its pawn is destroyed (AnimNodeBlendByProperty on m_bInDestroyedState), as
+        // Barik's turret folds up. Empty without such a node.
+        std::string destroyed;
+        // What a pawn's fire node (TgAnimBlendByFire) plays in place of its idle as its in-hand device fires, and the
+        // clip's own rate there: Barik's turret. Empty without such a node.
+        std::string pawnFire;
+        float pawnFireRate = 1;
+        // What the tree's physics node plays in PHYS_Custom (Koga's wall climb), and in the swapped stance where an ability
+        // node under it picks one (his claws). Empty without such a node.
+        std::string climb, swappedClimb;
+        // What the tree's booster nodes (TgAnimNodeBlendByDrogozFlying) play in their flying child in place of the idle
+        // slot's standing and running clips, the seconds of booster use the node looks back over
+        // (m_fBoosterRelevancyWindow) and the seconds it blends between the two over. Empty without such a node.
+        StanceNames flying;
+        float flyingWindow = 0;
+        float flyingBlend = 0;
+        ReloadNames reload;
+        ToggleNames toggled;
+        // What the shot of a weapon charged by holding plays by how far the charge got (TgAnimBlendByPercent): each clip
+        // with its share of a full charge, in the node's order. The same for the support device, as Imani's fire stance.
+        std::vector<std::pair<float, std::string>> fireByCharge, supportByCharge;
+        // What the support device's plays in a row show where its slot steps through stances (Koga's claws strike 01, 02,
+        // 03, then 01 again), each within supportStanceReset seconds of the one before. Empty for a slot that doesn't.
+        std::vector<std::string> supportStances;
+        float supportStanceReset = 0;
+        // Third person only: the profiles of the tree's aim nodes (TgAnimNodeAimOffset), and which of them each slot's
+        // branch plays through, -1 for a branch with none: an ultimate's clip doesn't follow the aim, and Imani's flame
+        // cannon leans her whole body by a profile of its own.
+        std::vector<AimNames> aims;
+        std::array<int, static_cast<std::size_t>(TreeSlot::Count)> slotAims{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+        const SlotNames& operator[](TreeSlot slot) const {
+            return slots[static_cast<std::size_t>(slot)];
+        }
+
+        const SlotPlay& PlayOf(TreeSlot slot) const {
+            return plays[static_cast<std::size_t>(slot)];
+        }
+    };
+
+    // What a fall node plays once as the rise slows below velocity (its m_fPreDownVelocity) before its fall loops from the
+    // clip's end, blending in from the rise over `blend` seconds. -1 for none.
+    struct FallApex {
+        int clip = -1;
+        float velocity = 0;
+        float blend = 0;
+    };
+
+    constexpr std::size_t MostAnimStates = 5;
+    // The same as clips, -1 where there is none: start plays once, hold after it, over and over while the
+    // device is in use when it loops and once when it doesn't, and end once the use is over.
+    struct AbilityClips {
+        int start = -1, hold = -1, end = -1;
+        int fire = -1;                             // Over the hold on each of the device's shots.
+        int secondStance = -1;                     // As SlotNames::secondStance.
+        int jumpUp = -1, jumpDown = -1, land = -1; // As SlotNames's, in place of the hold.
+        FallApex apex;
+        bool airOnly = false; // As SlotNames's.
+        int caught = -1, caughtHold = -1, missed = -1; // As SlotNames's.
+        int pull = -1, missedEnd = -1, invalid = -1, invalidEnd = -1;
+        bool drags = false;
+        bool endsOnGeneric1 = false; // As SlotNames's.
+        // As SlotNames::states.
+        struct StateClips {
+            int start = -1, hold = -1;
+            bool Any() const {
+                return start >= 0 || hold >= 0;
+            }
+        };
+        std::array<StateClips, MostAnimStates> states{};
+        int stateOnFire = -1, stateOnHit = -1, stateInAir = -1;
+        bool fireStateNeedsHit = false;
+        std::uint8_t stateFlash = 0x50;
+        bool holdLoops = false;
+        int spinUp = -1, spinUpHold = -1; // SlotNames::spinningUp's first two clips.
+        float spunBlend = 0;
+        int overJoint = -1; // As SlotNames::overJoint, -1 for none.
+        // A stance transitioner's other child, -1 where there is none. The node moves on to its next stance as it plays and
+        // is back at its first after alternateReset seconds without a play, so a row's first use plays these.
+        int startAlternate = -1, holdAlternate = -1, endAlternate = -1;
+        float alternateReset = 0;
+        int startWhileUsed = -1, holdWhileUsed = -1, endWhileUsed = -1; // As SlotNames's.
+        int usedAbility = -1;
+        bool Any() const {
+            return start >= 0 || hold >= 0;
+        }
+
+        bool Alternates() const {
+            return startAlternate >= 0 || holdAlternate >= 0 || endAlternate >= 0;
+        }
+
+        bool ByState() const {
+            for (const StateClips& state : states)
+                if (state.Any()) return true;
+            return false;
+        }
+
+        // The chain as the transitioner's other child plays it.
+        AbilityClips Alternated() const {
+            AbilityClips other = *this;
+            if (startAlternate >= 0) other.start = startAlternate;
+            if (holdAlternate >= 0) other.hold = holdAlternate;
+            if (endAlternate >= 0) other.end = endAlternate;
+            return other;
+        }
+
+        // The chain while the ability at usedAbility is in use.
+        AbilityClips WhileUsed() const {
+            AbilityClips other = *this;
+            other.start = startWhileUsed;
+            other.hold = holdWhileUsed;
+            other.end = endWhileUsed;
+            return other;
+        }
+    };
+
+    // As DeviceSlotNames.
+    struct DeviceSlot {
+        std::uint8_t equip = 0;
+        AbilityClips chain;
+        SlotPlay play;
+        std::shared_ptr<const ChampionModel::AimProfile> aim; // As Moves::aims.
+        // As DeviceSlotNames's.
+        int child = -1;
+    };
+
+    constexpr std::size_t AbilitySlots = 4;
+    // Alternate fire, Q, F and ultimate, in the tree's order.
+    using AbilityChains = std::array<AbilityClips, AbilitySlots>;
+    constexpr std::array<unsigned, AbilitySlots> AbilityEquipSlotOf = {16, 3, 4, 2};
+
+    // How a clip scales a joint through the tree's skeletal controls, as Maeve's throws hide each blade while it flies:
+    // keys of seconds into the clip and a scale, read from the clip's bone-scale metadata.
+    struct ScaleNames {
+        std::string clip, joint;
+        std::vector<std::pair<float, float>> keys;
+    };
+
+    // A clip of -1 is the scale the tree holds the joint at while no clip keys it, kept only when that hides it.
+    struct ScaleKeys {
+        int clip = -1, joint = -1;
+        std::vector<std::pair<float, float>> keys; // In order of their time.
+        float At(float seconds) const;
+    };
+
+    // A recorded posture the tree plays a stance of its own in, with the clips into it and back to the default posture.
+    struct PostureStance {
+        int posture = 0;
+        Stance stance;
+        int intro = -1, outro = -1;
+        int moving = -1; // First person: what moving plays instead of the idle.
+        int idleAlternate = -1; // As PostureNames.
+        float alternateReset = 0;
+        float blend = 0;
+        float blendToDefault = 0;
+    };
+
+    // A joint the tree holds hidden is never brought out in the usual stance's clips, which every other move falls back to.
+    std::vector<ScaleKeys> FindScales(const ChampionModel::Clips& clips, const std::vector<ScaleNames>& names, const AbilityChains& abilities = {}, std::span<const Stance> postures = {}, std::span<const PostureStance> treePostures = {}, const Stance& usual = {});
+    struct ReloadClip {
+        int clip = -1;
+        ReloadWhen when;
+    };
+
+    // The tree's reload. No clips where the tree has none or couldn't be read: the stance's own clip then plays, as names found it.
+    struct Reload {
+        std::vector<ReloadClip> clips;
+        DurationFit fit;
+    };
+
+    // The tree's toggles while on. The stance's idle is -1 when the tree has no such stance, and its other clips are the
+    // usual stance's where it has none of its own.
+    struct Toggled {
+        bool withAltFire = false;
+        Stance stance;
+        int intro = -1, outro = -1;
+        int fire = -1;
+        DurationFit fireFit;
+        // The fire is a channel's loop with no start (Viktor's and Vivian's "ads_fire"), which runs through the refires
+        // while the weapon fires and stops with it.
+        bool fireLoops = false;
+        // As ToggleNames's.
+        float additiveBlend = 0.25f;
+        bool stillsRun = false;
+        bool stillsJump = false;
+        bool jumpAfterIntro = false;
+    };
+
+    // What both viewpoints' moves take from the tree's device-slot node and its fire and reload branches.
+    struct TreePlays {
+        bool read = false; // False leaves the plays at the class's defaults and shots timed as before trees were read.
+        SlotPlay fire, reload;
+        std::array<SlotPlay, AbilitySlots> abilities; // As AbilityChains.
+        DurationFit fireFit;
+        bool fireLoops = false; // The fire slot's own clip is a loop, which goes on while the weapon fires.
+        // The stance's shots are the fire slot's chain (SlotNames::chain), played in turn, and not one picked for each play.
+        bool fireInTurn = false;
+        bool fireChainResets = false; // As SlotNames::chainResets.
+        Reload reloads;
+        Toggled toggled;
+        SlotPlay support;
+        std::vector<std::pair<float, int>> fireByCharge, supportByCharge; // As TreeSlots's.
+        std::vector<int> supportStances;                                 // As TreeSlots's.
+        float supportStanceReset = 0;
+        // The seconds a full charge of the held weapon and of the support device take (property 1757 over the rate, 1758),
+        // 0 for one that isn't charged. The model's loader fills them in.
+        float chargeSeconds = 0, supportChargeSeconds = 0;
+        // The equip slot of a gun an ability puts in the hand, whose shots play the ability's fire clip as the weapon's do:
+        // Androxus's Accursed Arm's at the support slot. 0 for none. The model's loader fills it in.
+        std::uint8_t abilityGunEquip = 0;
+        // What the tree's idle slot plays standing, running and in a jump, -1 where it names no clip of the set.
+        Stance stance;
+        std::vector<std::pair<float, int>> stanceBySpeed; // As TreeSlots's.
+        int introduction = -1;                            // As TreeSlots's.
+        int destroyed = -1;                               // As TreeSlots's.
+        int pawnFire = -1;                                // As TreeSlots's.
+        float pawnFireRate = 1;
+        // As TreeSlots's: what stands in for the stance's idle and runs on the booster. Its idle is -1 for a tree without.
+        Stance flying;
+        float flyingWindow = 0;
+        float flyingBlend = 0;
+        // The equip slot of the device whose form tells the booster nodes when it starts and stops (TgDeviceForm_Booster),
+        // 0 until the champion's devices are read and for a champion without one.
+        std::uint8_t flyingEquip = 0;
+    };
+
+    struct Moves {
+        Stance stance;
+        // What a weapon swap changes to, as Koga's claws and Strix's pistol. Its run[0] is -1 when there is no swap.
+        Stance swapped;
+        Soar soar;
+        AbilityChains abilities;
+        AbilityClips support; // What the support device's shots play (TreeSlot::Support).
+        std::vector<DeviceSlot> deviceSlots;
+        // A stance an ability holds the whole body in while in use, as Makoa crawls behind his shell: its idle is the
+        // ability's held clip and it runs on clips named alike ("ability_03_idle", "ability_03_run_f"). Or the legs under
+        // an ability that plays over part of the body (SlotNames::legs), under which its clips go on showing. Run[0] is -1
+        // for none.
+        std::array<Stance, AbilitySlots> postures;
+        std::vector<PostureStance> treePostures;
+        // By the mode a shot records, from 0. One entry holds the tree's channel for a weapon fired by holding, as Raum's.
+        std::vector<AbilityClips> fireModes;
+        std::vector<ScaleKeys> scales;
+        Roll roll;
+        std::vector<Spinner> spinners;
+        TurnInPlace turn;
+        FallBlends fallBlends; // As TreeSlots::fallBlends.
+        TreePlays tree;
+        // A dance's clips are its emote item's own set (ChampionAssets::Emote). One champion keeps one in this set, which plays when those aren't there.
+        int emote = -1;
+        // The aim offset each slot's branch of the tree plays through, as TreeSlots::slotAims: null for none. All null
+        // where the tree's aim nodes couldn't be read, and the stance's aim clips then stand in.
+        std::array<std::shared_ptr<const ChampionModel::AimProfile>, static_cast<std::size_t>(TreeSlot::Count)> aims;
+        bool aimsRead = false;
+        // Where a clip for the upper body starts. -1 when the body has no spine, as Yagorath's.
+        int upperBody = -1;
+        // A single run clip has no way of showing sideways, so the model turns to where it goes.
+        bool facesMovement = false;
+    };
+
+    Moves Find(const ChampionModel::Clips& clips, const TreeSlots& slots);
+
+    // A mount's clips, or its rider's, which name theirs the same with "mount_" in front and play in step with the mount's.
+    struct Ride {
+        // Run is forward only, at 0, for a mount that turns to where it goes; others have the four sides at 0, 2, 4 and 6.
+        Stance stance;
+        // Leaning into a turn, as differences from the centre clip.
+        int leanCentre = -1, leanLeft = -1, leanRight = -1;
+        int summon = -1; // The mount arriving under its rider.
+        bool TurnsToMovement() const {
+            return stance.run[4] < 0;
+        }
+    };
+
+    Ride FindRide(const ChampionModel::Clips& clips);
+
+    // What a first-person clip does. Names decide what they can and the tree's slots the rest.
+    struct HandMoves {
+        Stance stance;
+        Stance swapped; // Its idle is -1 when there is no swap.
+        AbilityChains abilities;
+        AbilityClips support; // As Moves::support.
+        std::vector<DeviceSlot> deviceSlots;
+        std::vector<AbilityClips> fireModes;
+        std::vector<ScaleKeys> scales;
+        TreePlays tree;
+        std::vector<PostureStance> treePostures; // As Moves::treePostures: Makoa's ultimate holds the anchor.
+        struct AbilityRun {
+            std::uint8_t equip = 0;
+            std::array<int, RunDirections> run{};
+        };
+
+        // As TreeSlots::abilityRuns.
+        std::vector<AbilityRun> abilityRuns;
+        std::optional<std::pair<float, float>> runSpeeds; // As TreeSlots::runSpeeds.
+        HandGates gates;
+        std::vector<JumpSwap> jumpSwaps; // As TreeSlots::jumpSwaps.
+        FallBlends fallBlends;           // As TreeSlots::fallBlends.
+        HelplessBlend helplessBlend;     // As TreeSlots::helplessBlend.
+        std::vector<Drone> drones;       // As TreeSlots::drones.
+    };
+
+    HandMoves FindHands(const ChampionModel::Clips& clips, const TreeSlots& slots);
+} // namespace MatchLedger::ChampionMoves

@@ -1,0 +1,764 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cmath>
+#include <optional>
+#include <span>
+#include <vector>
+#include "Model/MatchLedgerStreams.h"
+
+// What a recording says at a moment, as the game's overlay would show it. Every result depends on the
+// recording and the clock alone: nothing is kept from one picture to the next, so pausing, scrubbing and
+// jumping need nothing replayed, and each read looks back a bounded stretch at most.
+namespace MatchLedger::Playback {
+    inline const VitalsRecord* HealthAt(std::span<const VitalsRecord> vitals, float clock) {
+        return LastAt(vitals, clock);
+    }
+
+    inline bool DeadAt(std::span<const PlayerStateRecord> states, float clock) {
+        const auto* state = LastAt(states, clock);
+        return state && (state->flags & StateDead);
+    }
+
+    // Going unseen as the game's cloaks do, whatever walls are or aren't in the way.
+    inline bool StealthedAt(std::span<const PlayerStateRecord> states, float clock) {
+        const auto* state = LastAt(states, clock);
+        return state && state->stealth && !(state->flags & StateRevealed);
+    }
+
+    // The game takes (trail * 4.5 + 0.1) * dt off every frame. This is that rule as frames get short, so
+    // the trail is the same at any frame rate.
+    inline float TrailAfter(float trail, float seconds) {
+        constexpr float Rate = 4.5f, Steady = 0.1f, Offset = Steady / Rate;
+        return (std::max)(0.0f, (trail + Offset) * std::exp(-Rate * seconds) - Offset);
+    }
+
+    // At that rate nothing is left of a hit after this long: under 0.02% of it, and the steady part has taken the rest.
+    constexpr float TrailLookBack = 2;
+    // The white stretch of a bar, in points of health and shield: what has just been lost and is still falling away.
+    inline float TrailAt(std::span<const VitalsRecord> vitals, float clock) {
+        const auto recent = Window(vitals, clock - TrailLookBack, clock);
+        if (recent.empty()) return 0;
+        const auto total = [](const VitalsRecord& record) { return static_cast<float>(record.health) + static_cast<float>(record.shield); };
+        float last = recent.data() == vitals.data() ? total(recent.front()) : total(*(recent.data() - 1));
+        float trail = 0, at = recent.front().at;
+        for (const auto& record : recent) {
+            trail = TrailAfter(trail, record.at - at);
+            trail = (std::max)(0.0f, trail + last - total(record));
+            last = total(record);
+            at = record.at;
+        }
+        return TrailAfter(trail, clock - at);
+    }
+
+    // How a bar divides up, each stretch as a share of its width, in the game's order from the left: health,
+    // shield, trail, then whatever is empty. Armour is a row of its own, and a part of health the game leaves out of the bar.
+    struct BarShape {
+        int ticks = 0; // 0 when there is no bar to draw.
+        float health = 0, shield = 0, trail = 0;
+        float armor = 0, armorRoom = 0;
+    };
+
+    inline BarShape BarOf(const VitalsRecord& record, float trail) {
+        constexpr int PerTick = 250, MostTicks = 20;
+        const int shown = (std::max)(1, record.health - record.armor);
+        // The game's own sum, which grows with a shield, so one larger than health just takes more of the bar.
+        // A maximum that lags a buff can't push the fill past the end.
+        const int whole = (std::max)(record.shield + record.maxHealth - record.maxArmor, shown + record.shield);
+        BarShape shape;
+        if (record.health <= 0) return shape;
+        const auto share = [whole](float value) { return std::clamp(value / static_cast<float>(whole), 0.0f, 1.0f); };
+        shape.ticks = std::clamp((whole + PerTick - 1) / PerTick, 1, MostTicks);
+        shape.health = share(static_cast<float>(shown));
+        shape.shield = share(static_cast<float>(record.shield));
+        shape.trail = std::clamp(share(trail), 0.0f, (std::max)(0.0f, 1 - shape.health - shape.shield));
+        shape.armor = share(static_cast<float>(record.armor));
+        shape.armorRoom = share(static_cast<float>(record.maxArmor));
+        return shape;
+    }
+
+    // The overlay's size and opacity by horizontal distance from the eye, in engine units.
+    inline float DistanceScale(float distance) {
+        constexpr float Far = 3200, Smallest = 0.4f;
+        return std::clamp((1 - distance / Far) * (1 - Smallest) + Smallest, Smallest, 1.0f);
+    }
+
+    inline float DistanceOpacity(float distance) {
+        constexpr float Far = 4744, FarOpacity = 0.75f, PerUnit = 0.000211f;
+        return distance > Far ? FarOpacity : FarOpacity + (1 - FarOpacity) * (1 - distance * PerUnit);
+    }
+
+    // The game draws its numbers with rand(). Here each number's draws come from its event's place in the
+    // recording, so a moment shows the same numbers in the same places however it was reached.
+    class Random {
+    public:
+        explicit Random(std::uint64_t seed) : state_(seed) {}
+        std::uint64_t Next() {
+            std::uint64_t z = (state_ += 0x9e3779b97f4a7c15ull);
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+            return z ^ (z >> 31);
+        }
+
+        float Unit() {
+            return static_cast<float>(Next() >> 40) / static_cast<float>(1ull << 24);
+        }
+
+        int Below(int count) {
+            return static_cast<int>(Next() % static_cast<std::uint64_t>(count));
+        }
+
+    private:
+        std::uint64_t state_;
+    };
+
+    struct Offset {
+        float x = 0, y = 0, z = 0;
+    };
+
+    // Uniform over the sphere, as VRand.
+    inline Offset AnyDirection(Random& random) {
+        const float z = random.Unit() * 2 - 1, turn = random.Unit() * 6.2831853f, flat = std::sqrt((std::max)(0.0f, 1 - z * z));
+        return {flat * std::cos(turn), flat * std::sin(turn), z};
+    }
+
+    // Uniform within this many radians of straight up, as VRandCone.
+    inline Offset UpwardDirection(Random& random, float halfAngle) {
+        const float z = 1 - random.Unit() * (1 - std::cos(halfAngle)), turn = random.Unit() * 6.2831853f, flat = std::sqrt((std::max)(0.0f, 1 - z * z));
+        return {flat * std::cos(turn), flat * std::sin(turn), z};
+    }
+
+    // One number over the world at an age: how far it has moved from where it appeared, in engine units, its
+    // offset on screen and its size, in pixels of a view 1080 high and before distance, and its opacity.
+    struct NumberMotion {
+        Offset moved;
+        float screenX = 0, screenY = 0, scale = 0, alpha = 0;
+    };
+
+    // The game's combat text is drawn at 0.9 of its movie's size.
+    constexpr float CombatTextScale = 0.9f;
+    constexpr float DamageLife = 1.35f, HealingLife = 1.0f, CritLife = 1.35f;
+    // Above the overlay's anchor, where each kind appears.
+    constexpr float DamageRise = 65, HealingRise = 60, CritRise = 125;
+
+    // The movie's size by frame: 1 is as drawn, 100 twice that, 300 two and a half times.
+    inline float FrameScale(int frame) {
+        frame = std::clamp(frame, 1, 300);
+        return frame <= 100 ? 1 + static_cast<float>(frame - 1) / 99 : 2 + static_cast<float>(frame - 100) / 200 * 0.5f;
+    }
+
+    // Damage and the crit text move along their aim at first and at the end, and hold still in between.
+    inline float MovingSeconds(float age, float life) {
+        return (std::min)(age, 0.1f * life) + (std::max)(0.0f, age - 0.4f * life);
+    }
+
+    inline Offset Along(Offset direction, float distance) {
+        return {direction.x * distance, direction.y * distance, direction.z * distance};
+    }
+
+    // Stock damage: pops up, holds, then shrinks, fading sooner the smaller it is. Base is the attacker's
+    // weapon damage, which grows a larger hit; 0 when it isn't known, and then every hit is one size.
+    inline NumberMotion DamageNumberAt(std::uint64_t seed, float age, float amount, float base = 0) {
+        constexpr float Speed = 110, Spread = 25, ConeRadians = 0.6108652f;
+        Random random(seed);
+        const float reach = random.Unit() * Spread;
+        const Offset spread = Along(UpwardDirection(random, ConeRadians), reach);
+        const Offset velocity = Along(AnyDirection(random), Speed);
+        NumberMotion motion;
+        const int across = random.Below(40);
+        motion.screenX = static_cast<float>(across > 20 ? across - 40 : across);
+        motion.screenY = -static_cast<float>(random.Below(20));
+        const float moving = MovingSeconds(age, DamageLife);
+        motion.moved = {spread.x - velocity.x * moving, spread.y - velocity.y * moving, DamageRise + spread.z - velocity.z * moving};
+        const float t = age / DamageLife;
+        const float curve = t < 0.1f ? 0.5f + 4 * t : t < 0.4f ? 0.9f : (std::max)(0.05f, 0.9f - 4 * (t - 0.4f));
+        const float grown = base > 0 ? FrameScale(static_cast<int>((amount - base) / base * 100)) : 1;
+        motion.scale = curve * CombatTextScale * grown;
+        const float big = std::clamp((amount - 40) / 460, 0.0f, 1.0f), delay = 0.2f + 0.5f * big, fade = 0.3f + 0.2f * big;
+        motion.alpha = age < delay ? 1 : std::clamp(1 - (age - delay) / fade, 0.0f, 1.0f);
+        return motion;
+    }
+
+    // A heal swells for a moment, then arcs up and falls back. The game's movie swells it to five times its size and grows a
+    // large one to two and a half, which in a still picture covers the fight, so here it stays within LargestHeal.
+    inline NumberMotion HealingNumberAt(std::uint64_t seed, float age, float amount) {
+        constexpr float Swell = 0.4f, LargestHeal = 1.4f;
+        Random random(seed);
+        const int pick = random.Below(12);
+        const float roll = static_cast<float>(pick > 6 ? pick - 12 : pick), t = age / HealingLife, step = 15 * t;
+        NumberMotion motion;
+        motion.moved = {0, 0, HealingRise};
+        motion.screenX = step * roll;
+        motion.screenY = 0.75f * step * step - 10 * step;
+        const float curve = t < 1.0f / 12 ? 1 + (1 - 12 * t) * Swell : (2 - t) * 0.5f;
+        const int frame = (static_cast<int>(amount) - 1000) / 1000 * 100;
+        motion.scale = (std::min)(curve * FrameScale(frame), LargestHeal) * CombatTextScale;
+        motion.alpha = age < 0.5f ? 1 : std::clamp(1 - (age - 0.5f) / 0.5f, 0.0f, 1.0f);
+        return motion;
+    }
+
+    // "CRIT!" over the last player hit: a quick pop that is gone in a quarter of a second.
+    inline NumberMotion CritTextAt(std::uint64_t seed, float age) {
+        constexpr float Speed = 110, Spread = 15;
+        Random random(seed);
+        const Offset spread = Along(AnyDirection(random), Spread);
+        const Offset velocity = Along(AnyDirection(random), Speed);
+        const float moving = MovingSeconds(age, CritLife), t = age / CritLife;
+        NumberMotion motion;
+        motion.moved = {spread.x - velocity.x * moving, spread.y - velocity.y * moving, CritRise + spread.z - velocity.z * moving};
+        motion.scale = (std::max)(0.0f, t < 0.1f ? 0.5f + 8.5f * t : 1.35f - 8.5f * (t - 0.1f)) * CombatTextScale;
+        motion.alpha = age < 0.2f ? 1 : std::clamp(1 - (age - 0.2f) / 0.3f, 0.0f, 1.0f);
+        return motion;
+    }
+
+    // The game keeps at most this many damage numbers on a target from one device, the newest.
+    constexpr int MostNumbersPerDevice = 7;
+
+    // An ability's state at a moment: time left on its cooldown, and whether it is in use.
+    struct AbilityState {
+        float cooldownLeft = 0, cooldownLength = 0;
+        int charges = 0, device = 0;
+        bool active = false;
+    };
+
+    // Ult charge as a share of what it needs. Without the charge recorded, 1 when the game says it is ready, else negative.
+    inline float UltShareAt(std::span<const PlayerStateRecord> states, float clock) {
+        const auto* state = LastAt(states, clock);
+        if (!state) return -1;
+        if (state->ultRequired > 0) return std::clamp(static_cast<float>(state->ult) / static_cast<float>(state->ultRequired), 0.0f, 1.0f);
+        return UltReady(*state) ? 1 : -1;
+    }
+
+    // Seconds until a dead player is back, negative when none is running.
+    inline float RespawnInAt(std::span<const PlayerStateRecord> states, float clock) {
+        const auto* state = LastAt(states, clock);
+        return state && (state->flags & StateDead) && state->respawnAt > clock ? state->respawnAt - clock : -1;
+    }
+
+    // The timer the game shows at a moment, 0 for none: a running one counts down to its end, a stopped one holds what it
+    // showed. Modes without a round timer keep the main clock at the match's 4-hour default; Siege's push and team
+    // deathmatch count down on the second clock instead.
+    inline float TimerAt(const ObjectiveRecord& record, float clock) {
+        constexpr float LongestRoundTimer = 600;
+        const auto shown = [clock](float endsAt, float left, float length) {
+            const float value = endsAt > 0 ? (std::max)(0.0f, endsAt - clock) : left;
+            return value > LongestRoundTimer || length > LongestRoundTimer + 1 ? 0.0f : value;
+        };
+
+        if (const float main = shown(record.clockEndsAt, record.clockLeft, record.clockLength); main > 0) return main;
+        return shown(record.secondEndsAt, record.secondLeft, record.secondLength);
+    }
+
+    // Payload progress and checkpoints are shares of the track in script. No match has shown them, so a value
+    // past the whole is read as a percentage.
+    inline float TrackShare(float value) {
+        return std::clamp(value > 1.5f ? value / 100 : value, 0.0f, 1.0f);
+    }
+
+    inline bool GatesOpen(const ObjectiveRecord& record) {
+        return record.flags & (ObjectiveGatesOpen | ObjectiveAttackerGatesOpen | ObjectiveDefenderGatesOpen);
+    }
+
+    constexpr std::uint8_t NoTeam = 0xff;
+    // Script names a capture point's state 0 inactive, 1 active and 2 about to be.
+    constexpr std::uint8_t PointActive = 1, PointUnlocking = 2;
+    // What the objective is about at a moment, as the game's top bar would say it.
+    enum class Phase {
+        None,
+        Capture,
+        Unlocking,
+        Payload,
+        RoundOver,
+        MatchOver
+    };
+
+    inline Phase PhaseOf(const ObjectiveRecord& record) {
+        if (record.flags & ObjectiveMatchOver) return Phase::MatchOver;
+        if (record.flags & ObjectiveRoundEnding) return Phase::RoundOver;
+        if (record.attackers != NoTeam) return Phase::Payload;
+        const std::span<const CapturePointRecord> points(record.points, (std::min)(static_cast<std::size_t>(record.pointCount), std::size(record.points)));
+        if (std::any_of(points.begin(), points.end(), [](const CapturePointRecord& point) { return point.status == PointActive; })) return Phase::Capture;
+        if (std::any_of(points.begin(), points.end(), [](const CapturePointRecord& point) { return point.status == PointUnlocking; })) return Phase::Unlocking;
+        return Phase::None;
+    }
+
+    // A capture's progress is each team's secondary score out of 100, as the point's own script draws it. Negative for a team not in the record.
+    inline float CaptureShareOf(const ObjectiveRecord& record, int team) {
+        for (const auto& each : record.teams)
+            if (each.team == team) return std::clamp(each.secondaryScore / 100, 0.0f, 1.0f);
+        return -1;
+    }
+
+    inline bool Overtime(const ObjectiveRecord& record) {
+        return record.flags & (ObjectiveOvertime | ObjectivePointOvertime | ObjectiveSuddenDeath);
+    }
+
+    // Where the payload is while a push runs: its share of the attackers' route. The game sends progress about once a
+    // second while the cart rolls on smoothly, so it goes in a straight line from one value to the next, taking at most a
+    // second before the next arrived. A push starts with the last one's value until the game resets it, and the cart is
+    // at the start meanwhile. The cart really rolls back 5 s after its pushers leave (TgPawn_SiegeEngine_Payload's
+    // s_fTimeUntilMoveBackwards), but a lone value below the one before that the next climbs back over, or a step back
+    // too small to see, is noise and holds the cart where it was.
+    struct PayloadPlace {
+        float share = 0;
+        std::uint8_t attackers = NoTeam;
+    };
+
+    inline std::optional<PayloadPlace> PayloadAt(std::span<const ObjectiveRecord> stream, float clock) {
+        constexpr float StepSeconds = 1, LongestLookAhead = 2, UnseenStepBack = 0.003f;
+        const ObjectiveRecord* now = LastAt(stream, clock);
+        if (!now || now->attackers == NoTeam || (now->flags & (ObjectiveRoundEnding | ObjectiveMatchOver))) return std::nullopt;
+        const ObjectiveRecord* start = now;
+        while (start != stream.data() && (start - 1)->attackers == now->attackers)
+            --start;
+        const ObjectiveRecord* moved = start;
+        while (moved <= now && moved->payload == start->payload)
+            ++moved;
+        const ObjectiveRecord* streamEnd = stream.data() + stream.size();
+        const auto rawShare = [&](const ObjectiveRecord* record) { return record < moved ? 0.0f : TrackShare(record->payload); };
+        const auto valueBefore = [&](const ObjectiveRecord* record) -> const ObjectiveRecord* {
+            for (const ObjectiveRecord* earlier = record; earlier != start;)
+                if ((--earlier)->payload != record->payload) return earlier;
+            return nullptr;
+        };
+
+        const auto valueAfter = [&](const ObjectiveRecord* record) -> const ObjectiveRecord* {
+            for (const ObjectiveRecord* later = record + 1; later != streamEnd && later->attackers == record->attackers; ++later)
+                if (later->payload != record->payload) return later;
+            return nullptr;
+        };
+
+        const auto shareOf = [&](const ObjectiveRecord* record) {
+            const float value = rawShare(record);
+            const ObjectiveRecord* before = valueBefore(record);
+            if (!before) return value;
+            const float last = rawShare(before);
+            if (value >= last) return value;
+            const ObjectiveRecord* after = valueAfter(record);
+            return last - value < UnseenStepBack || (after && rawShare(after) >= last) ? last : value;
+        };
+
+        PayloadPlace place{shareOf(now), now->attackers};
+        const ObjectiveRecord* next = nullptr;
+        for (const ObjectiveRecord* later = now + 1; later != stream.data() + stream.size() && later->at - clock <= LongestLookAhead; ++later)
+            if (later->payload != now->payload) {
+                if (later->attackers == now->attackers && now >= moved) next = later;
+                break;
+            }
+        if (!next) return place;
+        const ObjectiveRecord* arrived = now;
+        while (arrived != start && (arrived - 1)->payload == now->payload && (arrived - 1)->at > next->at - StepSeconds)
+            --arrived;
+        const float from = (std::max)(arrived->at, next->at - StepSeconds);
+        if (clock > from) place.share += (shareOf(next) - place.share) * std::clamp((clock - from) / (next->at - from), 0.0f, 1.0f);
+        return place;
+    }
+
+    // A change in the objective worth a mark on a timeline. Starts of rounds and pushes are where skipping lands.
+    enum class MomentKind {
+        RoundStart,
+        PushStart,
+        Scored,
+        Checkpoint,
+        Overtime,
+        RoundEnd
+    };
+
+    struct Moment {
+        float at = 0;
+        MomentKind kind = MomentKind::RoundStart;
+        int team = -1;
+    };
+
+    // Every change between records in a stretch, each against the record before it, so a stretch starting mid-match reads as
+    // it would from the start. Team scores are the points still needed, so a drop is a point scored.
+    template<class Add>
+    void ObjectiveMoments(std::span<const ObjectiveRecord> stream, float from, float to, Add&& add) {
+        const auto stretch = Window(stream, from, to);
+        if (stretch.empty()) return;
+        const ObjectiveRecord* before = stretch.data() == stream.data() ? nullptr : stretch.data() - 1;
+        for (const auto& record : stretch) {
+            const auto rose = [&](std::uint32_t flags) { return (record.flags & flags) && !(before && (before->flags & flags)); };
+            if (GatesOpen(record) && !(before && GatesOpen(*before))) add(Moment{record.at, MomentKind::RoundStart});
+            if (record.attackers != NoTeam && (!before || before->attackers != record.attackers)) add(Moment{record.at, MomentKind::PushStart, record.attackers});
+            for (const auto& team : record.teams)
+                if (before)
+                    for (const auto& earlier : before->teams)
+                        if (earlier.team == team.team && team.team >= 0 && team.score < earlier.score) add(Moment{record.at, MomentKind::Scored, team.team});
+            if (rose(ObjectiveCheckpoint1) || rose(ObjectiveCheckpoint2)) add(Moment{record.at, MomentKind::Checkpoint, record.attackers == NoTeam ? -1 : record.attackers});
+            if (Overtime(record) && !(before && Overtime(*before))) add(Moment{record.at, MomentKind::Overtime});
+            if (rose(ObjectiveRoundEnding)) add(Moment{record.at, MomentKind::RoundEnd});
+            before = &record;
+        }
+    }
+
+    // A value the HUD movie tweens: each step sets off in a straight line from wherever the one before had got to, as a new
+    // tween on a property replaces the old. Steps are in time order.
+    struct Tween {
+        float at = 0, target = 0, seconds = 0;
+    };
+
+    inline float TweenedAt(float start, std::span<const Tween> steps, float clock) {
+        float from = start, to = start, began = 0, seconds = 0;
+        const auto at = [&](float moment) { return seconds <= 0 || moment >= began + seconds ? to : from + (to - from) * (moment - began) / seconds; };
+        for (const Tween& step : steps) {
+            if (step.at > clock) break;
+            from = at(step.at);
+            to = step.target;
+            began = step.at;
+            seconds = step.seconds;
+        }
+        return at(clock);
+    }
+
+    inline void SortTweens(std::vector<Tween>& steps) {
+        std::stable_sort(steps.begin(), steps.end(), [](const Tween& a, const Tween& b) { return a.at < b.at; });
+    }
+
+    // A kill or an assist as the HUD tells it, by player ID, 0 for no player. Combo is the killer's multi-kill count
+    // with this one, 0 where the recording doesn't hold it.
+    struct KillNote {
+        float at = 0;
+        int killer = 0, victim = 0, combo = 0;
+        bool assist = false;
+    };
+
+    // The kill feed (UIHudKillFeed): each kill stays 8 seconds and fades for a quarter. A new one rises 60 into the lowest
+    // place as the others move up a row, all in 0.15 seconds, and with four already up the oldest goes at once. Rows are
+    // the guide's height apart.
+    constexpr int FeedRows = 4;
+    constexpr float FeedShown = 8, FeedFade = 0.25f, FeedMove = 0.15f, FeedRise = 60, FeedSpacing = 40.95f;
+    struct FeedRow {
+        std::size_t kill = 0;
+        // Stage pixels below the newest row's place: 0 there, negative above it.
+        float y = 0, alpha = 0;
+    };
+
+    // Kills are the feed's entries, oldest first. Only arrivals since the feed was last empty matter, so the walk starts there.
+    inline std::vector<FeedRow> FeedAt(std::span<const KillNote> kills, float clock) {
+        constexpr float Life = FeedShown + FeedFade;
+        const auto end = static_cast<std::size_t>(std::upper_bound(kills.begin(), kills.end(), clock, [](float at, const KillNote& kill) { return at < kill.at; }) - kills.begin());
+        if (!end || clock >= kills[end - 1].at + Life) return {};
+        std::size_t first = end - 1;
+        while (first > 0 && kills[first].at - kills[first - 1].at < Life)
+            --first;
+        struct Row {
+            std::size_t kill;
+            std::vector<Tween> y;
+        };
+
+        std::vector<Row> rows;
+        for (std::size_t index = first; index < end; ++index) {
+            const float at = kills[index].at;
+            std::erase_if(rows, [&](const Row& row) { return at >= kills[row.kill].at + Life; });
+            const auto count = rows.size();
+            for (std::size_t place = 0; place < count; ++place)
+                rows[place].y.push_back({at, -static_cast<float>(count - place) * FeedSpacing, FeedMove});
+            if (count >= static_cast<std::size_t>(FeedRows)) rows.erase(rows.begin());
+            rows.push_back({index, {{at, 0, FeedMove}}});
+        }
+
+        std::vector<FeedRow> shown;
+        for (const Row& row : rows) {
+            const float at = kills[row.kill].at;
+            if (clock >= at + Life) continue;
+            const Tween fades[] = {{at, 1, FeedMove}, {at + FeedShown, 0, FeedFade}};
+            shown.push_back({row.kill, TweenedAt(FeedRise, row.y, clock), TweenedAt(0, fades, clock)});
+        }
+        return shown;
+    }
+
+    // The watched player's own kills and assists under the crosshair (UIHudCredits' RewardInfo): one lands at 1.8 times its
+    // size and settles in 0.15 seconds, holds, and fades over the last quarter of 3.75 seconds. Each newer one pushes it
+    // down a step: the second place is at 0.9 size, the fourth and on fade at once. Y is the stage's 650 to 800.
+    struct RewardShown {
+        std::size_t note = 0;
+        float y = 0, scale = 1, alpha = 0;
+    };
+
+    constexpr float RewardLife = 3.75f, RewardFadeAfter = 3.5f, RewardFade = 0.25f, RewardMove = 0.15f, RewardLanding = 1.8f;
+    constexpr float RewardY = 650;
+    inline std::vector<RewardShown> RewardsAt(std::span<const KillNote> mine, float clock) {
+        // Each is weighed against every later one, and the fifth back has already faded.
+        constexpr std::size_t MostRewards = 8;
+        auto newest = Window(mine, clock - RewardLife, clock);
+        newest = newest.last((std::min)(newest.size(), MostRewards));
+        std::vector<RewardShown> shown;
+        for (const KillNote& note : newest) {
+            if (clock - note.at >= RewardLife) continue;
+            const auto index = static_cast<std::size_t>(&note - mine.data());
+            std::vector<Tween> y, scale{{note.at, 1, RewardMove}}, alpha{{note.at + RewardFadeAfter, 0, RewardFade}};
+            for (const KillNote& later : newest.subspan(static_cast<std::size_t>(&note - newest.data()) + 1)) {
+                const auto place = static_cast<std::size_t>(&later - &note) + 1;
+                if (place == 2) {
+                    y.push_back({later.at, 700, RewardMove});
+                    scale.push_back({later.at, 0.9f, RewardMove});
+                } else if (place == 3) {
+                    y.push_back({later.at, 750, RewardMove});
+                } else {
+                    y.push_back({later.at, 800, RewardMove});
+                    alpha.push_back({later.at, 0, RewardMove});
+                }
+            }
+            SortTweens(alpha);
+            shown.push_back({index, TweenedAt(RewardY, y, clock), TweenedAt(RewardLanding, scale, clock), TweenedAt(1, alpha, clock)});
+        }
+        return shown;
+    }
+
+    // The big words over the middle (UIHudNotify's accolades), each 2 seconds in turn: in over 0.1 seconds from 1.5 times
+    // its size, out the same way unless the next follows straight on, which starts from that size again.
+    struct Announced {
+        std::size_t index = 0;
+        float scale = 1, alpha = 0;
+        float start = 0; // When it began to show.
+    };
+
+    constexpr float AnnouncedFor = 2, AnnounceTurn = 0.1f, AnnounceGrown = 1.5f;
+    // Arrivals are in time order. Nothing before the first of them matters.
+    inline std::optional<Announced> AnnouncedAt(std::span<const float> arrivals, float clock) {
+        float start = -1;
+        std::optional<std::size_t> showing;
+        for (std::size_t index = 0; index < arrivals.size(); ++index) {
+            const float begins = showing ? (std::max)(arrivals[index], start + AnnouncedFor) : arrivals[index];
+            if (begins > clock) break;
+            start = begins;
+            showing = index;
+        }
+        if (!showing) return std::nullopt;
+        const float age = clock - start;
+        if (age < AnnouncedFor) {
+            const float in = (std::min)(age / AnnounceTurn, 1.0f);
+            return Announced{*showing, AnnounceGrown - (AnnounceGrown - 1) * in, in, start};
+        }
+
+        const float out = (age - AnnouncedFor) / AnnounceTurn;
+        if (out >= 1) return std::nullopt;
+        return Announced{*showing, 1 + (AnnounceGrown - 1) * out, 1 - out, start};
+    }
+
+    // The objective alerts in the same clip: one lands from twice its size while fading in over 0.15 seconds, as the game
+    // sets the clip's width and height from 3840 by 960 to 1920 by 480, holds for 3, and goes as an accolade does. The
+    // newest replaces whatever the clip shows at once.
+    constexpr float AlertFor = 3, AlertIn = 0.15f, AlertGrown = 2;
+    inline std::optional<Announced> AlertAt(std::span<const float> arrivals, float clock) {
+        const auto next = std::upper_bound(arrivals.begin(), arrivals.end(), clock);
+        if (next == arrivals.begin()) return std::nullopt;
+        const auto index = static_cast<std::size_t>(next - arrivals.begin()) - 1;
+        const float start = arrivals[index], age = clock - start;
+        if (age < AlertFor) {
+            const float in = (std::min)(age / AlertIn, 1.0f);
+            return Announced{index, AlertGrown - (AlertGrown - 1) * in, in, start};
+        }
+
+        const float out = (age - AlertFor) / AnnounceTurn;
+        if (out >= 1) return std::nullopt;
+        return Announced{index, 1 + (AnnounceGrown - 1) * out, 1 - out, start};
+    }
+
+    // The heal feed left of the crosshair (UIComponent_HealFeed): a portrait of each of up to five healers, with a "+"
+    // rising from it for every heal. A healer takes the first free place from the right, and one arriving while all five
+    // are taken shows nothing. A portrait comes in over 0.25 seconds from 1.5 times its size, glows while its heals come
+    // less than 0.25 seconds apart, and goes 0.25 seconds after its last "+", shrinking to 0.75 as it fades.
+    constexpr int HealPlaces = 5;
+    constexpr float HealFade = 0.25f, HealPop = 0.15f;
+    // The feed adds up each healer's heals and shows them every 0.01 seconds.
+    constexpr float HealBatch = 0.01f;
+
+    struct Heal {
+        float at = 0;
+        float raw = 0;
+        float change = 0;
+        std::uint8_t healer = 0;
+        std::uint64_t seed = 0;
+    };
+
+    // By the heal before overhealing: under 100, under 500, or more.
+    struct HealMarkSize {
+        float rise = 0;
+        float scale = 0;
+        float seconds = 0;
+        float alpha = 0;
+    };
+
+    inline HealMarkSize HealMarkSizeOf(float raw) {
+        if (raw < 100) return {100, 1.2f, 0.75f, 0.8f};
+        if (raw < 500) return {200, 2, 1, 1};
+        return {300, 3, 1.5f, 1};
+    }
+
+    // A whole feed is gone this long after its last heal.
+    constexpr float HealFeedQuiet = HealPop + 1.5f + HealFade;
+
+    // One "+" from its portrait's middle in stage pixels: it pops out to a spot up to 20 to either side and about 30 up,
+    // then rises at its size's pace, fading over the last 30% of that rise's length.
+    struct HealMark {
+        int place = 0;
+        float x = 0;
+        float y = 0;
+        float scale = 0;
+        float alpha = 0;
+        float raw = 0;
+        float change = 0;
+    };
+
+    inline HealMark HealMarkAt(const Heal& heal, int place, float age) {
+        const HealMarkSize size = HealMarkSizeOf(heal.raw);
+        Random random(heal.seed);
+        const float across = random.Unit() * 2 - 1, up = random.Unit() * 2 - 1;
+        const float landX = across * 20, landY = -30 - up * 5;
+        const Tween x[] = {{0, landX, HealPop}, {HealPop, landX + across * 5, size.seconds}};
+        const Tween y[] = {{0, landY, HealPop}, {HealPop, landY - size.rise, size.seconds}};
+        const Tween scale[] = {{0, size.scale, HealPop}};
+        const Tween alpha[] = {{0, size.alpha, HealPop}, {0.7f * size.seconds, 0, 0.3f * size.seconds}};
+        return {place, TweenedAt(0, x, age), TweenedAt(0, y, age), TweenedAt(0, scale, age), TweenedAt(0, alpha, age), heal.raw, heal.change};
+    }
+
+    struct HealPortrait {
+        int place = 0;
+        std::uint8_t healer = 0;
+        float scale = 1;
+        float alpha = 0;
+        float glow = 0;
+    };
+
+    struct HealFeedShown {
+        std::vector<HealPortrait> portraits;
+        // Over every portrait.
+        std::vector<HealMark> marks;
+    };
+
+    // Heals onto one player in time order, starting at least HealFeedQuiet after any heal before them.
+    inline HealFeedShown HealFeedAt(std::span<const Heal> heals, float clock) {
+        struct Place {
+            std::uint8_t healer = NoStreamPlayer; // Holding the place; the portrait may still be fading after it lets go.
+            std::uint8_t shown = NoStreamPlayer;
+            float marksEnd = 0;
+            float glowUntil = -1;
+            std::vector<Tween> scale, alpha, glow;
+            std::vector<Heal> marks;
+        };
+
+        std::array<Place, HealPlaces> places{};
+        // Lets go of places and puts out glows whose time came by this moment.
+        const auto settle = [&](float moment) {
+            for (Place& place : places) {
+                if (place.glowUntil >= 0 && place.glowUntil <= moment) {
+                    place.glow.push_back({place.glowUntil, 0, HealFade});
+                    place.glowUntil = -1;
+                }
+                const float leaves = place.marksEnd + HealFade;
+                if (place.healer != NoStreamPlayer && leaves <= moment) {
+                    place.alpha.push_back({leaves, 0, HealFade});
+                    place.scale.push_back({leaves, 0.75f, HealFade});
+                    place.healer = NoStreamPlayer;
+                }
+            }
+        };
+
+        std::vector<Heal> batched;
+        for (const Heal& heal : heals) {
+            if (heal.at > clock) break;
+            const auto same = std::find_if(batched.rbegin(), batched.rend(), [&](const Heal& each) { return each.healer == heal.healer; });
+            if (same != batched.rend() && heal.at - same->at < HealBatch) {
+                same->raw += heal.raw;
+                same->change += heal.change;
+                continue;
+            }
+            batched.push_back(heal);
+        }
+
+        for (const Heal& heal : batched) {
+            settle(heal.at);
+            auto place = std::find_if(places.begin(), places.end(), [&](const Place& each) { return each.healer == heal.healer; });
+            if (place == places.end()) place = std::find_if(places.begin(), places.end(), [](const Place& each) { return each.healer == NoStreamPlayer; });
+            if (place == places.end()) continue;
+            if (place->healer == NoStreamPlayer) {
+                place->healer = place->shown = heal.healer;
+                place->scale.insert(place->scale.end(), {{heal.at, 1.5f, 0}, {heal.at, 1, HealFade}});
+                place->alpha.insert(place->alpha.end(), {{heal.at, 0, 0}, {heal.at, 1, HealFade}});
+                place->glowUntil = -1;
+            }
+            if (place->glowUntil < 0) place->glow.push_back({heal.at, 1, HealFade});
+            place->glowUntil = heal.at + HealFade;
+            std::erase_if(place->marks, [&](const Heal& mark) { return mark.at + HealPop + HealMarkSizeOf(mark.raw).seconds <= heal.at; });
+            place->marks.push_back(heal);
+            place->marksEnd = (std::max)(place->marksEnd, heal.at + HealPop + HealMarkSizeOf(heal.raw).seconds);
+        }
+        settle(clock);
+
+        HealFeedShown shown;
+        for (int index = 0; index < HealPlaces; ++index) {
+            const Place& place = places[static_cast<std::size_t>(index)];
+            if (place.shown == NoStreamPlayer) continue;
+            const float alpha = TweenedAt(0, place.alpha, clock);
+            if (alpha <= 0) continue;
+            shown.portraits.push_back({index, place.shown, TweenedAt(1, place.scale, clock), alpha, TweenedAt(0, place.glow, clock)});
+            for (const Heal& mark : place.marks) {
+                const float age = clock - mark.at;
+                if (age < HealPop + HealMarkSizeOf(mark.raw).seconds) shown.marks.push_back(HealMarkAt(mark, index, age));
+            }
+        }
+        return shown;
+    }
+
+    // An ability's targeter over whoever it is aimed at (UIComponent_Targeter). The game picks the target on its player's
+    // own machine and never sends it, so here the target is whoever the ability next lands on: a marker comes in
+    // `lead` seconds before a run of landings on one player, at most `gap` apart, and stays for `hold` after the run's
+    // first landing, or its last when `wholeRun`. It fades in and out over the targeter's 0.2 seconds, and is only ever on
+    // one player at a time.
+    struct Landing {
+        float at = 0;
+        std::uint8_t target = 0;
+    };
+
+    struct TargetRule {
+        float lead = 0;
+        float gap = 0;
+        float hold = 0;
+        bool wholeRun = false;
+    };
+
+    struct TargetShown {
+        std::uint8_t target = 0;
+        float alpha = 0;
+    };
+
+    constexpr float TargeterFade = 0.2f;
+
+    // Landings in time order, from at least `gap` before any run that may still show.
+    inline std::optional<TargetShown> TargetAt(std::span<const Landing> landings, const TargetRule& rule, float clock) {
+        float shownUntil = -FLT_MAX;
+        std::optional<TargetShown> shown;
+        for (std::size_t first = 0; first < landings.size();) {
+            std::size_t last = first;
+            while (last + 1 < landings.size() && landings[last + 1].target == landings[first].target && landings[last + 1].at - landings[last].at <= rule.gap)
+                ++last;
+            const float from = (std::max)(landings[first].at - rule.lead, shownUntil), until = (rule.wholeRun ? landings[last].at : landings[first].at) + rule.hold;
+            if (from > clock) break;
+            if (until > from) {
+                const float alpha = (std::min)(std::clamp((clock - from) / TargeterFade, 0.0f, 1.0f), std::clamp(1 - (clock - until) / TargeterFade, 0.0f, 1.0f));
+                if (alpha > 0 && (!shown || alpha >= shown->alpha)) shown = TargetShown{landings[first].target, alpha};
+                shownUntil = until;
+            }
+            first = last + 1;
+        }
+        return shown;
+    }
+
+    inline AbilityState AbilityAt(std::span<const AbilityRecord> stream, float clock) {
+        AbilityState state;
+        const auto* record = LastAt(stream, clock);
+        if (!record) return state;
+        state.device = record->device;
+        state.charges = record->charges;
+        state.active = (record->flags & AbilityActive) && ((record->flags & AbilityOpenEnded) || clock < record->activeEnds);
+        if (clock < record->cooldownEnds && record->cooldownEnds > record->cooldownStart) {
+            state.cooldownLeft = record->cooldownEnds - clock;
+            state.cooldownLength = record->cooldownEnds - record->cooldownStart;
+        }
+        return state;
+    }
+} // namespace MatchLedger::Playback

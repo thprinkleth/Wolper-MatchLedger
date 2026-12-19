@@ -1,0 +1,482 @@
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "Assets/MatchLedgerChampionAssets.h"
+#include "Audio/MatchLedgerSoundPlayer.h"
+#include "FightView/MatchLedgerFightPose.h"
+#include "FightView/MatchLedgerFightView.h"
+#include "Hud/MatchLedgerHudArt.h"
+#include "Hud/MatchLedgerHudFonts.h"
+#include "Hud/MatchLedgerMovieArt.h"
+#include "Hud/MatchLedgerTitles.h"
+#include "Model/MatchLedgerPlayOfTheGame.h"
+#include "Model/MatchLedgerPlayback.h"
+#include "Ui/MatchLedgerUiCommon.h"
+
+namespace MatchLedger::Ui::Detail {
+
+    inline constexpr float UntilItGoes = 1e7f;
+    inline ImGuiID floatingTakesClicksId = 0;
+
+    struct PotgStatus {
+        bool showing = false;
+        bool matchPlay = false;
+        bool hasPlay = false;
+        bool decided = false;
+    };
+
+    inline FightView::Camera fightCamera;
+
+    struct PlayRow {
+        std::string title;
+        PlayOfTheGame::Play play;
+        bool ofMatch = false;
+    };
+
+    enum class FightEventKind {
+        Kill,
+        Ultimate,
+        Respawn
+    };
+
+    struct FightEvent {
+        double at = 0;
+        FightEventKind kind = FightEventKind::Kill;
+        int player = 0, victim = 0;
+        Position where;
+    };
+
+    struct FightWalker {
+        std::vector<Position> trail;
+        Position at;
+        float yaw = 0, pitch = 0;
+        // Their point, or the one after it, may be of a pawn they possess (FightPose::MayBePossessed).
+        bool mayBeOnPawn = false;
+    };
+
+    struct FightEyes {
+        Position at;
+        float yaw = 0, pitch = 0;
+        bool held = false;
+    };
+
+    struct FightMark {
+        ImRect box;
+        int player = 0;
+    };
+
+    enum class TargetLook : std::uint8_t {
+        Healing,
+        Kasumi,
+        Jenos
+    };
+
+    // An ability's targeter on the player it is aimed at, around their body's middle.
+    struct TargetMark {
+        Position middle;
+        float halfHeight = 0;
+        float alpha = 0;
+        TargetLook look = TargetLook::Healing;
+    };
+
+    struct FightBar {
+        int player = 0;
+        Position anchor;
+        float distance = 0; // Along the floor, from the eye.
+        VitalsRecord vitals{};
+        float trail = 0;
+        float shown = 0;           // An opponent's fades with whether they can be seen.
+        bool throughWalls = false; // Shown wherever they are, as teammates and, by the setting, opponents are.
+    };
+
+    struct BarPlace {
+        float scale = 1, left = 0, top = 0, width = 0, height = 0, nameTop = 0, namePixels = 0, armorTop = 0, armorHeight = 0;
+    };
+
+    enum class NumberLook {
+        Damage,
+        Immune,
+        Crit,
+        Headshot,
+        Shield,
+        Capped,
+        Healing,
+        CritText
+    };
+
+    struct FightNumber {
+        Position at;
+        float distance = 0; // Along the floor, from the eye.
+        Playback::NumberMotion motion;
+        NumberLook look = NumberLook::Damage;
+        int amount = 0;
+    };
+
+    struct FightHud {
+        std::optional<VitalsRecord> vitals;
+        float trail = 0;
+        std::optional<PlayerStateRecord> state;
+        std::optional<LoadoutRecord> loadout;
+        // Alternate fire, ultimate, Q and F.
+        std::array<Playback::AbilityState, 4> abilities{};
+        // Only some players' ammo reaches the recording client; the rest read 0 throughout.
+        bool ammoRecorded = false;
+        // The weapon by the device its shots carry, 0 before any, and its magazine from the tables, 0 until read.
+        int weapon = 0, clip = 0;
+        float reloadLeft = 0, reloadLength = 0;
+        // How far the charge the weapon is held at has got, 0 to 1, negative while none is held.
+        float charge = -1;
+        // Since the newest hit the player landed on someone, negative for none lately.
+        float hitAge = -1;
+        bool hitKilled = false;
+        // Where damage came from: the angle from straight ahead, clockwise in radians.
+        struct Direction {
+            float angle = 0, age = 0, amount = 0;
+        };
+
+        std::vector<Direction> directions;
+        // The timer bars over the ability row, the lowest first and three at most, as the game stacks them: whose
+        // name each carries and how much of it is filled.
+        struct CastBar {
+            int device = 0;
+            float share = 0;
+        };
+
+        std::vector<CastBar> castBars;
+        Playback::HealFeedShown healFeed;
+    };
+
+    struct BinocularsView {
+        // The pawn's heading, 0 to 65535 as the engine turns.
+        int yaw = 0;
+        // The targeting aim's trace ended on an opponent (nTargets), and how far that is from the pawn, in engine units
+        // as the scene writes them.
+        bool target = false;
+        float range = 0;
+        int shellsUsed = 0;
+        // How much of the wait after a shell is still to go, 0 to 1 (fRefireTimerPercent).
+        float refire = 0;
+        // How far the reticule's arrows have moved from where the last change of lock left them toward where the lock
+        // puts them now, 0 to 1 over the scene's 0.1 s tween.
+        float arrowsMoved = 1;
+        bool Locked() const {
+            return target && refire <= 0;
+        }
+    };
+
+    struct SevenView {
+        // HO_SevenUlt is up, while Decree 77 fires.
+        bool ult = false;
+        // CircleTarget's frame, 0 based: 99 less the distance to the nearest opponent the mask has locked, in 16s of
+        // engine units (TgPawn_Seven.r_nClosestTargetDistance).
+        int circleFrame = 49;
+        // The Heavy SMG's fire mode: 0 Burst, 1 Mag Dump, 2 Automatic.
+        int fireMode = 0;
+    };
+
+    struct TeamTile {
+        int player = 0;
+        bool hidden = false, dead = false;
+        std::optional<VitalsRecord> vitals;
+        float ult = -1, respawnIn = -1;
+    };
+
+    struct TopBar {
+        std::array<std::vector<TeamTile>, 2> sides;
+        std::array<int, 2> kills{};
+        // Negative for a match that has neither points nor an objective recorded.
+        std::array<int, 2> points{-1, -1};
+        int goal = 0; // The points that win.
+        std::array<int, 2> teams{-1, -1};
+        std::optional<ObjectiveRecord> objective;
+    };
+
+    enum class Accolade : std::uint8_t {
+        FirstBlood,
+        DoubleKill,
+        TripleKill,
+        QuadraKill,
+        PentaKill,
+        HexaKill,
+        KillingSpree,
+        Rampage,
+        Unstoppable,
+        Savage,
+        Immortal,
+        Godlike,
+        Annihilation,
+        Shutdown
+    };
+
+    struct KillNotices {
+        struct FeedLine {
+            int killer = 0, victim = 0;
+            float y = 0, alpha = 0;
+        };
+
+        struct RewardLine {
+            int victim = 0;
+            bool assist = false;
+            float y = 0, scale = 1, alpha = 0;
+        };
+
+        // The notify clip over the middle, which shows the newest accolade or objective alert.
+        struct NotifyLine {
+            std::string text;
+            float scale = 1, alpha = 0;
+        };
+
+        std::vector<FeedLine> feed;
+        std::vector<RewardLine> rewards;
+        std::optional<NotifyLine> notify;
+        // Whose side the colours take: the watched player's, else the recording player's.
+        int viewersTeam = -1;
+    };
+
+    struct FightPicture {
+        FightView::Camera camera;
+        double clock = 0;
+        std::map<int, FightWalker> walkers;
+        std::vector<FightView::Actor> actors;
+        std::vector<FightView::ShotShape> shots;
+        std::vector<FightView::Piece> pieces;
+        std::vector<FightView::Bubble> bubbles;
+        std::vector<Effects::Placement> effects;
+        std::vector<FightView::PointState> points;
+        std::vector<FightView::MoverState> movers;
+        // Whose eyes these are, or 0, whether that player is dead at this moment, and the seconds to their respawn, negative when unknown.
+        int watching = 0;
+        bool watchedDead = false;
+        float respawnIn = -1;
+        // The camera stands behind the watched player, or is on its way there or back, as the game's does for some abilities, emotes and mounts.
+        bool outsideEyes = false;
+        // Through dead eyes: the game's camera behind their killer or a teammate, whose name is kept for the latter; and
+        // how much of the white flash at the death is left, 0 to 1.
+        bool deathCam = false;
+        std::string spectating;
+        float deathFlash = 0;
+        std::optional<FightView::Hands> hands;
+        // The game's overlay over these eyes while a scope is up.
+        std::optional<MovieArt::Art> scope;
+        // The scenes an ultimate puts over its user's own eyes.
+        std::optional<BinocularsView> binoculars;
+        std::optional<SevenView> seven;
+        // Io's Moonlight by her crosshair, 0 to 1.
+        std::optional<float> moonlight;
+        // Every living player whose health is recorded, farthest first, and which of them to ask the map about.
+        std::vector<FightBar> bars;
+        std::vector<FightView::Sight> sights;
+        // Oldest first, so the newest lie on top.
+        std::vector<FightNumber> numbers;
+        // Through living eyes only.
+        std::optional<FightHud> hud;
+        // Heads Kinessa's Headhunter has locked on to, through her eyes, and how long it has been running.
+        std::vector<Position> lockedHeads;
+        float lockedFor = 0;
+        std::vector<TargetMark> targetMarks;
+        TopBar top;
+        KillNotices notices;
+        // A directed play's shot from outside the player's eyes: the player whose eyes its sound is still heard
+        // through, and those eyes, so a cut doesn't move the sound.
+        int heardThrough = 0;
+        FightView::Camera ears;
+        // Through the eyes of a directed play as its camera arrives in them or is about to leave: how far the HUD has
+        // come in, 0 to 1.
+        float hudShown = 1;
+    };
+
+    struct BarFades {
+        std::map<int, float> shown;
+        std::chrono::steady_clock::time_point at;
+        // Whose eyes the fades were for. A cut to other eyes starts them over, since what the old view saw says nothing about the new one.
+        int watching = 0;
+    };
+
+    using SocketKey = std::tuple<const void*, const void*, float, float, std::string>;
+
+    struct ScopeView {
+        float fieldOfView = 0;
+        std::optional<MovieArt::Art> overlay;
+        float share = 1;     // How far the view has narrowed toward fieldOfView.
+        float lensShift = 0; // Degrees the first-person weapon's own lens changes by meanwhile.
+        float Narrowed(float usual) const {
+            return fieldOfView > 0 ? usual + (fieldOfView - usual) * share : usual;
+        }
+    };
+
+    // What a device in use does to its user's own view (ChampionAssets::DeviceView::WhileFiring), eased as the game eases it:
+    // units the eyes move up, and degrees the view widens.
+    struct ViewWhileFiring {
+        float eyeShift = 0;
+        float fieldOfView = 0;
+    };
+
+    enum class Outside : std::uint8_t {
+        No,
+        Mount,
+        Other
+    };
+
+    // The sixtieths of a second CameraOutAt walks back over to settle how far out the camera is.
+    inline constexpr int CameraMoveSteps = 24;
+
+    struct CameraOut {
+        float share = 0;
+        Outside why = Outside::No;
+        Outside now = Outside::No; // Why it should be out at this moment.
+    };
+
+    struct OutOfEyes {
+        FightView::Camera camera;
+        float zoom = 0;
+    };
+
+    struct StatusSpan {
+        EffectRecord entry;
+        float start = 0, lasted = UntilItGoes;
+    };
+
+    inline FightPicture fightPicture;
+    inline bool fightPictureShows = false;
+    inline float fightBarShown = 0;
+    inline std::uint64_t fightViewDrawnAt = 0;
+    inline BarFades fightBarFades;
+    // The card's icons and names as last drawn. A click finds its player here instead of on a
+    // button of its own, so wheel and drag keep working over a crowd of icons.
+    inline std::vector<FightMark> fightMarks;
+    // The team cards over the fullscreen view as last drawn; a click on one watches through that player's eyes.
+    inline std::vector<FightMark> fightCards;
+    inline bool floatingOverTimeline = false;
+
+    PotgStatus CurrentPotgStatus();
+    bool KillcamSkippedFor(double diedAt);
+
+    const std::vector<PlayRow>& PlayRows(const Snapshot& s);
+    Fight PlayFight(const Snapshot& s, const PlayRow& row);
+    bool PlayListed(const Snapshot& s, const PlayRow& row);
+    const std::vector<FightEvent>& FightEvents(const Snapshot& s, const Fight& fight);
+    std::span<const FightEvent> MarkedEvents(const Fight& fight, std::span<const FightEvent> events, double clock);
+    std::span<const FightEvent> EventsSoFar(std::span<const FightEvent> events, double clock);
+    bool HasObjective(const Snapshot& s);
+    const std::vector<Playback::Moment>& FightMoments(const Snapshot& s, const Fight& fight);
+    std::vector<double> SkipTargets(const Snapshot& s, const Fight& fight, const std::vector<Fight>& fights);
+    std::array<int, 2> KillsUntil(const Snapshot& s, const std::vector<FightEvent>& events, double clock);
+    bool KnownSpot(const Position& where);
+    double EyeHeight(const Player& player);
+    std::map<int, FightPose::Track> FightTracks(const Snapshot& s, const Fight& fight);
+    std::optional<FightWalker> BodyAt(const FightPose::Track& track, float clock);
+    // Whether the body jumps from one place to the other between two moments, as by a teleport, rather than moving there.
+    bool JumpsBetween(const FightPose::Track& track, double from, double to);
+    std::optional<FightWalker> AimingBodyAt(const FightPose::Track& track, float clock);
+    std::optional<FightEyes> EyesAt(const std::map<int, FightPose::Track>& tracks, const Player& player, double time);
+    const FightBar* BarOfPlayer(std::span<const FightBar> bars, int player);
+    BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float viewHeight);
+    bool FightHasHeight(const Snapshot& s, const Fight& fight);
+    void AimCameraAtFight(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events, float aspect);
+    int FightMarkAt(ImVec2 point);
+    void TakeMouse();
+    // Back to the small view, through the same eyes.
+    void LeaveFullscreen();
+    void StopWatching();
+    void WatchPlayer(const Snapshot& s, const Fight& fight, int id);
+    void MoveFightCamera(const Snapshot& s, const Fight& fight, ImVec2 at, ImVec2 pixels, bool pictureShows);
+    void CheckWatching(const Snapshot& s, const Fight& fight);
+    std::optional<Position> StandingAt(const FightPose::Track& track, float at);
+    std::array<float, 3> AlongJoint(const float (&m)[3][4], const std::array<float, 3>& v);
+    std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnBody(const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, float bodyScale, float feet, const ChampionAssets::MeshSocket& socket);
+    float FeetOf(const ChampionAssets::Model& model);
+    std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnModel(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, const ChampionAssets::MeshSocket& socket);
+    std::optional<Position> KeptSocket(const SocketKey& key, bool keep, const std::function<std::optional<Position>()>& work);
+    Effects::Vec3 EffectVector(const Position& p);
+    bool PlaceSystems(std::span<const Effects::Placed> systems, Effects::Placement placement, std::vector<Effects::Placement>& out);
+    ChampionAssets::Look LookOf(const Player& player);
+    int PlayerOfSlot(const Snapshot& s, std::uint8_t slot);
+    int SlotOfPlayer(const Snapshot& s, int player);
+    bool HitCode(const CombatRecord& record);
+    std::vector<float> TakeHitsShown(const Snapshot& s, int player, double clock);
+    int WeaponAt(std::span<const ShotRecord> shots, float clock);
+    void RequestHudArt(const Snapshot& s, double moment);
+    void PreloadMatch(const Snapshot& s, const Fight& fight, const Position& eye, double clock, bool models);
+    std::optional<FightView::Camera> OwnEyesCamera(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock);
+    FightPicture TakePicture(const Snapshot& s, const Fight& fight, std::span<const FightEvent> events, BarFades& fades, const FightView::Camera& camera, double clock, int watching, bool mayLoad, int sideOf = 0, float handsLowered = 0);
+    void TakeFightPicture(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events);
+    ScopeView ScopeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
+    int ClipAt(const Snapshot& s, const Player& player, double clock);
+    // Io's Moonlight, 0 to 1 of the most she holds; nothing for a champion without it.
+    std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
+    void TakeUltimateScenes(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, const FightEyes& eyes, double moment, bool mayLoad, FightPicture& picture);
+    std::optional<FightView::Hands> HandsAt(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const FightPose::Doings& doings, double clock, bool mayLoad);
+    // None for a socket at or behind the eyes, which the hands' lens can't show, unless behindEyes asks where it stands anyway.
+    std::optional<Position> SocketThroughEyes(const FightView::Camera& camera, const ChampionAssets::Hands& seen, float handsFieldOfView, const ChampionModel::Pose& pose, const ChampionAssets::MeshSocket& socket, Effects::Vec3* facing = nullptr, float lowered = 0, Effects::Vec3* socketUp = nullptr, bool behindEyes = false);
+    std::optional<Position> OwnSocketAtMoment(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const std::string& socket, double moment, bool keep, bool behindEyes = false);
+    FightPose::Doings DoingsOf(const Snapshot& s, int id);
+    // How much later than their own game showed them a player's doings were recorded: for the recording player, the
+    // server's echo of what their game did at once; 0 for everyone else. Their doings show at the clock plus this.
+    double ActionsLead(const Snapshot& s, int id);
+    // The middle of a player's recorded pings in seconds (PlayerReplicationInfo.Ping is in 4 ms), 0 without any.
+    double PingSeconds(std::span<const ScoresRecord> scores);
+    // DoingsOf with the devices that switch the first-person tree's toggles, for the hands.
+    FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock);
+    ViewWhileFiring WhileFiringAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
+    // OnPawn is the stretch, from when to when, the player is on a pawn they possess, where one is near the moment.
+    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, const std::optional<std::pair<float, float>>& onPawn);
+    float MountOffsetShare(std::span<const PlayerStateRecord> states, float clock);
+    double ClearShare(const Position& pivot, const Position& eye);
+    Position ClearOfWalls(const Position& pivot, const Position& eye);
+    FightView::Camera CameraFrom(const Position& pivot, const Position& from, float yaw, float pitch, const std::array<double, 3>& offset);
+    OutOfEyes BehindEyes(const FightEyes& eyes, const CameraOut& out, const ChampionAssets::Mount* mount, float mountArrived);
+    std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s);
+    TopBar TakeTop(const Snapshot& s, const Fight& fight, double moment);
+    KillNotices TakeKillNotices(const Snapshot& s, const Fight& fight, const FightPicture& picture, int viewersTeam);
+    std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare = 0);
+    float NotifiedFor(const FightPose::ClipPlay& play, float started);
+    Effects::Vec3 Facing(double yawDegrees, double pitchDegrees);
+    // The body that wears effects, for what they leave in the world behind it and what they spawn by the distance it went
+    // (Placement::carriedBy): the way it went is worked out once, when the first effect that needs it is added.
+    struct Carrier {
+        const FightPose::Track* track = nullptr;
+        float clock = 0;
+        std::optional<std::shared_ptr<const ShotFlight::Flight>> path;
+    };
+
+    bool AddEffects(std::span<const Effects::Placed> systems, Effects::Vec3 at, Effects::Vec3 forward, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr);
+    std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
+    // The looks of what the player's ability and support shots put on them for no time (DeviceView::firedGroups), as
+    // statuses from each shot.
+    void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans);
+    const Effects::Placed& HeldShieldEffect();
+    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, bool enemiesShow, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
+    float RespawnIn(const Snapshot& s, const Player& player, double clock);
+    SoundPlayer::Listener ListenerOf(const FightView::Camera& camera);
+    SoundPlayer::Listener ListenerOf(const FightPicture& picture);
+    SoundPlayer::Hearing EyesHearing(const Snapshot& s, const FightPicture& picture);
+    void ReplayPage(const Snapshot& s);
+    bool SkipClicked(bool& held);
+    bool KillcamShows(const Snapshot& s);
+    bool KillcamInPlaceOfWorld();
+    float KillcamRecapFoot();
+    void UnderInterface(const char* name, ImTextureID texture, float presence, bool coversWorld, const std::function<void(ImVec2)>& draw);
+    void KillcamPanel(const Snapshot& s);
+    bool PotgShows(const Snapshot& s);
+    void StartPlayIntro(const Snapshot& s, const PlayRow& row, const Fight& fight);
+    bool PlayIntroStep(const Snapshot& s, const Fight& fight);
+    // From StartPlayIntro until the play itself starts, staged or not.
+    bool PlayIntroRuns();
+    bool PlayIntroShows();
+    bool PlayIntroVoice(const Snapshot& s);
+    bool TakeDirectedPicture(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events);
+    void PlayIntroOver(const Snapshot& s, const ImRect& area, ImTextureID models, ImVec2 rendered);
+    void StopAtPlayEnd();
+    void PotgPanel(const Snapshot& s);
+
+} // namespace MatchLedger::Ui::Detail

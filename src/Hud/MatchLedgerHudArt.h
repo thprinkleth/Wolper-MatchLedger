@@ -1,0 +1,126 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+#include "Hud/MatchLedgerMovieArt.h"
+#include "ext/imgui/imgui.h"
+
+// Runtime HUD textures and movie layers read from the player's game files and uploaded for ImGui on D3D11.
+namespace MatchLedger::HudArt {
+
+    // UV1 excludes any block-compression padding beyond the logical image size.
+    struct Picture {
+        ImTextureID texture = ImTextureID_Invalid;
+        float width = 0;
+        float height = 0;
+        ImVec2 uv1{1, 1};
+
+        explicit operator bool() const {
+            return texture != ImTextureID_Invalid;
+        }
+    };
+
+    // Pieces from GameUI_SF's hud.hud movie.
+    enum class Piece : std::uint8_t {
+        SkillTile,
+        SkillFrame,
+        UltBase,
+        UltFrame,
+        PlayerFrame,
+        PlayerPlate,
+        HealthMark,
+        ShieldMark,
+        TickBlue,
+        TickRed,
+        TickShield,
+        TickTrail,
+        ItemFrame,
+        ItemRankOn,
+        ItemRankOff,
+        ItemTrack,
+        TeamHealthBlue,
+        TeamHealthRed,
+        DeadMark,
+        ScoreWings,
+        ScoreShade,
+        CaptureTrack,
+        CaptureBlue,
+        CaptureRed,
+        CapturePoint,
+        PushTrack,
+        PushBlue,
+        PushRed,
+        PushTip,
+        SpectatorBlue,
+        SpectatorRed,
+        HealGlow,
+        HealRing,
+        TargetDiamond,
+        TargetPlus,
+        KasumiBracket,
+        JenosBracket,
+        Count
+    };
+
+    // Default champion device IDs from game tables for slots not yet seen in the recording.
+    struct ChampionDevices {
+        int weapon = 0;
+        int ultimate = 0;
+        int q = 0;
+        int f = 0;
+        int altFire = 0;
+    };
+
+    // Any thread. Queues reads for HUD pieces, champion device mappings, and device/item icons.
+    void Request(std::span<const int> champions, std::span<const int> devices, std::span<const int> items);
+
+    // Any thread. All zeros until loaded or if unknown.
+    ChampionDevices DevicesOf(int champion);
+
+    // Any thread. Queues reading the art of talents, cards and shop items, from where the loadout catalogue names it.
+    void RequestLoadoutArt(std::span<const int> devices);
+
+    // A level's match loading-screen picture, by the level's name as a save keeps it ("sg_jaguarfalls_rework_p"), or -1
+    // for one the game shows none for.
+    int MapPictureOf(std::string_view level);
+
+    // Any thread. Queues reading these map pictures.
+    void RequestMapPictures(std::span<const int> pictures);
+
+    // Presentation thread only. Counts the times a new graphics device dropped every picture, so that a caller who
+    // asks for art once asks again.
+    unsigned Resets();
+
+    // Presentation thread only.
+    Picture Get(Piece piece);
+    Picture DeviceIcon(int device);
+    Picture ItemIcon(int item);
+    // The art at its own aspect, with any letterboxing cut off.
+    Picture LoadoutArt(int device);
+    // A band across the middle of the picture, without the team colours its sides fade into.
+    Picture MapPicture(int picture);
+
+    // Any thread. Queues rendering a MovieArt asset once.
+    void RequestMovieArt(MovieArt::Art art);
+
+    // A rendered MovieArt layer; vector-only layers populate outlines instead of picture.
+    struct MovieLayer {
+        Picture picture;
+        float left = 0;
+        float top = 0;
+        int index = -1;
+        int part = -1;
+        int frame = 0;
+        std::optional<std::array<float, 4>> clip;
+        std::shared_ptr<const std::vector<MovieArt::Outline>> outlines;
+    };
+
+    // Presentation thread only. Empty until every layer is ready.
+    std::vector<MovieLayer> MovieLayers(MovieArt::Art art);
+
+} // namespace MatchLedger::HudArt

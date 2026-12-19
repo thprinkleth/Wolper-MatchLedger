@@ -1,0 +1,213 @@
+#pragma once
+
+#include <array>
+#include <cfloat>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string_view>
+#include "Assets/MatchLedgerChampionAssets.h"
+#include "Assets/MatchLedgerChampionLook.h"
+#include "Model/MatchLedgerModel.h"
+
+// How a player stands at a moment of a fight, chosen from their recorded points. A pose depends
+// on nothing but the recording and the moment: nothing builds up from one picture to the next, so
+// pausing draws nothing new, a seek is right at once and a moment looks the same every time.
+namespace MatchLedger::FightPose {
+    // One player's points in order, with how far they had moved along the floor by each.
+    struct Track {
+        std::span<const TrackRecord> points;
+        std::span<const float> travelled;
+        // What FightAim works their aim out from, beyond the points: their aim where the recording kept it, their shots,
+        // their weapon's accuracy, how high their eyes are, and whether they made the recording.
+        std::span<const AimRecord> aims;
+        std::span<const ShotRecord> shots;
+        std::span<const MeterRecord> meters;
+        float eyeHeight = 0;
+        bool own = false;
+        // A weapon of theirs whose shots say nothing of where they looked (ChampionAssets::DeviceView::swings), 0 for none.
+        int swingingDevice = 0;
+        // Alternate fire, Q, F and ultimate uses, which say where a teleport made a step.
+        std::array<std::span<const AbilityRecord>, ChampionMoves::AbilitySlots> uses{};
+    };
+
+    // What a player did with their abilities and emotes. Empty in recordings from before the ability
+    // streams, where the abilities' flags on the points stand in.
+    struct Doings {
+        // Alternate fire, Q, F and ultimate, as ChampionMoves::AbilityChains.
+        std::array<std::span<const AbilityRecord>, ChampionMoves::AbilitySlots> abilities;
+        // The player's own flash-ring events (Streams::OwnFlash): every reader leaves out other players' ones, which, where
+        // the ring isn't kept apart by player, are here too.
+        std::span<const FlashRecord> flash;
+        // When the whole ring's last event is, of any player's, -FLT_MAX where it has none.
+        float ringEnd = -FLT_MAX;
+        std::span<const ShotRecord> shots; // The player's own, for the fire mode they shoot in.
+        std::span<const EmotesRecord> emotes;
+        std::span<const PlayerStateRecord> states; // For the mount state, which says when a mount is being summoned.
+        // Everyone's deployables lists, for the drones Vivian's ultimate puts out.
+        std::span<const ListIndexRecord> deployableIndex;
+        std::span<const DeployableRecord> deployables;
+        // The player's whole track, whose points say when their pawn's ability devices were active.
+        std::span<const TrackRecord> points;
+        std::uint8_t slot = NoStreamPlayer;
+        // By equip slot, the devices that switch the first-person tree's toggles on at their start and back at their stop,
+        // over toggleSeconds each way, as Lex's slide does (ChampionAssets::DeviceView::WhileFiring). Only what the hands need.
+        std::uint64_t togglingEquips = 0;
+        float toggleSeconds = 0;
+    };
+
+    // One use of an ability: from its start until it was over, FLT_MAX while it goes on past what is recorded.
+    struct Use {
+        float start = 0, end = 0;
+    };
+
+    // The newest use that started at or before the clock, whether or not it is still going on.
+    std::optional<Use> LatestUse(std::span<const AbilityRecord> stream, float clock);
+    // A use's first fire by the clock, FLT_MAX before it: Drogoz's Dragon Slam takes off 2 s before it fires.
+    float FirstFireOf(std::span<const AbilityRecord> stream, const Use& use, float clock);
+    // The same for one of the player's abilities (as ChampionMoves::AbilityChains), over where their pawn's own state says
+    // the device went quiet though no record does: Imani's ultimate and Bomb King's Poppy Bomb flash no Stop, and their
+    // streams run on to the next respawn.
+    std::optional<Use> LatestUse(const Doings& doings, std::size_t ability, float clock);
+    // Whether the player holds the second of their two weapons, as Imani in her fire stance: the weapon of their latest
+    // shot since they last swapped (the ability with a second stance), else of the first shot after the swap.
+    bool InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock);
+    // A stretch of a player's points that are of a pawn they possess in place of their champion's own body, as Imani her
+    // dragon: where its points are in the track, when the first point after it comes, and their own body's last point
+    // before it, null where the track doesn't hold one.
+    struct Possession {
+        std::size_t first = 0, last = 0;
+        float until = FLT_MAX;
+        const TrackRecord* body = nullptr;
+    };
+
+    // Whether a point may be of such a pawn, before anything is read to tell.
+    bool MayBePossessed(const TrackRecord& point);
+    // The stretch going on at a moment, for a champion whose ultimate makes such a pawn (Model::possessedBot). Its points
+    // say so themselves in recordings since 2026-11-27 (TrackAvatar). In older ones a stretch of flying without the
+    // movement ability counts, when it starts within a second of the ultimate going quiet on their own body.
+    std::optional<Possession> PossessionAt(std::span<const TrackRecord> points, double time);
+    // A support device's latest use by a moment, from its equip slot's ring events: from its Start, or a fire with none
+    // before it, until it stops or is interrupted. A held device starts again before each fire (Imani's flame cannon)
+    // and Makoa's smash builds up anew, so the use's latest Start by the moment and the first fire after it are kept,
+    // with its first and latest fire by the moment and that fire's mode.
+    struct SupportUse {
+        float start = 0, end = FLT_MAX, latestStart = 0, fired = FLT_MAX, firstFire = FLT_MAX, lastFire = -1;
+        std::uint8_t mode = 0;
+    };
+
+    std::optional<SupportUse> SupportUseOf(const Doings& doings, std::uint8_t equip, float clock);
+    // A dance and its emote item, 0 when the recording doesn't say which.
+    struct Dance {
+        float start = 0;
+        int emote = 0;
+    };
+
+    // A dance going on at the clock: the emote device fires from its start until it stops.
+    std::optional<Dance> EmoteAt(const Doings& doings, float clock);
+    // The rounds in the held weapon at a moment, as its scripts are told them: each shot's start says how many it found
+    // (TgDeviceForm.StartFire's nAmmoRemaining, the top byte of its ring event), a reload fills the weapon once it is over
+    // and a respawn hands it over full. Clip is a full magazine, 0 where it isn't known. None where nothing says.
+    std::optional<int> AmmoAt(const Doings& doings, double time, int clip);
+    // How far a charge being held at a moment has got, as a share of a full one (fullCharge seconds, as
+    // ChampionMoves::TreePlays::chargeSeconds): from the device's newest ToggleOn until it is let go or interrupted. None
+    // while the device holds no charge.
+    std::optional<float> ChargingAt(const Doings& doings, std::uint8_t equip, float fullCharge, double time);
+    // What a champion's own scripts set on the materials of their meshes at a moment, by the champion's name: the first-person
+    // meshes' through their own eyes, else the third-person ones'. ClipOf gives a clip as for AmmoAt, asked only where needed.
+    ChampionLook::MeshSettings ScriptedSettings(std::string_view champion, const Doings& doings, double time, bool firstPerson, const std::function<int()>& clipOf);
+
+    struct Stand {
+        ChampionModel::Pose pose; // No layers draws a capsule.
+        float yaw = 0;            // Where the model faces, in degrees.
+        bool danced = false;      // The pose is of the emote's clips, not the model's.
+        bool inUltimateForm = false;
+    };
+
+    // yaw and pitch are where the player looks at this moment. The id keeps a crowd out of step. An emote is the
+    // clips of the dance going on, when they are read: without them the champion stands as usual.
+    Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote = nullptr);
+    // What a polymorphed player's body is swapped for: the assembly the game's pawn names for the polymorph a point is in
+    // (TgPawn's TG_PAWN_POLYMORPH_CHICKEN_MESH_ID and TG_PAWN_POLYMORPH_RIDER_MESH_ID), and when the stretch began. None
+    // while they are themselves.
+    struct Polymorph {
+        int assembly = 0;
+        float began = 0;
+    };
+
+    std::optional<Polymorph> PolymorphAt(const Track& track, double time);
+    // A polymorphed player as that assembly's model (ChampionAssets::AssemblyLook): it stands, runs and jumps on its own
+    // clips where the player goes, after the clip its tree plays once as it appears.
+    Stand ChoosePolymorphed(const ChampionAssets::Model& shape, const Track& track, int player, double time, float yaw);
+    // A possessed pawn `since` seconds after it arrived: as Choose, under the introduction its tree holds and then plays.
+    Stand ChooseArrived(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float since, float yaw, float pitch);
+    // A champion `since` seconds into a use of an ability that holds them where they stand: the chain's start once, then
+    // its hold, as Imani's body through her ultimate.
+    ChampionModel::Pose HeldIn(const ChampionAssets::Model& model, std::size_t ability, float since);
+    // A player on their mount: how the rider and the mount stand, in step, and which way both face in degrees.
+    struct Riding {
+        ChampionModel::Pose rider; // Of the mount's riderClips.
+        ChampionModel::Pose mount;
+        float yaw = 0;
+    };
+
+    // Nothing while the player is on foot, as the recorded posture says.
+    std::optional<Riding> Ride(const ChampionAssets::Mount& mount, const Track& track, int player, double time, float yaw);
+    // The start of the stretch on a mount going on at the moment, as recorded.
+    std::optional<float> MountedSince(const Track& track, double time);
+
+    // Falling down dead, from the moment of the kill. No layers once that is over, and for a
+    // champion with no such clip.
+    ChampionModel::Pose Dying(const ChampionAssets::Model& model, const Track& track, double clock, double killedAt);
+    // What a player's own hands do at a moment, seen through their eyes. No layers when the game
+    // shows none, as on a mount.
+    ChampionModel::Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
+    // The deployables of the drones a player's latest ultimate put out that their first-person model shows instead, as
+    // TgPawn_Churchill.DroneSpawned hides them from their own view. None when the hands have no drones.
+    std::vector<std::int32_t> OwnDrones(const ChampionAssets::Hands& hands, const Doings& doings, float clock);
+    // A play of one of the hands' clips from its start at a rate, over by `ends` where something took its slot. A loop starts
+    // over every `seconds`. What it starts keeps going until `lasts`, when the use, reload or burst it belongs to is over,
+    // FLT_MAX while that goes on past the recording: Androxus's ultimate keeps the dragon its first clip starts.
+    struct ClipPlay {
+        int clip = -1;
+        float start = 0, rate = 1, ends = 0, seconds = 0;
+        bool loops = false;
+        float lasts = 0;
+    };
+
+    // The hands' plays a moment may still show the doings of: the weapon's recent shots, its latest reload and each ability's
+    // latest use, oldest of each first. Behind a scope too, where the game plays them on its hidden model all the same.
+    std::vector<ClipPlay> HandPlays(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
+    // The same for the third-person model, whose clips start effects of their own (Omen's ultimate).
+    std::vector<ClipPlay> ModelPlays(const ChampionAssets::Model& model, const Track& track, const Doings& doings, double time);
+    // And for a ridden mount, as Ride plays them: its idle, its forward run and its arrival.
+    std::vector<ClipPlay> MountPlays(const ChampionAssets::Mount& mount, const Track& track, int player, double time);
+    // When a play reaches a moment `at` seconds into its clip, at or before the clock and before the play is over, the
+    // latest pass for a loop. None when it doesn't.
+    std::optional<float> PlayReached(const ClipPlay& play, float at, float clock);
+    // How the camera animations the hands' clips start (ChampionAssets::CameraKick) turn the view at a moment, as the game
+    // turns its own player's alone: Kinessa's scoped shot, Lian's reload. The aim stays where it was.
+    RecoilTurn KickAt(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
+    // What the camera animation of a posture the player is in or just left (ChampionAssets::PostureCamera) does to their own
+    // view: a stun tips it down and lowers the eye. Degrees, and units ahead, right and up in the view's frame.
+    struct PostureView {
+        float pitch = 0, yaw = 0;
+        std::array<float, 3> move{};
+    };
+
+    PostureView PostureViewAt(const ChampionAssets::Hands& hands, const Track& track, double time);
+    // What camera shakes playing at once add to the view, in degrees (CameraModifier_CameraShake sums them).
+    struct ViewShake {
+        float pitch = 0, yaw = 0, roll = 0, fieldOfView = 0;
+    };
+
+    // Adds a shake `since` seconds after it started, at this scale. Its random starting phases come from the seed.
+    void AddShake(const ChampionAssets::CameraShake& shake, float since, float scale, std::uint32_t seed, ViewShake& out);
+    // How much of a radial shake an eye this far from where it starts feels (Camera.CalcRadialShakeScale); all of any other.
+    float RadialShare(const ChampionAssets::CameraShake& shake, float distance);
+    // Adds the landing shakes still playing at a moment, each as strong as the fall was fast (TgPawn's landing: the vertical
+    // speed's share of 2000 units a second, from a tenth up).
+    void AddLandings(const ChampionAssets::CameraShake& land, const Track& track, double time, ViewShake& out);
+    // The last point at or before a moment, or nullptr.
+    const TrackRecord* PointAt(const Track& track, double time);
+} // namespace MatchLedger::FightPose

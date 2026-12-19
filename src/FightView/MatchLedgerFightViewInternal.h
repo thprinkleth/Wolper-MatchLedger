@@ -1,0 +1,699 @@
+#pragma once
+
+#include <d3d11_1.h>
+#include <windows.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <future>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "Assets/MatchLedgerChampionAssets.h"
+#include "Assets/MatchLedgerChampionLook.h"
+#include "Assets/MatchLedgerGameFiles.h"
+#include "FightView/MatchLedgerD3D11Util.h"
+#include "FightView/MatchLedgerEffectsGpu.h"
+#include "FightView/MatchLedgerFightView.h"
+#include "FightView/MatchLedgerMapEffects.h"
+#include "FightView/MatchLedgerMapLight.h"
+#include "FightView/MatchLedgerMapLook.h"
+#include "FightView/MatchLedgerMapLookGpu.h"
+#include "FightView/MatchLedgerMapScene.h"
+#include "FightView/MatchLedgerShotFlight.h"
+#include "Product/MatchLedgerQuality.h"
+#include "Support/MatchLedgerFightProbe.h"
+#include "Support/MatchLedgerMath.h"
+
+namespace MatchLedger::FightView::Detail {
+
+    using Microsoft::WRL::ComPtr;
+    using Float3 = Math::Vec3;
+    using Math::Cross;
+    using Math::Dot;
+    using Math::Normalized;
+
+    inline constexpr float PieceRadius = 1e6f;
+
+    inline constexpr float MetresPerUnit = 0.01f, RadiansPerDegree = 0.017453292f, NearPlane = 0.5f, FarPlane = 3000;
+    // The game's sky domes reach past 4 km.
+    inline constexpr float LookFarPlane = 9000;
+    // Eyes get close to walls.
+    inline constexpr float EyesNearPlane = 0.1f;
+    // Hands come right up to the eye, with nothing else in the depth buffer to share its range.
+    inline constexpr float HandsNearPlane = 0.02f, HandsFarPlane = 100;
+    // The pawn's collision cylinder, in map metres.
+    inline constexpr float CapsuleRadius = 0.35f, CapsuleHalfHeight = 0.68f;
+    inline constexpr std::uint64_t IdleReleaseMs = 30000;
+    // Past any overlay frame drawn again without being rebuilt, which still names the last picture's texture.
+    inline constexpr std::uint64_t ShownLatelyMs = 100;
+    // Past a hitch between two frames of a picture still loading, which a readied map would otherwise cancel.
+    inline constexpr std::uint64_t OtherMapDrawnLatelyMs = 1000;
+    inline constexpr auto MapUploadBudget = std::chrono::microseconds(1500);
+    // Finer than the map's budget: a champion is ten pieces at most, and the capsule can wait.
+    inline constexpr auto ModelUploadBudget = std::chrono::milliseconds(1);
+    inline constexpr auto EffectUploadBudget = std::chrono::milliseconds(1);
+    // The plain map shows meanwhile, so the wait costs nothing and a frame stays smooth.
+    inline constexpr auto LookUploadBudget = std::chrono::microseconds(1500);
+    inline constexpr auto RetireBudget = std::chrono::microseconds(500);
+    inline constexpr float PitchLimit = 1.5f;
+    // Stencil for the faint models. With this depth range, 32-bit floats would be no finer.
+    inline constexpr DXGI_FORMAT DepthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    // Up to sixteen casters' depths in a 4x4 atlas; atlas size comes from quality settings and shadowEnd.z carries its texel size.
+    inline constexpr UINT ShadowTilesAcross = 4;
+
+    inline constexpr const char* Starting = "Starting";
+
+    // The exported map keeps engine X, puts engine Z up and engine Y across.
+    inline Float3 ToMap(const Position& p) {
+        return Math::ToMap({static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)});
+    }
+
+    struct Matrix {
+        float m[4][4]{};
+    };
+
+    struct Surface {
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11RenderTargetView> target;
+    };
+
+    struct EyeFrame {
+        Float3 eye, back, right, up;
+        // One over the tangent of half the angle across the view; up and down follows from the view's shape.
+        float scale = 1, nearPlane = NearPlane, farPlane = FarPlane;
+    };
+
+    struct ActorVertex {
+        Float3 position, normal;
+        ImU32 color = 0;
+    };
+
+    // A model's place in the world and where its palette starts, read per draw by the vertex shaders.
+    struct ModelInstance {
+        float root[3][4];
+        std::uint32_t firstRow = 0;
+        ImU32 color = 0;
+    };
+
+    // A skinned model's vertices and its instance, for the view's own shaders and the game's (ChampionLook's) alike.
+    inline constexpr D3D11_INPUT_ELEMENT_DESC SkinElements[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},    {"NORMAL", 0, DXGI_FORMAT_R8G8B8A8_SNORM, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},      {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                                                                {"BLENDINDICES", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0}, {"BLENDWEIGHT", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0}, {"TANGENT", 0, DXGI_FORMAT_R8G8B8A8_SNORM, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                                                                {"TEXCOORD", 1, DXGI_FORMAT_R16G16_FLOAT, 0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0},      {"ROOT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},   {"ROOT", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+                                                                {"ROOT", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},  {"FIRSTROW", 0, DXGI_FORMAT_R32_UINT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1},        {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 1, 52, D3D11_INPUT_PER_INSTANCE_DATA, 1}};
+    struct RingVertex {
+        float x, z, across, brightness;
+    };
+
+    // A projectile's model: its turn and place, and its size for the shader to keep it in sight.
+    struct PropInstance {
+        float root[3][4];
+        float radius = 0;
+        ImU32 color = 0;
+    };
+
+    // The shaders' constant blocks, field for field.
+    struct SceneConstants {
+        Matrix worldToClip;
+        Float3 eye;
+        float look = 0;
+        float rayForward[4]{}, rayRight[4]{}, rayUp[4]{};
+        float depthToView[4]{};
+        float modelOutput[4]{};
+    };
+
+    constexpr int MostPointLights = 4;
+    struct ModelConstants {
+        Float3 toLight{0, 1, 0};
+        float pointLights = 0;
+        float lightColor[4]{};
+        float harmonics[7][4]{};
+        float glowAdded[3]{};
+        float glowRamp = 1;
+        float glowTint[4]{1, 1, 1, 0};
+        float glowRim[4]{1, 1, 1, 0};
+        float pointWhere[MostPointLights][4]{};
+        float pointColor[MostPointLights][4]{};
+    };
+
+    struct MaterialConstants {
+        float emissive[4]{}, transmission[4]{}, rim[4]{}, powers[4]{};
+    };
+
+    struct CasterConstants {
+        Matrix worldToShadow, shadowToWorld;
+        float tile[4]{};
+        float leftInShadow[3]{1, 1, 1};
+        float wholeUntil = 0;
+        float end = 0, perFade = 0, texel = 0, unused = 0;
+    };
+
+    // HaloPS's colours by stencil number.
+    using HaloTable = std::array<std::array<float, 4>, 256>;
+    // A place LightAt has lit, by its coordinates' bits.
+    struct LitPlace {
+        std::array<std::uint32_t, 3> at{};
+        MapLight::Receiver receiver = MapLight::Receiver::Character;
+        bool ownSunlight = false;
+        bool operator==(const LitPlace&) const = default;
+    };
+
+    struct LitPlaceHash {
+        std::size_t operator()(const LitPlace& place) const {
+            std::uint64_t hash = static_cast<std::uint64_t>(place.receiver) << 1 | (place.ownSunlight ? 1 : 0);
+            for (const std::uint32_t bits : place.at)
+                hash = (hash ^ bits) * 0x100000001B3ull;
+            return static_cast<std::size_t>(hash ^ hash >> 29);
+        }
+    };
+
+    struct StealthConstants {
+        std::array<float, 3> outline{};
+        float seconds = 0;
+        float visible = 1, unused[3]{};
+    };
+
+    // baseloutline_color of fx_gen_mat_instances' MIC_Stealth_Friend and MIC_Stealth_Enemy.
+    constexpr std::array<float, 3> FriendStealthOutline{1.2f, 0.9f, 8}, EnemyStealthOutline{3, 0.4f, 0.3f};
+    static_assert(sizeof(SceneConstants) == 160 && sizeof(ModelConstants) == 320 && sizeof(MaterialConstants) == 64 && sizeof(CasterConstants) == 176);
+    // A caster's tile around its middle: -1 to 1 across it either way, and 0 to 1 through the caster along the light.
+
+    enum ShaderId {
+        MapVs,
+        ActorVs,
+        SkinVs,
+        SkinFaintVs,
+        RingVs,
+        SightVs,
+        PropVs,
+        ShadowCastVs,
+        ShadowBoxVs,
+        ScreenVs,
+        MapPs,
+        CutoutPs,
+        GreyPs,
+        ActorPs,
+        HiddenActorPs,
+        PropImagePs,
+        PropFlatPs,
+        PieceTintPs,
+        PieceFaintPs,
+        LitPs,
+        LitCutoutPs,
+        ShadowPs,
+        HaloPs,
+        StealthPs,
+        OverlayPs,
+        DesaturatePs,
+        WashPs,
+        // Shader model 5, for a graphics card that runs the game's shaders or multisampled depth/stencil reads.
+        ShadowMsPs,
+        HaloMsPs,
+        FinishModelsPs,
+        FinishModelsMsPs,
+        FocusHalvePs,
+        FocusHalveMsPs,
+        FocusBokehPs,
+        FocusCombinePs,
+        FocusCombineMsPs,
+        ModelsPs,
+        ModelsMsPs,
+        ShaderCount
+    };
+
+    struct CompiledShaders {
+        std::array<ComPtr<ID3DBlob>, ShaderCount> code;
+        HRESULT result = S_OK;
+    };
+
+    // What a body needs on the GPU, made in one go on a worker thread, which a free-threaded device allows: the game's
+    // threads share their cores with the driver's copies and shader work, but no frame waits on them.
+    struct MadeBody {
+        std::atomic<bool> done{false};
+        std::vector<ComPtr<ID3D11ShaderResourceView>> views, gameTextures, gameCubes;
+        ComPtr<ID3D11Buffer> vertices, indices;
+        std::vector<ComPtr<ID3D11Buffer>> materials;
+        std::vector<ComPtr<ID3D11PixelShader>> gamePixel;
+        std::vector<ComPtr<ID3D11VertexShader>> gameVertex;
+        std::vector<ComPtr<ID3D11InputLayout>> gameLayouts;
+        float radius = 0;
+    };
+
+    // Everything drawn at the picture's size, made in one go, so that a worker can make a new size while the last picture
+    // stays up. Not whole when the GPU wouldn't take one of them.
+    struct Targets {
+        int width = 0, height = 0;
+        UINT samples = 1;
+        bool forLook = false, whole = false;
+        ComPtr<ID3D11Texture2D> shown, multisampled, behind;
+        ComPtr<ID3D11ShaderResourceView> shownView, shownLinearView, pictureView, depthReadView, stencilReadView, modelLightView, behindView, behindLinearView, floatCopyView, frameDepthView;
+        ComPtr<ID3D11RenderTargetView> drawTarget, linearTarget, modelLightTarget, floatCopyTarget, frameDepthTarget;
+        ComPtr<ID3D11DepthStencilView> depthView, depthReadOnlyView;
+    };
+
+    struct MadeTargets {
+        MadeTargets(int wantedWidth, int wantedHeight, UINT wantedSamples, bool wantedForLook) : width(wantedWidth), height(wantedHeight), samples(wantedSamples), forLook(wantedForLook) {}
+        const int width, height;
+        const UINT samples;
+        const bool forLook;
+        Targets targets;
+        std::atomic<bool> done{false};
+    };
+
+    // Defined in MatchLedgerFightViewShaders.cpp
+    const std::shared_future<CompiledShaders>& ShadersCompiledAway();
+
+    // Defined in MatchLedgerFightViewCamera.cpp
+    float AcrossScale(float degrees);
+    EyeFrame FrameOf(const Camera& camera, float farPlane = FarPlane);
+    Matrix WorldToClip(const EyeFrame& frame, float aspect);
+    Matrix WorldToClip(const Camera& camera, float aspect);
+    void PlaceShadow(CasterConstants& constants, Float3 middle, Float3 along, float reach);
+    MaterialConstants MaterialOf(const ChampionModel::Shading& shading);
+    ModelConstants LitBy(const MapLight::Light& light, const Glow& glow, Float3 at, std::span<const PointLight> lights);
+    MapLight::Light WithPointLights(MapLight::Light light, Float3 at, std::span<const PointLight> lights);
+    void KeepSkyLight(MapLight::Light& light);
+    PropInstance PropFacing(Float3 center, Float3 along, float radius, ImU32 color, float turn = 0, bool flat = false);
+    PropInstance PieceInstance(const Position& where, float yaw, float pitch, float roll, float scale, ImU32 color, float tall = 1);
+    ChampionAssets::PieceMesh SphereMesh();
+    ChampionAssets::PieceMesh MarkerMesh();
+    float RestRadius(const ChampionModel::Body& body);
+    ModelInstance InstanceOf(const Actor& actor, const ChampionAssets::Model& model, std::uint32_t firstRow, float scale = 0);
+    void SitOn(ModelInstance& rider, const ModelInstance& mount, const std::array<float, 3>& seat);
+    std::vector<RingVertex> RingVertices();
+    void AddCapsule(std::vector<ActorVertex>& out, const Actor& actor);
+
+    // Defined in MatchLedgerFightViewModels.cpp
+    ComPtr<ID3D11ShaderResourceView> CreateImageView(ID3D11Device* device, const Image& image, bool colors);
+    void MakeBody(ID3D11Device* device, const ChampionModel::Body& body, bool gameShading, MadeBody& made);
+
+    class Renderer {
+    public:
+        Frame Draw(const std::string& map, double clock, const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, ImVec2 size, ImU32 background, const Hands* hands, std::span<const Sight> sights, std::span<const PointLight> lights,
+                   std::span<const PointState> points, std::span<const MoverState> movers);
+        void KeepReady(Readied wanted);
+        void UploadAhead(const ChampionAssets::Look& look);
+        bool CanBeSeen(int player) const;
+        void ForgetSights();
+        void OnPresent();
+        void ReleaseMatch();
+        [[nodiscard]] const std::string& LookProblem() const;
+
+    private:
+        static constexpr std::size_t GameSlots = 16;
+
+        struct GameSection {
+            const ChampionLook::Material* material = nullptr;
+            ID3D11PixelShader* pixel = nullptr;
+            ID3D11VertexShader* vertex = nullptr;
+            ID3D11InputLayout* layout = nullptr;
+            ID3D11Buffer* constants = nullptr;
+            std::array<ID3D11ShaderResourceView*, GameSlots> views{};
+            std::array<ID3D11SamplerState*, GameSlots> samplers{};
+        };
+
+        struct GpuBody {
+            std::shared_ptr<const ChampionModel::Body> body; // Keeps its address, the key, from being reused.
+            std::vector<ComPtr<ID3D11ShaderResourceView>> views;
+            ComPtr<ID3D11Buffer> vertices, indices;
+            std::vector<ComPtr<ID3D11Buffer>> materials; // One for each section.
+            float radius = 0;                            // At rest, in its own metres.
+            bool ready = false, failed = false;
+            // The game's look, made after the rest. Per section, empty for one drawn with the view's own shaders.
+            std::vector<ComPtr<ID3D11ShaderResourceView>> gameTextures, gameCubes;
+            std::vector<ComPtr<ID3D11PixelShader>> gamePixel;
+            std::vector<ComPtr<ID3D11VertexShader>> gameVertex;
+            std::vector<ComPtr<ID3D11InputLayout>> gameLayouts;
+            std::vector<ComPtr<ID3D11Buffer>> gameConstants;
+            std::vector<std::optional<GameSection>> game;
+            std::shared_ptr<MadeBody> made; // While a worker makes it.
+        };
+
+        struct Caster {
+            CasterConstants constants;
+            D3D11_VIEWPORT tile{};
+            UINT stencil = 0;
+        };
+
+        struct GpuProp {
+            std::shared_ptr<const ChampionAssets::ProjectileMesh> mesh; // Keeps its address, the key, from being reused.
+            ComPtr<ID3D11Buffer> vertices, indices;
+            ComPtr<ID3D11ShaderResourceView> view;
+        };
+
+        struct GpuPiece {
+            std::shared_ptr<const ChampionAssets::PieceMesh> mesh; // Keeps its address, the key, from being reused. Null for the view's own shapes.
+            ComPtr<ID3D11Buffer> vertices, indices;
+            std::vector<ComPtr<ID3D11ShaderResourceView>> views;
+            std::vector<ChampionAssets::PieceMesh::Section> sections;
+            UINT indexCount = 0;
+            float reach = 0; // From its origin, in its own metres.
+        };
+
+        struct PlacedPiece {
+            const GpuPiece* gpu = nullptr;
+            UINT instance = 0;
+            bool throughWalls = false;
+            Position where; // For its light.
+        };
+
+        struct PosedActor {
+            const GpuBody* gpu = nullptr;       // Null draws a capsule.
+            const GpuBody* weaponGpu = nullptr; // Null draws none.
+            UINT weaponInstance = 0;            // In weaponInstances_.
+            const GpuBody* mountGpu = nullptr;  // Null draws none.
+            UINT mountInstance = 0;             // In weaponInstances_ too.
+            std::shared_ptr<const ChampionAssets::Model> model;
+            std::shared_ptr<const ChampionModel::Clips> clips; // As on Actor.
+            ChampionModel::Pose pose;
+            std::shared_ptr<const ChampionAssets::Mount> mount;
+            ChampionModel::Pose mountPose;
+            // The rider's palette, then the mount's.
+            std::vector<ChampionModel::JointRows> palette;
+            std::size_t riderEntries = 0;
+            std::array<float, 3> seat{};
+            std::uint32_t firstRow = 0;
+            bool throughWalls = false, outlined = true;
+            Stealth stealth;
+            Overlay overlay;
+            float hitPulse = 0;
+            bool Overlaid() const {
+                return overlay.Any() && stealth.look == StealthLook::None;
+            }
+        };
+
+        void MakeReadiedReady();
+        bool UploadReadied();
+        bool RehearseReadied();
+        bool PrepareMap(const std::string& map, Frame& frame);
+        void ReadLight();
+        void PrepareLook(const std::string& map);
+        float PlainUploadShare(const MapScene::Scene& scene) const;
+        void UpdateLoadingBar(Frame& frame);
+        void ForgetPlain();
+        void ForgetLook();
+        void ReleaseSomeObjects();
+        [[nodiscard]] std::chrono::steady_clock::duration UploadBudget(std::chrono::steady_clock::duration most) const;
+        void ForgetOwnBindings();
+        bool EnsureDevice();
+        HRESULT CreateDeviceObjects(const CompiledShaders& compiled);
+        void BindLitInputs();
+        void UnbindLitInputs();
+        void WriteScene(const EyeFrame& eye, float aspect);
+        MapLight::Light LightAt(const Position& where, MapLight::Receiver receiver, bool ownSunlight = true);
+        void WriteModelLight(const MapLight::Light& light, const Glow& glow, Float3 at, std::span<const PointLight> lights, Float3 origin = {});
+        HRESULT CreateGameShadingObjects(const CompiledShaders& compiled);
+        [[nodiscard]] bool GameShading() const;
+        [[nodiscard]] UINT ResolvedSamples(unsigned wanted) const;
+        [[nodiscard]] int ScaledSize(int pixels) const;
+        void EnsureShadowAtlas(UINT atlasSize);
+        void ApplyQuality();
+        // Remakes the models' and effects' samplers at the quality's anisotropy. The map's are made with its look.
+        void FilterTextures();
+        HRESULT CreateShadowObjects();
+        bool Upload(const MapScene::Scene& scene);
+        bool EnsureTargets(int width, int height);
+        void AdoptTargets(Targets made);
+        void RetireTargets();
+        void Render(const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, const Hands* hands, int width, int height, ImU32 background, std::span<const Sight> sights = {}, std::span<const PointLight> lights = {}, std::span<const PointState> points = {},
+                    std::span<const MoverState> movers = {});
+        bool MakeSurface(Surface& surface, int width, int height, DXGI_FORMAT format);
+        bool Focus(const Camera& camera, int width, int height);
+        bool SetModelsApart(int width, int height);
+        bool Desaturate(float amount, int width, int height);
+        void DrawLook(const Camera& camera, float aspect, int width, int height);
+        void UploadModels(std::span<const Actor> actors, const Hands* hands);
+        bool UploadBody(const std::shared_ptr<const ChampionModel::Body>& mesh, std::chrono::steady_clock::time_point started);
+        void AdoptMadeBody(GpuBody& gpu);
+        ID3D11SamplerState* GameSamplerFor(const StoredImage& image) const;
+        bool UploadGameLook(GpuBody& gpu, const std::function<bool()>& spent);
+        bool UploadGameLook(GpuBody& gpu, const ChampionLook::Look* look, std::size_t sections, const std::function<bool()>& spent);
+        bool EnsureDynamicBuffer(ComPtr<ID3D11Buffer>& buffer, UINT& capacity, UINT bytes, UINT bindFlags);
+        bool WriteActorVertices();
+        bool EnsureRowsBuffer(ComPtr<ID3D11Buffer>& buffer, ComPtr<ID3D11ShaderResourceView>& view, UINT& capacity, std::uint32_t rows);
+        bool WritePalettes(std::uint32_t rows);
+        bool PoseActors(std::span<const Actor> actors, std::uint32_t& rows);
+        void PrepareModels(std::span<const Actor> actors);
+        void BindModel(const GpuBody& gpu, ID3D11Buffer* instances);
+        void DrawCapsules(bool onlyThroughWalls);
+        void DrawRings();
+        void DrawFaintModels();
+        void DrawWhole(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance);
+        void DrawWholeActor(const PosedActor& posed, UINT own);
+        void DrawHalos(bool seeThrough);
+        D3D11_RECT HaloRect(Float3 center, float radius) const;
+        void AddHaloRect(D3D11_RECT rect);
+        void DrawSections(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light* gameLight, std::span<const ChampionLook::Setting> settings = {}, ID3D11RasterizerState* solidRaster = nullptr);
+        // A body's on-demand sections (ChampionModel::ShownOnDemand) in their game looks, over what is drawn; the back faces
+        // only of a two-sided material, as the game culls them.
+        void DrawOnDemand(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);
+        // How a game material's look blends over the picture.
+        ID3D11BlendState* GameBlend(ChampionLook::Blend blend) const;
+        void BindGameSection(const GameSection& game, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);
+        void RestoreLitInputs();
+        static UINT StencilOf(UINT instance);
+        static UINT FaintStencilOf(UINT instance);
+        static UINT PieceStencilOf(UINT instance);
+        void DrawModels(std::span<const Actor> actors, std::span<const PointLight> lights);
+        void DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights);
+        void DrawOverlaid(const Overlay& overlay, const MapLight::Light& light, ID3D11Buffer* instances, std::span<const std::pair<const GpuBody*, UINT>> parts);
+        const GameSection* OverlaySection(const std::shared_ptr<const ChampionLook::Look>& look);
+        // The picture so far into behind_, which must exist.
+        void CopyPicture();
+        void BeginStealth();
+        void WriteStealth(const Stealth& stealth);
+        void EndStealth();
+        void DrawWash(float strength, int width, int height);
+        void FinishModels();
+        void DrawShadowTiles(std::span<const Actor> actors);
+        void DrawShadows();
+        void DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights);
+        void AskSights(std::span<const Sight> sights);
+        ComPtr<ID3D11Query> TakeSightQuery();
+        void ReadSights();
+        void UploadProjectiles(std::span<const ShotShape> shots);
+        GpuPiece UploadPieceMesh(const ChampionAssets::PieceMesh& mesh);
+        void UploadPieces(std::span<const Piece> pieces);
+        const GpuPiece* GpuOf(const std::shared_ptr<const ChampionAssets::PieceMesh>& mesh) const;
+        void DrawPieceSections(const GpuPiece& gpu, UINT instance, bool images);
+        void DrawPieces(std::span<const Piece> pieces, std::span<const Bubble> bubbles);
+        void DrawSeeThrough();
+        const GpuProp* PropOf(const ShotShape& shot) const;
+        void DrawShots(std::span<const ShotShape> shots);
+        void DrawProps();
+        bool EffectsArrived(std::span<const Effects::Placement> effects) const;
+        void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, bool foreground);
+        const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
+        bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
+        bool WriteHandInstances(const EyeFrame& eye, std::size_t armsEntries, float lowered);
+        void DrawHands(const Camera& camera, const Hands& hands, float aspect, std::span<const PointLight> lights);
+        void ReleaseModels();
+        void ReleaseMap();
+
+        ComPtr<ID3D11Device> device_;
+        ComPtr<ID3D11DeviceContext1> context_;
+        ComPtr<ID3DDeviceContextState> state_;
+        bool ready_ = false, deviceObjectsTried_ = false, shadersWaiting_ = false;
+        // The device is free-threaded and its driver creates on any thread: bodies are made on workers and old objects let go there.
+        bool makeAside_ = false;
+        std::chrono::steady_clock::time_point lastPresent_;
+        std::chrono::steady_clock::duration frameTime_{}; // Smoothed, between presented frames.
+        Readied readied_;
+        bool readiedAsked_ = false, readiedAllThere_ = false;
+        std::size_t rehearsed_ = 0;
+        bool rehearsalInTarget_ = false;
+        std::uint64_t lastShown_ = 0;
+        ComPtr<ID3D11VertexShader> mapVs_, actorVs_, skinVs_, skinFaintVs_, ringVs_, sightVs_, propVs_;
+        ComPtr<ID3D11PixelShader> mapPs_, cutoutPs_, greyPs_, actorPs_, hiddenActorPs_, propImagePs_, propFlatPs_, pieceTintPs_, pieceFaintPs_;
+        std::map<const ChampionAssets::PieceMesh*, GpuPiece> pieceMeshes_;
+        GpuPiece sphere_, marker_;
+        std::vector<PropInstance> pieceScratch_;
+        std::vector<PlacedPiece> solidPieces_, seeThrough_;
+        ComPtr<ID3D11Buffer> pieceInstances_;
+        UINT pieceCapacity_ = 0;
+        std::vector<Piece> lastPieces_;
+        std::vector<Bubble> lastBubbles_;
+        ComPtr<ID3D11InputLayout> mapLayout_, actorLayout_, skinLayout_, ringLayout_, sightLayout_, propLayout_;
+        ComPtr<ID3D11Buffer> constants_, mapVertices_, mapIndices_, actorVertices_, ringVertices_, palettes_, instances_, handRows_, handInstances_, sightPlaces_, propInstances_;
+        std::map<const ChampionAssets::ProjectileMesh*, GpuProp> props_;
+        // A chain draws only its leading triangles.
+        struct PlacedProp {
+            const GpuProp* prop = nullptr;
+            PropInstance instance;
+            UINT indexCount = 0;
+        };
+
+        std::vector<PlacedProp> propScratch_;
+        UINT propCapacity_ = 0;
+        std::unique_ptr<EffectsGpu::Renderer> effects_;
+        Effects::Frame effectFrame_;
+        std::vector<std::shared_ptr<const Effects::System>> effectSystems_;
+        std::vector<Effects::Placement> lastEffects_;
+        // How many effects had no system yet at the last redraw.
+        std::size_t effectsLoading_ = 0;
+#ifndef _WIN32
+        // The browser's count of left-out draws that can be made, at the last redraw (D3D11Web::DrawsOwed).
+        std::uint64_t drawsOwed_ = 0;
+#endif
+        // A shot names a projectile whose model may still arrive, which a paused view has to look for.
+        bool projectilesPending_ = false;
+        struct SightAsked {
+            int player = 0;
+            ComPtr<ID3D11Query> query;
+        };
+
+        // Answers normally take a frame or few. Past this many redraws behind, one goes unasked rather than piling up.
+        static constexpr std::size_t MostSightRounds = 4;
+        std::deque<std::vector<SightAsked>> sightRounds_;
+        std::vector<ComPtr<ID3D11Query>> spareSightQueries_;
+        std::vector<int> seenPlayers_;
+        std::vector<Sight> lastSights_;
+        bool sightsOwed_ = false;
+        UINT sightCapacity_ = 0;
+        ComPtr<ID3D11ShaderResourceView> paletteView_, handRowsView_;
+        ComPtr<ID3D11RasterizerState> raster_, handsRaster_;
+        ComPtr<ID3D11SamplerState> sampler_;
+        ComPtr<ID3D11DepthStencilState> depthWrite_, depthInFront_, depthBehind_, depthBehindOnce_, depthWriteMarked_, tintOnce_;
+        // Models' stencil numbers from StencilFirstModel up and pieces' from StencilFirstPiece. Models' faint ones are below both.
+        static constexpr UINT StencilFirstModel = 0x80, StencilFirstPiece = 0xc0;
+        ComPtr<ID3D11VertexShader> shadowCastVs_, shadowBoxVs_, screenVs_;
+        ComPtr<ID3D11PixelShader> litPs_, litCutoutPs_, shadowPs_, shadowMsPs_, haloPs_, haloMsPs_, stealthPs_, overlayPs_, washPs_, finishModelsPs_, finishModelsMsPs_;
+        ComPtr<ID3D11Buffer> haloConstants_, stealthConstants_, washConstants_;
+        ComPtr<ID3D11BlendState> addBlend_, modulateBlend_; // Overlays': light added, and the picture multiplied.
+        // Overlays' game objects, each in a holder of one section, by their looks, kept alive beside them.
+        std::map<const ChampionLook::Look*, std::pair<std::shared_ptr<const ChampionLook::Look>, GpuBody>> overlays_;
+        ComPtr<ID3D11SamplerState> clampSampler_;
+        // A single-sample copy of the picture under stealthed models and on-demand sections that read it, at its size.
+        ComPtr<ID3D11Texture2D> behind_;
+        ComPtr<ID3D11ShaderResourceView> behindView_, behindLinearView_;
+        // What the effects blend in and read, at the picture's size (MakeCopies).
+        ComPtr<ID3D11RenderTargetView> floatCopyTarget_, frameDepthTarget_;
+        ComPtr<ID3D11ShaderResourceView> floatCopyView_, frameDepthView_;
+        std::shared_ptr<MadeTargets> madeTargets_; // While a worker makes a new size.
+        // The desaturated copy of the picture, shown in its place while the camera asks for it. Made at its first use.
+        ComPtr<ID3D11Texture2D> greyed_;
+        ComPtr<ID3D11ShaderResourceView> greyedView_;
+        ComPtr<ID3D11RenderTargetView> greyedTarget_;
+        ComPtr<ID3D11BlendState> factorBlend_;
+        ComPtr<ID3D11PixelShader> desaturatePs_;
+        bool greyedShown_ = false;
+        // The copy with the camera's focus, shown in the picture's place while it asks for one, and the half-size picture
+        // and its far and near layers it is made from. Made at their first use.
+        Surface focused_;
+        std::array<Surface, 3> focusHalves_;
+        ComPtr<ID3D11PixelShader> focusHalvePs_, focusHalveMsPs_, focusBokehPs_, focusCombinePs_, focusCombineMsPs_;
+        ComPtr<ID3D11Buffer> focusConstants_;
+        bool focusedShown_ = false;
+        // The models alone, for a camera that asks for them apart. Made at its first use.
+        ComPtr<ID3D11Texture2D> models_;
+        ComPtr<ID3D11ShaderResourceView> modelsView_;
+        ComPtr<ID3D11RenderTargetView> modelsTarget_;
+        ComPtr<ID3D11PixelShader> modelsPs_, modelsMsPs_;
+        bool modelsShown_ = false;
+        HaloTable haloTable_{};
+        std::vector<D3D11_RECT> haloRects_;
+        ComPtr<ID3D11RasterizerState> scissorRaster_;
+        Matrix worldToClip_; // The picture's, as of this redraw.
+        // The game's shaders for champions: what they bind beside their own, and where models draw their linear light.
+        std::array<ComPtr<ID3D11SamplerState>, 9> gameSamplers_; // By the address modes across and down.
+        ComPtr<ID3D11Buffer> gameGlobals_;
+        ComPtr<ID3D11DepthStencilState> onModels_;
+        ComPtr<ID3D11RenderTargetView> modelLightTarget_;
+        ComPtr<ID3D11ShaderResourceView> modelLightView_;
+        std::vector<std::array<float, 4>> gameScratch_;
+        GameShaders::ParameterValues momentValues_;
+        // By the look's cube, which the bodies holding it keep alive until ReleaseModels.
+        std::map<const void*, ComPtr<ID3D11ShaderResourceView>> sharedCubes_;
+        ComPtr<ID3D11Buffer> modelConstants_, casterConstants_;
+        ComPtr<ID3D11ShaderResourceView> greyView_, flatView_, nothingView_, shadowView_;
+        // The far plane's depth, for a model's see-through material that reads the frame's depth: nothing stands in front.
+        ComPtr<ID3D11ShaderResourceView> farDepthView_;
+        ComPtr<ID3D11DepthStencilView> shadowTarget_, depthReadOnlyView_;
+        ComPtr<ID3D11ShaderResourceView> stencilReadView_;
+        ComPtr<ID3D11SamplerState> shadowSampler_;
+        ComPtr<ID3D11BlendState> shadowBlend_;
+        ComPtr<ID3D11DepthStencilState> shadowOnOthers_;
+        ComPtr<ID3D11RasterizerState> shadowRaster_;
+        std::shared_ptr<const MapLight::Field> light_;
+        // By cell, for lightWorld_.
+        std::unordered_map<std::uint64_t, std::optional<MapLight::Field::SunsSeen>> sunsSeen_;
+        std::unordered_map<LitPlace, MapLight::Light, LitPlaceHash> litPlaces_; // Of light_.
+        std::shared_ptr<const ShotFlight::Collision> lightWorld_;               // Set once light_ has its shadows.
+        std::vector<MapLight::Light> actorLights_;                              // One for each actor of this redraw that draws as a model.
+        std::vector<Caster> casters_;
+        std::vector<PointLight> lastLights_;
+        std::vector<PointState> lastPoints_;
+        std::vector<MapLookGpu::CaptureState> captureStates_;
+        std::vector<MoverState> lastMovers_;
+        std::vector<MapLookGpu::MoverState> moverStates_;
+        D3D11_VIEWPORT viewport_{};
+        std::size_t throughWallCapsuleVertices_ = 0;
+        ComPtr<ID3D11BlendState> blend_;
+        ComPtr<ID3D11Texture2D> shown_, multisampled_;
+        ComPtr<ID3D11ShaderResourceView> shownView_, shownLinearView_, depthReadView_, pictureView_;
+        ComPtr<ID3D11RenderTargetView> drawTarget_, linearTarget_;
+        ComPtr<ID3D11DepthStencilView> depthView_;
+        std::unique_ptr<MapLookGpu::Renderer> look_;
+        // The look while a worker makes it.
+        struct MadeLook {
+            std::atomic<bool> done{false};
+            std::unique_ptr<MapLookGpu::Renderer> look;
+        };
+
+        std::shared_ptr<MadeLook> madeLook_;
+        std::string lookProblem_;
+        std::vector<ComPtr<IUnknown>> retiring_;
+        // A piece of each map may be on the GPU, whichever one shows.
+        bool plainStarted_ = false, lookStarted_ = false, lookReady_ = false, showingLook_ = false, targetsForLook_ = false;
+        // The look's load isn't following the plain map's, so it has the tool to start.
+        bool plainFailed_ = false, barRunning_ = false, barWantsLook_ = false;
+        float plainSecondsDone_ = 0, lookSecondsDone_ = 0, barAt_ = 0;
+        std::uint64_t barFullAt_ = 0;
+        const char *plainStage_ = Starting, *lookStage_ = Starting, *barStage_ = Starting;
+        // Champions read before the bar started, as at the last frame, and since when that many.
+        std::size_t barChampionsBefore_ = 0, barChampionsDone_ = 0;
+        std::chrono::steady_clock::time_point barChampionDoneAt_;
+        // The tool's jobs finished before the bar started, as at the last frame, and when they last changed.
+        std::uint64_t barJobsBefore_ = 0;
+        GameFiles::Backlog barBacklog_;
+        std::uint64_t barBacklogMovedAt_ = 0, barStageSince_ = 0;
+        std::vector<ComPtr<ID3D11ShaderResourceView>> views_;
+        std::vector<bool> cutouts_;
+        std::vector<MapScene::Batch> batches_;
+        std::vector<ActorVertex> actorScratch_;
+        std::vector<Actor> lastActors_;
+        std::vector<ShotShape> lastShots_;
+        std::optional<Hands> lastHands_;
+        std::vector<ChampionModel::JointRows> handPalette_;
+        std::map<const ChampionModel::Body*, GpuBody> bodies_;
+        std::vector<PosedActor> posed_;
+        std::vector<ModelInstance> modelInstances_, weaponInstances_;
+        Camera lastCamera_;
+        double clock_ = 0; // Seconds on the replay's clock of the picture drawn last, which moving materials show.
+        std::string requestedMap_, uploadedMap_;
+        ImU32 lastBackground_ = 0;
+        std::size_t mapVerticesDone_ = 0, mapIndicesDone_ = 0;
+        UINT actorCapacity_ = 0, paletteCapacity_ = 0, instanceCapacity_ = 0, handRowsCapacity_ = 0, handInstanceCapacity_ = 0, ringVertexCount_ = 0, samples_ = 1, targetsSamples_ = 0, shadowAtlasSize_ = 0;
+        bool supportsMsaa2_ = false, supportsMsaa4_ = false, qualityInitialized_ = false;
+        Quality::Settings appliedQuality_;
+        std::size_t modelDraws_ = 0, modelTriangles_ = 0;
+        int width_ = 0, height_ = 0;
+        bool dirty_ = true, modelsPending_ = false;
+        std::uint64_t lastUsed_ = 0;
+        FightProbe::GpuTimer fightProbeGpu_;
+        std::vector<MapScene::Batch> fightProbeLookBatch_{MapScene::Batch{}};
+    };
+
+} // namespace MatchLedger::FightView::Detail

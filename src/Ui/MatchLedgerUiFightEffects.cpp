@@ -1,0 +1,2659 @@
+#include "Ui/MatchLedgerUiFightScene.h"
+#include "Ui/MatchLedgerUiReplayHud.h"
+
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cmath>
+#include <functional>
+#include <map>
+#include <numbers>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "Anticheat/DeviceCatalogue.h"
+#include "Anticheat/EquipPoints.h"
+#include "Anticheat/FlashEventLayout.h"
+#include "Assets/MatchLedgerMapScript.h"
+#include "Assets/MatchLedgerObjectiveMap.h"
+#include "FightView/MatchLedgerFightAim.h"
+#include "FightView/MatchLedgerMapEffects.h"
+#include "FightView/MatchLedgerShotFlight.h"
+#include "src/Game/ChampionNames.h"
+
+namespace MatchLedger::Ui::Detail {
+
+    namespace {
+        // The newest press of the alternate fire's toggles by a moment: its ToggleOn, its Fire, where the way in ended, and its
+        // ToggleOff, then the Generic1 that ends the way out. FLT_MAX for any not (yet) recorded.
+        struct SightPress {
+            float on = 0;
+            float fired = FLT_MAX;
+            float off = FLT_MAX;
+            float outEnds = FLT_MAX;
+        };
+
+        std::optional<SightPress> SightPressAt(std::span<const FlashRecord> flash, std::uint8_t player, float clock) {
+            constexpr std::uint8_t AltFireSlot = 16, ToggleOn = 0x56, ToggleOff = 0x57, Generic1 = 0x50;
+            constexpr float LookBack = 30, LongestWayOut = 1;
+            const auto mine = [player](const FlashRecord& record) { return record.player == player && record.slot == AltFireSlot; };
+            const auto before = Window(flash, clock - LookBack, clock);
+            const auto on = std::find_if(before.rbegin(), before.rend(), [&](const FlashRecord& record) { return mine(record) && record.code == ToggleOn; });
+            if (on == before.rend()) return std::nullopt;
+            SightPress press{on->at};
+            for (const FlashRecord& record : Window(flash, on->at, clock + LookBack)) {
+                if (!mine(record) || record.at <= on->at) continue;
+                if (record.code == ToggleOn) break;
+                if (press.off == FLT_MAX && press.fired == FLT_MAX && record.code == static_cast<std::uint8_t>(EventCode::Fire)) press.fired = record.at;
+                if (press.off == FLT_MAX && record.code == ToggleOff) press.off = record.at;
+                if (press.off != FLT_MAX && record.code == Generic1) {
+                    if (record.at - press.off <= LongestWayOut) press.outEnds = record.at;
+                    break;
+                }
+            }
+            return press;
+        }
+
+        float SightShare(std::span<const FlashRecord> flash, std::uint8_t player, float sightIn, float sightOut, float clock) {
+            const auto press = SightPressAt(flash, player, clock);
+            if (!press) return 0;
+            const float wayIn = press->fired != FLT_MAX ? press->fired - press->on : sightIn;
+            const auto inAt = [&](float moment) { return wayIn > 0 ? std::clamp((moment - press->on) / wayIn, 0.0f, 1.0f) : 1.0f; };
+            if (clock < press->off) return inAt(clock);
+            // The way out takes the post-hit delay for the share of the way in made and ends with Generic1
+            // (TgDevice_ToggleWithLockout), which a press back in before then leaves out.
+            const float wasIn = inAt(press->off);
+            const float outEnds = press->outEnds != FLT_MAX ? press->outEnds : press->off + sightOut * wasIn;
+            if (outEnds <= press->off) return 0;
+            return wasIn * (1 - std::clamp((clock - press->off) / (outEnds - press->off), 0.0f, 1.0f));
+        }
+
+        std::optional<float> FiredAt(std::span<const AbilityRecord> stream, float clock) {
+            const auto use = FightPose::LatestUse(stream, clock);
+            if (!use || clock >= use->end) return std::nullopt;
+            const auto byTime = [](const AbilityRecord& record, float at) { return record.at < at; };
+            for (auto record = std::lower_bound(stream.begin(), stream.end(), use->start, byTime); record != stream.end() && record->at <= clock; ++record)
+                if (record->code == static_cast<std::uint8_t>(EventCode::Fire)) return record->at;
+            return std::nullopt;
+        }
+
+        float RecordedZoom(std::span<const MeterRecord> meters, float clock) {
+            constexpr std::ptrdiff_t LongestLook = 256;
+            if (meters.empty()) return 0;
+            const auto* newest = LastAt(meters, clock);
+            const std::ptrdiff_t at = newest ? newest - meters.data() : 0, count = static_cast<std::ptrdiff_t>(meters.size());
+            for (std::ptrdiff_t step = 0; step < LongestLook; ++step) {
+                if (at - step >= 0 && meters[static_cast<std::size_t>(at - step)].zoom > 0) return meters[static_cast<std::size_t>(at - step)].zoom;
+                if (at + step < count && meters[static_cast<std::size_t>(at + step)].zoom > 0) return meters[static_cast<std::size_t>(at + step)].zoom;
+            }
+            return 0;
+        }
+
+    } // namespace
+
+    ScopeView ScopeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
+        constexpr unsigned AltFireSlot = 16;
+        const PlayerStreams* streams = s.StreamsOf(player.id);
+        if (!streams) return {};
+        const auto at = static_cast<float>(clock);
+        const auto altStream = streams->abilities[static_cast<std::size_t>(AbilityIndex(AltFireSlot))].View();
+        const auto* alt = LastAt(altStream, at);
+        if (!alt) return {};
+        if (mayLoad) ChampionAssets::RequestDeviceViews({&alt->device, 1});
+        const auto view = ChampionAssets::ReadDeviceView(alt->device);
+        if (view.overlay) HudArt::RequestMovieArt(*view.overlay);
+        const auto ids = s.streams->PlayerIds();
+        const auto slot = std::find(ids.begin(), ids.end(), player.id);
+        const auto flash = s.streams->Flash().View();
+        const auto flashPlayer = static_cast<std::uint8_t>(slot - ids.begin());
+        if (view.scopeFieldOfView > 0 && !view.overlay) {
+            const float share = slot == ids.end() ? 0 : SightShare(flash, flashPlayer, view.sightIn, view.sightOut, at);
+            if (share <= 0) return {};
+            return {view.scopeFieldOfView, std::nullopt, share, view.sightLens ? view.sightLens->At(share) : 0.0f};
+        }
+        // A scope is up from its Fire to its ToggleOff. Its uses can't tell: a press back in within 0.2 s, as quick hops in and
+        // out of Kinessa's scope are, joins two uses into one.
+        if (const auto press = slot == ids.end() ? std::nullopt : SightPressAt(flash, flashPlayer, at)) {
+            if (at < press->fired || at >= press->off) return {};
+        } else if (!FiredAt(altStream, at)) {
+            return {};
+        }
+        // While the device is being read, a recorded zoom still narrows the view.
+        const float angle = view.scopeFieldOfView > 0 ? view.scopeFieldOfView : view.overlay == MovieArt::Art::SniperScope || !view.known ? RecordedZoom(streams->meters.View(), at) : 0;
+        return {angle, view.overlay};
+    }
+
+    int ClipAt(const Snapshot& s, const Player& player, double clock) {
+        const PlayerStreams* streams = s.StreamsOf(player.id);
+        const int weapon = streams ? WeaponAt(streams->shots.View(), static_cast<float>(clock)) : 0;
+        return weapon ? ChampionAssets::ReadShotStyle(weapon, 0)->clip : 0;
+    }
+
+    namespace {
+        constexpr std::uint8_t AltFireEquip = 16;
+
+        float StartAmmo(const FlashRecord& event) {
+            return static_cast<float>(event.packed >> LocalAnticheat::FlashEventLayout::kExtraShift);
+        }
+
+        bool AltFireOf(const FlashRecord& event, std::uint8_t player) {
+            return event.player == player && event.slot == AltFireEquip;
+        }
+
+        // The most ammo a player's alternate fire started with in the whole recording, which cards can raise above its
+        // clip, read once as the recording grows.
+        float MostStartAmmoOf(const Streams& streams, std::uint8_t player) {
+            struct Read {
+                const Streams* streams = nullptr;
+                float firstAt = 0;
+                std::size_t read = 0;
+                float most = 0;
+            };
+
+            static std::map<std::uint8_t, Read> reads;
+            const auto flash = streams.Flash().View();
+            if (flash.empty()) return 0;
+            Read& read = reads[player];
+            if (read.streams != &streams || read.firstAt != flash.front().at || read.read > flash.size()) read = {&streams, flash.front().at};
+            for (; read.read < flash.size(); ++read.read) {
+                const FlashRecord& event = flash[read.read];
+                if (AltFireOf(event, player) && event.code == static_cast<std::uint8_t>(EventCode::Start)) read.most = (std::max)(read.most, StartAmmo(event));
+            }
+            return read.most;
+        }
+
+    } // namespace
+
+    std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
+        constexpr std::size_t LoadoutAltFire = 4;
+        const PlayerStreams* streams = s.StreamsOf(player.id);
+        if (!streams) return std::nullopt;
+        const auto at = static_cast<float>(clock);
+        int device = HudArt::DevicesOf(player.profile).altFire;
+        if (const auto* loadout = LastAt(streams->loadout.View(), at); loadout && loadout->devices[LoadoutAltFire] > 0) device = loadout->devices[LoadoutAltFire];
+        if (const auto* alt = LastAt(streams->abilities[static_cast<std::size_t>(AbilityIndex(AltFireEquip))].View(), at)) device = alt->device;
+        if (device <= 0) return std::nullopt;
+        if (mayLoad) ChampionAssets::RequestDeviceViews({&device, 1});
+        const auto view = ChampionAssets::ReadDeviceView(device);
+        if (!view.moonlight || view.clip <= 0) return std::nullopt;
+        HudArt::RequestMovieArt(MovieArt::Art::Moonlight);
+
+        const auto ids = s.streams->PlayerIds();
+        const auto slot = std::find(ids.begin(), ids.end(), player.id);
+        if (slot == ids.end()) return std::nullopt;
+        const auto flashPlayer = static_cast<std::uint8_t>(slot - ids.begin());
+        // Each heal arrow's start records the Moonlight before the arrow spends it. Cards raise the most she holds and, as
+        // far as recordings show, the refill alike; a refill starts about half a second after the heal stops.
+        const float most = (std::max)(view.clip, MostStartAmmoOf(*s.streams, flashPlayer));
+        const float perSecond = (std::max)(view.ammoPerSecond * most / view.clip, 1.0f);
+        constexpr float RefillWait = 0.5f;
+        // Twice a refill from empty: a start further away than this says nothing about now.
+        const float reach = 2 * (most / perSecond + RefillWait);
+
+        const FlashRecord* last = nullptr;
+        const FlashRecord* next = nullptr;
+        float stoppedAt = -1;
+        for (const FlashRecord& event : Window(s.streams->Flash().View(), at - reach, at + reach)) {
+            if (!AltFireOf(event, flashPlayer)) continue;
+            const auto code = static_cast<EventCode>(event.code);
+            if (code == EventCode::Start) {
+                if (event.at <= at) {
+                    last = &event;
+                    stoppedAt = -1;
+                } else if (!next) {
+                    next = &event;
+                }
+            } else if ((code == EventCode::Stop || code == EventCode::Interrupt || code == EventCode::InterruptAlternate) && last && stoppedAt < 0 && !next) {
+                stoppedAt = event.at;
+            }
+        }
+
+        float moonlight = most;
+        if (!last) {
+            if (next) moonlight = StartAmmo(*next);
+        } else {
+            const float spent = (std::max)(StartAmmo(*last) - view.ammoPerShot, 0.0f);
+            if (stoppedAt < 0 || stoppedAt > at) {
+                // Within a heal, down toward the next arrow's start, or what this one left at the stop.
+                const bool nextInHeal = next && (stoppedAt < 0 || next->at <= stoppedAt);
+                const float until = nextInHeal ? next->at : stoppedAt;
+                const float to = nextInHeal ? StartAmmo(*next) : spent;
+                const float share = until > last->at ? std::clamp((at - last->at) / (until - last->at), 0.0f, 1.0f) : 1.0f;
+                moonlight = StartAmmo(*last) + (to - StartAmmo(*last)) * share;
+            } else {
+                const float filling = stoppedAt + RefillWait;
+                float rate = perSecond;
+                float from = filling;
+                if (next && StartAmmo(*next) < most - view.ammoPerShot * 0.5f) {
+                    // Not full again by the next heal: up at the refill's rate so as to meet the next start.
+                    const float rise = (std::max)(StartAmmo(*next) - spent, 0.0f);
+                    from = (std::max)(stoppedAt, next->at - rise / perSecond);
+                    rate = next->at > from ? rise / (next->at - from) : 0;
+                } else if (next && next->at > filling) {
+                    // Full by the next heal, however much faster than the tables say the cards made it.
+                    rate = (std::max)(perSecond, (most - spent) / (next->at - filling));
+                }
+                moonlight = spent + rate * (std::max)(at - from, 0.0f);
+            }
+        }
+        return std::clamp(moonlight / most, 0.0f, 1.0f);
+    }
+
+    namespace {
+        constexpr double BodyRadius = 45, BodyHalfHeight = 100;
+
+        std::optional<Position> OpponentOnRay(const std::map<int, FightPose::Track>& opponents, const Position& eye, const Position& along, float clock) {
+            std::optional<Position> nearest;
+            double nearestAhead = DBL_MAX;
+            for (const auto& [id, track] : opponents) {
+                const auto at = StandingAt(track, clock);
+                if (!at) continue;
+                const double ahead = (at->x - eye.x) * along.x + (at->y - eye.y) * along.y + (at->z - eye.z) * along.z;
+                const Position closest{eye.x + along.x * ahead, eye.y + along.y * ahead, eye.z + along.z * ahead};
+                if (ahead <= 0 || ahead >= nearestAhead || std::hypot(closest.x - at->x, closest.y - at->y) > BodyRadius || std::abs(closest.z - at->z) > BodyHalfHeight) continue;
+                if (const auto world = ShotFlight::WorldCollision(); world && world->Trace(eye, closest)) continue;
+                nearest = at;
+                nearestAhead = ahead;
+            }
+            return nearest;
+        }
+
+        std::optional<Position> OpponentHolding(const std::map<int, FightPose::Track>& opponents, const Position& point, float clock) {
+            for (const auto& [id, track] : opponents)
+                if (const auto at = StandingAt(track, clock); at && std::hypot(point.x - at->x, point.y - at->y) <= BodyRadius && std::abs(point.z - at->z) <= BodyHalfHeight) return at;
+            return std::nullopt;
+        }
+
+        BinocularsView BinocularsAt(const Snapshot& s, const Player& player, const FightPose::Track* own, const std::map<int, FightPose::Track>& opponents, const FightEyes& eyes, float shown, float clock) {
+            constexpr int Shells = 3;
+            constexpr float ArrowsTween = 0.1f, RadiansPerDegree = 0.017453292f;
+            BinocularsView view;
+            view.yaw = static_cast<int>(std::lround(eyes.yaw / 360.0f * 65536.0f)) & 0xFFFF;
+            const float yaw = eyes.yaw * RadiansPerDegree, pitch = eyes.pitch * RadiansPerDegree;
+            const Position along{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
+            if (const auto target = OpponentOnRay(opponents, eyes.at, along, clock)) {
+                const auto pawn = own ? StandingAt(*own, clock) : std::nullopt;
+                const Position from = pawn.value_or(eyes.at);
+                view.target = true;
+                view.range = static_cast<float>(std::hypot(target->x - from.x, target->y - from.y, target->z - from.z));
+            }
+
+            struct Shell {
+                float at, refire;
+            };
+
+            std::vector<Shell> shells;
+            const int slot = SlotOfPlayer(s, player.id);
+            for (const FlashRecord& event : Window(s.streams->Flash().View(), shown, clock)) {
+                const auto* point = LocalAnticheat::EquipPoints::Find(event.slot);
+                if (event.player != slot || event.code != static_cast<std::uint8_t>(EventCode::Start) || !point || point->group != LocalAnticheat::EquipPoints::Group::Support) continue;
+                const int left = static_cast<int>(event.packed >> LocalAnticheat::FlashEventLayout::kExtraShift);
+                view.shellsUsed = std::clamp(Shells + 1 - left, 0, Shells);
+                shells.push_back({event.at, event.value});
+            }
+            const auto refireAt = [&shells](float at) {
+                const auto last = std::find_if(shells.rbegin(), shells.rend(), [at](const Shell& shell) { return shell.at <= at; });
+                return last == shells.rend() || last->refire <= 0 ? 0.0f : (std::max)(0.0f, last->refire - (at - last->at)) / last->refire;
+            };
+
+            view.refire = refireAt(clock);
+            // The lock changes as the scene comes up locked, at each shell and when its wait runs out; the arrows tween then.
+            const auto lockedAt = [&](float at) { return at >= shown && view.target && refireAt(at) <= 0; };
+            std::vector<float> changes{shown};
+            for (const Shell& shell : shells) {
+                changes.push_back(shell.at);
+                changes.push_back(shell.at + shell.refire);
+            }
+            constexpr float JustBefore = 1e-3f;
+            float changed = -FLT_MAX;
+            for (const float at : changes)
+                if (at <= clock && lockedAt(at) != lockedAt(at - JustBefore)) changed = (std::max)(changed, at);
+            view.arrowsMoved = changed > -FLT_MAX ? (std::min)(1.0f, (clock - changed) / ArrowsTween) : 1.0f;
+            return view;
+        }
+
+        int FireModeAt(const PlayerStreams& streams, std::span<const AbilityRecord> cycler, float clock) {
+            constexpr int Modes = 3;
+            const auto usesBetween = [cycler](float from, float to) { return static_cast<int>(std::count_if(cycler.begin(), cycler.end(), [&](const AbilityRecord& record) { return record.at > from && record.at <= to && record.code == static_cast<std::uint8_t>(EventCode::Fire); })); };
+            const auto shots = streams.shots.View();
+            const auto primary = [](const ShotRecord& shot) { return shot.slot <= 1; };
+            const auto upTo = std::upper_bound(shots.begin(), shots.end(), clock, [](float at, const ShotRecord& shot) { return at < shot.at; });
+            if (const auto last = std::find_if(std::make_reverse_iterator(upTo), shots.rend(), primary); last != shots.rend()) return (last->mode + usesBetween(last->at, clock)) % Modes;
+            if (const auto next = std::find_if(upTo, shots.end(), primary); next != shots.end()) return ((next->mode - usesBetween(clock, next->at)) % Modes + Modes) % Modes;
+            return usesBetween(-FLT_MAX, clock) % Modes;
+        }
+
+        SevenView SevenAt(const PlayerStreams& streams, const FightPose::Track* own, const std::map<int, FightPose::Track>& opponents, int ultimate, std::span<const AbilityRecord> cycler, std::optional<float> fired, float clock) {
+            constexpr int StartDistance = 50, Frames = 100;
+            constexpr double DistanceUnit = 16;
+            SevenView view;
+            view.fireMode = FireModeAt(streams, cycler, clock);
+            view.ult = fired.has_value();
+            if (!view.ult || !own) return view;
+            int distance = StartDistance;
+            for (const ShotRecord& shot : Window(streams.shots.View(), *fired, clock)) {
+                const auto from = shot.device == ultimate ? StandingAt(*own, shot.at) : std::nullopt;
+                const auto target = from ? OpponentHolding(opponents, {shot.x, shot.y, shot.z}, shot.at) : std::nullopt;
+                if (target) distance = static_cast<int>(std::hypot(target->x - from->x, target->y - from->y, target->z - from->z) / DistanceUnit);
+            }
+            view.circleFrame = std::clamp(Frames - 1 - distance, 0, Frames - 1);
+            return view;
+        }
+
+    } // namespace
+
+    void TakeUltimateScenes(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, const FightEyes& eyes, double moment, bool mayLoad, FightPicture& picture) {
+        constexpr unsigned UltimateSlot = 2, AltFireSlot = 16;
+        constexpr std::size_t LoadoutUltimate = 1;
+        const PlayerStreams* streams = s.StreamsOf(player.id);
+        if (!streams) return;
+        const auto clock = static_cast<float>(moment);
+        const auto ult = streams->abilities[static_cast<std::size_t>(AbilityIndex(UltimateSlot))].View();
+        int device = HudArt::DevicesOf(player.profile).ultimate;
+        if (const auto* loadout = LastAt(streams->loadout.View(), clock); loadout && loadout->devices[LoadoutUltimate] > 0) device = loadout->devices[LoadoutUltimate];
+        if (const auto* last = LastAt(ult, clock)) device = last->device;
+        if (device <= 0) return;
+        if (mayLoad) ChampionAssets::RequestDeviceViews({&device, 1});
+        const auto overlay = ChampionAssets::ReadDeviceView(device).overlay;
+        if (overlay != MovieArt::Art::Binoculars && overlay != MovieArt::Art::SevenUlt) return;
+        HudArt::RequestMovieArt(*overlay);
+        // Opponents a running live fight hides stay out, as they do from the picture.
+        std::map<int, FightPose::Track> opponents;
+        for (const auto& [id, track] : tracks)
+            if (const Player* other = PlayerById(s, id); other && other->team != player.team && !HiddenWhileFightRuns(s, fight, *other)) opponents.emplace(id, track);
+        const auto own = tracks.find(player.id);
+        const FightPose::Track* ownTrack = own != tracks.end() ? &own->second : nullptr;
+        const auto fired = FiredAt(ult, clock);
+        if (overlay == MovieArt::Art::Binoculars && fired) picture.binoculars = BinocularsAt(s, player, ownTrack, opponents, eyes, *fired, clock);
+        if (overlay == MovieArt::Art::SevenUlt) picture.seven = SevenAt(*streams, ownTrack, opponents, device, streams->abilities[static_cast<std::size_t>(AbilityIndex(AltFireSlot))].View(), fired, clock);
+    }
+
+    namespace {
+        float LensOf(const ChampionAssets::Hands& hands, const FightPose::Doings& doings, double clock) {
+            return hands.swappedFieldOfView > 0 && FightPose::InSecondStance(hands.moves.abilities, doings, static_cast<float>(clock)) ? hands.swappedFieldOfView : hands.fieldOfView;
+        }
+    } // namespace
+
+    std::optional<FightView::Hands> HandsAt(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const FightPose::Doings& doings, double clock, bool mayLoad) {
+        const ChampionAssets::Look look{player.profile, player.skin, player.weaponSkin, player.champion};
+        if (mayLoad) ChampionAssets::RequestHands(look);
+        const auto loaded = ChampionAssets::ReadHands(look);
+        const auto track = tracks.find(player.id);
+        if (!loaded.hands || track == tracks.end()) return std::nullopt;
+        auto pose = FightPose::ChooseHands(*loaded.hands, track->second, doings, clock);
+        if (!pose.count) return std::nullopt;
+        FightView::Hands hands{look, pose};
+        hands.fieldOfView = LensOf(*loaded.hands, doings, clock);
+        hands.settings = FightPose::ScriptedSettings(player.champion, doings, clock, true, [&] { return ClipAt(s, player, clock); });
+        if (const int ability = loaded.hands->onDemandAbility; ability >= 0) {
+            const auto use = FightPose::LatestUse(doings, static_cast<std::size_t>(ability), static_cast<float>(clock));
+            // The dragon's material forms over TgDeviceForm_AccursedArm's m_fActivationTime from the use's start, and unforms
+            // over it again from the end, which its Form parameter follows.
+            constexpr float FormsOver = 0.4f;
+            const float formed = use ? std::clamp(std::min(static_cast<float>(clock - use->start), static_cast<float>(use->end - clock) + FormsOver) / FormsOver, 0.0f, 1.0f) : 0.0f;
+            hands.showOnDemand = formed > 0;
+            const ChampionLook::Setting form{"Form", {formed, formed, formed, formed}};
+            hands.settings.body.push_back(form);
+            hands.settings.weapon.push_back(form);
+        }
+        if (const auto body = AimingBodyAt(track->second, static_cast<float>(clock))) hands.body = body->at;
+        return hands;
+    }
+
+    std::optional<Position> SocketThroughEyes(const FightView::Camera& camera, const ChampionAssets::Hands& seen, float handsFieldOfView, const ChampionModel::Pose& pose, const ChampionAssets::MeshSocket& socket, Effects::Vec3* facing, float lowered, Effects::Vec3* socketUp, bool behindEyes) {
+        constexpr float UnitsPerMetre = 100, RadiansPerDegree = 0.017453292f, MostTip = 40 * RadiansPerDegree, MostSink = 0.2f;
+        if (socket.joint.empty() || !camera.firstPerson) return std::nullopt;
+        const auto rows = ChampionModel::JointMatrix(*seen.clips, pose, seen.clips->FindJoint(socket.joint));
+        if (!rows) return std::nullopt;
+        const auto& m = rows->rows;
+        const auto moved = AlongJoint(m, socket.offset);
+        const float tc = std::cos(lowered * MostTip), ts = std::sin(lowered * MostTip);
+        const auto tipped = [&](float ahead, float up) { return std::array<float, 2>{ahead * tc + up * ts, up * tc - ahead * ts}; };
+        const float held[3] = {moved[0] / UnitsPerMetre + m[0][3], moved[1] / UnitsPerMetre + m[1][3], moved[2] / UnitsPerMetre + m[2][3]};
+        const auto [tippedAhead, tippedUp] = tipped(held[0], held[1]);
+        const float point[3] = {tippedAhead, tippedUp - lowered * MostSink, held[2]};
+        if (point[0] <= 0 && !behindEyes) return std::nullopt;
+        const float handsHalf = std::tan(handsFieldOfView * RadiansPerDegree / 2);
+        const float lens = handsHalf > 0 ? std::tan(camera.fieldOfView * RadiansPerDegree / 2) / handsHalf : 1;
+        const float ahead = point[0], up = point[1] * lens, right = point[2] * lens;
+        // The hands' model looks along +X with +Y up and +Z right, as the eye's frame does (FightView's FrameOf, in engine axes).
+        const float cy = std::cos(camera.yaw), sy = std::sin(camera.yaw), cp = std::cos(camera.pitch), sp = std::sin(camera.pitch);
+        const float forwardAxis[3] = {cp * cy, cp * sy, sp}, rightAxis[3] = {-sy, cy, 0}, upAxis[3] = {-sp * cy, -sp * sy, cp};
+        Position at = camera.target;
+        at.x += (forwardAxis[0] * ahead + rightAxis[0] * right + upAxis[0] * up) * UnitsPerMetre;
+        at.y += (forwardAxis[1] * ahead + rightAxis[1] * right + upAxis[1] * up) * UnitsPerMetre;
+        at.z += (forwardAxis[2] * ahead + rightAxis[2] * right + upAxis[2] * up) * UnitsPerMetre;
+        const auto inWorld = [&](const std::array<float, 3>& axis) {
+            auto along = AlongJoint(m, axis);
+            const auto [alongAhead, alongUp] = tipped(along[0], along[1]);
+            along[0] = alongAhead;
+            along[1] = alongUp;
+            return Effects::Vec3{forwardAxis[0] * along[0] + upAxis[0] * along[1] + rightAxis[0] * along[2], forwardAxis[1] * along[0] + upAxis[1] * along[1] + rightAxis[1] * along[2], forwardAxis[2] * along[0] + upAxis[2] * along[1] + rightAxis[2] * along[2]};
+        };
+        if (facing) *facing = inWorld(socket.facing);
+        if (socketUp) *socketUp = inWorld(socket.up);
+        return at;
+    }
+
+    std::optional<Position> OwnSocketAtMoment(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const std::string& socket, double moment, bool keep, bool behindEyes) {
+        const auto seen = ChampionAssets::ReadHands({player.profile, player.skin, player.weaponSkin, player.champion}).hands;
+        const auto track = tracks.find(player.id);
+        const auto found = seen ? seen->sockets.find(socket) : ChampionAssets::MeshSockets::const_iterator();
+        if (!seen || !seen->clips || track == tracks.end() || found == seen->sockets.end()) return std::nullopt;
+        const double acting = moment + ActionsLead(s, player.id);
+        const ScopeView scope = ScopeAt(s, player, acting, false);
+        // Only places in front of the eyes are kept.
+        return KeptSocket({seen.get(), track->second.points.data(), static_cast<float>(moment), scope.fieldOfView * scope.share, socket}, keep && !behindEyes, [&]() -> std::optional<Position> {
+            auto eyes = EyesAt(tracks, player, moment);
+            if (!eyes) return std::nullopt;
+            eyes->at.z += WhileFiringAt(s, player, acting, false).eyeShift;
+            auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
+            camera.fieldOfView = scope.Narrowed(camera.fieldOfView);
+            const auto doings = HandDoingsOf(s, player.id, acting);
+            const auto pose = FightPose::ChooseHands(*seen, track->second, doings, acting);
+            return pose.count ? SocketThroughEyes(camera, *seen, LensOf(*seen, doings, acting) + scope.lensShift, pose, found->second, nullptr, 0, nullptr, behindEyes) : std::nullopt;
+        });
+    }
+
+    FightPose::Doings DoingsOf(const Snapshot& s, int id) {
+        FightPose::Doings doings;
+        const PlayerStreams* streams = s.streams ? s.StreamsOf(id) : nullptr;
+        if (!streams) return doings;
+        for (std::size_t ability = 0; ability < ChampionMoves::AbilitySlots; ++ability)
+            doings.abilities[ability] = streams->abilities[static_cast<std::size_t>(AbilityIndex(ChampionMoves::AbilityEquipSlotOf[ability]))].View();
+        doings.slot = static_cast<std::uint8_t>(SlotOfPlayer(s, id));
+        doings.flash = s.streams->OwnFlash(doings.slot);
+        if (const auto ring = s.streams->Flash().View(); !ring.empty()) doings.ringEnd = ring.back().at;
+        doings.shots = streams->shots.View();
+        doings.emotes = streams->emotes.View();
+        doings.states = streams->state.View();
+        doings.deployableIndex = s.streams->DeployableIndex().View();
+        doings.deployables = s.streams->Deployables().View();
+        doings.points = streams->tracks.View();
+        return doings;
+    }
+
+    double PingSeconds(std::span<const ScoresRecord> scores) {
+        constexpr double PingUnit = 0.004;
+        std::vector<std::int32_t> pings;
+        for (const ScoresRecord& record : scores)
+            if (record.ping > 0) pings.push_back(record.ping);
+        if (pings.empty()) return 0;
+        const auto middle = pings.begin() + static_cast<std::ptrdiff_t>(pings.size() / 2);
+        std::nth_element(pings.begin(), middle, pings.end());
+        return *middle * PingUnit;
+    }
+
+    // Their game fires on the click and moves their view at once; the server's word of the fire comes back a round trip and a
+    // tick later, and is what the recording holds. Measured between the recoil kicks their game applied and the weapon's
+    // Fires that followed (on Androxus's matches 53 to 58 ms, middle of each), or without enough kicks from their ping:
+    // those matches' 36 to 44 ms came within a few ms of the kicks with a tick added.
+    double ActionsLead(const Snapshot& s, int id) {
+        constexpr std::size_t FewestKicks = 8;
+        constexpr std::uint8_t WeaponEquip = 1;
+        constexpr float KickBefore = 0.02f, LongestEcho = 0.2f;
+        constexpr double ServerTick = 0.016, LongestLead = 0.6;
+        const Player* player = PlayerById(s, id);
+        const PlayerStreams* streams = player && player->local && !s.replay && s.streams ? s.StreamsOf(id) : nullptr;
+        const int slot = streams ? SlotOfPlayer(s, id) : -1;
+        if (slot < 0) return 0;
+        const auto kicks = streams->recoils.View();
+        const auto flash = s.streams->OwnFlash(static_cast<std::size_t>(slot));
+        const auto scores = streams->scores.View();
+        struct Kept {
+            const Streams* streams = nullptr;
+            int id = 0;
+            std::size_t kicks = 0, flash = 0, scores = 0;
+            double lead = 0;
+        };
+        static Kept kept;
+        if (kept.streams == s.streams.get() && kept.id == id && kept.kicks == kicks.size() && kept.flash == flash.size() && kept.scores == scores.size()) return kept.lead;
+
+        std::vector<float> fires;
+        for (const FlashRecord& record : flash) {
+            const auto code = static_cast<EventCode>(record.code);
+            if (record.player == slot && record.slot == WeaponEquip && (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti)) fires.push_back(record.at);
+        }
+        std::vector<float> echoes;
+        for (const RecoilRecord& kick : kicks) {
+            const auto fire = std::lower_bound(fires.begin(), fires.end(), kick.at - KickBefore);
+            if (fire != fires.end() && *fire - kick.at <= LongestEcho) echoes.push_back(*fire - kick.at);
+        }
+        double lead = 0;
+        if (echoes.size() >= FewestKicks) {
+            const auto middle = echoes.begin() + static_cast<std::ptrdiff_t>(echoes.size() / 2);
+            std::nth_element(echoes.begin(), middle, echoes.end());
+            lead = *middle;
+        } else if (const double ping = PingSeconds(scores); ping > 0) {
+            lead = ping + ServerTick;
+        }
+        kept = {s.streams.get(), id, kicks.size(), flash.size(), scores.size(), std::clamp(lead, 0.0, LongestLead)};
+        return kept.lead;
+    }
+
+    FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock) {
+        FightPose::Doings doings = DoingsOf(s, id);
+        for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
+            const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
+            if (!last) continue;
+            const auto firing = ChampionAssets::ReadDeviceView(last->device).whileFiring;
+            if (!firing.toggles) continue;
+            doings.togglingEquips |= std::uint64_t{1} << ChampionMoves::AbilityEquipSlotOf[ability];
+            doings.toggleSeconds = firing.toggleSeconds;
+        }
+        return doings;
+    }
+
+    ViewWhileFiring WhileFiringAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
+        // Pawn.UpdateEyeHeight's 10 a second, which TgPawn scales by m_fEyeHeightSmoothFactor (1 unless a device sets it), and
+        // TgDeviceForm's m_fWhileFiringCameraAnimBlendInTime and BlendOutTime.
+        constexpr float EyeRate = 10, CameraBlend = 0.2f;
+        const auto doings = DoingsOf(s, player.id);
+        const auto at = static_cast<float>(clock);
+        ViewWhileFiring view;
+        for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
+            const auto* last = LastAt(doings.abilities[ability], at);
+            if (!last) continue;
+            if (mayLoad) ChampionAssets::RequestDeviceViews({&last->device, 1});
+            const auto firing = ChampionAssets::ReadDeviceView(last->device).whileFiring;
+            if (firing.eyeShift == 0 && firing.fieldOfView == 0) continue;
+            const auto use = FightPose::LatestUse(doings, ability, at);
+            if (!use || at < use->start) continue;
+            const float held = (std::min)(at, use->end) - use->start, after = (std::max)(0.0f, at - use->end);
+            const float reached = 1 - std::exp(-EyeRate * firing.eyeEase * held);
+            view.eyeShift += firing.eyeShift * reached * std::exp(-EyeRate * after);
+            const float blend = (std::min)(1.0f, held / CameraBlend) * (1 - (std::min)(1.0f, after / CameraBlend));
+            view.fieldOfView += firing.fieldOfView * blend;
+        }
+        return view;
+    }
+
+    namespace {
+        Outside OutsideEyesAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, const std::optional<std::pair<float, float>>& onPawn) {
+            const auto clock = static_cast<float>(moment);
+            if (FightPose::EmoteAt(doings, clock)) return Outside::Other;
+            // TgPawn_ImaniAvatar.ShouldBeFirstPersonThisTick is never true.
+            if (onPawn && clock >= onPawn->first && clock < onPawn->second) return Outside::Other;
+            if (const TrackRecord* point = track ? FightPose::PointAt(*track, moment) : nullptr) {
+                if (((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted) return Outside::Mount;
+                if ((point->flags >> TrackPolymorphShift) & TrackPolymorphMask) return Outside::Other;
+            }
+            if (const auto* state = LastAt(doings.states, clock); state && state->mount) return Outside::Mount;
+            for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
+                const auto& stream = doings.abilities[ability];
+                if (const auto* last = LastAt(stream, clock)) {
+                    if (mayLoad) ChampionAssets::RequestDeviceViews({&last->device, 1});
+                    const auto use = FightPose::LatestUse(doings, ability, clock);
+                    if (use && clock < use->end) {
+                        const auto view = ChampionAssets::ReadDeviceView(last->device);
+                        if (view.thirdPerson || view.thirdPersonWhileAiming) return Outside::Other;
+                    }
+                }
+                const auto next = std::upper_bound(stream.begin(), stream.end(), clock, [](float at, const AbilityRecord& record) { return at < record.at; });
+                if (next != stream.end() && next->code == static_cast<std::uint8_t>(EventCode::Start) && (next->flags & AbilityActive)) {
+                    if (mayLoad) ChampionAssets::RequestDeviceViews({&next->device, 1});
+                    const auto view = ChampionAssets::ReadDeviceView(next->device);
+                    if (view.setupTime > 0 && (view.thirdPersonWhileAiming || view.thirdPerson) && clock >= next->at - view.setupTime) return Outside::Other;
+                }
+            }
+            return Outside::No;
+        }
+
+    } // namespace
+
+    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, const std::optional<std::pair<float, float>>& onPawn) {
+        constexpr double Step = 1.0 / 60;
+        constexpr float OutSeconds = 0.2f, InSeconds = 0.2f, InOffMountSeconds = 0.1f;
+        // Longer than any move, so the share is settled where the walk starts.
+        constexpr int Steps = CameraMoveSteps;
+        const double last = std::floor(moment / Step);
+        Outside wanted = OutsideEyesAt(track, doings, (last - Steps) * Step, false, onPawn);
+        CameraOut out{wanted != Outside::No ? 1.0f : 0.0f, wanted};
+        const auto follow = [&](double seconds) {
+            if (wanted != Outside::No) {
+                out.share = (std::min)(1.0f, out.share + static_cast<float>(seconds) / OutSeconds);
+                out.why = wanted;
+            } else {
+                out.share = (std::max)(0.0f, out.share - static_cast<float>(seconds) / (out.why == Outside::Mount ? InOffMountSeconds : InSeconds));
+            }
+        };
+
+        for (int step = Steps - 1; step >= 0; --step) {
+            follow(Step);
+            wanted = OutsideEyesAt(track, doings, (last - step) * Step, mayLoad && step == 0, onPawn);
+        }
+
+        follow(moment - last * Step);
+        out.now = wanted;
+        return out;
+    }
+
+    float MountOffsetShare(std::span<const PlayerStateRecord> states, float clock) {
+        constexpr std::uint8_t Summoning = 1;
+        constexpr std::ptrdiff_t LongestWalk = 64;
+        const auto next = std::upper_bound(states.begin(), states.end(), clock, [](float at, const PlayerStateRecord& record) { return at < record.at; });
+        if (next == states.begin() || std::prev(next)->mount != Summoning) return 1;
+        auto first = std::prev(next);
+        while (first != states.begin() && std::prev(first)->mount == Summoning && next - first < LongestWalk)
+            --first;
+        const auto limit = next + (std::min)(states.end() - next, LongestWalk);
+        const auto end = std::find_if(next, limit, [](const PlayerStateRecord& record) { return record.mount != Summoning; });
+        if (end == limit || end->at <= first->at) return 0;
+        const float share = std::clamp((clock - first->at) / (end->at - first->at), 0.0f, 1.0f);
+        return share * share * (3 - 2 * share);
+    }
+
+    double ClearShare(const Position& pivot, const Position& eye) {
+        constexpr double Clearance = 24;
+        const double length = std::hypot(eye.x - pivot.x, eye.y - pivot.y, eye.z - pivot.z);
+        const auto world = length > 0 ? ShotFlight::WorldCollision() : nullptr;
+        const auto hit = world ? world->Trace(pivot, eye) : std::nullopt;
+        return hit ? (std::max)(0.0, hit->fraction * length - Clearance) / length : 1;
+    }
+
+    Position ClearOfWalls(const Position& pivot, const Position& eye) {
+        const double kept = ClearShare(pivot, eye);
+        return {pivot.x + (eye.x - pivot.x) * kept, pivot.y + (eye.y - pivot.y) * kept, pivot.z + (eye.z - pivot.z) * kept};
+    }
+
+    FightView::Camera CameraFrom(const Position& pivot, const Position& from, float yaw, float pitch, const std::array<double, 3>& offset) {
+        constexpr double RadiansPerDegree = 0.017453292519943;
+        const double turn = yaw * RadiansPerDegree, tilt = pitch * RadiansPerDegree;
+        const double along[3] = {std::cos(tilt) * std::cos(turn), std::cos(tilt) * std::sin(turn), std::sin(tilt)};
+        const double right[3] = {-std::sin(turn), std::cos(turn), 0};
+        const double upward[3] = {-std::sin(tilt) * std::cos(turn), -std::sin(tilt) * std::sin(turn), std::cos(tilt)};
+        Position eye = from;
+        eye.x += along[0] * offset[0] + right[0] * offset[1] + upward[0] * offset[2];
+        eye.y += along[1] * offset[0] + right[1] * offset[1] + upward[1] * offset[2];
+        eye.z += along[2] * offset[0] + right[2] * offset[1] + upward[2] * offset[2];
+        return FightView::ThroughEyes(ClearOfWalls(pivot, eye), yaw, pitch);
+    }
+
+    OutOfEyes BehindEyes(const FightEyes& eyes, const CameraOut& out, const ChampionAssets::Mount* mount, float mountArrived) {
+        constexpr std::array<double, 3> FirstPerson{-142, 0, 25}, Forced{-250, 0, 30};
+        constexpr float MountedFieldOfView = 90;
+        std::array<double, 3> target = Forced;
+        float most = 1;
+        if (out.why == Outside::Mount) {
+            const std::array<float, 3> ridden = mount ? mount->cameraOffset : ChampionAssets::Mount{}.cameraOffset;
+            for (std::size_t axis = 0; axis < target.size(); ++axis)
+                target[axis] = Forced[axis] + (ridden[axis] - Forced[axis]) * mountArrived;
+            most = 1 + ((mount ? mount->cameraZoom : 1) - 1) * mountArrived;
+        }
+
+        const float zoom = out.share * most;
+        const double blend = (std::min)(zoom, 1.0f);
+        std::array<double, 3> offset{};
+        for (std::size_t axis = 0; axis < offset.size(); ++axis)
+            offset[axis] = FirstPerson[axis] + (target[axis] - FirstPerson[axis]) * blend;
+        offset[0] *= zoom;
+        offset[2] *= zoom;
+        OutOfEyes behind{CameraFrom(eyes.at, eyes.at, eyes.yaw, eyes.pitch, offset), zoom};
+        if (out.now == Outside::Mount) behind.camera.fieldOfView = MountedFieldOfView;
+        return behind;
+    }
+
+    std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s) {
+        const auto [first, second] = Sides(s);
+        std::array<std::vector<const Player*>, 2> rows;
+        for (const auto& [id, p] : s.players)
+            if (p.team >= 0 && (p.team == first || p.team == second)) rows[p.team == first ? 0 : 1].push_back(&p);
+        for (auto& row : rows)
+            std::stable_sort(row.begin(), row.end(), [](const Player* a, const Player* b) { return a->local > b->local; });
+        return rows;
+    }
+
+    namespace {
+        const Life* NextLife(const Player& p, double clock) {
+            const auto next = std::find_if(p.lives.begin(), p.lives.end(), [clock](const Life& life) { return life.start > clock; });
+            return next == p.lives.end() ? nullptr : &*next;
+        }
+
+        bool DeadByLives(const Player& p, double clock) {
+            if (p.lives.empty() || clock < p.lives.front().start) return false;
+            return std::none_of(p.lives.begin(), p.lives.end(), [clock](const Life& life) { return life.start <= clock && clock <= life.end; });
+        }
+
+        int PointsGoal(const Snapshot& s) {
+            int goal = s.map.starts_with("td_") ? 40 : s.map.starts_with("on_") ? 1 : 4;
+            if (!HasObjective(s)) return goal;
+            const auto records = s.streams->Objective().View();
+            if (!records.empty())
+                for (const auto& team : records.front().teams)
+                    goal = (std::max)(goal, team.score);
+            return goal;
+        }
+
+    } // namespace
+
+    TopBar TakeTop(const Snapshot& s, const Fight& fight, double moment) {
+        TopBar top;
+        const auto clock = static_cast<float>(moment);
+        const auto rows = TeamRows(s);
+        for (std::size_t side = 0; side < rows.size(); ++side) {
+            if (!rows[side].empty()) top.teams[side] = rows[side].front()->team;
+            for (const Player* p : rows[side]) {
+                TeamTile tile;
+                tile.player = p->id;
+                tile.hidden = HiddenWhileFightRuns(s, fight, *p);
+                if (!tile.hidden) {
+                    const PlayerStreams* streams = s.StreamsOf(p->id);
+                    const auto states = streams ? streams->state.View() : std::span<const PlayerStateRecord>{};
+                    if (const auto* vitals = streams ? Playback::HealthAt(streams->vitals.View(), clock) : nullptr) tile.vitals = *vitals;
+                    if (LastAt(states, clock)) {
+                        tile.dead = Playback::DeadAt(states, clock);
+                        tile.ult = Playback::UltShareAt(states, clock);
+                        tile.respawnIn = Playback::RespawnInAt(states, clock);
+                    } else {
+                        tile.dead = DeadByLives(*p, moment);
+                        const Life* next = tile.dead ? NextLife(*p, moment) : nullptr;
+                        if (next) tile.respawnIn = static_cast<float>(next->start - moment);
+                    }
+                }
+                top.sides[side].push_back(tile);
+            }
+        }
+
+        const auto sideOf = [&top](int team) { return team == top.teams[0] ? 0 : team == top.teams[1] ? 1 : -1; };
+        for (const auto& kill : s.killLog) {
+            if (kill.at > moment) break;
+            if (const auto* killer = PlayerById(s, kill.killer); killer && sideOf(killer->team) >= 0) ++top.kills[static_cast<std::size_t>(sideOf(killer->team))];
+        }
+        if (!s.points.empty() || HasObjective(s)) {
+            top.points = {0, 0};
+            top.goal = PointsGoal(s);
+            for (const auto& point : s.points) {
+                if (point.at > moment) break;
+                if (const int side = sideOf(point.team); side >= 0) ++top.points[static_cast<std::size_t>(side)];
+            }
+        }
+        if (const auto* objective = HasObjective(s) ? LastAt(s.streams->Objective().View(), clock) : nullptr) top.objective = *objective;
+        return top;
+    }
+
+    namespace {
+        std::vector<Playback::KillNote> KillNotes(const Snapshot& s) {
+            std::vector<Playback::KillNote> notes;
+            const auto kills = s.streams ? s.streams->Kills().View() : std::span<const KillRecord>{};
+            if (!kills.empty()) {
+                const auto player = [&s](std::uint8_t slot) { return slot == NoStreamPlayer ? 0 : PlayerOfSlot(s, slot); };
+                notes.reserve(kills.size());
+                for (const KillRecord& kill : kills)
+                    notes.push_back({kill.at, player(kill.killer), player(kill.victim), kill.combo, kill.assist != 0});
+                return notes;
+            }
+            notes.reserve(s.killLog.size());
+            for (const auto& kill : s.killLog)
+                notes.push_back({static_cast<float>(kill.at), kill.killer, kill.victim});
+            return notes;
+        }
+
+        std::vector<std::pair<float, Accolade>> AccoladesOf(const Snapshot& s, std::span<const Playback::KillNote> notes, const Player& eyes, float clock) {
+            constexpr int LongestStreakSaid = 15, MostCombo = 6;
+            std::vector<std::pair<float, Accolade>> said;
+            std::map<int, int> streaks;
+            bool bloodDrawn = false;
+            for (const auto& note : notes) {
+                if (note.at > clock) break;
+                if (note.assist) continue;
+                const int ended = std::exchange(streaks[note.victim], 0);
+                const Player* killer = PlayerById(s, note.killer);
+                if (!killer) continue;
+                const int streak = ++streaks[killer->id];
+                if (!std::exchange(bloodDrawn, true) && killer->team == eyes.team) said.push_back({note.at, Accolade::FirstBlood});
+                if (killer->id != eyes.id) continue;
+                if (note.combo >= 2) said.push_back({note.at, static_cast<Accolade>(static_cast<int>(Accolade::DoubleKill) + (std::min)(note.combo, MostCombo) - 2)});
+                if (streak >= 3 && streak <= LongestStreakSaid && streak % 2) said.push_back({note.at, static_cast<Accolade>(static_cast<int>(Accolade::KillingSpree) + (streak - 3) / 2)});
+                if (ended >= 3) said.push_back({note.at, Accolade::Shutdown});
+            }
+            return said;
+        }
+
+        // AccoladeText is declared in MatchLedgerUiReplayHud.h.
+
+        std::vector<std::pair<float, std::string>> ObjectiveAlerts(const Snapshot& s, int viewersTeam, float clock) {
+            std::vector<std::pair<float, std::string>> alerts;
+            if (!s.streams) return alerts;
+            constexpr float Shown = Playback::AlertFor + Playback::AnnounceTurn;
+            Playback::ObjectiveMoments(s.streams->Objective().View(), clock - Shown, clock, [&](const Playback::Moment& moment) {
+                const bool ours = viewersTeam < 0 || moment.team == viewersTeam;
+                if (moment.kind == Playback::MomentKind::PushStart) alerts.emplace_back(moment.at, ours ? "ESCORT THE PAYLOAD" : "STOP THE PAYLOAD");
+                if (moment.kind == Playback::MomentKind::Checkpoint) alerts.emplace_back(moment.at, "CHECKPOINT REACHED");
+            });
+            return alerts;
+        }
+
+    } // namespace
+
+    KillNotices TakeKillNotices(const Snapshot& s, const Fight& fight, const FightPicture& picture, int viewersTeam) {
+        KillNotices notices;
+        notices.viewersTeam = viewersTeam;
+        const auto clock = static_cast<float>(picture.clock);
+        const auto alerts = ObjectiveAlerts(s, viewersTeam, clock);
+        std::vector<float> alertTimes;
+        for (const auto& [at, text] : alerts)
+            alertTimes.push_back(at);
+        const auto alert = Playback::AlertAt(alertTimes, clock);
+        if (alert) notices.notify = KillNotices::NotifyLine{alerts[alert->index].second, alert->scale, alert->alpha};
+        const auto notes = KillNotes(s);
+        std::vector<Playback::KillNote> feed;
+        for (const auto& note : notes) {
+            const Player* killer = PlayerById(s, note.killer);
+            if (!note.assist && killer && PlayerById(s, note.victim) && !HiddenWhileFightRuns(s, fight, *killer)) feed.push_back(note);
+        }
+        for (const auto& row : Playback::FeedAt(feed, clock))
+            notices.feed.push_back({feed[row.kill].killer, feed[row.kill].victim, row.y, row.alpha});
+        const Player* eyes = PlayerById(s, picture.watching);
+        if (!eyes) return notices;
+        std::vector<Playback::KillNote> mine;
+        for (const auto& note : notes)
+            if (note.killer == eyes->id && PlayerById(s, note.victim)) mine.push_back(note);
+        for (const auto& shown : Playback::RewardsAt(mine, clock))
+            notices.rewards.push_back({mine[shown.note].victim, mine[shown.note].assist, shown.y, shown.scale, shown.alpha});
+        const auto said = AccoladesOf(s, notes, *eyes, clock);
+        std::vector<float> arrivals;
+        for (const auto& [at, what] : said)
+            arrivals.push_back(at);
+        if (const auto shown = Playback::AnnouncedAt(arrivals, clock); shown && (!alert || shown->start > alert->start)) notices.notify = KillNotices::NotifyLine{AccoladeText(said[shown->index].second), shown->scale, shown->alpha};
+        return notices;
+    }
+
+    namespace {
+        ImU32 TeamColorOf(const Snapshot& s, int team, int viewersTeam = -1) {
+            Player stand;
+            stand.team = team;
+            return ViewTeamColor(s, stand, viewersTeam);
+        }
+
+        MeshPlace PlaceBetween(const MeshPlace& a, const MeshPlace& b, float mix) {
+            const auto angle = [mix](std::int16_t from, std::int16_t to) {
+                const int step = ((to - from) % 360 + 540) % 360 - 180;
+                return static_cast<std::int16_t>(std::lround(from + step * mix));
+            };
+
+            return {a.x + (b.x - a.x) * mix, a.y + (b.y - a.y) * mix, a.z + (b.z - a.z) * mix, a.scale + (b.scale - a.scale) * mix, angle(a.yaw, b.yaw), angle(a.pitch, b.pitch), angle(a.roll, b.roll), 0};
+        }
+
+        ChampionModel::Pose IdlePose(const ChampionAssets::Look& look, double seconds, bool running = false) {
+            ChampionModel::Pose pose;
+            const auto loaded = ChampionAssets::Read(look);
+            if (!loaded.model) return pose;
+            const int run = loaded.model->moves.stance.run[0];
+            const int idle = running && run >= 0 ? run : loaded.model->moves.stance.idle;
+            if (idle < 0 || static_cast<std::size_t>(idle) >= loaded.model->clips->all.size()) return pose;
+            const float length = loaded.model->clips->all[static_cast<std::size_t>(idle)].seconds;
+            pose.Add({idle, length > 0 ? static_cast<float>(std::fmod((std::max)(0.0, seconds), length)) : 0.0f});
+            return pose;
+        }
+
+        constexpr float EffectSettled = 5;
+
+    } // namespace
+
+    std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare) {
+        constexpr std::size_t Ultimate = 3;
+        constexpr std::ptrdiff_t LongestWalk = 4096;
+        switch (when) {
+            case ChampionAssets::HeldWhen::Always:
+                return 0.0f;
+            case ChampionAssets::HeldWhen::UltimateReady: {
+                // The charge stays full while the ultimate runs, whose own row shows then.
+                if (HeldShowsSince(ChampionAssets::HeldWhen::UltimateActive, doings, clock)) return std::nullopt;
+                const auto* state = LastAt(doings.states, clock);
+                if (!state || !UltReady(*state)) return std::nullopt;
+                const PlayerStateRecord* first = state;
+                while (first != doings.states.data() && state - first < LongestWalk && UltReady(*(first - 1)))
+                    --first;
+                return first->at;
+            }
+            case ChampionAssets::HeldWhen::UltimateActive: {
+                const auto use = FightPose::LatestUse(doings, Ultimate, clock);
+                if (!use || clock >= use->end) return std::nullopt;
+                return use->start;
+            }
+            case ChampionAssets::HeldWhen::WeaponToggled: {
+                constexpr std::uint8_t WeaponEquip = 1, ToggleOn = 0x56, ToggleOff = 0x57, Interrupt = 0x07, Stop = 0x08, InterruptAlternate = 0x18;
+                constexpr float LongestHold = 30;
+                for (const FlashRecord* event = LastAt(doings.flash, clock); event && event->at > clock - LongestHold; --event) {
+                    if (event->player == doings.slot && event->slot == WeaponEquip) {
+                        if (event->code == ToggleOn) return event->at;
+                        if (event->code == ToggleOff || event->code == Stop || event->code == Interrupt || event->code == InterruptAlternate) return std::nullopt;
+                    }
+                    if (event == doings.flash.data()) break;
+                }
+                return std::nullopt;
+            }
+            case ChampionAssets::HeldWhen::AlternateLoaded: {
+                // The server sends Start again while it stays loaded, so it shows from the first of a run of them.
+                constexpr std::uint8_t AlternateEquip = 16, Start = 0x12, Cooldown = 0x05, Interrupt = 0x07;
+                constexpr float LongestHold = 30;
+                std::optional<float> since;
+                for (const FlashRecord* event = LastAt(doings.flash, clock); event && event->at > clock - LongestHold; --event) {
+                    if (event->player == doings.slot && event->slot == AlternateEquip) {
+                        if (event->code == Start) since = event->at;
+                        if (event->code == Cooldown || event->code == Interrupt) break;
+                    }
+                    if (event == doings.flash.data()) break;
+                }
+                return since;
+            }
+            case ChampionAssets::HeldWhen::UltimateNotReady: {
+                if (HeldShowsSince(ChampionAssets::HeldWhen::UltimateReady, doings, clock)) return std::nullopt;
+                const auto* state = LastAt(doings.states, clock);
+                if (!state) return 0.0f;
+                const PlayerStateRecord* first = state;
+                while (first != doings.states.data() && state - first < LongestWalk && !UltReady(*(first - 1)))
+                    --first;
+                return first->at;
+            }
+            case ChampionAssets::HeldWhen::AmmoAbove: {
+                const auto above = [ammoShare](const PlayerStateRecord& state) { return state.maxAmmo > 0 && state.ammo > ammoShare * state.maxAmmo; };
+                const auto* state = LastAt(doings.states, clock);
+                if (!state || !above(*state)) return std::nullopt;
+                const PlayerStateRecord* first = state;
+                while (first != doings.states.data() && state - first < LongestWalk && above(*(first - 1)))
+                    --first;
+                return first->at;
+            }
+        }
+        return std::nullopt;
+    }
+
+    float NotifiedFor(const FightPose::ClipPlay& play, float started) {
+        constexpr float AtLeast = 0.1f;
+        return play.lasts == FLT_MAX ? UntilItGoes : (std::max)(AtLeast, play.lasts - started);
+    }
+
+    namespace {
+        constexpr float BrokenEffectSeconds = 2;
+
+    } // namespace
+
+    Effects::Vec3 Facing(double yawDegrees, double pitchDegrees) {
+        constexpr double Radians = 0.017453292519943295;
+        const double flat = std::cos(pitchDegrees * Radians);
+        return {static_cast<float>(flat * std::cos(yawDegrees * Radians)), static_cast<float>(flat * std::sin(yawDegrees * Radians)), static_cast<float>(std::sin(pitchDegrees * Radians))};
+    }
+
+    namespace {
+        std::optional<Effects::Vec3> BeamTargetOf(const Snapshot& s, int player, float clock, const std::map<int, FightWalker>& bodies) {
+            constexpr float Reach = 1;
+            if (!s.streams) return std::nullopt;
+            const int slot = SlotOfPlayer(s, player);
+            if (slot < 0) return std::nullopt;
+            const auto recent = Window(s.streams->Combat().View(), clock - Reach, clock);
+            const auto last = std::find_if(recent.rbegin(), recent.rend(), [slot](const CombatRecord& record) { return ((HitCode(record) && !SummonOf(record)) || record.code == static_cast<std::uint8_t>(EventCode::Healed)) && record.source == slot && record.target != NoStreamPlayer && record.target != slot; });
+            if (last == recent.rend()) return std::nullopt;
+            const auto body = bodies.find(PlayerOfSlot(s, last->target));
+            if (body == bodies.end()) return std::nullopt;
+            return Effects::Vec3{static_cast<float>(body->second.at.x), static_cast<float>(body->second.at.y), static_cast<float>(body->second.at.z)};
+        }
+
+        std::optional<Effects::Vec3> TetherEndOf(const Snapshot& s, const Player& player, std::size_t ability, const ChampionAssets::AbilityEffect& effect, const FightPose::Use& use, float clock, Effects::Vec3 start, const std::map<int, FightWalker>& bodies) {
+            constexpr float Before = 0.2f, HitBefore = 0.05f;
+            const int slot = SlotOfPlayer(s, player.id);
+            if (!s.streams || slot < 0) return std::nullopt;
+            const auto equip = ChampionMoves::AbilityEquipSlotOf[ability];
+            const auto shots = Window(s.streams->Of(static_cast<std::uint8_t>(slot)).shots.View(), use.start - Before, clock);
+            const auto shot = std::find_if(shots.rbegin(), shots.rend(), [equip](const ShotRecord& each) { return each.slot == equip; });
+            if (shot == shots.rend()) return effect.beamNeedsTarget ? std::nullopt : BeamTargetOf(s, player.id, clock, bodies);
+            std::vector<std::uint8_t> targets;
+            for (const auto& record : Window(s.streams->Combat().View(), shot->at - HitBefore, clock)) {
+                if (!(HitCode(record) || record.code == static_cast<std::uint8_t>(EventCode::Healed)) || record.source != slot || record.device != shot->device || record.target == NoStreamPlayer || record.target == slot) continue;
+                if (std::find(targets.begin(), targets.end(), record.target) == targets.end()) targets.push_back(record.target);
+            }
+
+            std::optional<Effects::Vec3> end;
+            if (effect.beamTarget < targets.size())
+                if (const auto body = bodies.find(PlayerOfSlot(s, targets[effect.beamTarget])); body != bodies.end()) end = Effects::Vec3{static_cast<float>(body->second.at.x), static_cast<float>(body->second.at.y), static_cast<float>(body->second.at.z)};
+            if (effect.beamNeedsTarget) return end;
+            // A latch's end flies out to what its shot reached; a beam that needs a player attaches to them at once.
+            const Effects::Vec3 at = end.value_or(Effects::Vec3{static_cast<float>(shot->x), static_cast<float>(shot->y), static_cast<float>(shot->z)});
+            const float speed = ChampionAssets::ReadShotStyle(shot->device, shot->mode, LookOf(player))->ballistics.speed;
+            const Effects::Vec3 way{at.x - start.x, at.y - start.y, at.z - start.z};
+            const float length = std::sqrt(way.x * way.x + way.y * way.y + way.z * way.z), reach = speed * (clock - shot->at);
+            if (!(speed > 0) || reach >= length) return at;
+            const float share = (std::max)(0.0f, reach) / (std::max)(length, 1.0f);
+            return Effects::Vec3{start.x + way.x * share, start.y + way.y * share, start.z + way.z * share};
+        }
+
+        struct Teleport {
+            float at = 0;
+            Effects::Vec3 from;
+        };
+
+        std::optional<Teleport> TeleportOf(const Snapshot& s, int player, std::size_t ability, const FightPose::Use& use, float clock) {
+            constexpr float Before = 0.2f, After = 0.5f;
+            constexpr double Shortest = 150, Fastest = 2000;
+            const int slot = SlotOfPlayer(s, player);
+            if (!s.streams || slot < 0) return std::nullopt;
+            const auto& own = s.streams->Of(static_cast<std::uint8_t>(slot));
+            const auto equip = ChampionMoves::AbilityEquipSlotOf[ability];
+            const auto shots = Window(own.shots.View(), use.start - Before, clock);
+            const auto shot = std::find_if(shots.rbegin(), shots.rend(), [equip](const ShotRecord& each) { return each.slot == equip; });
+            if (shot == shots.rend()) return std::nullopt;
+            const auto points = Window(own.tracks.View(), shot->at, (std::min)(clock, shot->at + ShotFlight::LongestFlight + After));
+            for (std::size_t i = 1; i < points.size(); ++i) {
+                const auto &before = points[i - 1], &after = points[i];
+                const double distance = std::hypot(after.x - before.x, after.y - before.y, after.z - before.z);
+                if (distance > Shortest && distance > Fastest * (std::max)(0.001f, after.at - before.at)) return Teleport{after.at, {static_cast<float>(before.x), static_cast<float>(before.y), static_cast<float>(before.z)}};
+            }
+            return std::nullopt;
+        }
+
+        // Where a body went over its last seconds up to `clock`, for what an effect it carries leaves in the world, as Evie's
+        // flight trail: as far back as the body was there, so from where it came back to life on. None while it stood
+        // still: the effect stays where it is placed.
+        std::shared_ptr<const ShotFlight::Flight> CarriedPath(const FightPose::Track& track, float clock) {
+            constexpr float StoodStill = 1;
+            constexpr float Seconds = 2;
+            constexpr int Steps = 60;
+            constexpr float Step = Seconds / Steps;
+            const auto now = BodyAt(track, clock);
+            if (!now) return nullptr;
+            const auto movedFrom = [&now](const Position& from) { return std::hypot(now->at.x - from.x, now->at.y - from.y, now->at.z - from.z) >= StoodStill; };
+            // Most bodies stand: the two ends settle that before the way between them is read.
+            const auto oldest = BodyAt(track, clock - Seconds);
+            if (oldest && !movedFrom(oldest->at)) return nullptr;
+
+            std::array<Position, Steps + 1> places{}; // The newest first.
+            places[0] = now->at;
+            int known = 0;
+            while (known < Steps) {
+                const auto body = known + 1 == Steps ? oldest : BodyAt(track, clock - Step * static_cast<float>(known + 1));
+                if (!body) break;
+                places[static_cast<std::size_t>(++known)] = body->at;
+            }
+            if (known == 0 || !movedFrom(places[static_cast<std::size_t>(known)])) return nullptr;
+
+            auto path = std::make_shared<ShotFlight::Flight>();
+            path->legs.reserve(static_cast<std::size_t>(known));
+            for (int i = 0; i < known; ++i) {
+                const Position& from = places[static_cast<std::size_t>(known - i)];
+                const Position& to = places[static_cast<std::size_t>(known - i - 1)];
+                path->legs.push_back({Step * static_cast<float>(i), from, {(to.x - from.x) / Step, (to.y - from.y) / Step, (to.z - from.z) / Step}});
+            }
+            path->ends = Step * static_cast<float>(known);
+            path->stop = now->at;
+            return path;
+        }
+
+        // Whether any of a system's emitters needs the way its body went: it spawns by the distance travelled or only standing
+        // still, or leaves its particles where they were born rather than carrying them along.
+        bool NeedsCarriedPath(const Effects::System& system) {
+            return std::any_of(system.emitters.begin(), system.emitters.end(), [](const Effects::Emitter& emitter) { return emitter.perUnit > 0 || emitter.ownRateOnlyStill || (!emitter.localSpace && emitter.kind != Effects::Kind::Beam); });
+        }
+
+    } // namespace
+
+    bool AddEffects(std::span<const Effects::Placed> systems, Effects::Vec3 at, Effects::Vec3 forward, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier) {
+        bool ready = !systems.empty();
+        for (const Effects::Placed& placed : systems) {
+            const auto loaded = Effects::Read(placed.system);
+            ready = ready && loaded.status == Effects::Status::Ready && loaded.system;
+            Effects::Placement placement;
+            placement.system = placed.system;
+            placement.at = at;
+            placement.forward = forward;
+            if (loaded.system && loaded.system->ground) {
+                // A decal lies on the floor under its effect, as far down as a standing champion's feet and a step more, and
+                // just over it. Until the map's collision is built it waits.
+                constexpr float Above = 40, Below = 140, Lift = 2;
+                const auto world = ShotFlight::WorldCollision();
+                const auto floor = world ? world->Trace({at.x, at.y, at.z + Above}, {at.x, at.y, at.z - Below}) : std::nullopt;
+                if (!floor) continue;
+                placement.at.z = at.z + Above - (Above + Below) * floor->fraction + Lift;
+                placement.forward = {1, 0, 0};
+            } else if (carrier && carrier->track && loaded.system && NeedsCarriedPath(*loaded.system)) {
+                if (!carrier->path) carrier->path = CarriedPath(*carrier->track, carrier->clock);
+                placement.carriedBy = *carrier->path;
+            }
+            placement.age = (std::max)(age, 0.0f);
+            placement.activeFor = activeFor;
+            placement.scale = placed.scale;
+            placement.fade = fade;
+            placement.seed = seed;
+            placement.relation = relation;
+            out.push_back(std::move(placement));
+        }
+        return ready;
+    }
+
+    namespace {
+        using SocketSpot = std::pair<Effects::Vec3, Effects::Vec3>;
+
+        // Where a socket stood when an effect left unattached (ClipEffect::attached) went off, worked out once: every frame
+        // it lasts places it there.
+        std::optional<SocketSpot> KeptSpot(const SocketKey& key, const std::function<std::optional<SocketSpot>()>& work) {
+            constexpr std::size_t MostKept = 1024;
+            static std::map<SocketKey, std::optional<SocketSpot>> kept;
+            if (const auto known = kept.find(key); known != kept.end()) return known->second;
+            if (kept.size() >= MostKept) kept.clear();
+            return kept.emplace(key, work()).first->second;
+        }
+
+        std::optional<SocketSpot> MountSocketAt(const ChampionAssets::Mount& mount, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float moment, const std::string& socket) {
+            const auto found = mount.sockets.find(socket);
+            if (found == mount.sockets.end()) return std::nullopt;
+            return KeptSpot({&mount, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<SocketSpot> {
+                const auto body = AimingBodyAt(track, moment);
+                const auto riding = body ? FightPose::Ride(mount, track, player, moment, body->yaw) : std::nullopt;
+                if (!riding) return std::nullopt;
+                return SocketOnBody(*mount.clips, riding->mount, body->at, riding->yaw, mount.scale, FeetOf(model), found->second);
+            });
+        }
+
+        std::optional<SocketSpot> ModelSocketAt(const Snapshot& s, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float moment, const std::string& socket) {
+            const auto found = model.sockets.find(socket);
+            if (found == model.sockets.end()) return std::nullopt;
+            return KeptSpot({&model, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<SocketSpot> {
+                const auto body = AimingBodyAt(track, moment);
+                if (!body) return std::nullopt;
+                const auto stand = FightPose::Choose(model, track, DoingsOf(s, player), player, moment, body->yaw, body->pitch);
+                return stand.pose.count ? SocketOnModel(model, *model.clips, stand.pose, body->at, stand.yaw, found->second) : std::nullopt;
+            });
+        }
+
+        void PlaceMountEffects(const FightView::Actor& rider, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float clock, bool mayLoad, Effects::Relation relation, Carrier& carrier, std::vector<Effects::Placement>& out) {
+            constexpr float ArrivalFor = 1;
+            const auto& mount = *rider.mount;
+            const auto since = FightPose::MountedSince(track, clock);
+            if (!since || !mount.clips) return;
+            const auto socketAt = [&](const std::string& name) {
+                const auto socket = mount.sockets.find(name);
+                return socket == mount.sockets.end() ? std::nullopt : SocketOnBody(*mount.clips, rider.mountPose, rider.where, rider.yaw, mount.scale, FeetOf(model), socket->second);
+            };
+
+            const auto request = [mayLoad](const Effects::Placed& placed) {
+                if (mayLoad && Effects::Read(placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&placed, 1));
+            };
+
+            const auto seed = static_cast<std::uint32_t>(player) * 2654435761u;
+            if (!mount.clipEffects.empty())
+                for (const auto& play : FightPose::MountPlays(mount, track, player, clock)) {
+                    for (std::size_t each = 0; each < mount.clipEffects.size(); ++each) {
+                        const auto& effect = mount.clipEffects[each];
+                        const auto started = effect.clip == play.clip ? FightPose::PlayReached(play, effect.at, clock) : std::nullopt;
+                        const auto placed = started && effect.attached ? socketAt(effect.effect.socket) : std::nullopt;
+                        if (!started || (effect.attached && !placed)) continue;
+                        request(effect.effect.placed);
+                        const auto loaded = Effects::Read(effect.effect.placed.system);
+                        // The pass before may still burn as the next one starts.
+                        for (const float from : {*started, *started - play.seconds}) {
+                            const float activeFor = NotifiedFor(play, from);
+                            if (from < *since || (loaded.system && Effects::Over(*loaded.system, clock - from, activeFor))) continue;
+                            const auto at = effect.attached ? placed : MountSocketAt(mount, model, track, player, from, effect.effect.socket);
+                            if (at) AddEffects(std::span(&effect.effect.placed, 1), at->first, at->second, clock - from, activeFor, 1, seed ^ static_cast<std::uint32_t>(from * 1000) ^ static_cast<std::uint32_t>(0x6000 + each), relation, out, effect.attached ? &carrier : nullptr);
+                            if (!play.loops) break;
+                        }
+                    }
+                }
+            const std::size_t rows = mount.arriving.size() + mount.ridden.size();
+            for (std::size_t each = 0; each < rows; ++each) {
+                const bool arriving = each < mount.arriving.size();
+                const auto& effect = arriving ? mount.arriving[each] : mount.ridden[each - mount.arriving.size()];
+                request(effect.placed);
+                const auto placed = socketAt(effect.socket);
+                AddEffects(std::span(&effect.placed, 1), placed ? placed->first : EffectVector(rider.where), placed ? placed->second : Facing(rider.yaw, 0), clock - *since, arriving ? ArrivalFor : UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(*since * 1000) ^ static_cast<std::uint32_t>(0x6800 + each), relation, out, &carrier);
+            }
+        }
+
+        void PlaceTalentMarker(const Snapshot& s, int id, const ChampionAssets::AbilityEffects& effects, const FightPose::Doings& doings, const std::map<int, FightPose::Track>& tracks, float clock, bool mayLoad, Effects::Relation relation, std::vector<Effects::Placement>& out) {
+            constexpr unsigned TalentEquipSlot = 26;
+            constexpr float SetOffBefore = 0.5f;
+            const int slot = SlotOfPlayer(s, id);
+            const auto track = tracks.find(id);
+            if (slot < 0 || track == tracks.end()) return;
+            const auto records = s.streams->Of(static_cast<std::uint8_t>(slot)).abilities[static_cast<std::size_t>(AbilityIndex(TalentEquipSlot))].View();
+            const auto use = FightPose::LatestUse(records, clock);
+            const AbilityRecord* fired = use ? LastAt(records, use->start) : nullptr;
+            if (!use || clock >= use->end || !fired) return;
+            const auto marker = effects.talentMarkers.find(fired->device);
+            if (marker == effects.talentMarkers.end()) return;
+            float setOff = use->start;
+            for (const auto& stream : doings.abilities)
+                if (const auto ability = FightPose::LatestUse(stream, use->start); ability && ability->start >= use->start - SetOffBefore) setOff = (std::min)(setOff, ability->start);
+            const auto at = StandingAt(track->second, setOff);
+            if (!at) return;
+            if (mayLoad) Effects::Request(marker->second);
+            AddEffects(marker->second, EffectVector(*at), {1, 0, 0}, clock - use->start, use->end == FLT_MAX ? UntilItGoes : use->end - use->start, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ 0x7000u, relation, out);
+        }
+
+        float StatusStartedAt(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, const EffectRecord& entry, float clock) {
+            constexpr std::ptrdiff_t LongestWalk = 256;
+            const auto now = std::upper_bound(index.begin(), index.end(), clock, [](float at, const ListIndexRecord& list) { return at < list.at; });
+            if (now == index.begin()) return clock;
+            auto first = std::prev(now);
+            while (first != index.begin() && now - first < LongestWalk) {
+                const auto before = std::prev(first);
+                if (before->offset > entries.size() || before->count > entries.size() - before->offset) break;
+                const auto list = entries.subspan(before->offset, before->count);
+                if (std::none_of(list.begin(), list.end(), [&entry](const EffectRecord& each) { return each.group == entry.group && each.slot == entry.slot; })) break;
+                first = before;
+            }
+            return first->at;
+        }
+
+    } // namespace
+
+    std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock) {
+        constexpr float PlaysOutFor = 3;
+        std::vector<StatusSpan> spans;
+        const auto later = [](float at, const ListIndexRecord& list) { return at < list.at; };
+        auto list = std::upper_bound(index.begin(), index.end(), clock - PlaysOutFor, later);
+        if (list != index.begin()) --list;
+        const auto end = std::upper_bound(index.begin(), index.end(), clock, later);
+        std::vector<float> seenUntil;
+        for (; list != end; ++list) {
+            if (list->offset > entries.size() || list->count > entries.size() - list->offset) continue;
+            const float next = std::next(list) != end ? std::next(list)->at : FLT_MAX;
+            for (const EffectRecord& entry : entries.subspan(list->offset, list->count)) {
+                std::size_t known = 0;
+                while (known < spans.size() && !(spans[known].entry.group == entry.group && spans[known].entry.slot == entry.slot && seenUntil[known] == list->at))
+                    ++known;
+                if (known == spans.size()) {
+                    spans.push_back({entry, StatusStartedAt(index, entries, entry, list->at)});
+                    seenUntil.push_back(next);
+                } else {
+                    seenUntil[known] = next;
+                }
+            }
+        }
+        for (std::size_t each = 0; each < spans.size(); ++each)
+            if (seenUntil[each] <= clock) spans[each].lasted = seenUntil[each] - spans[each].start;
+        return spans;
+    }
+
+    void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans) {
+        constexpr float PlaysOutFor = 3, OnceFor = 1;
+        // Ability and support shots, as Koga's Skewer at EQP_SUPPORT_2: the weapon's own are left out, as they come many a second.
+        constexpr std::uint8_t WeaponSlot = 1;
+        for (const ShotRecord& shot : Window(own.shots.View(), clock - PlaysOutFor, clock)) {
+            if (shot.slot <= WeaponSlot || (shot.flags & ShotRepeat)) continue;
+            const auto view = ChampionAssets::ReadDeviceView(shot.device);
+            if (!view.known) ChampionAssets::RequestDeviceViews({&shot.device, 1});
+            for (const int group : view.firedGroups) {
+                EffectRecord entry{};
+                entry.group = group;
+                spans.push_back({entry, shot.at, OnceFor});
+            }
+        }
+    }
+
+    const Effects::Placed& HeldShieldEffect() {
+        static const Effects::Placed effect{Effects::Intern("fx_generic_status.Particles.FX_Gen_Shield_A"), 1};
+        return effect;
+    }
+
+    namespace {
+        void FindLockedHeads(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, float clock) {
+            constexpr int HeadhunterDevice = 13250, UltimateAbility = 3;
+            constexpr float TypicalHalfHeight = 55, HeadAbove = 0.85f;
+            if (!picture.watching || picture.watchedDead || picture.outsideEyes) return;
+            const Player& hunter = KnownPlayer(s, picture.watching);
+            const auto ult = DoingsOf(s, hunter.id).abilities[UltimateAbility];
+            const AbilityRecord* last = LastAt(ult, clock);
+            const auto use = last && last->device == HeadhunterDevice ? FightPose::LatestUse(ult, clock) : std::nullopt;
+            const auto eyes = use && clock < use->end ? EyesAt(tracks, hunter, clock) : std::nullopt;
+            if (!eyes) return;
+            picture.lockedFor = clock - use->start;
+            const auto world = ShotFlight::WorldCollision();
+            for (const auto& [target, walker] : bodies) {
+                const Player& player = KnownPlayer(s, target);
+                if (player.team == hunter.team || DeadByLives(player, clock)) continue;
+                const auto model = ChampionAssets::Read({player.profile, player.skin, player.weaponSkin, player.champion}).model;
+                const float half = model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight;
+                Position head{walker.at.x, walker.at.y, walker.at.z + half * HeadAbove};
+                // On the head joint of the body as drawn, where it is posed; the joint sits at the base of the skull.
+                constexpr float JointToHeadMiddle = 8;
+                const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [target](const FightView::Actor& actor) { return actor.player == target && actor.pose.count && !actor.body; });
+                if (model && model->clips && drawn != picture.actors.end())
+                    if (const auto joint = SocketOnModel(*model, drawn->clips ? *drawn->clips : *model->clips, drawn->pose, drawn->where, drawn->yaw, {"head"})) head = {joint->first.x, joint->first.y, joint->first.z + JointToHeadMiddle};
+                if (!world || !world->Trace(eyes->at, head)) picture.lockedHeads.push_back(head);
+            }
+        }
+
+        // The targeters that show who an ability is aimed at, by the champion whose eyes they are seen through. Heals carry
+        // no ability, so a healer's targeter follows all their heals but those their summons make.
+        // A targeter that also picks its ally from the aim, as the game does every `interval` seconds: an ally in sight whose
+        // body meets the narrow cone along the aim within range becomes the target, and stays while it meets the wide one
+        // and for `grace` seconds after. The cones' half-widths across and up, per unit along.
+        struct AimedPick {
+            float range = 0, interval = 0, grace = 0;
+            float pickSide = 0, pickUp = 0, keepSide = 0, keepUp = 0;
+        };
+
+        // TgDevice_DruidRMBTargeting (device 24513): range 125, sampled every 0.1 s, kept 1 s (m_fPreferredTargetGracePeriod),
+        // its "Io Targeting Cone" 0.76 by 1.04 across for 1.84 along, at CV2 0.04 of that to pick and CV1 0.35 to keep.
+        constexpr AimedPick IoMoonlight{2000, 0.1f, 1, 0.413f * 0.04f, 0.567f * 0.04f, 0.413f * 0.35f, 0.567f * 0.35f};
+
+        struct Targeter {
+            const char* champion;
+            TargetLook look;
+            Playback::TargetRule rule;
+            std::array<std::int32_t, 3> devices{}; // Whose hits it follows; none follows heals.
+            const AimedPick* aimed = nullptr;
+        };
+
+        constexpr Targeter Targeters[] = {
+            // Yokai Doll, Savage Tear and Bitter Betrayal strike her target: one attack's time before.
+            {"Kasumi", TargetLook::Kasumi, {0.65f, 1.3f, 0.3f, true}, {31245, 31246, 31249}},
+            // Moonlight's beam heals every 0.15 seconds while held, and its targeter is on whoever she can heal.
+            {"Io", TargetLook::Healing, {0.2f, 0.45f, 0.15f, true}, {}, &IoMoonlight},
+            // Kindle Soul and Astral Mark land at once and heal on over time: only the aim before the cast shows.
+            {"Furia", TargetLook::Healing, {1, 2.5f, 0.3f, false}},
+            {"Jenos", TargetLook::Healing, {1, 2.5f, 0.3f, false}},
+            // Void Grip's bracket is on the enemy it lifts, and The Power Cosmeum's damage comes with it.
+            {"Jenos", TargetLook::Jenos, {1, 2.5f, 0.3f, false}, {19187, 19190}},
+        };
+
+        struct AimedAlly {
+            const Player* player = nullptr;
+            const FightPose::Track* track = nullptr;
+            float halfHeight = 0;
+        };
+
+        // The ally the aim picks at a sample time, keeping `kept` while it stays in the wide cone. 0 for none.
+        int AimedAllyAt(const std::map<int, FightPose::Track>& tracks, const Player& caster, std::span<const AimedAlly> allies, const AimedPick& pick, float at, int kept, const ShotFlight::Collision* world) {
+            constexpr float BodyRadius = 35, Radians = 0.017453292f;
+            const auto eyes = EyesAt(tracks, caster, at);
+            if (!eyes) return 0;
+            const float yaw = eyes->yaw * Radians, pitch = eyes->pitch * Radians;
+            const Position ahead{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
+            const Position side{-std::sin(yaw), std::cos(yaw), 0};
+            const Position up{-std::sin(pitch) * std::cos(yaw), -std::sin(pitch) * std::sin(yaw), std::cos(pitch)};
+            const auto dot = [](const Position& a, const Position& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+            int best = 0;
+            double bestOff = DBL_MAX;
+            for (const AimedAlly& ally : allies) {
+                const int id = ally.player->id;
+                if (DeadByLives(*ally.player, at)) continue;
+                const auto body = BodyAt(*ally.track, at);
+                if (!body) continue;
+                const Position to{body->at.x - eyes->at.x, body->at.y - eyes->at.y, body->at.z - eyes->at.z};
+                const double along = dot(to, ahead);
+                if (along <= 0 || along > pick.range) continue;
+                const bool keeping = id == kept;
+                const double across = std::abs(dot(to, side)) - BodyRadius, above = std::abs(dot(to, up)) - ally.halfHeight;
+                if (across > along * (keeping ? pick.keepSide : pick.pickSide) || above > along * (keeping ? pick.keepUp : pick.pickUp)) continue;
+                if (world && world->Trace(eyes->at, body->at)) continue;
+                if (keeping) return id;
+                const double off = (std::max)(across, 0.0) + (std::max)(above, 0.0);
+                if (off < bestOff) {
+                    best = id;
+                    bestOff = off;
+                }
+            }
+            return best;
+        }
+
+        // The aim's pick at the clock as the game's samples come to it, from a few seconds back so a kept target carries
+        // over, fading in and out over the targeter's own time.
+        std::optional<Playback::TargetShown> AimedTargetAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& caster, const AimedPick& pick, float clock) {
+            constexpr int Samples = 30;
+            constexpr float TypicalHalfHeight = 55;
+            std::vector<AimedAlly> allies;
+            for (const auto& [id, track] : tracks) {
+                const Player* ally = PlayerById(s, id);
+                if (!ally || id == caster.id || ally->team != caster.team) continue;
+                const auto model = ChampionAssets::Read({ally->profile, ally->skin, ally->weaponSkin, ally->champion}).model;
+                allies.push_back({ally, &track, model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight});
+            }
+            if (allies.empty()) return std::nullopt;
+            const auto world = ShotFlight::WorldCollision();
+            const float last = std::floor(clock / pick.interval) * pick.interval;
+            int kept = 0, faded = 0;
+            float since = 0, gone = 0, keptValid = 0;
+            for (int sample = Samples; sample >= 0; --sample) {
+                const float at = last - static_cast<float>(sample) * pick.interval;
+                const int picked = AimedAllyAt(tracks, caster, allies, pick, at, kept, world.get());
+                if (picked && picked == kept) keptValid = at;
+                if (!picked && kept && at - keptValid < pick.grace) continue;
+                if (picked != kept) {
+                    if (kept) {
+                        faded = kept;
+                        gone = at;
+                    }
+                    since = at;
+                    kept = picked;
+                    keptValid = at;
+                }
+            }
+            const int shown = kept ? kept : faded;
+            const float alpha = kept ? std::clamp((clock - since) / Playback::TargeterFade, 0.0f, 1.0f) : std::clamp(1 - (clock - gone) / Playback::TargeterFade, 0.0f, 1.0f);
+            const int slot = shown ? SlotOfPlayer(s, shown) : -1;
+            if (slot < 0 || alpha <= 0) return std::nullopt;
+            return Playback::TargetShown{static_cast<std::uint8_t>(slot), alpha};
+        }
+
+        void FindTargetMarks(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, float clock) {
+            constexpr float LongestLook = 30, TypicalHalfHeight = 55;
+            if (!picture.watching || picture.watchedDead || picture.outsideEyes || !s.streams) return;
+            const Player& caster = KnownPlayer(s, picture.watching);
+            const int slot = SlotOfPlayer(s, caster.id);
+            for (const Targeter& targeter : Targeters) {
+                if (caster.champion != targeter.champion) continue;
+                const bool hits = targeter.devices[0] != 0;
+                std::vector<Playback::Landing> landings;
+                for (const CombatRecord& record : Window(s.streams->Combat().View(), clock - LongestLook, clock + targeter.rule.lead + targeter.rule.gap)) {
+                    if (record.source != slot || record.target == slot || record.target == NoStreamPlayer) continue;
+                    const bool lands = hits ? HitCode(record) && !SummonOf(record) && std::find(targeter.devices.begin(), targeter.devices.end(), record.device) != targeter.devices.end() : record.code == static_cast<std::uint8_t>(EventCode::Healed) && record.device == 0;
+                    if (lands) landings.push_back({record.at, record.target});
+                }
+                auto shown = Playback::TargetAt(landings, targeter.rule, clock);
+                if (targeter.aimed)
+                    if (const auto aimed = AimedTargetAt(s, tracks, caster, *targeter.aimed, clock); aimed && (!shown || aimed->alpha > shown->alpha)) shown = aimed;
+                if (!shown) continue;
+                const Player* target = PlayerById(s, PlayerOfSlot(s, shown->target));
+                const auto body = target && !DeadByLives(*target, clock) ? bodies.find(target->id) : bodies.end();
+                if (body == bodies.end()) continue;
+                const auto model = ChampionAssets::Read({target->profile, target->skin, target->weaponSkin, target->champion}).model;
+                picture.targetMarks.push_back({body->second.at, model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight, shown->alpha, targeter.look});
+            }
+        }
+
+        struct BagThrower {
+            int type = 0;
+            const Player* owner = nullptr;
+            float deployed = 0;
+            Effects::Relation relation = Effects::Relation::Enemy;
+        };
+
+        void PlaceBagBombs(const Snapshot& s, float clock, bool mayLoad, const std::function<std::optional<BagThrower>(float, std::int32_t)>& throwerOf, std::vector<Effects::Placement>& out) {
+            // WorldInfo.DefaultGravityZ, which the maps leave as it is. A bag throws for a few seconds after it is written.
+            constexpr float WorldGravity = -750, LookBack = 15, BlastSeconds = 3;
+            constexpr std::size_t MostKept = 2048;
+            using Key = std::tuple<const void*, const void*, std::size_t>;
+            // Worked out once each against the map, as every picture asks for each bomb in the air.
+            static std::map<Key, std::shared_ptr<const ShotFlight::Flight>> kept;
+            const auto world = ShotFlight::WorldCollision();
+            for (const auto& bag : Window(s.streams->BombBags().View(), clock - LookBack, clock)) {
+                const auto thrower = throwerOf(bag.at, bag.bag);
+                if (!thrower || !thrower->owner) continue;
+                const auto deployable = ChampionAssets::ReadDeployable(thrower->type);
+                const auto model = ChampionAssets::Read({thrower->owner->profile, thrower->owner->skin, thrower->owner->weaponSkin, thrower->owner->champion}).model;
+                if (!deployable || !(deployable->refire > 0) || !model || (model->bagBombFlight.empty() && model->bagBombBlast.empty())) continue;
+                if (mayLoad) {
+                    Effects::Request(model->bagBombFlight, GameFiles::Priority::Urgent);
+                    Effects::Request(model->bagBombBlast, GameFiles::Priority::Urgent);
+                }
+                const float first = thrower->deployed + deployable->firstFire;
+                for (std::size_t thrown = 0; thrown < BombBagBombs; ++thrown) {
+                    const float launchAt = first + static_cast<float>(thrown) * deployable->refire;
+                    if (launchAt > clock) break;
+                    const auto& point = bag.points[BombBagBombs - 1 - thrown];
+                    const Position from{point[0], point[1], point[2]};
+                    std::array<double, 3> way{from.x - bag.focus[0], from.y - bag.focus[1], from.z - bag.focus[2]};
+                    const double length = std::hypot(way[0], way[1], way[2]);
+                    if (!(length > 0)) continue;
+                    for (double& axis : way)
+                        axis /= length;
+                    const Key key{world.get(), &bag, thrown};
+                    std::shared_ptr<const ShotFlight::Flight> flight;
+                    if (const auto known = kept.find(key); known != kept.end()) flight = known->second;
+                    if (!flight) {
+                        ShotFlight::Ballistics ballistics;
+                        ballistics.speed = bag.speed;
+                        ballistics.gravity = WorldGravity;
+                        ballistics.bounces = -1;
+                        ballistics.bounceDamping = 0;
+                        ballistics.fuseSeconds = bag.fuse;
+                        ballistics.stopsAtPlayers = false;
+                        flight = std::make_shared<const ShotFlight::Flight>(ShotFlight::Simulate(from, {way[0] * bag.speed, way[1] * bag.speed, way[2] * bag.speed}, ballistics, launchAt, world.get(), {}, {}));
+                        if (world) {
+                            if (kept.size() >= MostKept) kept.clear();
+                            kept.emplace(key, flight);
+                        }
+                    }
+                    const float since = clock - launchAt;
+                    if (since > flight->ends + BlastSeconds) continue;
+                    const Effects::Vec3 facing{static_cast<float>(way[0]), static_cast<float>(way[1]), static_cast<float>(way[2])};
+                    Effects::Placement placed;
+                    placed.relation = thrower->relation;
+                    placed.seed = static_cast<std::uint32_t>(bag.bag) * 2654435761u ^ static_cast<std::uint32_t>(thrown + 1) * 0x9e3779b9u;
+                    placed.at = EffectVector(from);
+                    placed.forward = facing;
+                    placed.age = since;
+                    placed.flight = flight;
+                    placed.activeFor = flight->ends;
+                    PlaceSystems(model->bagBombFlight, placed, out);
+                    if (since < flight->ends) continue;
+                    placed.flight = nullptr;
+                    placed.seed ^= 0x51ed270bu;
+                    placed.at = EffectVector(flight->stop);
+                    placed.age = since - flight->ends;
+                    placed.activeFor = 1e9f;
+                    PlaceSystems(model->bagBombBlast, placed, out);
+                }
+            }
+        }
+
+        // The map's script played over the whole recording, played again only as a recording still being made grows.
+        const MapScript::Played& ScriptPlayed(const Snapshot& s, const std::shared_ptr<const MapScript::Script>& script) {
+            constexpr float PlayAgainAfter = 2;
+            static std::weak_ptr<const MapScript::Script> playedScript;
+            static std::weak_ptr<const Streams> playedStreams;
+            static float playedEnd = -1;
+            static MapScript::Played played;
+            const auto end = static_cast<float>(s.seconds);
+            if (playedScript.lock() == script && playedStreams.lock() == s.streams && end >= playedEnd && end < playedEnd + PlayAgainAfter) return played;
+            MapScript::Facts facts;
+            facts.end = end;
+            facts.objective = s.streams->Objective().View();
+            const auto ids = s.streams->PlayerIds();
+            for (std::size_t slot = 0; slot < ids.size(); ++slot) {
+                const Player* player = PlayerById(s, ids[slot]);
+                if (player && (player->team == 1 || player->team == 2)) facts.pawns.push_back({player->team, s.streams->Of(static_cast<int>(slot)).tracks.View()});
+            }
+            played = MapScript::Play(*script, facts);
+            playedScript = script;
+            playedStreams = s.streams;
+            playedEnd = end;
+            return played;
+        }
+
+        // Inara's Impasse as the game lines up its pillars (TgDeploy_GeometryBarrierTank.SpawnMeshSegments): up to two on each
+        // side of the middle one, a pillar apart along the wall's right. The ends are end caps and those between them middle
+        // pieces; the left side's are turned round, and the middle pieces take turns so that neighbours face apart.
+        constexpr float WallPillarsApart = 102; // TgPawn_BarrierTank.m_vSegmentExtent.Y.
+        // A pillar's effects stand at its foot turned with the world, not with the pillar: ActivateDisplayGroups places them
+        // in world space.
+        constexpr Effects::Vec3 PillarEffectsAhead{1, 0, 0};
+
+        struct WallPillarPlace {
+            int along = 0; // Pillars to the right of the middle one, negative to its left.
+            bool end = false;
+            bool turned = false;
+        };
+
+        struct Wall {
+            Position at; // Its actor, on the ground under the middle pillar.
+            float yaw = 0;
+            std::array<WallPillarPlace, 5> pillars{};
+            int count = 0;
+        };
+
+        Wall WallOf(const Position& at, float yaw, int left, int right) {
+            Wall wall{at, yaw};
+            const auto add = [&wall](int along, bool end, bool turned) { wall.pillars[static_cast<std::size_t>(wall.count++)] = {along, end, turned}; };
+            if (left == 2) add(-2, true, true);
+            if (left >= 1) add(-1, left == 1, true);
+            if (left == 0 && right == 0)
+                add(0, false, false);
+            else if (left == 0 || right == 0)
+                add(0, true, left == 0);
+            else
+                add(0, false, left == 1);
+            if (right >= 1) add(1, right == 1, right == 2 && left != 1);
+            if (right == 2) add(2, true, false);
+            return wall;
+        }
+
+        // A recorded wall. Its box, the recorded mesh, lies halfway between its outer pillars and spans them all, its width in
+        // fifths of the whole. A file without that width has the most pillars that fit how far the box lies to one side; a
+        // frame without the box has all five.
+        Wall WallOf(const PieceRecord* pose, const MeshPlace& at) {
+            constexpr double Radians = 0.017453292519943295;
+            if (!pose) return WallOf({at.x, at.y, at.z}, at.yaw, 2, 2);
+            const Position actor{pose->x, pose->y, pose->z};
+            if (!(pose->flags & PieceMeshRead) || !(pose->mesh.scale > 0)) return WallOf(actor, pose->yaw, 2, 2);
+            const double turn = pose->yaw * Radians;
+            const double side = (pose->mesh.y - pose->y) * std::cos(turn) - (pose->mesh.x - pose->x) * std::sin(turn);
+            const int lean = std::clamp(static_cast<int>(std::lround(side / (WallPillarsApart / 2))), -2, 2);
+            int pillars = 5 - std::abs(lean);
+            if (const int recorded = static_cast<int>(std::lround(pose->mesh.widthPercent / 20.0)); recorded > std::abs(lean) && recorded <= pillars && (recorded - 1 - lean) % 2 == 0) pillars = recorded;
+            return WallOf(actor, pose->yaw, (pillars - 1 - lean) / 2, (pillars - 1 + lean) / 2);
+        }
+
+        Position PillarAt(const Wall& wall, const WallPillarPlace& pillar) {
+            constexpr double Radians = 0.017453292519943295;
+            const double turn = wall.yaw * Radians, along = pillar.along * WallPillarsApart;
+            return {wall.at.x - std::sin(turn) * along, wall.at.y + std::cos(turn) * along, wall.at.z};
+        }
+
+        struct WallPillars {
+            std::shared_ptr<const ChampionAssets::WallPillar> middle, end;
+
+            const ChampionAssets::WallPillar& Of(const WallPillarPlace& place) const {
+                return place.end ? *end : *middle;
+            }
+        };
+
+    } // namespace
+
+    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, bool enemiesShow, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded) {
+        // A frame comes every half second, so frames further apart than this aren't one stretch of a moving deployable.
+        constexpr float LongestStep = 0.75f, EndsBeforeFrame = 0.25f, BubbleRadius = 95, BubbleOverHead = 1.3f;
+        constexpr double UnitsPerMetre = 100;
+        if (!s.streams) return;
+        const auto clock = static_cast<float>(picture.clock);
+        const auto& streams = *s.streams;
+        const auto ids = streams.PlayerIds();
+        const auto ownerOf = [&](std::uint8_t slot) -> const Player* { return slot < ids.size() ? PlayerById(s, ids[slot]) : nullptr; };
+        const auto teamOf = [&](std::uint8_t owner, std::uint8_t team) {
+            const Player* player = ownerOf(owner);
+            return player ? player->team : team == 0xff ? -1 : static_cast<int>(team);
+        };
+
+        const auto hidden = [&](int team) { return FightStillRunning(s, fight) && LocalTeam(s) >= 0 && team != LocalTeam(s); };
+        const auto showsThroughWalls = [&](int team) { return viewersTeam < 0 || team == viewersTeam || enemiesShow; };
+        // As shots pick their emitters: the watched player's own, even while the game holds their camera behind them, else
+        // by the team of whoever's view it is.
+        const auto relationOf = [&](int team, std::uint8_t owner) {
+            const Player* player = ownerOf(owner);
+            if (player && player->id == picture.watching) return Effects::Relation::Owner;
+            return team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
+        };
+
+        std::vector<int> types, bots;
+        const auto ask = [](std::vector<int>& list, int id) {
+            if (id > 0 && std::find(list.begin(), list.end(), id) == list.end()) list.push_back(id);
+        };
+
+        const auto index = streams.DeployableIndex().View();
+        const auto entries = streams.Deployables().View();
+        // Meshes are in the pieces' own frames, which come with any change of deployables or pets.
+        const auto pieces = streams.Pieces().View();
+        const auto piecesNow = PieceFrameAt(pieces, clock), piecesAfter = PieceFrameAfter(pieces, piecesNow);
+        const auto listOf = [&](const ListIndexRecord* list) -> std::span<const DeployableRecord> {
+            if (!list || list->offset > entries.size() || list->count > entries.size() - list->offset) return {};
+            return entries.subspan(list->offset, list->count);
+        };
+
+        const auto poseIn = [](std::span<const PieceRecord> frame, std::int32_t id) -> const PieceRecord* {
+            const auto found = std::find_if(frame.begin(), frame.end(), [id](const PieceRecord& piece) { return piece.kind == static_cast<std::uint8_t>(PieceKind::Deployable) && piece.id == id; });
+            return found == frame.end() ? nullptr : std::to_address(found);
+        };
+
+        const auto hasMesh = [](const PieceRecord* pose) { return pose && pose->flags & PieceMeshRead && pose->mesh.scale > 0; };
+        const auto findIn = [](std::span<const DeployableRecord> list, std::int32_t id) -> const DeployableRecord* {
+            const auto found = std::find_if(list.begin(), list.end(), [id](const DeployableRecord& entry) { return entry.id == id; });
+            return found == list.end() ? nullptr : std::to_address(found);
+        };
+
+        const ListIndexRecord* frame = LastAt(index, clock);
+        const ListIndexRecord* next = !frame ? (index.empty() ? nullptr : index.data()) : frame + 1 < index.data() + index.size() ? frame + 1 : nullptr;
+        const auto now = listOf(frame);
+        const auto distance = [](const MeshPlace& a, const MeshPlace& b) { return std::hypot(b.x - a.x, b.y - a.y, b.z - a.z); };
+        const auto frameBefore = [&](std::span<const PieceRecord> frame) { return frame.empty() ? frame : PieceFrameAt(pieces, std::nextafter(frame.front().at, -FLT_MAX)); };
+        // The frame from this one on that first holds the deployable's mesh. The first use of an ability can leave several frames
+        // without one, as the game makes its mesh after the actor; later uses rarely do. Itself when it has one, or none is soon.
+        const auto meshedFrom = [&](const PieceRecord* pose) {
+            constexpr float LookAhead = 2;
+            if (!pose || hasMesh(pose)) return pose;
+            auto shown = PieceFrameAt(pieces, pose->at);
+            for (const PieceRecord* later = pose; later && later->at - pose->at <= LookAhead; later = poseIn(shown, pose->id)) {
+                if (hasMesh(later)) return later;
+                shown = PieceFrameAfter(pieces, shown);
+            }
+            return pose;
+        };
+
+        // The first frame after a moment that holds the deployable, as meshedFrom gives it: the deployables' list can name one
+        // up to a second before the pieces hold it, as Azaan's walls. None when none comes soon.
+        const auto firstPoseAfter = [&](std::int32_t id, float from, float lookAhead = 2) -> const PieceRecord* {
+            for (auto shown = PieceFrameAfter(pieces, PieceFrameAt(pieces, from)); !shown.empty() && shown.front().at - from <= lookAhead; shown = PieceFrameAfter(pieces, shown))
+                if (const PieceRecord* found = poseIn(shown, id)) return meshedFrom(found);
+            return nullptr;
+        };
+
+        // Where a frame has the deployable: its mesh, or without one its actor.
+        const auto placeOf = [&](const PieceRecord& pose, float scale) { return hasMesh(&pose) ? pose.mesh : MeshPlace{pose.x, pose.y, pose.z, scale, pose.yaw, 0, 0, 0}; };
+        // Moving between this frame of meshes and the next, when they are one stretch. A deployable standing still turns only as
+        // it settles after being made, and its first frames may hold no mesh yet: either way it takes the first settled turn at
+        // once, so it never turns into place from a default.
+        const auto place = [&](const DeployableRecord& entry, std::span<const PieceRecord> meshes, std::span<const PieceRecord> afterMeshes, float scale) {
+            constexpr float StillWithin = 2;
+            const PieceRecord* pose = poseIn(meshes, entry.id);
+            const PieceRecord* after = poseIn(afterMeshes, entry.id);
+            const bool joined = pose && hasMesh(after) && after->at - pose->at <= LongestStep;
+            if (!hasMesh(pose)) {
+                const PieceRecord* meshed = pose ? meshedFrom(pose) : firstPoseAfter(entry.id, clock);
+                return hasMesh(meshed) ? meshed->mesh : MeshPlace{entry.x, entry.y, entry.z, scale, meshed ? meshed->yaw : std::int16_t{0}, 0, 0, 0};
+            }
+            if (!joined) return pose->mesh;
+            MeshPlace between = PlaceBetween(pose->mesh, after->mesh, std::clamp((clock - pose->at) / (std::max)(0.01f, after->at - pose->at), 0.0f, 1.0f));
+            if (distance(pose->mesh, after->mesh) < StillWithin) {
+                between.yaw = after->mesh.yaw;
+                between.pitch = after->mesh.pitch;
+                between.roll = after->mesh.roll;
+            }
+            return between;
+        };
+
+        // A deployable its owner carries, as Makoa's shell, Khan's shield and held shields: recorded beside them and moving with
+        // them from one frame to the other, or of a kind the game's data says its owner carries. It keeps its place beside the body the view draws
+        // and turns with it, instead of crossing its own half-second frames, and goes when the use of the ability that made it ends.
+        // Judged from its first frame with a mesh, or from its actor while it has none, so a first use is carried from the start.
+        struct Carry {
+            MeshPlace at;
+            float ends = FLT_MAX;
+        };
+
+        constexpr double Radians = 0.017453292519943295;
+
+        // Where a frame has a deployable in its owner's own frame, as the view draws them facing: ahead, to the left, up, and
+        // its turn from theirs.
+        struct Beside {
+            Position at;
+            float yaw = 0;
+        };
+
+        const auto besideOwner = [&](const FightPose::Track& track, const PieceRecord& frame, float scale) -> std::optional<Beside> {
+            const auto body = AimingBodyAt(track, frame.at);
+            if (!body) return std::nullopt;
+            const MeshPlace mesh = placeOf(frame, scale);
+            const double dx = mesh.x - body->at.x, dy = mesh.y - body->at.y, turn = body->yaw * Radians;
+            return Beside{{dx * std::cos(turn) + dy * std::sin(turn), dy * std::cos(turn) - dx * std::sin(turn), mesh.z - body->at.z}, std::remainder(static_cast<float>(mesh.yaw) - body->yaw, 360.0f)};
+        };
+
+        // The game keeps a carried one at one place beside its owner (TgDeploy_Shield.bBasedOnPawn), but each frame reads it
+        // off by however far the recorded body is from where the owner stood as the frame was read, most while they move or
+        // turn: the middle of its first frames stands for all of them.
+        const auto steadyBeside = [&](const FightPose::Track& track, const PieceRecord& first, float scale) -> std::optional<Beside> {
+            constexpr int Frames = 7;
+            std::array<Beside, Frames> read{};
+            int count = 0;
+            auto shown = PieceFrameAt(pieces, first.at);
+            for (int looked = 0; looked < Frames && !shown.empty(); ++looked, shown = PieceFrameAfter(pieces, shown)) {
+                const PieceRecord* frame = poseIn(shown, first.id);
+                if (!frame) break;
+                if (hasMesh(frame) != hasMesh(&first)) continue;
+                if (const auto beside = besideOwner(track, *frame, scale)) read[static_cast<std::size_t>(count++)] = *beside;
+            }
+            if (!count) return std::nullopt;
+            const auto middle = [&](auto valueOf) {
+                std::array<double, Frames> values{};
+                for (int i = 0; i < count; ++i)
+                    values[static_cast<std::size_t>(i)] = valueOf(read[static_cast<std::size_t>(i)]);
+                std::nth_element(values.begin(), values.begin() + count / 2, values.begin() + count);
+                return values[static_cast<std::size_t>(count / 2)];
+            };
+            const float firstYaw = read[0].yaw;
+            const Position at{middle([](const Beside& b) { return b.at.x; }), middle([](const Beside& b) { return b.at.y; }), middle([](const Beside& b) { return b.at.z; })};
+            return Beside{at, firstYaw + static_cast<float>(middle([firstYaw](const Beside& b) { return std::remainder(b.yaw - firstYaw, 360.0f); }))};
+        };
+
+        const auto carried = [&](const DeployableRecord& entry, const PieceRecord* first, float scale) -> std::optional<Carry> {
+            constexpr float CarriedWithin = 300, CarriedDrift = 30, MovedAtLeast = 8, TurnedAtLeast = 3, MadeAfterStart = 0.3f, LongerThanCast = 0.1f;
+            const Player* owner = ownerOf(entry.owner);
+            const auto track = owner ? tracks.find(owner->id) : tracks.end();
+            const PieceRecord* pose = meshedFrom(first);
+            if (!pose || track == tracks.end()) return std::nullopt;
+            const auto then = besideOwner(track->second, *pose, scale);
+            const auto now = AimingBodyAt(track->second, clock);
+            if (!then || !now) return std::nullopt;
+            if (std::hypot(then->at.x, then->at.y, then->at.z) > CarriedWithin) return std::nullopt;
+            const auto look = ChampionAssets::ReadDeployable(entry.type);
+            const MeshPlace placed = placeOf(*pose, scale);
+            bool held = look && look->carried;
+            if (!held) {
+                // The frame after, or before when it is the last, to tell carried from standing.
+                const auto shown = PieceFrameAt(pieces, pose->at);
+                const PieceRecord* other = poseIn(PieceFrameAfter(pieces, shown), pose->id);
+                if (!other) other = poseIn(frameBefore(shown), pose->id);
+                if (other && hasMesh(other) == hasMesh(pose)) {
+                    const MeshPlace otherMesh = placeOf(*other, scale);
+                    const bool moved = distance(placed, otherMesh) >= MovedAtLeast || std::abs(std::remainder(static_cast<float>(otherMesh.yaw - placed.yaw), 360.0f)) >= TurnedAtLeast;
+                    const auto otherBeside = moved ? besideOwner(track->second, *other, scale) : std::nullopt;
+                    held = otherBeside && std::hypot(otherBeside->at.x - then->at.x, otherBeside->at.y - then->at.y, otherBeside->at.z - then->at.z) < CarriedDrift;
+                }
+            }
+            if (!held) return std::nullopt;
+            const Beside offset = steadyBeside(track->second, *pose, scale).value_or(*then);
+            Carry carry{placed};
+            const double turn = now->yaw * Radians;
+            carry.at.x = static_cast<float>(now->at.x + offset.at.x * std::cos(turn) - offset.at.y * std::sin(turn));
+            carry.at.y = static_cast<float>(now->at.y + offset.at.x * std::sin(turn) + offset.at.y * std::cos(turn));
+            carry.at.z = static_cast<float>(now->at.z + offset.at.z);
+            carry.at.yaw = static_cast<std::int16_t>(std::lround(std::remainder(now->yaw + offset.yaw, 360.0f)));
+            // The newest use that was going on when it was made. An instant cast that made it says nothing about its end.
+            const auto doings = DoingsOf(s, owner->id);
+            float started = -FLT_MAX;
+            for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
+                const auto use = FightPose::LatestUse(doings, ability, pose->bornAt + MadeAfterStart);
+                if (!use || use->end <= pose->bornAt + LongerThanCast || use->start <= started) continue;
+                started = use->start;
+                carry.ends = use->end;
+            }
+            return carry;
+        };
+
+        // The newest earlier frame of another of the owner's deployables of the same kind. A short raise of Fernando's shield
+        // can be listed for a second and never reach this client as an actor (one in six of a match's): it is held as that
+        // one was, instead of standing where the list put it, unturned.
+        const auto earlierOfKind = [&](const DeployableRecord& entry) -> const PieceRecord* {
+            constexpr float LookBack = 120;
+            for (auto shown = piecesNow; !shown.empty() && clock - shown.front().at <= LookBack; shown = frameBefore(shown)) {
+                const auto list = listOf(LastAt(index, shown.front().at));
+                for (const auto& piece : shown) {
+                    if (piece.kind != static_cast<std::uint8_t>(PieceKind::Deployable) || piece.owner != entry.owner || piece.id == entry.id || !hasMesh(&piece)) continue;
+                    if (const DeployableRecord* listed = findIn(list, piece.id); listed && listed->type == entry.type) return &piece;
+                }
+            }
+            return nullptr;
+        };
+
+        // A wall's two pillars in its owner's skin, with their effects, once read.
+        const auto wallPillars = [&](const ChampionAssets::PieceLook& look, std::uint8_t ownerSlot) -> std::optional<WallPillars> {
+            const Player* owner = ownerOf(ownerSlot);
+            const int skin = owner ? owner->skin : 0;
+            WallPillars pillars{ChampionAssets::ReadWallPillar(look.wallMiddle, skin), ChampionAssets::ReadWallPillar(look.wallEnd, skin)};
+            if (mayLoad) {
+                if (!pillars.middle) ChampionAssets::RequestWallPillar(look.wallMiddle, skin, GameFiles::Priority::Urgent);
+                if (!pillars.end) ChampionAssets::RequestWallPillar(look.wallEnd, skin, GameFiles::Priority::Urgent);
+            }
+            if (!pillars.middle || !pillars.end) return std::nullopt;
+            if (mayLoad)
+                for (const auto* pillar : {pillars.middle.get(), pillars.end.get()}) {
+                    for (const auto* systems : {&pillar->deploying, &pillar->rising, &pillar->standing})
+                        Effects::Request(*systems, GameFiles::Priority::Urgent);
+                    Effects::Request(pillar->broken);
+                    Effects::Request(pillar->expired);
+                }
+            return pillars;
+        };
+
+        // Inara's Impasse: no pillar until it has deployed, then each raised out of the ground from a hundredth of its height
+        // (TgDeploy_GeometryBarrierTank.TickSpecial, TgPawn_BarrierTank.m_fInitialWallScaleZ), with its effects as the game
+        // turns them on.
+        const auto addWall = [&](const DeployableRecord& entry, const MeshPlace& at, const PieceRecord* pose, const ChampionAssets::PieceLook& look, int team, ImU32 color) {
+            constexpr float RisesFrom = 0.01f, RiseEffectSeconds = 3;
+            const auto pillars = wallPillars(look, entry.owner);
+            if (!pillars) return;
+            const Wall wall = WallOf(meshedFrom(pose), at);
+            const float born = pose ? pose->bornAt : clock - EffectSettled;
+            const float deployed = born + entry.deployCentis / 100.0f;
+            const float tall = look.wallRiseSeconds > 0 ? std::clamp((clock - deployed) / look.wallRiseSeconds, RisesFrom, 1.0f) : 1.0f;
+            const float strength = entry.maxHealth ? std::clamp(static_cast<float>(entry.health) / entry.maxHealth, 0.0f, 1.0f) : 1.0f;
+            const auto relation = relationOf(team, entry.owner);
+            for (int i = 0; i < wall.count; ++i) {
+                const WallPillarPlace& place = wall.pillars[static_cast<std::size_t>(i)];
+                const ChampionAssets::WallPillar& pillar = pillars->Of(place);
+                const Position where = PillarAt(wall, place);
+                const auto seed = static_cast<std::uint32_t>(entry.id) * 2654435761u ^ static_cast<std::uint32_t>(place.along + 2) * 0x9e3779b9u;
+                if (clock < deployed) {
+                    AddEffects(pillar.deploying, EffectVector(where), PillarEffectsAhead, clock - born, deployed - born, 1, seed, relation, picture.effects);
+                    continue;
+                }
+                const float yaw = wall.yaw + (place.turned ? 180.0f : 0.0f);
+                if (pillar.mesh) picture.pieces.push_back({pillar.mesh, nullptr, where, yaw, 0, 0, pillar.scale, color, strength, showsThroughWalls(team), tall});
+                AddEffects(pillar.standing, EffectVector(where), PillarEffectsAhead, clock - deployed, UntilItGoes, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
+                if (clock - deployed < RiseEffectSeconds) AddEffects(pillar.rising, EffectVector(where), PillarEffectsAhead, clock - deployed, 1e9f, 1, seed ^ 0xa54ff53au, relation, picture.effects);
+            }
+        };
+
+        // As a wall goes each pillar crumbles: in the broken effect when brought down, else in the one for a wall whose time ran
+        // out or that its owner put away. The list rarely holds a wall's last health, so one left with a fifth of it is taken
+        // as brought down.
+        const auto addWallGone = [&](const DeployableRecord& last, const PieceRecord* pose, const ChampionAssets::PieceLook& look, float gone, int team) {
+            constexpr float BrokenUnder = 0.2f;
+            const auto pillars = wallPillars(look, last.owner);
+            if (!pillars) return;
+            const Wall wall = WallOf(pose, MeshPlace{last.x, last.y, last.z, 1, 0, 0, 0, 0});
+            const bool broken = last.maxHealth && last.health < last.maxHealth * BrokenUnder;
+            const auto relation = relationOf(team, last.owner);
+            for (int i = 0; i < wall.count; ++i) {
+                const WallPillarPlace& place = wall.pillars[static_cast<std::size_t>(i)];
+                const ChampionAssets::WallPillar& pillar = pillars->Of(place);
+                const auto seed = static_cast<std::uint32_t>(last.id) * 2654435761u ^ static_cast<std::uint32_t>(place.along + 2) * 0x9e3779b9u ^ 0x5bd1e995u;
+                AddEffects(broken ? pillar.broken : pillar.expired, EffectVector(PillarAt(wall, place)), PillarEffectsAhead, clock - gone, 1e9f, 1, seed, relation, picture.effects);
+            }
+        };
+
+        const auto add = [&](const DeployableRecord& entry, const MeshPlace& at, const PieceRecord* pose, bool held) {
+            const int team = teamOf(entry.owner, entry.team);
+            if (hidden(team)) return;
+            if (mayLoad) ask(types, entry.type);
+            const auto look = ChampionAssets::ReadDeployable(entry.type);
+            const ImU32 color = TeamColorOf(s, team, viewersTeam);
+            const Player* owner = ownerOf(entry.owner);
+            if (look && look->illusion && owner) {
+                FightView::Actor actor{{entry.x, entry.y, entry.z}, static_cast<float>(at.yaw), 0, color, LookOf(*owner)};
+                actor.throughWalls = showsThroughWalls(team);
+                actor.pose = IdlePose(actor.look, clock - (pose ? pose->bornAt : 0));
+                if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
+                picture.actors.push_back(std::move(actor));
+                return;
+            }
+            if (look && look->wallMiddle) return addWall(entry, at, pose, *look, team, color);
+
+            // A creature of an effect's material, as Mal'Damba's serpent: its own model playing its arrival and then its loop from
+            // its birth, in the version of its material this viewer sees. Its effects show below as any deployable's do. One
+            // with no such material is posed the same way in its own, in place of its mesh at rest: Grohk's totem.
+            bool posed = false;
+            if (look && look->animated) {
+                const auto model = ChampionAssets::AssemblyLook(look->animated);
+                const auto loaded = ChampionAssets::Read(model);
+                if (loaded.status == ChampionAssets::Status::Loading) notLoaded.push_back(model);
+                if (loaded.model) {
+                    const auto& clips = *loaded.model->clips;
+                    const int intro = look->intro.empty() ? -1 : clips.Find(look->intro), loop = clips.Find(look->loop);
+                    const float age = clock - (pose ? pose->bornAt : clock - EffectSettled);
+                    const float introSeconds = intro >= 0 ? clips.all[static_cast<std::size_t>(intro)].seconds : 0;
+                    ChampionModel::Pose played;
+                    if (intro >= 0 && (age < introSeconds || loop < 0)) {
+                        played.Add({intro, std::clamp(age, 0.0f, introSeconds)});
+                    } else if (loop >= 0) {
+                        const float length = clips.all[static_cast<std::size_t>(loop)].seconds;
+                        played.Add({loop, length > 0 ? std::fmod(age - introSeconds, length) : 0.0f});
+                    }
+                    if (played.count) {
+                        // Its mesh's origin is its feet. A model faces a quarter turn round from its mesh, as a pawn's does.
+                        constexpr float MeshToModel = 90;
+                        FightView::Actor actor{{at.x, at.y, at.z + FeetOf(*loaded.model)}, static_cast<float>(at.yaw) + MeshToModel, 0, color, model};
+                        actor.throughWalls = showsThroughWalls(team);
+                        actor.pose = played;
+                        if (const std::string& material = look->overlay.For(relationOf(team, entry.owner)); !material.empty()) {
+                            if (mayLoad) ChampionAssets::RequestOverlay(material);
+                            const auto overlay = ChampionAssets::ReadOverlay(material);
+                            const bool drawable = overlay.look && !overlay.look->materials.empty() && overlay.look->materials[0].pixelShader >= 0;
+                            actor.overlay = {drawable ? overlay.look : nullptr, overlay.known ? overlay.glow : std::array<float, 3>{}, static_cast<float>(clock)};
+                        }
+                        // Its effect material, not the mesh's own solid one, is all the game shows of it.
+                        posed = !look->overlay.Any();
+                        if (posed || actor.overlay.Any()) picture.actors.push_back(std::move(actor));
+                    }
+                }
+            }
+
+            // An invisible collision shape with no effect of its own is drawn by nothing in the game: Androxus's Reversal
+            // shows only as the effects on his hands and body while the device fires.
+            if (look && !look->body && look->barrier && !look->barrierSeen && look->alive.empty()) return;
+            // One shown only by its deploying and deployed effects, as a Barrage shell: those are drawn below.
+            if (look && !look->body && !look->barrier && look->alive.empty() && (!look->deploying.empty() || !look->deployed.empty())) return;
+            FightView::Piece piece{look ? look->body : nullptr, look ? look->barrier : nullptr, {at.x, at.y, at.z}, static_cast<float>(at.yaw), static_cast<float>(at.pitch), static_cast<float>(at.roll), at.scale, color};
+            piece.strength = entry.maxHealth ? std::clamp(static_cast<float>(entry.health) / entry.maxHealth, 0.0f, 1.0f) : 1.0f;
+            piece.throughWalls = showsThroughWalls(team);
+            // The game's own look of a shield is its effect; the flat collision shape stays only until that is read. An effect
+            // alone stands for a deployable with no body, which shows a marker until then, and for one whose body it draws.
+            if (look && !look->alive.empty()) {
+                // Ahead of the rest, as its stand-in is the plainest shape in view.
+                if (mayLoad) Effects::Request(look->alive, GameFiles::Priority::Urgent);
+                // The actor's place and turn, which the effect hangs from, carried along with the mesh between frames. Without a
+                // mesh they are the actor's already. Ash's Siege Shield turns its mesh a quarter from the actor, which faces
+                // the way the shield drives.
+                Effects::Vec3 actorAt{at.x, at.y, at.z};
+                float actorYaw = static_cast<float>(at.yaw);
+                if (const PieceRecord* meshed = meshedFrom(pose); hasMesh(meshed)) {
+                    actorAt = {at.x + (meshed->x - meshed->mesh.x), at.y + (meshed->y - meshed->mesh.y), at.z + (meshed->z - meshed->mesh.z)};
+                    actorYaw += std::remainder(static_cast<float>(meshed->yaw - meshed->mesh.yaw), 360.0f);
+                }
+                std::vector<Effects::Placed> systems(look->alive.begin(), look->alive.end());
+                if (look->effectOnShape && look->barrier) {
+                    constexpr int Up = 1;
+                    actorAt.z += (look->barrier->low[Up] + look->barrier->high[Up]) / 2 * at.scale * UnitsPerMetre;
+                    for (auto& system : systems)
+                        system.scale *= at.scale;
+                }
+                float born = pose ? pose->bornAt : clock - EffectSettled;
+                if (held && entry.lifespan > 0) born = pose ? (std::min)(born, entry.endsAt - entry.lifespan) : entry.endsAt - entry.lifespan;
+                const float age = clock - born;
+                const float activeFor = entry.endsAt > 0 && (pose || held) ? entry.endsAt - born : UntilItGoes;
+                if (AddEffects(systems, actorAt, Facing(actorYaw, at.pitch), age, activeFor, 0.4f + 0.6f * piece.strength, static_cast<std::uint32_t>(entry.id), relationOf(team, entry.owner), picture.effects)) {
+                    if (!piece.body || look->bodyInEffect) return;
+                    piece.barrier = nullptr;
+                }
+            }
+            if (!posed) picture.pieces.push_back(std::move(piece));
+        };
+
+        const auto scaleOf = [](int type) {
+            const auto look = ChampionAssets::ReadDeployable(type);
+            return look ? look->scale : 1.0f;
+        };
+
+        std::vector<std::int32_t> ownDrones;
+        // Vivian's weapon hides her own Deflector Shield from her view (TgWeaponMeshActor_ChurchillInhand.
+        // SetDeployablesHidden): her gun's own effect draws it there instead.
+        int hidesOwnShield = -1;
+        if (picture.watching && !picture.outsideEyes && !picture.watchedDead) {
+            const Player& own = KnownPlayer(s, picture.watching);
+            if (const auto seen = ChampionAssets::ReadHands({own.profile, own.skin, own.weaponSkin, own.champion}).hands) ownDrones = FightPose::OwnDrones(*seen, DoingsOf(s, own.id), clock);
+            const auto pawn = std::find_if(std::begin(ChampionNames::kPawnChampions), std::end(ChampionNames::kPawnChampions), [&own](const auto& entry) { return entry.champion == own.champion; });
+            if (pawn != std::end(ChampionNames::kPawnChampions) && std::string_view(pawn->pawnClass) == "TgPawn_Churchill") hidesOwnShield = SlotOfPlayer(s, own.id);
+        }
+
+        const auto hiddenFromOwner = [&](const DeployableRecord& entry) {
+            if (std::find(ownDrones.begin(), ownDrones.end(), entry.id) != ownDrones.end()) return true;
+            if (static_cast<int>(entry.owner) != hidesOwnShield) return false;
+            const auto look = ChampionAssets::ReadDeployable(entry.type);
+            return look && look->name == "TgDeploy_ChurchillShield";
+        };
+
+        for (const auto& entry : now) {
+            if (hiddenFromOwner(entry)) continue;
+            const PieceRecord* pose = poseIn(piecesNow, entry.id);
+            if (!pose) pose = firstPoseAfter(entry.id, clock);
+            // A held shield is up while the list names it, though its actor can reach this client seconds later (Fernando's
+            // listed 2.4 s before it, taking damage all along, and in between drawn where the list last put it): carried from
+            // the start as its first frames have it.
+            constexpr float HeldListedAhead = 4;
+            std::optional<Carry> carry;
+            if (!pose || pose->bornAt > clock) {
+                if (const PieceRecord* ahead = firstPoseAfter(entry.id, clock, HeldListedAhead); ahead && (carry = carried(entry, ahead, scaleOf(entry.type)))) {
+                    pose = ahead;
+                } else if (const PieceRecord* before = !pose ? earlierOfKind(entry) : nullptr; before && (carry = carried(entry, before, scaleOf(entry.type)))) {
+                    // That one's use is over: this one goes when the list lets it go.
+                    carry->ends = FLT_MAX;
+                }
+            }
+            if (entry.flags & DeployableDestroyed || (entry.endsAt > 0 && clock >= entry.endsAt) || (pose && pose->bornAt > clock && !carry)) continue;
+            MeshPlace at = place(entry, piecesNow, piecesAfter, scaleOf(entry.type));
+            if (!carry) carry = carried(entry, pose, scaleOf(entry.type));
+            if (carry) {
+                if (clock >= carry->ends) continue;
+                at = carry->at;
+            }
+            add(entry, at, pose, carry.has_value());
+        }
+
+        // Made already but listed only in a later frame: frames come every half second, and the several deployables of one use
+        // can reach this client over a second or more (Azaan's five walls), so each shows from its own creation.
+        constexpr float ListedWithin = 2;
+        std::vector<std::int32_t> early;
+        for (const ListIndexRecord* ahead = next; ahead && ahead < index.data() + index.size() && ahead->at - clock <= ListedWithin; ++ahead) {
+            for (const auto& entry : listOf(ahead)) {
+                if (findIn(now, entry.id) || std::find(early.begin(), early.end(), entry.id) != early.end() || entry.flags & DeployableDestroyed || hiddenFromOwner(entry)) continue;
+                const PieceRecord* pose = firstPoseAfter(entry.id, clock);
+                if (!pose || pose->bornAt > clock) continue;
+                early.push_back(entry.id);
+                MeshPlace at = place(entry, {}, {}, scaleOf(entry.type));
+                const auto carry = carried(entry, pose, scaleOf(entry.type));
+                if (carry) {
+                    if (clock >= carry->ends) continue;
+                    at = carry->at;
+                }
+                add(entry, at, pose, carry.has_value());
+            }
+        }
+
+        // Broken: gone from this frame, or marked destroyed in it, before its time ran out.
+        if (frame && frame != index.data()) {
+            const auto before = listOf(frame - 1);
+            const auto piecesBefore = PieceFrameAt(pieces, (frame - 1)->at);
+            for (const auto& entry : before) {
+                const DeployableRecord* still = findIn(now, entry.id);
+                if (still && !(still->flags & DeployableDestroyed)) continue;
+                const float gone = frame->at;
+                if (clock - gone >= BrokenEffectSeconds || (entry.endsAt > 0 && entry.endsAt <= gone + EndsBeforeFrame)) continue;
+                const int team = teamOf(entry.owner, entry.team);
+                if (hidden(team)) continue;
+                // A carried one put away with its ability went, not broke.
+                if (const PieceRecord* pose = poseIn(piecesBefore, entry.id))
+                    if (const auto carry = carried(entry, pose, scaleOf(entry.type)); carry && carry->ends <= gone) continue;
+                const auto look = ChampionAssets::ReadDeployable(entry.type);
+                if (look && look->wallMiddle) {
+                    addWallGone(still ? *still : entry, meshedFrom(poseIn(piecesBefore, entry.id)), *look, gone, team);
+                    continue;
+                }
+                if (!look || look->broken.empty()) continue;
+                const MeshPlace at = place(entry, piecesBefore, {}, look->scale);
+                if (mayLoad) Effects::Request(look->broken);
+                AddEffects(look->broken, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - gone, 1e9f, 1, static_cast<std::uint32_t>(entry.id) ^ 0x5bd1e995u, relationOf(team, entry.owner), picture.effects);
+            }
+        }
+
+        // Deploying: from its creation until its recorded deploy time is up, then the blast it deployed with, which outlasts the
+        // deployable. A file without deploy times has a Barrage shell deploy as the list lets it go.
+        {
+            constexpr float LookBack = 8, BlastSeconds = 3;
+            const ListIndexRecord* const listEnd = index.data() + index.size();
+            const ListIndexRecord* const low = std::lower_bound(index.data(), listEnd, clock - LookBack, [](const ListIndexRecord& list, float at) { return list.at < at; });
+            const ListIndexRecord* const high = std::upper_bound(low, listEnd, clock + ListedWithin, [](float at, const ListIndexRecord& list) { return at < list.at; });
+            std::vector<std::int32_t> seen;
+            for (const ListIndexRecord* list = high; list != low;) {
+                --list;
+                for (const auto& listed : listOf(list)) {
+                    if (std::find(seen.begin(), seen.end(), listed.id) != seen.end()) continue;
+                    seen.push_back(listed.id);
+                    const auto look = ChampionAssets::ReadDeployable(listed.type);
+                    if (!look || (look->deploying.empty() && look->deployed.empty())) continue;
+                    const int team = teamOf(listed.owner, listed.team);
+                    if (hidden(team)) continue;
+                    const ListIndexRecord* last = list;
+                    while (last + 1 < listEnd && findIn(listOf(last + 1), listed.id))
+                        ++last;
+                    const PieceRecord* pose = nullptr;
+                    unsigned deployCentis = 0;
+                    for (const ListIndexRecord* earlier = list + 1; earlier != low;) {
+                        const DeployableRecord* entry = findIn(listOf(--earlier), listed.id);
+                        if (!entry) break;
+                        deployCentis = (std::max)(deployCentis, static_cast<unsigned>(entry->deployCentis));
+                        if (const PieceRecord* found = poseIn(PieceFrameAt(pieces, earlier->at), listed.id)) pose = found;
+                    }
+                    const float born = pose ? pose->bornAt : list->at;
+                    if (born > clock) continue;
+                    float deployed = FLT_MAX;
+                    if (deployCentis)
+                        deployed = born + deployCentis / 100.0f;
+                    else if (look->deployed.empty())
+                        continue;
+                    else if (last + 1 < listEnd)
+                        deployed = (last + 1)->at;
+                    const MeshPlace at = place(*findIn(listOf(last), listed.id), PieceFrameAt(pieces, (std::min)(clock, last->at)), {}, look->scale);
+                    const auto relation = relationOf(team, listed.owner);
+                    const auto seed = static_cast<std::uint32_t>(listed.id) * 2654435761u;
+                    if (clock < deployed && !look->deploying.empty()) {
+                        if (mayLoad) Effects::Request(look->deploying, GameFiles::Priority::Urgent);
+                        AddEffects(look->deploying, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - born, deployed == FLT_MAX ? UntilItGoes : deployed - born, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
+                    }
+                    const float blast = deployed - look->deployedLead;
+                    if (deployed == FLT_MAX || look->deployed.empty() || clock - blast >= BlastSeconds) continue;
+                    if (mayLoad) Effects::Request(look->deployed, GameFiles::Priority::Urgent);
+                    if (clock >= blast) AddEffects(look->deployed, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - blast, 1e9f, 1, seed ^ 0xa54ff53au, relation, picture.effects);
+                }
+            }
+        }
+
+        const auto bagThrower = [&](float at, std::int32_t bag) -> std::optional<BagThrower> {
+            const DeployableRecord* entry = findIn(listOf(LastAt(index, at)), bag);
+            if (!entry) return std::nullopt;
+            const int team = teamOf(entry->owner, entry->team);
+            if (hidden(team)) return std::nullopt;
+            const PieceRecord* pose = poseIn(PieceFrameAt(pieces, at), bag);
+            return BagThrower{entry->type, ownerOf(entry->owner), (pose ? pose->bornAt : at) + entry->deployCentis / 100.0f, relationOf(team, entry->owner)};
+        };
+
+        PlaceBagBombs(s, clock, mayLoad, bagThrower, picture.effects);
+
+        const auto samePet = [](const PieceRecord& a) { return [&a](const PieceRecord& b) { return b.kind == a.kind && b.id == a.id; }; };
+        // Pets of this frame, then those made before the next one.
+        std::vector<const PieceRecord*> pets;
+        for (const auto& pet : piecesNow)
+            pets.push_back(&pet);
+        for (const auto& pet : piecesAfter)
+            if (pet.bornAt <= clock && std::none_of(piecesNow.begin(), piecesNow.end(), samePet(pet))) pets.push_back(&pet);
+        // A pet's shot is recorded as its owner's hit through that bot. The one of the owner's pets of the bot nearest to
+        // where a hit landed plays its tree's fire clip from it: the pawn's fire node's own, or the stance's shots in turn
+        // while one volley goes on, as the fire slot's chain plays them.
+        const auto combat = streams.Combat().View();
+        const auto firing = [&](const PieceRecord& pet, const ChampionAssets::Model& model) {
+            constexpr float LookBack = 6, NextVolleyAfter = 2, SameShot = 0.05f;
+            ChampionModel::Pose pose;
+            const auto& tree = model.moves.tree;
+            const auto& stance = model.moves.stance;
+            const int shots = tree.pawnFire >= 0 ? 1 : stance.fires;
+            if (shots <= 0) return pose;
+            const auto away = [](const PieceRecord& from, const CombatRecord& hit) { return std::hypot(hit.x - from.x, hit.y - from.y, hit.z - from.z); };
+            int inVolley = 0;
+            float last = -FLT_MAX;
+            for (const CombatRecord& hit : Window(combat, (std::max)(clock - LookBack, pet.bornAt), clock)) {
+                if (!HitCode(hit) || hit.source != pet.owner || SummonOf(hit) != pet.bot || hit.at - last < SameShot) continue;
+                const bool nearest = std::none_of(pets.begin(), pets.end(), [&](const PieceRecord* other) { return other->id != pet.id && other->kind == pet.kind && other->bot == pet.bot && other->owner == pet.owner && !(other->flags & PieceDead) && away(*other, hit) < away(pet, hit); });
+                if (!nearest) continue;
+                inVolley = hit.at - last > NextVolleyAfter ? 0 : inVolley + 1;
+                last = hit.at;
+            }
+            const int clip = tree.pawnFire >= 0 ? tree.pawnFire : stance.fire[static_cast<std::size_t>(inVolley % shots)];
+            if (last == -FLT_MAX || clip < 0) return pose;
+            const float into = (clock - last) * (tree.pawnFire >= 0 ? tree.pawnFireRate : 1.0f);
+            if (into < model.clips->all[static_cast<std::size_t>(clip)].seconds) pose.Add({clip, into});
+            return pose;
+        };
+
+        for (const PieceRecord* each : pets) {
+            const PieceRecord& pet = *each;
+            const int team = teamOf(pet.owner, pet.team);
+            if (pet.kind < static_cast<std::uint8_t>(PieceKind::Pet) || pet.bornAt > clock || hidden(team)) continue;
+            if (mayLoad) ask(bots, pet.bot);
+            const auto look = ChampionAssets::ReadPet(pet.bot);
+            const ImU32 color = TeamColorOf(s, team, viewersTeam);
+            // Destroyed, a pet whose tree has a clip for that plays it once where it stood and is gone, as Barik's turret
+            // folds up; any other is gone at once.
+            ChampionModel::Pose destroyed;
+            if (pet.flags & PieceDead) {
+                constexpr int MostFramesBack = 16;
+                const auto model = look && look->champion ? ChampionAssets::Read({pet.bot, pet.skin, 0, {}}).model : nullptr;
+                const int clip = model ? model->moves.tree.destroyed : -1;
+                if (clip < 0) continue;
+                float diedAt = pet.at;
+                auto earlier = frameBefore(PieceFrameAt(pieces, pet.at));
+                for (int step = 0; step < MostFramesBack && !earlier.empty(); ++step, earlier = frameBefore(earlier)) {
+                    const auto same = std::find_if(earlier.begin(), earlier.end(), samePet(pet));
+                    if (same == earlier.end() || !(same->flags & PieceDead)) break;
+                    diedAt = same->at;
+                }
+                if (clock - diedAt >= model->clips->all[static_cast<std::size_t>(clip)].seconds) continue;
+                destroyed.Add({clip, clock - diedAt});
+            }
+            if (look && look->champion) {
+                // Between frames it walks on to where the next one has it, running as Io's Luna does when it moves.
+                constexpr float RunsFaster = 50;
+                Position where{pet.x, pet.y, pet.z};
+                float yaw = static_cast<float>(pet.yaw), speed = 0;
+                const auto next = std::find_if(piecesAfter.begin(), piecesAfter.end(), samePet(pet));
+                if (next != piecesAfter.end() && &*next != &pet && next->at > pet.at && next->at - pet.at <= LongestStep) {
+                    const float span = next->at - pet.at, share = std::clamp((clock - pet.at) / span, 0.0f, 1.0f);
+                    where = {pet.x + (next->x - pet.x) * share, pet.y + (next->y - pet.y) * share, pet.z + (next->z - pet.z) * share};
+                    yaw += share * std::remainder(static_cast<float>(next->yaw - pet.yaw), 360.0f);
+                    speed = static_cast<float>(std::hypot(next->x - pet.x, next->y - pet.y)) / span;
+                }
+                // A pet with no skeleton of its own wears its body's always-on effects, as Luna's glow.
+                if (!look->alive.empty() && !destroyed.count) {
+                    if (mayLoad) Effects::Request(look->alive);
+                    AddEffects(look->alive, EffectVector(where), Facing(yaw, 0), clock - pet.bornAt, UntilItGoes, 1, static_cast<std::uint32_t>(pet.id) ^ 0x2545f491u, relationOf(team, pet.owner), picture.effects);
+                }
+                const ChampionAssets::Look petLook{pet.bot, pet.skin, 0, {}};
+                // A body with no collision height of its own (Luna's) has its feet put a capsule's half below the middle;
+                // its recorded mesh says where they really are.
+                if (const auto model = ChampionAssets::Read(petLook).model; model && !(model->halfHeight > 0) && hasMesh(&pet)) where.z += pet.mesh.z + FeetOf(*model) - pet.z;
+                FightView::Actor actor{where, yaw, static_cast<float>(pet.pitch), color, petLook};
+                actor.throughWalls = showsThroughWalls(team);
+                const auto petModel = destroyed.count ? nullptr : ChampionAssets::Read(petLook).model;
+                const ChampionModel::Pose shooting = petModel && petModel->clips ? firing(pet, *petModel) : ChampionModel::Pose{};
+                actor.pose = destroyed.count ? destroyed : shooting.count ? shooting : IdlePose(actor.look, clock - pet.bornAt, speed >= RunsFaster);
+                if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
+                picture.actors.push_back(std::move(actor));
+                continue;
+            }
+            MeshPlace at = hasMesh(&pet) ? pet.mesh : MeshPlace{pet.x, pet.y, pet.z, look ? look->scale : 1.0f, pet.yaw, 0, 0, 0};
+            const auto after = std::find_if(piecesAfter.begin(), piecesAfter.end(), samePet(pet));
+            if (hasMesh(&pet) && after != piecesAfter.end() && &*after != &pet && hasMesh(std::to_address(after)) && after->at - pet.at <= LongestStep) at = PlaceBetween(pet.mesh, after->mesh, std::clamp((clock - pet.at) / (std::max)(0.01f, after->at - pet.at), 0.0f, 1.0f));
+            FightView::Piece piece{look ? look->body : nullptr, nullptr, {at.x, at.y, at.z}, static_cast<float>(at.yaw), static_cast<float>(at.pitch), static_cast<float>(at.roll), at.scale, color};
+            piece.throughWalls = showsThroughWalls(team);
+            picture.pieces.push_back(std::move(piece));
+        }
+
+        // The payload, on its route by the progress the game sends, which is the route's distance as a share of its length,
+        // as the bot the map's factory for the attackers makes. A cart's mesh whose length lies along its own Y is turned a
+        // quarter to lie along the route. It faces along the route over a stretch, as one step of the route turns too sharply.
+        constexpr float FacingReach = 150;
+        if (const auto payload = Playback::PayloadAt(s.streams->Objective().View(), clock); payload && (payload->attackers == 1 || payload->attackers == 2)) {
+            if (mayLoad) ObjectiveMap::Request(s.map);
+            const auto map = ObjectiveMap::Get(s.map);
+            const ObjectiveMap::CapturePoint* point = map && !map->points.empty() ? &map->points.front() : nullptr;
+            const ObjectiveMap::Route* route = point ? &point->routes[payload->attackers - 1] : nullptr;
+            if (route && route->points.size() >= 2) {
+                const int bot = point->payloadBots[payload->attackers - 1];
+                if (mayLoad) ask(bots, bot);
+                const auto look = bot ? ChampionAssets::ReadPet(bot) : nullptr;
+                const auto body = look ? look->body : nullptr;
+                const float meshYaw = body && body->high[2] - body->low[2] > body->high[0] - body->low[0] ? -90.0f : 0.0f;
+                const float distance = payload->share * route->Length();
+                const auto place = route->At(distance);
+                const auto behind = route->At(distance - FacingReach).at, ahead = route->At(distance + FacingReach).at;
+                const float yaw = ahead == behind ? place.yaw : static_cast<float>(std::atan2(ahead[1] - behind[1], ahead[0] - behind[0]) * 180 / IM_PI);
+                // The game's own body and shaders once read, standing still as the game never animates it; until then, or
+                // when it can't be read, the mesh as a piece.
+                const ChampionAssets::Look resting{bot, 0, 0, {}};
+                const auto model = bot ? ChampionAssets::Read(resting) : ChampionAssets::Loaded{};
+                if (bot && model.status == ChampionAssets::Status::Loading) notLoaded.push_back(resting);
+                if (model.model) {
+                    // A body faces along its own Y, a quarter turn on from a piece's X, with its feet where a piece's origin goes.
+                    FightView::Actor cart{{place.at[0], place.at[1], place.at[2] + model.model->halfHeight}, yaw + meshYaw + 90, 0, TeamColorOf(s, payload->attackers, viewersTeam), resting};
+                    cart.pose.Add({-1, 0});
+                    cart.skyLight = true;
+                    picture.actors.push_back(std::move(cart));
+                } else {
+                    picture.pieces.push_back({body, nullptr, {place.at[0], place.at[1], place.at[2]}, yaw + meshYaw, 0, 0, look ? look->scale : 1.0f, TeamColorOf(s, payload->attackers, viewersTeam)});
+                }
+                if (look && !look->alive.empty()) {
+                    if (mayLoad) Effects::Request(look->alive);
+                    AddEffects(look->alive, {place.at[0], place.at[1], place.at[2]}, Facing(yaw, 0), EffectSettled, UntilItGoes, 1, static_cast<std::uint32_t>(bot), relationOf(payload->attackers, NoStreamPlayer), picture.effects);
+                }
+            }
+        }
+
+        // Each point's state for the meshes on it the game recolours (TgChaosCapturePoint.Tick): the team holding an active
+        // point, from the viewer's side as relationOf takes it, and that team's share of the capture. An active point also
+        // wears the game's ring effect: neutral while nobody holds it, defend while the viewer's side does and attack while
+        // the other side does (the "Context Notify" ring systems), from when that began.
+        if (const auto* objective = HasObjective(s) ? LastAt(s.streams->Objective().View(), clock) : nullptr; objective && objective->attackers == Playback::NoTeam) {
+            if (mayLoad) ObjectiveMap::Request(s.map);
+            const auto map = ObjectiveMap::Get(s.map);
+            const std::size_t recorded = (std::min)(static_cast<std::size_t>(objective->pointCount), std::size(objective->points));
+            const int ownTeam = viewersTeam >= 0 ? viewersTeam : 0;
+            const auto statusOf = [ownTeam](const CapturePointRecord& point) {
+                const bool held = point.status == Playback::PointActive && (point.controlling == 1 || point.controlling == 2);
+                return !held ? 0 : point.controlling == ownTeam ? 1 : 2;
+            };
+
+            static const std::array<std::array<Effects::Placed, 2>, 3> Rings = {{
+                {{{Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Neutral_Active_A"), 1}, {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Neutral_Active_A_Foreground"), 1}}},
+                {{{Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Defend_Active_A"), 1}, {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Defend_Active_A_Foreground"), 1}}},
+                {{{Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Attack_Active_A"), 1}, {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Attack_Active_A_Foreground"), 1}}},
+            }};
+            const auto records = s.streams->Objective().View();
+            // Points are matched by their place in each list, which only a single point makes certain.
+            for (std::size_t index = 0; map && index < recorded && recorded == map->points.size(); ++index) {
+                const CapturePointRecord& point = objective->points[index];
+                const auto& at = map->points[index].at;
+                const int status = statusOf(point);
+                const bool held = status > 0;
+                picture.points.push_back({{at[0], at[1], at[2]}, status, held ? (std::max)(Playback::CaptureShareOf(*objective, point.controlling), 0.0f) : 0.0f});
+                if (point.status != Playback::PointActive) continue;
+                float since = objective->at;
+                for (auto record = objective; record != records.data() && index < (record - 1)->pointCount && (record - 1)->points[index].status == Playback::PointActive && statusOf((record - 1)->points[index]) == status; --record)
+                    since = (record - 1)->at;
+                const auto& ring = Rings[static_cast<std::size_t>(status)];
+                if (mayLoad) Effects::Request(ring);
+                // At the point itself, which stands about 150 units over its floor: the systems' own offsets bring them down to it.
+                AddEffects(ring, {at[0], at[1], at[2]}, {1, 0, 0}, clock - since, UntilItGoes, 1, static_cast<std::uint32_t>(index) * 2654435761u, held ? relationOf(point.controlling, NoStreamPlayer) : Effects::Relation::Friendly, picture.effects);
+            }
+        }
+
+        // The gates, doors and targets the map's script has moved or hidden by now.
+        if (mayLoad) MapScript::Request(s.map);
+        if (const auto script = MapScript::Get(s.map); script && !script->Empty()) {
+            static std::vector<MapScript::Pose> poses;
+            MapScript::PosesAt(*script, ScriptPlayed(s, script), clock, poses);
+            for (const MapScript::Pose& pose : poses) {
+                const MapScript::Actor& actor = script->actors[static_cast<std::size_t>(pose.actor)];
+                picture.movers.push_back({actor.level, actor.exportIndex, pose.hidden, pose.moved});
+            }
+        }
+
+        // Everyone drawn as a body, the watched player too while the camera stands behind them, as for Androxus's Reversal.
+        std::map<int, FightWalker> bodies = picture.walkers;
+        if (picture.watching && picture.outsideEyes) {
+            const auto self = std::find_if(picture.actors.begin(), picture.actors.end(), [&picture](const FightView::Actor& actor) { return actor.player == picture.watching; });
+            if (self != picture.actors.end()) bodies.emplace(picture.watching, FightWalker{{}, self->where, self->yaw, self->pitch});
+        }
+
+        // Whatever shield a player holds, from their vitals: Torvald's, a heal's overshield, their own, fading with what is left.
+        const Effects::Placed& ShieldEffect = HeldShieldEffect();
+        for (const auto& [id, walker] : bodies) {
+            const PlayerStreams* own = s.StreamsOf(id);
+            const VitalsRecord* vitals = own ? Playback::HealthAt(own->vitals.View(), clock) : nullptr;
+            if (!vitals || !vitals->shield || !vitals->health) continue;
+            const Player& player = KnownPlayer(s, id);
+            const float most = vitals->maxShield ? vitals->maxShield : (std::max)(vitals->maxHealth, std::uint16_t{1});
+            const float left = std::clamp(vitals->shield / most, 0.0f, 1.0f);
+            if (mayLoad) Effects::Request(std::span(&ShieldEffect, 1));
+            // From the first record of this unbroken stretch of shield, so the effect opens as it began.
+            const auto all = own->vitals.View();
+            const VitalsRecord* first = vitals;
+            while (first != all.data() && (first - 1)->shield && (first - 1)->health)
+                --first;
+            if (AddEffects(std::span(&ShieldEffect, 1), {static_cast<float>(walker.at.x), static_cast<float>(walker.at.y), static_cast<float>(walker.at.z)}, {1, 0, 0}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationOf(player.team, NoStreamPlayer), picture.effects)) continue;
+            const auto model = ChampionAssets::Read(LookOf(player)).model;
+            const float radius = (std::max)(BubbleRadius, model && model->halfHeight > 0 ? model->halfHeight * BubbleOverHead : 0.0f);
+            picture.bubbles.push_back({walker.at, radius, ViewTeamColor(s, player, viewersTeam), left, showsThroughWalls(player.team)});
+        }
+
+        // What the game hangs on a champion while an ability is in use, as it starts and as it stops: Vatu's ultimate aura,
+        // Androxus's Reversal, Makoa's shell, Khan's shield tethers. On the socket's joint of the champion as drawn in this
+        // picture, turning with it; about the recorded centre while the model isn't posed or lacks the joint.
+        constexpr float OnceFor = 1, TypicalHalfHeight = 55;
+        for (const auto& [id, walker] : bodies) {
+            const Player& player = KnownPlayer(s, id);
+            const auto look = LookOf(player);
+            if (mayLoad) ChampionAssets::RequestAbilityEffects(look);
+            const auto effects = ChampionAssets::ReadAbilityEffects(look);
+            const auto doings = DoingsOf(s, id);
+            // Their uses and shots at acting; where they stood, what hit them and what is on them at the clock.
+            const float acting = clock + static_cast<float>(ActionsLead(s, id));
+            const auto model = ChampionAssets::Read(look).model;
+            const float half = model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight;
+            const Effects::Vec3 forward = Facing(walker.yaw, 0), right{-forward.y, forward.x, 0};
+            const auto ownTrack = tracks.find(id);
+            Carrier carrier{ownTrack == tracks.end() ? nullptr : &ownTrack->second, clock};
+            // A rider's body sits on the mount's seat, which this doesn't follow.
+            const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.pose.count && !actor.mount; });
+            const FightView::Actor* body = model && drawn != picture.actors.end() ? &*drawn : nullptr;
+            const auto onJoint = [&](const ChampionAssets::AbilityEffect& effect) -> std::optional<std::pair<Effects::Vec3, Effects::Vec3>> {
+                if (!body) return std::nullopt;
+                return SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, {effect.joint, effect.offset, effect.facing});
+            };
+
+            const auto socketAt = [&](ChampionAssets::Socket socket) {
+                float ahead = 0, side = 0, up = 0;
+                switch (socket) {
+                    case ChampionAssets::Socket::Feet:
+                        up = -half;
+                        break;
+                    case ChampionAssets::Socket::Head:
+                        up = half * 0.8f;
+                        break;
+                    case ChampionAssets::Socket::Back:
+                        ahead = -half * 0.3f, up = half * 0.3f;
+                        break;
+                    case ChampionAssets::Socket::LeftHand:
+                        ahead = half * 0.45f, side = -half * 0.35f, up = half * 0.1f;
+                        break;
+                    case ChampionAssets::Socket::RightHand:
+                        ahead = half * 0.45f, side = half * 0.35f, up = half * 0.1f;
+                        break;
+                    case ChampionAssets::Socket::Centre:
+                        break;
+                }
+                return Effects::Vec3{static_cast<float>(walker.at.x) + forward.x * ahead + right.x * side, static_cast<float>(walker.at.y) + forward.y * ahead + right.y * side, static_cast<float>(walker.at.z) + up};
+            };
+
+            // A beam, as Seris's heal or Vora's latch, reaches what endOf finds from where it starts, and isn't drawn without it.
+            const auto placeEffect = [&](const ChampionAssets::AbilityEffect& effect, float age, float activeFor, std::uint32_t seed, std::optional<Effects::Vec3> beamEnd, const auto& endOf) {
+                const auto loaded = Effects::Read(effect.placed.system);
+                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
+                const auto joint = onJoint(effect);
+                const Effects::Vec3 where = joint ? joint->first : socketAt(effect.socket);
+                if (!beamEnd && loaded.system && std::any_of(loaded.system->emitters.begin(), loaded.system->emitters.end(), [](const Effects::Emitter& emitter) { return emitter.kind == Effects::Kind::Beam; })) {
+                    beamEnd = endOf(where);
+                    if (!beamEnd) return;
+                }
+                const std::size_t placed = picture.effects.size();
+                AddEffects(std::span(&effect.placed, 1), where, joint ? joint->second : forward, age, activeFor, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects, &carrier);
+                if (picture.effects.size() == placed) return;
+                if (beamEnd) picture.effects.back().target = *beamEnd;
+            };
+
+            // Spawned where they stood, along their aim as the ability started or fired its shot, its beam the reach along it.
+            const auto placeAimed = [&](const ChampionAssets::AbilityEffect& effect, std::size_t ability, const FightPose::Use& use, std::uint32_t seed) {
+                float at = use.start;
+                if (effect.when == ChampionAssets::AbilityEffect::When::Fire) {
+                    const auto shots = Window(doings.shots, use.start, acting);
+                    const auto shot = std::find_if(shots.rbegin(), shots.rend(), [ability](const ShotRecord& each) { return each.slot == ChampionMoves::AbilityEquipSlotOf[ability]; });
+                    if (shot == shots.rend() || shot->at > use.end) return;
+                    at = shot->at;
+                }
+                const auto loaded = Effects::Read(effect.placed.system);
+                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                if (loaded.system && Effects::Over(*loaded.system, acting - at, OnceFor)) return;
+                const auto track = tracks.find(id);
+                const auto aiming = track != tracks.end() ? AimingBodyAt(track->second, at) : std::nullopt;
+                if (!aiming) return;
+                const Effects::Vec3 from{static_cast<float>(aiming->at.x), static_cast<float>(aiming->at.y), static_cast<float>(aiming->at.z)}, aim = Facing(aiming->yaw, aiming->pitch);
+                const std::size_t placed = picture.effects.size();
+                AddEffects(std::span(&effect.placed, 1), from, aim, acting - at, OnceFor, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects);
+                if (picture.effects.size() > placed) picture.effects.back().target = {from.x + aim.x * effect.aimedReach, from.y + aim.y * effect.aimedReach, from.z + aim.z * effect.aimedReach};
+            };
+
+            // A material over the whole of them in place of their own, in the version this viewer sees: an effect's on them, as
+            // Mal'Damba's Slither, or an ability's while it fires, as Grohk's Ghost Walk.
+            const auto overlaidWith = [&](const ChampionAssets::OverlayMaterials& materials) {
+                const std::string& material = materials.For(relationOf(player.team, NoStreamPlayer));
+                if (material.empty()) return;
+                if (mayLoad) ChampionAssets::RequestOverlay(material);
+                const auto overlay = ChampionAssets::ReadOverlay(material);
+                if (!overlay.known) return;
+                const bool drawable = overlay.look && !overlay.look->materials.empty() && overlay.look->materials[0].pixelShader >= 0;
+                const FightView::Overlay laid{drawable ? overlay.look : nullptr, overlay.glow, static_cast<float>(clock)};
+                for (auto& actor : picture.actors)
+                    if (actor.player == id && actor.stealth.look == FightView::StealthLook::None) actor.overlay = laid;
+                // Their own arms and weapon through their own eyes too.
+                if (id == picture.watching && picture.hands && picture.hands->stealth.look == FightView::StealthLook::None) picture.hands->overlay = laid;
+            };
+
+            for (std::size_t ability = 0; effects && ability < effects->bySlot.size(); ++ability) {
+                const auto& list = effects->bySlot[ability];
+                const auto& stream = doings.abilities[ability];
+                if (list.empty() || stream.empty()) continue;
+                const auto use = FightPose::LatestUse(doings, ability, acting);
+                if (!use) continue;
+                if (use->start <= acting && acting < use->end) overlaidWith(effects->overlays[ability]);
+                for (std::size_t each = 0; each < list.size(); ++each) {
+                    const auto& effect = list[each];
+                    if (effect.aimedReach > 0) {
+                        placeAimed(effect, ability, *use, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ static_cast<std::uint32_t>(ability * 16 + each));
+                        continue;
+                    }
+                    float age = acting - use->start, activeFor = OnceFor;
+                    if (effect.when == ChampionAssets::AbilityEffect::When::While) activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - use->start;
+                    if (effect.when == ChampionAssets::AbilityEffect::When::Firing) {
+                        const float fired = FightPose::FirstFireOf(stream, *use, acting);
+                        if (fired == FLT_MAX) continue;
+                        age = acting - fired;
+                        activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - fired;
+                    }
+                    if (effect.when == ChampionAssets::AbilityEffect::When::Stop) {
+                        if (use->end == FLT_MAX || acting < use->end) continue;
+                        age = acting - use->end;
+                    }
+                    std::optional<Effects::Vec3> beamEnd;
+                    if (effect.when == ChampionAssets::AbilityEffect::When::Teleport) {
+                        const auto teleport = TeleportOf(s, id, ability, *use, acting);
+                        if (!teleport) continue;
+                        age = acting - teleport->at;
+                        beamEnd = teleport->from;
+                    }
+                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ static_cast<std::uint32_t>(ability * 16 + each);
+                    placeEffect(effect, age, activeFor, seed, beamEnd, [&](const Effects::Vec3& where) { return TetherEndOf(s, player, ability, effect, *use, acting, where, bodies); });
+                }
+            }
+
+            // What the devices their abilities fire show, by those devices' own ring events: Nyx's chains, Makoa's smash
+            // building up, Imani's flame cannon.
+            static const std::map<std::uint8_t, ChampionAssets::SupportDevice> NoSupport;
+            for (const auto& entry : effects ? effects->support : NoSupport) {
+                const auto& support = entry.second;
+                const auto use = support.effects.empty() ? std::nullopt : FightPose::SupportUseOf(doings, entry.first, acting);
+                if (!use) continue;
+                for (std::size_t each = 0; each < support.effects.size(); ++each) {
+                    using When = ChampionAssets::AbilityEffect::When;
+                    const auto& effect = support.effects[each];
+                    float since = use->latestStart, activeFor = OnceFor;
+                    if (effect.when == When::While) {
+                        since = use->start;
+                        activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - use->start;
+                    } else if (effect.when == When::Charge) {
+                        const float until = (std::min)(use->fired, use->end);
+                        activeFor = until == FLT_MAX ? UntilItGoes : until - since;
+                    } else if (effect.when == When::Firing) {
+                        if (use->firstFire == FLT_MAX) continue;
+                        since = use->firstFire;
+                        activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - since;
+                    } else if (effect.when == When::Fire) {
+                        if (use->lastFire < 0) continue;
+                        since = use->lastFire;
+                    } else if (effect.when == When::Stop) {
+                        if (use->end == FLT_MAX || acting < use->end) continue;
+                        since = use->end;
+                    }
+                    // Nyx's chains go the mode's range along where she aimed as she fired, from where she stood
+                    // (TgDeviceForm_NyxMovementSubdevice.Fire).
+                    const auto aimedEnd = [&](const Effects::Vec3&) -> std::optional<Effects::Vec3> {
+                        const float range = use->mode < support.ranges.size() ? support.ranges[use->mode] : 0;
+                        const auto track = tracks.find(id);
+                        const auto fired = range > 0 && use->lastFire >= 0 && track != tracks.end() ? AimingBodyAt(track->second, use->lastFire) : std::nullopt;
+                        if (!fired) return std::nullopt;
+                        const auto aim = Facing(fired->yaw, fired->pitch);
+                        return Effects::Vec3{static_cast<float>(fired->at.x) + aim.x * range, static_cast<float>(fired->at.y) + aim.y * range, static_cast<float>(fired->at.z) + aim.z * range};
+                    };
+                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(since * 1000) ^ static_cast<std::uint32_t>(0x6000 + entry.first * 16 + each);
+                    placeEffect(effect, acting - since, activeFor, seed, std::nullopt, aimedEnd);
+                }
+            }
+
+            // What they show for as long as they live, the same at any moment: the ring around Grover that his healing reaches.
+            for (std::size_t each = 0; effects && each < effects->alive.size(); ++each) {
+                const auto& effect = effects->alive[each];
+                if (mayLoad && Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                const auto joint = onJoint(effect);
+                const auto relation = id == picture.watching ? Effects::Relation::Owner : relationOf(player.team, NoStreamPlayer);
+                AddEffects(std::span(&effect.placed, 1), joint ? joint->first : socketAt(effect.socket), joint ? joint->second : forward, clock, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x1000 + each), relation, picture.effects, &carrier);
+            }
+
+            // What they play when hurt, never on whoever's view this is, as the game shows no player their own.
+            if (effects && !effects->takeHit.empty() && id != picture.watching)
+                for (const float at : TakeHitsShown(s, id, clock)) {
+                    for (std::size_t each = 0; each < effects->takeHit.size(); ++each) {
+                        const auto& effect = effects->takeHit[each];
+                        const auto loaded = Effects::Read(effect.placed.system);
+                        if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                        if (loaded.system && Effects::Over(*loaded.system, clock - at, OnceFor)) continue;
+                        const auto joint = onJoint(effect);
+                        const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(at * 1000) ^ static_cast<std::uint32_t>(0x5000 + each);
+                        AddEffects(std::span(&effect.placed, 1), joint ? joint->first : socketAt(effect.socket), joint ? joint->second : forward, clock - at, OnceFor, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects, &carrier);
+                    }
+                }
+            if (effects && !effects->talentMarkers.empty()) PlaceTalentMarker(s, id, *effects, doings, tracks, acting, mayLoad, relationOf(player.team, NoStreamPlayer), picture.effects);
+            // The weapon's glow rides its socket, and nowhere while the model isn't posed: a guess beside the body would float.
+            for (std::size_t each = 0; effects && each < effects->held.size(); ++each) {
+                const auto& effect = effects->held[each];
+                if (mayLoad && Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                const auto since = HeldShowsSince(effect.heldWhen, doings, acting);
+                const auto joint = effect.joint.empty() || !since ? std::nullopt : onJoint(effect);
+                if (!joint || (body && body->pose.dying)) continue;
+                AddEffects(std::span(&effect.placed, 1), joint->first, joint->second, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relationOf(player.team, NoStreamPlayer), picture.effects, &carrier);
+            }
+
+            // What the model's own clips start while it is posed in them: on its sockets as it stands now, or where they stood
+            // when the notify went off for one left unattached.
+            if (const auto track = tracks.find(id); body && !body->clips && !body->pose.dying && !model->clipEffects.empty() && track != tracks.end()) {
+                for (const auto& play : FightPose::ModelPlays(*model, track->second, doings, acting)) {
+                    for (std::size_t each = 0; each < model->clipEffects.size(); ++each) {
+                        const auto& effect = model->clipEffects[each];
+                        if (effect.clip != play.clip) continue;
+                        const auto started = FightPose::PlayReached(play, effect.at, acting);
+                        const auto socket = model->sockets.find(effect.effect.socket);
+                        if (!started || socket == model->sockets.end()) continue;
+                        const auto loaded = Effects::Read(effect.effect.placed.system);
+                        if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
+                        const float activeFor = NotifiedFor(play, *started);
+                        if (loaded.system && Effects::Over(*loaded.system, acting - *started, activeFor)) continue;
+                        const auto placed = effect.attached ? SocketOnModel(*model, *model->clips, body->pose, body->where, body->yaw, socket->second) : ModelSocketAt(s, *model, track->second, id, *started, effect.effect.socket);
+                        if (!placed) continue;
+                        const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
+                        AddEffects(std::span(&effect.effect.placed, 1), placed->first, placed->second, acting - *started, activeFor, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects, effect.attached ? &carrier : nullptr);
+                    }
+                }
+            }
+            const auto rider = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.mount; });
+            if (model && rider != picture.actors.end() && ownTrack != tracks.end()) PlaceMountEffects(*rider, *model, ownTrack->second, id, clock, mayLoad, relationOf(player.team, NoStreamPlayer), carrier, picture.effects);
+            // What the effects on them show while they last, from the recorded list: stuns, burning, curses, marks, glows,
+            // at the champion's own size once that is read.
+            const PlayerStreams* own = s.StreamsOf(id);
+            if (!own || !effects) continue;
+            auto spans = StatusesAround(own->effectIndex.View(), own->effects.View(), clock);
+            AddFiredStatuses(*own, clock, spans);
+            for (const StatusSpan& span : spans) {
+                if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
+                const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize);
+                if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.OverlayFor(LookOf(player)));
+                if (status.systems.empty()) continue;
+                const float since = clock - span.start;
+                for (std::size_t each = 0; each < status.systems.size(); ++each) {
+                    const auto& system = status.systems[each];
+                    const auto loaded = Effects::Read(system.placed.system);
+                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&system.placed, 1));
+                    if (span.lasted < UntilItGoes && (!loaded.system || Effects::Over(*loaded.system, since, span.lasted))) continue;
+                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(each);
+                    // On the joint the champion's assemblies put its origin on, turning with it, as the game attaches it.
+                    const auto origin = effects->origins.find(system.origin);
+                    const auto joint = body && origin != effects->origins.end() ? SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, origin->second) : std::nullopt;
+                    AddEffects(std::span(&system.placed, 1), joint ? joint->first : socketAt(system.socket), joint ? joint->second : forward, since, span.lasted, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects, &carrier);
+                }
+            }
+        }
+
+        FindLockedHeads(s, tracks, bodies, picture, clock);
+        FindTargetMarks(s, tracks, bodies, picture, clock);
+        if (!types.empty()) ChampionAssets::RequestDeployables(types);
+        if (!bots.empty()) ChampionAssets::RequestPets(bots);
+    }
+
+    float RespawnIn(const Snapshot& s, const Player& player, double clock) {
+        for (const auto& life : player.lives)
+            if (life.start > clock) return static_cast<float>(life.start - clock);
+        const PlayerStreams* streams = s.streams ? s.StreamsOf(player.id) : nullptr;
+        return streams ? Playback::RespawnInAt(streams->state.View(), static_cast<float>(clock)) : -1;
+    }
+
+} // namespace MatchLedger::Ui::Detail

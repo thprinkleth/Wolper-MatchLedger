@@ -1,0 +1,791 @@
+#pragma once
+
+#include <array>
+#include <compare>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+#include "Assets/MatchLedgerChampionModel.h"
+#include "Assets/MatchLedgerChampionMoves.h"
+#include "FightView/MatchLedgerEffects.h"
+#include "Assets/MatchLedgerGameFiles.h"
+#include "FightView/MatchLedgerMapScene.h"
+#include "Hud/MatchLedgerMovieArt.h"
+#include "Model/MatchLedgerPellets.h"
+#include "FightView/MatchLedgerShotFlight.h"
+#include "Product/MatchLedgerQuality.h"
+
+// Champion models and how their shots look for the fight view, read from the player's own game
+// files on the same background thread as the map. Nothing goes through the disk. All
+// functions are safe on any thread and never wait for the game's files, so they can be called
+// while the menu builds.
+namespace MatchLedger::ChampionAssets {
+    // What a player wears, from Player::profile, skin, weaponSkin and champion. A profile of 0, as
+    // in older saves, means the champion's default look, found by name.
+    struct Look {
+        int profile = 0, skin = 0, weaponSkin = 0;
+        std::string champion;
+        // As champion select and the play of the game's stage show them: the lobby meshes the skin's body and weapon have
+        // in their place (each assembly's PREVIEW_ASM_ID), posed by the lobby assembly's tree and clips.
+        bool lobby = false;
+        auto operator<=>(const Look&) const = default;
+    };
+
+    // Not a champion but a deployable's skinned assembly (a DATA_SET_ASSEMBLY_MESHES row), read and posed as one: its mesh,
+    // its anim set's clips and its scale. Mal'Damba's serpent. With the skins of whoever it is made by, the assembly
+    // those swap it for (DATA_SET_SKIN_MESH_XREF), as the chicken Pip's skins turn people into.
+    Look AssemblyLook(int assembly, int skin = 0, int weaponSkin = 0);
+
+    // A material the game lays over a whole model in place of its own (TgSpecialFx.ApplyMICFxToOwningPawn, TgMaterialStack):
+    // a special effect's DATA_SET_SPECIAL_FX_MATERIALS row, or a deployable assembly's material group. The version each
+    // viewer sees, by object path, lowercase; empty for none.
+    struct OverlayMaterials {
+        std::string everyone, owner, friendly, enemy;
+        bool Any() const {
+            return !everyone.empty() || !owner.empty() || !friendly.empty() || !enemy.empty();
+        }
+
+        const std::string& For(Effects::Relation relation) const {
+            const std::string& own = relation == Effects::Relation::Owner ? owner : relation == Effects::Relation::Friendly ? friendly : enemy;
+            return own.empty() ? everyone : own;
+        }
+
+        bool operator==(const OverlayMaterials&) const = default;
+    };
+
+    // One of them as the view draws it: the game's compiled shader for a skinned mesh where it has one, and the colour the
+    // view's own shader glows in where it hasn't (Mal'Damba's default Slither has none in any package).
+    struct OverlayLook {
+        std::shared_ptr<const ChampionLook::Look> look; // One material, which has a pixel shader when the game's is drawn.
+        std::array<float, 3> glow{1, 1, 1};             // Linear light.
+        bool known = false;                             // Read, whether or not either can be drawn.
+    };
+
+    // On the tool's thread. Asking again does nothing.
+    void RequestOverlay(const std::string& material);
+    OverlayLook ReadOverlay(const std::string& material);
+    // A socket of a mesh, as the game hangs effects on it: the joint it rides, and its place, facing (X) and up (Z) along
+    // that joint's own axes, in engine units. A local-space emitter lays its axes along the socket's, as Io's heal wisps
+    // run along her bow's limbs on its Z.
+    struct MeshSocket {
+        std::string joint;
+        std::array<float, 3> offset{}, facing{1, 0, 0}, up{0, 0, 1};
+    };
+
+    // By the game's name for each, lowercase.
+    using MeshSockets = std::map<std::string, MeshSocket>;
+    // A particle system the game keeps on a mesh socket, by the socket's lowercase name.
+    struct SocketEffect {
+        Effects::Placed placed;
+        std::string socket;
+    };
+
+    // One a clip starts partway through (TgAnimNotify_PlayParticleEffect), as the smoke of Lian's and Omen's reloads, the
+    // skin's own where the notify names one for the player's skin.
+    struct ClipEffect {
+        int clip = -1;
+        float at = 0; // Seconds into the clip, at the clip's own rate.
+        SocketEffect effect;
+        // The notify's bAttach. Without it the game spawns the effect where the socket stood as the notify went off, and it
+        // stays there: a mount's footprints, footstep dust, some muzzle flashes and emotes.
+        bool attached = false;
+    };
+
+    // When the game shows an effect row of what a player holds: always (display group AlwaysOn), while their ultimate is
+    // charged (UltimateReady) or while it is in use (UltimateActive), as the glow on Androxus's revolver.
+    enum class HeldWhen : std::uint8_t {
+        Always,
+        UltimateReady,
+        UltimateActive,
+        AmmoAbove,        // While the weapon holds more than HeldEffect::ammoShare of its ammo.
+        UltimateNotReady, // Whenever UltimateReady's row doesn't show, as Furia's 1P ambient (TgWeaponMeshActor_FuriaInhand).
+        // From the weapon's toggle going on (ring code 0x56) until it goes off, stops or is interrupted: TransitionInFull, as
+        // Seris's and Torvald's forms turn it on in PlayToggleTransitionAnimations.
+        WeaponToggled,
+        // From the alternate fire's start until its cooldown starts as the shot it loaded flies, or it is interrupted: Sha Lin's
+        // bow glows with Crippling Arrow loaded (TgPawn_Longbow.r_bImpalerArrowIsActive).
+        AlternateLoaded,
+    };
+
+    struct HeldEffect {
+        SocketEffect effect;
+        HeldWhen when = HeldWhen::Always;
+        float ammoShare = 0;
+    };
+
+    struct Model {
+        // Everything visible, head included: one skinned mesh at the second level of detail, with
+        // its images at up to 256 pixels. Players in the same body share it.
+        std::shared_ptr<const ChampionModel::Body> body;
+        // What they hold, made and shared the same way and posed by the same clips. Null when it
+        // is part of the body, as Rei's and Yagorath's, or can't be read.
+        std::shared_ptr<const ChampionModel::Body> weapon;
+        // Every third-person clip, for this body and weapon and no other.
+        std::shared_ptr<const ChampionModel::Clips> clips;
+        // The sockets of what they hold, where its shots and muzzle flashes start, or of the champion's skeleton when
+        // the weapon is part of the body. Their joints are kept in the clips.
+        MeshSockets sockets;
+        ChampionMoves::Moves moves;
+        // What the third-person clips start on those sockets, read with the tree.
+        std::vector<ClipEffect> clipEffects;
+        // A lobby look's champion-select intro (its tree's "matchlobbyintro") and the clip it then rests in, -1 for none.
+        int lobbyIntro = -1, lobbyRest = -1;
+        // What champion select shows on a lobby look: its preview assemblies' AlwaysOn rows, as Zhin's burning blade, and
+        // through its intro the rows of the groups the intro's clips turn on, as Vivian's drones.
+        std::vector<SocketEffect> lobbyEffects, lobbyIntroEffects;
+        float scale = 1;     // The game scales the skeleton, which the files leave out.
+        float halfHeight = 0; // Engine units from a recorded position down to the feet.
+        // Engine units the mesh sits ahead of the pawn's place, along its facing (the skeleton assembly's TRANSLATION_X,
+        // as a deployable's mesh is placed from its actor): Imani's dragon 300.
+        float ahead = 0;
+        // The bot the ultimate's fire mode makes for its owner to possess in place of their own body (the mode's BOT_ID,
+        // of a pawn class with a Possessed below), as Imani her dragon. 0 for none.
+        int possessedBot = 0;
+        // A pawn its owner possesses, from its class's defaults (TgPawn_ImaniAvatar): the view across the game's camera
+        // holds while it follows the pawn (m_fLockedFOV), and how far down and up that camera swings about its pivot with
+        // the view (m_fMinCameraRotationPitch, m_fMaxCameraRotationPitch).
+        struct Possessed {
+            float fieldOfView = 0, lowestPitch = 0, highestPitch = 0;
+        };
+
+        std::optional<Possessed> possessed;
+        struct UltimateForm {
+            std::shared_ptr<const ChampionModel::Body> body;
+            std::shared_ptr<const ChampionModel::Clips> clips;
+            int intro = -1, loop = -1;
+        };
+
+        std::optional<UltimateForm> ultimateForm;
+        // What the champion rides through their ultimate on a socket of their own, until it is fired: Betty's rocket.
+        std::shared_ptr<const struct PieceMesh> ultimateRide;
+        std::string ultimateRideSocket;
+        // What each bomb a bomb bag of theirs throws shows as it flies, and as it goes off: Betty's.
+        std::vector<Effects::Placed> bagBombFlight, bagBombBlast;
+    };
+
+    enum class Status {
+        Loading, // Waiting its turn, being read, or not asked for yet.
+        Failed,  // Draw a capsule. Asking again doesn't retry until Release.
+        Ready
+    };
+
+    struct Loaded {
+        Status status = Status::Loading;
+        std::shared_ptr<const Model> model; // Set when ready.
+        std::string error;                  // Set when failed.
+    };
+
+    // Starts loading each look not yet asked for, after any map. Looks that resolve to the same
+    // files share them.
+    void Request(std::span<const Look> looks);
+    Loaded Read(const Look& look);
+    // The looks asked for through Request since the last Release, and how many of them are no longer loading.
+    struct Counts {
+        std::size_t asked = 0, done = 0;
+    };
+
+    Counts Count();
+
+    // A camera animation a first-person clip starts partway through (TgAnimNotify_ViewShake), which the game plays on its own
+    // player's view alone, as the lift of Kinessa's view after a scoped shot: the turn it gives, pitch and yaw in degrees,
+    // KickSamplesPerSecond times a second of its own time.
+    constexpr float KickSamplesPerSecond = 60;
+    struct CameraKick {
+        int clip = -1;
+        float at = 0; // Seconds into the clip, at the clip's own rate.
+        float rate = 1, scale = 1;
+        float blendIn = 0, blendOut = 0;
+        std::vector<std::array<float, 2>> turns;
+    };
+
+    // A camera animation the first-person tree's posture node plays on its player's view while a posture holds, as a
+    // stun lowers it (TgAnimBlendByPosture's m_CameraAnim): the turn, and the eye's move ahead, right and up in the view's
+    // frame, both KickSamplesPerSecond times a second. Blended in as the posture begins and out once it ends.
+    struct PostureCamera {
+        int posture = -1;
+        float blendIn = 0;
+        float blendOut = 0;
+        std::vector<std::array<float, 2>> turns;
+        std::vector<std::array<float, 3>> moves;
+    };
+
+    // What a player sees of themselves in first person, in space where the eye looks along +X with
+    // +Y up and +Z right, at their fullest detail with images at up to 512 pixels.
+    struct Hands {
+        // The arms, or everything for a champion with no weapon apart from them, as Rei.
+        std::shared_ptr<const ChampionModel::Body> arms;
+        std::shared_ptr<const ChampionModel::Body> weapon; // Null for such a champion.
+        std::shared_ptr<const ChampionModel::Clips> clips;
+        ChampionMoves::HandMoves moves;
+        float fieldOfView = 65; // Degrees across the view: these draw through a lens of their own, as the game's do.
+        // The lens while the second weapon is held (FightPose::InSecondStance), where that in-hand device at EQP_SUPPORT02
+        // sets its own: Imani's flames (TgDevice_ImaniLMB2, 90) beside her frost (73). 0 for none.
+        float swappedFieldOfView = 0;
+        // The held model's sockets, where the game starts this player's own tracers and muzzle flashes in first person.
+        // Their joints are kept in the clips.
+        MeshSockets sockets;
+        std::vector<CameraKick> kicks;
+        std::vector<PostureCamera> postureCameras;
+        std::vector<ClipEffect> clipEffects;
+        // The held model's own effect rows, as the glow on Evie's staff, with the skin's swaps.
+        std::vector<HeldEffect> held;
+        // The ability whose use shows the held model's on-demand sections (ChampionModel::ShownOnDemand), -1 for none:
+        // Androxus's ultimate.
+        int onDemandAbility = -1;
+    };
+
+    struct LoadedHands {
+        Status status = Status::Loading;
+        std::shared_ptr<const Hands> hands; // Set when ready.
+        std::string error;                  // Set when failed.
+    };
+
+    // Ahead of anything waiting by default, as when someone is looking through these eyes.
+    void RequestHands(const Look& look, GameFiles::Priority priority = GameFiles::Priority::Urgent);
+    LoadedHands ReadHands(const Look& look);
+
+    enum class ShotKind {
+        Unknown, // Not asked for yet, or still being read.
+        None,    // A melee weapon, or a mode that can't be read: it draws only its weapon's loop while it fires.
+        Line,    // Instant, so it is at its end at once.
+        Flying
+    };
+
+    // Where on the held model a mode's shot starts, as mesh sockets by lowercase name: its tracer's (the weapon's tracer
+    // effect row), its muzzle flash's (its fire effect row) and its firing loop's. Empty where the weapon has no such row.
+    struct ShotSockets {
+        std::string tracer, muzzle, loop;
+    };
+
+    // A further row of a group the game turns on whole, on another socket of the held model than the role's own: Raum's second
+    // barrel, Grohk's range ring around his beam. Only muzzle and loop rows.
+    struct SocketRow {
+        Effects::Role role = Effects::Role::Muzzle;
+        std::vector<Effects::Placed> systems;
+        std::string socket;
+    };
+
+    struct ShotStyle {
+        ShotKind kind = ShotKind::Unknown;
+        // When flying: how, from the projectile's class defaults and the mode's table row, and which
+        // projectile row it is, for its model. 0 when the mode names none. An instant shot's has its range and the
+        // mode's speed, which a latch's end travels at.
+        ShotFlight::Ballistics ballistics;
+        int projectile = 0;
+        int projectileAssembly = 0; // The model the shooter's skin swaps the row's for, 0 for the row's own.
+        // A TgProj_FreeGrenade, whose hit on a player just after a bounce shows the wall effect instead.
+        bool grenade = false;
+        float bounceEffectSpeed = 200; // How fast it leaves a bounce for that to show (m_fSpeedToActivateBounceFX).
+        // Its flight effects stop once it lands, as Dredge's RMB shell (TgProj_DredgeRMB) turns off its AlwaysOn group.
+        bool flightEndsOnLanding = false;
+        // The game's particle effects for the mode, null when it has none. Shared, as every shot of the mode reads it.
+        std::shared_ptr<const Effects::ShotEffects> effects;
+        // What the shooter sees through their own eyes instead: the first-person model's tracer and muzzle flash with the
+        // rest as above. Null when that model has neither.
+        std::shared_ptr<const Effects::ShotEffects> ownEffects;
+        // Both, for a shot while the shooter's ultimate is in use, where the weapon's form swaps its groups then: Kinessa's
+        // Headhunter (TgDeviceForm_KinessaInhand: TracerBeamC and D, KinessaFireMode1_B, the _B impacts). Null for none.
+        std::shared_ptr<const Effects::ShotEffects> ultimateEffects, ownUltimateEffects;
+        // On the third-person model, and on the first-person one through the shooter's own eyes.
+        ShotSockets sockets, ownSockets;
+        std::vector<SocketRow> moreRows, ownMoreRows;
+        // The sockets a weapon fires from in turn, one a shot, where its form names a left and a right one (dual pistols):
+        // each shot's tracer and muzzle flash take the next. With bothAtOnce every shot leaves from all of them, as Koga's.
+        std::vector<std::string> turnSockets;
+        bool bothAtOnce = false;
+        // An instant mode whose tracer runs from the ally the shot heals back to where it left the weapon, for as long as
+        // the shot takes to reach them at the mode's speed: Io's healing arrows.
+        bool tracerFromHealed = false;
+        // Engine units a second at which the game flies an instant mode's tracer to the shot's end on a projectile of its
+        // own (the weapon's Tracer group on a TgProj_Tracer), as Skye's bolts, for everyone and through the shooter's own
+        // eyes; 0 for a beam drawn at once.
+        float tracerSpeed = 0;
+        float ownTracerSpeed = 0;
+        // Its loop's systems take the particle parameter DistanceFade from the beam's length, 0 out to 800 engine units and
+        // 0.7 by 3000, as TgWeaponMeshActor_OracleInhand.SetBeamTangent sets it on Seris's heal beam.
+        bool loopFadesWithDistance = false;
+        // Its loop's beam images run out from the weapon (Effects::Placement::imageFromSource): Seris's heal beam.
+        bool loopImageFromSource = false;
+        // Where the game starts a projectile of this weapon, from the shooter's eyes along their aim: ahead, right and up
+        // in engine units (the device class's m_vProjectileSpawnOffset), and the other hand's for a weapon that throws
+        // from each in turn (m_vProjectileSpawnOffset2 of a dual-wield class). None when the class can't be read.
+        std::optional<std::array<float, 3>> launch, otherLaunch;
+        // When flying with a chain: the socket of the held model the chain runs from (the form's m_ChainSocket), lowercase.
+        std::string chainSocket;
+        // Rounds a full magazine holds, before cards and items, 0 for a weapon with none.
+        int clip = 0;
+        // An instant mode's pellets a shot (its Shots Per Fire) and how they spread: its accuracy and its curves' spread
+        // tendency. 1 for a single shot. Only shots flashed as a FireMulti are volleys.
+        int pellets = 1;
+        Pellets::Spread spread;
+        // When flying: the assembly of a chain the device's form stretches from its owner to what it threw and then to whoever
+        // that caught, until the device stops (the form class's m_nChainMeshID). 0 for none.
+        int chain = 0;
+        // When flying: the projectiles each recorded shot throws.
+        ShotFlight::Burst burst;
+    };
+
+    // Starts reading each weapon's fire modes from the game's tables, by default ahead of any models waiting.
+    // The models of their projectiles follow, behind any champion's, and their effects. Read ahead of need (Idle),
+    // those effects wait for an idle tool too, until asked for again in turn.
+    void RequestShotStyles(std::span<const int> devices, GameFiles::Priority priority = GameFiles::Priority::Urgent);
+    // An ability's or support device's shots with the champion it belongs to. A device with no model of its own is drawn
+    // with its owner's held weapon's effect rows for the device's slot (Lian's Presence beam on her rifle), and a support
+    // device the weapon names no rows for with the weapon's own (Lian's Grace shot).
+    struct AbilityShots {
+        int device = 0;
+        Look owner;
+        auto operator<=>(const AbilityShots&) const = default;
+    };
+
+    void RequestAbilityShotStyles(std::span<const AbilityShots> shots, GameFiles::Priority priority = GameFiles::Priority::Urgent);
+    // The mode is the number a fire event carries, counting from 0. Read with the shooter's skins, which swap some of the
+    // effects, as asked for with RequestAbilityShotStyles; RequestShotStyles reads the unskinned look. Never null.
+    // With a projectile, as the mode throws when its device's script swaps the mode's own for that one (Sha Lin's bow throws
+    // Crippling Arrow's while it is loaded), read the first time it is asked for: unknown until then.
+    std::shared_ptr<const ShotStyle> ReadShotStyle(int device, int mode, const Look& shooter = {}, int projectile = 0);
+
+    // A projectile as the game draws it: its own mesh, or the solid one among its effect's meshes,
+    // which carries no particles, glow or trails. In metres in the map's axes, centred, its longest side along +X to fly along.
+    struct ProjectileMesh {
+        std::vector<MapScene::Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        std::vector<Image> images; // None or one: without, it takes its shooter's team colour.
+        float radius = 0;          // Around its centre.
+        bool ownMesh = false;      // Not taken from its effect, which then flies around it, as Grover's axe's rings.
+        // Its own looping clip turns it once in this long, 0 for none: end over end about its side with its broad face upright,
+        // as Grover's axe, or flat about its up.
+        float turnSeconds = 0;
+        bool turnsFlat = false;
+        // A chain's, whose far end (the hook) is at the origin and which runs along +X: how far along +X each triangle in index
+        // order reaches, increasing, so that a chain this long draws the triangles up to it. Empty for a projectile.
+        std::vector<float> reach;
+    };
+
+    // Null while being read, and for a projectile with no mesh to draw, which keeps its plain shape. The assembly is a
+    // ShotStyle::projectileAssembly.
+    std::shared_ptr<const ProjectileMesh> ReadProjectile(int projectile, int assembly = 0);
+    // A ShotStyle::chain's mesh, read with its weapon's styles. Null while being read and for one that can't be.
+    std::shared_ptr<const ProjectileMesh> ReadChain(int assembly);
+
+    // A deployable's or pet's mesh in its own space, as the game's component holds it, in metres with the map's axes.
+    struct PieceMesh {
+        struct Section {
+            std::uint32_t firstIndex = 0, indexCount = 0;
+            int image = -1; // None draws in the team's colour.
+        };
+
+        std::vector<MapScene::Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        std::vector<Section> sections;
+        std::vector<Image> images;
+        std::array<float, 3> low{}, high{}; // Its bounds.
+    };
+
+    // What a deployable or pet looks like. A body is solid in its own images. A barrier is a shield's shape: an
+    // invisible collision mesh, or a see-through effect mesh, drawn see-through in the team's colour. With
+    // neither, and no champion to stand in, the view draws a plain marker.
+    struct PieceLook {
+        std::shared_ptr<const PieceMesh> body, barrier;
+        float scale = 1;       // The assembly's, for recordings that hold no mesh place.
+        bool illusion = false; // A deployable that stands in for its owner, as Ying's illusions: drawn as the owner's champion.
+        bool champion = false; // A pet whose bot has a skeleton and clips, drawn as a champion of that bot.
+        // The game draws the barrier itself, see-through: an effect's mesh (sized as its mesh is, as the effect's own scale isn't
+        // read), or the deployable's own mesh in an effect's material. Otherwise it is a collision shape that nothing draws.
+        bool barrierSeen = false;
+        // The body is a mesh its alive effects draw themselves, in the viewer's version, as Dredge's Abyss Spike harpoon: it
+        // stands in only until they are read.
+        bool bodyInEffect = false;
+        bool carried = false; // A shield its owner carries, as Makoa's shell: one made at its owner's own place.
+        // A shield whose effect the game turns on natively (Fernando's): the effect covers its collision shape, at the shape's
+        // scale and around its middle, which puts the bottom edge just over the floor. Around the actor it sank into it.
+        bool effectOnShape = false;
+        std::string name; // The game's class, for reports.
+        // The game's effects for it: what shows while it stands (a shield's dome is one), and when it breaks.
+        std::vector<Effects::Placed> alive, broken;
+        // While it deploys (TgDeployable's Deploy state, for a recorded deploy time), and once from deployedLead seconds before
+        // it has deployed: Viktor's Barrage marks where a shell will land, then its blast hits there (TgDeploy_Barrage.TriggerHitFX).
+        std::vector<Effects::Placed> deploying, deployed;
+        float deployedLead = 0;
+        // Its device's fire mode, as it fires once deployed: its first shot this many seconds after (Fire Pre-Hit Delay), then
+        // one each refire. 0 for a deployable whose device has neither.
+        float firstFire = 0, refire = 0;
+        // A skinned mesh that plays its tree's clips, drawn as the model AssemblyLook(animated) in its material group's
+        // overlay, its intro once from its birth and then its loop; with no loop it holds the intro's end. Mal'Damba's
+        // serpent plays one clip once. 0 for none.
+        int animated = 0;
+        std::string intro, loop;
+        OverlayMaterials overlay;
+        // Inara's Impasse (TgDeploy_GeometryBarrierTank): its own mesh is a box nothing draws, along which the game lines up
+        // rock pillars of these two assemblies (m_WallMeshIDCenter, m_WallMeshIDEndCap) and raises them over wallRiseSeconds
+        // once it has deployed (its device's Custom Value 1). 0 for any other deployable.
+        int wallMiddle = 0, wallEnd = 0;
+        float wallRiseSeconds = 0;
+    };
+
+    // DATA_SET_DEPLOYABLES rows, behind any champion waiting.
+    void RequestDeployables(std::span<const int> types, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    // Null while being read.
+    std::shared_ptr<const PieceLook> ReadDeployable(int type);
+
+    // A wall's pillar (PieceLook::wallMiddle, wallEnd) as its owner's skin swaps the assembly, with the effects the game turns
+    // on for each pillar: Buildup while the wall deploys, Generic3 as it rises, AlwaysOn while it stands, and as it goes
+    // Generic1 when broken or Generic2 when its time is up or it is put away (TgDeploy_GeometryBarrierTank).
+    struct WallPillar {
+        std::shared_ptr<const PieceMesh> mesh;
+        float scale = 1; // The assembly's.
+        std::vector<Effects::Placed> deploying, rising, standing, broken, expired;
+    };
+
+    void RequestWallPillar(int assembly, int skin, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    // Null while being read.
+    std::shared_ptr<const WallPillar> ReadWallPillar(int assembly, int skin);
+    // DATA_SET_BOTS rows of pets, as their r_nProfileId names them.
+    void RequestPets(std::span<const int> bots, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    std::shared_ptr<const PieceLook> ReadPet(int bot);
+
+    // How the game's camera treats a device in use, from its class's defaults: whether it pulls back to third
+    // person while the device fires, and while it is being aimed before that. A scope narrows the view to
+    // scopeFieldOfView degrees across, 0 where the recording gives the angle (Kinessa's r_fZoomAmt), and may cover
+    // the screen with one of the HUD's overlays, as some ultimates do too.
+    struct DeviceView {
+        bool known = false; // False while not asked for or being read.
+        bool thirdPerson = false, thirdPersonWhileAiming = false;
+        // Its fire moves its user at once (TgPawn.AdvancedTeleport and kin in its class's script), not by a dash's velocity.
+        bool teleports = false;
+        // A weapon whose shots end where its swing reached, not where its user looked: its first mode's range (property 5)
+        // is a melee reach, as Terminus's axe's 18 feet.
+        bool swings = false;
+        float scopeFieldOfView = 0, setupTime = 0;
+        // Its first mode's pre-hit delay in seconds, over which a sight's (TgDevice_ToggleADS) view narrows, and its post-hit
+        // delay, over which it widens again from all the way in.
+        float sightIn = 0;
+        float sightOut = 0;
+        // Degrees a sight adds to the first-person weapon's own lens by how far it has zoomed in, 0 to 1 (its curves'
+        // ScopeWeaponFOV set): Viktor's narrows by 32, Vivian's by 40.
+        std::optional<Pellets::Curve> sightLens;
+        std::optional<MovieArt::Art> overlay;
+        // The bar the game's HUD shows over the ability row while the device runs a timer: which of its timers the bar
+        // follows (TgDevice.m_DeviceTimerBarType), and whether it fills where the others drain (m_DeviceTimerBarCountsUp).
+        // FireHold and Custom are worked out by the device's own code, which isn't read.
+        enum class TimerBar : std::uint8_t {
+            None,
+            PreHit,  // From its start to its fire.
+            PostHit, // From its fire until its refire time is up.
+            Persist, // From its fire for its persist time.
+            Refire,  // From its start for its refire window.
+            FireHold,
+            Custom
+        };
+
+        TimerBar timerBar = TimerBar::None;
+        bool timerBarFills = false;
+        // Per fire mode in the device's order, in seconds and 0 where the mode has none: the pre-hit delay (property
+        // 1016), the persist time (150) and the refire window (53).
+        struct ModeTimes {
+            float preHit = 0, persist = 0, refire = 0;
+        };
+
+        std::vector<ModeTimes> modeTimes;
+
+        // What it does to its user's first-person view from its start to its stop. TgDevice_CombatSlide (Lex's slide) and
+        // TgDevice_PrincessF move the eyes by eyeShift units (their first mode's custom value 1), easing there at eyeEase and
+        // back at the pawn's 1; a looping camera animation of the first mode (c_WhileFiringCameraAnim with
+        // m_bLoopWhileFiringCameraAnim) widens the view by fieldOfView degrees; TgDeviceForm_CombatSlide and _DemonStim
+        // switch the first-person tree's toggles on and back off over toggleSeconds.
+        struct WhileFiring {
+            float eyeShift = 0;
+            float eyeEase = 1;
+            float fieldOfView = 0;
+            bool toggles = false;
+            float toggleSeconds = 0;
+        };
+
+        WhileFiring whileFiring;
+        // Effect groups it puts on its user at each fire that last no time, so the recorded effect list never holds them:
+        // their look alone (Fired per shot, lifetime 0), as Koga's Skewer flames over his screen and around him.
+        std::vector<int> firedGroups;
+        // Its ammo is Io's Moonlight (TgDevice_DruidRMB), which her HUD's UIHudIo shows as a crescent by the crosshair; and
+        // its first mode's ammo before cards change it: what a clip holds (property 426), what a shot spends (1853) and
+        // what comes back a second (1854).
+        bool moonlight = false;
+        float clip = 0;
+        float ammoPerShot = 0;
+        float ammoPerSecond = 0;
+    };
+
+    // Ahead of any models waiting, like shot styles, unless read ahead of need.
+    void RequestDeviceViews(std::span<const int> devices, GameFiles::Priority priority = GameFiles::Priority::Urgent);
+    DeviceView ReadDeviceView(int device);
+
+    // A dance as one champion's model plays it: the clip set its emote item names (DATA_SET_DEVICES.OWNER_ANIMSET_RES_ID),
+    // baked for that model's body and weapon so that a pose of these clips fills the model's palette. -1 where there is none.
+    struct Emote {
+        std::shared_ptr<const ChampionModel::Clips> clips;
+        int start = -1; // Once from the start: the whole dance, or a lead-in when there is a loop.
+        int loop = -1;  // Then over and over, while moving for a dance the player can walk in.
+        int still = -1; // In place of the loop while standing, when the dance has one.
+        // Seconds before the start ends that the loop fades in over it while it still plays, for a start that ends on the
+        // move. 0 fades from the start's last pose once it has ended.
+        float loopFadesIn = 0;
+        // Through the champion's tree: dances shared between champions put the weapon away by scaling its joint to nothing.
+        std::vector<ChampionMoves::ScaleKeys> scales;
+    };
+
+    // Reads an emote item's clips for a ready model, behind any model waiting. Asking again does nothing.
+    void RequestEmote(const Look& look, int emote, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    // Null while being read, and for an emote whose clips can't be read or don't fit the model.
+    std::shared_ptr<const Emote> ReadEmote(const Look& look, int emote);
+
+    // The match-start intro the champion's match clips still hold, though no tree plays it any more ("intro", or Strix's
+    // "rifle_intro", for 31 of them), then the idle the match tree stands in, read against a ready model of any look of
+    // theirs.
+    struct MatchIntro {
+        Status status = Status::Loading;
+        std::shared_ptr<const Emote> dance; // Null for a champion without one.
+    };
+
+    // Asking again does nothing.
+    void RequestMatchIntro(const Look& look, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    MatchIntro ReadMatchIntro(const Look& look);
+
+    // The mount a champion rides, from the mount device the champion carries (equip slot 23) worn as its mount skin
+    // (Player::mountSkin), with the champion's riding clips for its kind: horse, cat or one ridden on a socket.
+    enum class MountKind {
+        Horse,
+        Cat,
+        Seat
+    };
+
+    struct Mount {
+        std::shared_ptr<const ChampionModel::Body> body;
+        std::shared_ptr<const ChampionModel::Clips> clips; // The mount's own, for its body only.
+        ChampionMoves::Ride moves;
+        // The champion's riding clips, baked for the model's body and weapon so that a pose of these fills its palette.
+        std::shared_ptr<const ChampionModel::Clips> riderClips;
+        ChampionMoves::Ride riderMoves;
+        MountKind kind = MountKind::Horse;
+        int seat = -1; // In clips, the joint a rider sits on for MountKind::Seat. The rest are ridden from the pawn's place.
+        // A mounted champion takes its class's m_fMountScaleOverride in place of its own scale, which riding clips leave
+        // out (Pip's would float a metre over the saddle), and the mount takes it times its own.
+        float riderScale = 1, scale = 1;
+        float cameraZoom = 1; // How much further back the game's camera stands on this champion's mount.
+        // Where the game's camera stands from the eyes on this mount kind, back, right and up along the aim: the class's
+        // c_vMountCameraOffset from the game's DefaultGame.ini, or TgPawn's where its own section has none.
+        std::array<float, 3> cameraOffset{-300, 0, 50};
+        MeshSockets sockets; // The mount mesh's own, in terms of clips' joints.
+        // What the skin's own clips start (TgAnimNotify_PlayParticleEffect), as the lion's burning mane and steps as it runs and
+        // as it arrives.
+        std::vector<ClipEffect> clipEffects;
+        // Its assembly's rows: once as it arrives under its rider (display group Mount), and while it is ridden (AlwaysOn).
+        std::vector<SocketEffect> arriving, ridden;
+    };
+
+    // Reads a ready model's mount, behind any model waiting. Asking again does nothing. A skin that can't be read rides the
+    // champion's plain mount.
+    void RequestMount(const Look& look, int mountSkin, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    // Null while being read, and when no mount could be read, which leaves the champion on foot.
+    std::shared_ptr<const Mount> ReadMount(const Look& look, int mountSkin);
+
+    // Where on a champion an effect goes, from its socket's name and placed about the recorded centre, when its joint isn't in
+    // the model's skeleton or the model isn't posed.
+    enum class Socket : std::uint8_t {
+        Centre,
+        Feet,
+        Head,
+        Back,
+        LeftHand,
+        RightHand
+    };
+
+    // An effect the game shows on a champion while one of their abilities is in use, or once as it starts or stops: rows of
+    // the champion's and their devices' assemblies in the display groups WhileFiring, StartFire and StopFire for that
+    // ability's equip slot (TgDeviceForm::StartFire's FxActivateGroupAllMesh), as Vatu's ultimate aura and Androxus's Reversal hands.
+    struct AbilityEffect {
+        enum class When : std::uint8_t {
+            While,
+            Start,
+            Stop,
+            // Once as the champion teleports during the ability, a beam back to where they stood: Corvus's dagger
+            // (TgDeviceForm_CorvusDagger.Generic1 ends CorvusTeleport_Beam at r_vPreTeleportLocation).
+            Teleport,
+            // From the start until the device first fires: Makoa's smash building up (TgDeviceForm_Smash.Generic1).
+            Charge,
+            // Once at each fire, as Nyx's chains (TgDeviceForm_NyxMovementSubdevice.DragChain). Support devices only: an
+            // ability's groups turned on as it fires are often a talent's, which the script reader can't tell (Tiberius's Leap_Assault).
+            Fire,
+            // From the device's first fire until the use ends: Imani's flame cannon, on in Fire and off in StopFire
+            // (TgDeviceForm_ImaniRMB2.SetFireloopState), not through the 0.5 s her hands take to come up.
+            Firing
+        };
+
+        Effects::Placed placed;
+        Socket socket = Socket::Centre;
+        // The mesh socket's joint, empty when the mesh has none of that name, and the socket's place and facing along the
+        // joint's own axes, in engine units. The game attaches the effect there, turning with the joint.
+        std::string joint;
+        std::array<float, 3> offset{}, facing{1, 0, 0};
+        When when = When::While;
+        HeldWhen heldWhen = HeldWhen::Always; // In AbilityEffects::held.
+        // A beam's: which of the players its ability's shot hit it reaches, in order (Grohk's Tempest2 the second), and
+        // whether it shows only on one, as Khan's pull and Grohk's arcs, or else reaches where the shot went.
+        std::uint8_t beamTarget = 0;
+        bool beamNeedsTarget = false;
+        // Set for what a form's script spawns into the world instead of hanging on the champion: where they stand, turned
+        // along their aim as the ability starts (Start) or fires its shot (Fire), its beam reaching this many engine units
+        // along it. Jenos's ultimate (TgDeviceForm_SpaceTime.PlayBeamEffect).
+        float aimedReach = 0;
+    };
+
+    // A row of the first-person held model that an ability turns on, seen through the owner's own eyes alone: its slot's
+    // WhileFiring, FireLoop, StartFire, BuildUp and StopFire rows (TgDeviceForm.StartFire's FxActivateGroupAllMesh), and
+    // what its form's script turns on on m_WeaponMesh1P, as Ash's charging gauntlet, Khan's shield tethers and Kinessa's
+    // ultimate. A camera system (Omen's dash) goes over the screen instead of on a socket.
+    struct HandAbilityEffect {
+        SocketEffect effect;
+        AbilityEffect::When when = AbilityEffect::When::While;
+        bool onScreen = false;
+        // A FireLoop or WhileFiring row, which the loop of a shot's own style shows instead while the ability fires shots.
+        bool loop = false;
+    };
+
+    // A device the champion's own abilities fire, as Nyx's chains, Makoa's smash and Imani's flame cannon.
+    struct SupportDevice {
+        int device = 0;
+        std::vector<AbilityEffect> effects;
+        std::vector<HandAbilityEffect> firstPerson; // On the first-person held model, as AbilityEffects::firstPerson.
+        // By fire mode, in engine units: how far its beams reach along the aim, as Nyx's chains do (r_fChainRange).
+        std::vector<float> ranges;
+    };
+
+    struct AbilityEffects {
+        // By ability as ChampionMoves::AbilityChains: alternate fire, Q, F and ultimate.
+        std::array<std::vector<AbilityEffect>, ChampionMoves::AbilitySlots> bySlot;
+        // The material laid over the whole champion while an ability fires, by ability as bySlot: a WhileFiring row's effect
+        // with a material of its own, as Grohk's Ghost Walk (its device's assembly, FX 6435's MIC_RES_ID).
+        std::array<OverlayMaterials, ChampionMoves::AbilitySlots> overlays;
+        // By the equip slot whose ring events are the device's: table slots 500, 502 and 998 are equipped at EQP_SUPPORT_2,
+        // EQP_SUPPORT_3 and EQP_SUPPORT (12, 14, 18).
+        std::map<std::uint8_t, SupportDevice> support;
+        // What the champion shows for as long as they live: rows of their own assemblies in the display groups WhileAlive
+        // and AlwaysOn for no slot (TgPawn's FxActivateGroupSelf), as the ring around Grover that his healing reaches.
+        std::vector<AbilityEffect> alive;
+        // What the held weapon shows in third person, each when its heldWhen says, on its worn mesh's sockets: on a posed model only.
+        std::vector<AbilityEffect> held;
+        // What each ability turns on on the first-person held model, by ability as bySlot, on Hands::sockets.
+        std::array<std::vector<HandAbilityEffect>, ChampionMoves::AbilitySlots> firstPerson;
+        // What the body shows while its weapon fires, turned to where the shots go: the weapon slot's FireAimed rows of
+        // its own assemblies, as the dragon's breath (TgWeaponMeshActor_ImaniDragonInhand.ActivateFireAimed).
+        std::vector<AbilityEffect> fireAimed;
+        // What the champion plays when hurt (display group TakeHit, TgPawn.PlayGenericTakeHit) and as they die (PawnDied).
+        std::vector<AbilityEffect> takeHit, died;
+        // After showing a hit, the next hit this champion lands shows on its target only this many seconds later
+        // (c_fNextTakeHitDisplayDelay: Ruckus 0.1).
+        float takeHitDelay = 0.25f;
+        // DATA_SET_DEPLOYABLES rows the champion's devices make, to read before their first use.
+        std::vector<int> deployables;
+        // What the champion's talents leave behind while in use, by talent device: the AlwaysOn systems of the marker its form
+        // places, as Evie's Wormhole (TgDeviceForm_Wormhole, c_nWormholeMarkerAsmId).
+        std::map<int, std::vector<Effects::Placed>> talentMarkers;
+        // The talent device with which their projectiles show their Blast wherever they go off: Sha Lin's Sand Trap, whose
+        // TgInvListener_ExplosiveImpalerArrow sets r_bExplosiveImpalerArrow. 0 for none.
+        int blastTalent = 0;
+        // The talent device with which their projectiles show their TalentBurst in place of their hit, wall and in-air
+        // effects: Imani's Pyromania, whose TgDevice_DragonsFire sets TgProj_Pyreball's r_bIsDragonsFire. 0 for none.
+        int burstTalent = 0;
+        // The champion class's c_fFxScaleSize (Grover 1.4, Evie 0.9): how large the effects that go on anyone, as the glow
+        // of an ultimate, are on this one.
+        float effectSize = 1;
+        // Where the champion's own assemblies put each origin an effect group names (FXORIGIN_Back, lowercase), on the
+        // body's joints: Furia's Inflame wings on her shoulder blades.
+        MeshSockets origins;
+    };
+
+    // From the game's tables and the sockets of the meshes the rows hang on, behind any model waiting. Asking again does nothing.
+    void RequestAbilityEffects(const Look& look, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    // Null while being read.
+    std::shared_ptr<const AbilityEffects> ReadAbilityEffects(const Look& look);
+
+    // What the game shows on a player while an effect group is on them, from its TARGET_FX_ID at its FX_DISPLAY_GROUP_RES_ID
+    // origin: a stun's stars, burning, a curse's stacks, a damage reduction's glow, the glow of an ultimate in use (the
+    // while-firing groups whose effect is Character Status UltGlow FX). None for a group with nothing to see.
+    struct StatusLook {
+        struct System {
+            Effects::Placed placed;
+            Socket socket = Socket::Centre;
+            std::string name;   // The particle system's.
+            std::string origin; // Its display group, lowercase, as AbilityEffects::origins names it.
+        };
+
+        std::vector<System> systems;
+        // What the game puts in front of the player's own camera instead (TgEmitter_CameraEffect, display group
+        // CameraEffect1pOnly), as the dragon of Androxus's ultimate: seen through their own eyes alone.
+        std::vector<Effects::Placed> onScreen;
+        // A material over the whole body while it lasts, as Mal'Damba's Slither, Koga's dash and Grohk's Ghost Walk: the effect's
+        // own, and the one a skin swaps it for (DATA_SET_SKIN_FX_XREF), by the skin's id.
+        OverlayMaterials overlay;
+        std::map<int, OverlayMaterials> skinOverlays;
+        const OverlayMaterials& OverlayFor(const Look& look) const {
+            for (const int skin : {look.skin, look.weaponSkin})
+                if (const auto swapped = skinOverlays.find(skin); skin > 0 && swapped != skinOverlays.end()) return swapped->second;
+            return overlay;
+        }
+
+        bool known = false; // Read, whether or not it shows anything.
+    };
+
+    // Behind anything the tool is doing. Asking again does nothing.
+    void RequestStatusLooks(std::span<const int> groups);
+    // At a champion's AbilityEffects::effectSize, which the systems' CharacterSize parameter takes.
+    StatusLook ReadStatusLook(int group, float characterSize = 1);
+
+    // A camera shake's oscillation (CameraShake): each axis a sine of its amplitude, in degrees, at its frequency in radians
+    // a second from its starting phase, for `duration` seconds, blended in and out over straight lines.
+    struct Oscillator {
+        float amplitude = 0, frequency = 0;
+        bool randomStart = true; // EOO_OffsetRandom; else from zero.
+    };
+
+    struct CameraShake {
+        float duration = 0, blendIn = 0.1f, blendOut = 0.2f;
+        Oscillator pitch, yaw, roll, fieldOfView;
+        // One felt around where it starts (m_bRadialShake): in full within innerRadius, then as (1 - the way to
+        // outerRadius) to the power of falloff.
+        bool radial = false;
+        float innerRadius = 0, outerRadius = 0, falloff = 1;
+    };
+
+    // The shakes every player's own camera takes: a hit's, by the side it came from in TgPlayerCamera.TakeHit's order (0
+    // from the right, each next one 45 degrees further round toward the front: 2 ahead, 4 left, 6 behind), and a landing's.
+    // Then Terminus's (TgPawn_Lazarus): his axe's on whoever it hits, the first in ten seconds and the ones after it; his
+    // Shatterfall's slam, on everyone around and on himself; and his own as Reanimate brings him back.
+    struct CameraShakes {
+        std::array<CameraShake, 8> hits;
+        CameraShake land;
+        CameraShake axeFirstHit, axeHit, shatterfall, ownShatterfall, revive;
+    };
+
+    // Read once; asking again does nothing.
+    void RequestCameraShakes();
+    // Null while being read.
+    std::shared_ptr<const CameraShakes> ReadCameraShakes();
+
+    // Forgets everything, and anything still being read is dropped when it arrives.
+    struct Limits {
+        int lod = 1;
+        Quality::TextureSizing textures{256};
+        Quality::TextureSizing hands{512};
+        Quality::TextureSizing overlays{256};
+        int materialQuality = 0; // PackageObjects::ReadMaterial's.
+        bool skyLight = false;   // ChampionLook::Read's.
+
+        bool operator==(const Limits&) const = default;
+    };
+
+    void SetLimits(Limits limits);
+    void Release();
+} // namespace MatchLedger::ChampionAssets

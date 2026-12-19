@@ -1,0 +1,864 @@
+#include "Ui/MatchLedgerUiCommon.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <numeric>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "Anticheat/DeviceCatalogue.h"
+#include "Hud/MatchLedgerHudArt.h"
+#include "Model/MatchLedgerCombat.h"
+#include "Product/MatchLedgerRuntime.h"
+
+namespace MatchLedger::Ui::Detail {
+
+    void CalibrationBody(const Snapshot& s, const Player& local, float width) {
+        const auto& c = s.calibration;
+        if (tripSession != s.session || local.horizontalDistance < tripBase) {
+            tripSession = s.session;
+            tripBase = local.horizontalDistance;
+        }
+
+        char scale[48];
+        std::snprintf(scale, sizeof(scale), "1 m = %.1f units", 1.0 / MetresPerUnit);
+        TextAt(ImGui::GetCursorScreenPos(), width, scale, Palette::TextFaint, false, 0.88f);
+        ImGui::Dummy({width, ImGui::GetTextLineHeight()});
+        Stats({{"Height", Units(c.collisionHeight)}, {"Eye height", Units(c.eyeHeight)}, {"Width", Units(c.collisionRadius * 2)}, {"Last jump", Units(c.lastJump)}, {"Run speed", Speed(c.groundSpeed)}, {"Speed now", Speed(c.speed)}, {"Trip, horizontal", Units(local.horizontalDistance - tripBase)}}, 2, width);
+        if (UiWidgets::Button("Reset trip", {width, ImGui::GetFrameHeight()})) tripBase = local.horizontalDistance;
+    }
+
+    namespace {
+        // The players side by side, allies then enemies.
+        void Picker(const Snapshot& s, const Player& shown, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            const float height = Px(44);
+            const float teamGap = Px(20);
+            const float gap = Px(2);
+            const auto players = PlayersByTeam(s);
+            const int firstTeam = Sides(s).first;
+            const bool split = std::any_of(players.begin(), players.end(), [firstTeam](const Player* p) { return p->team != firstTeam; }) && players.front()->team == firstTeam;
+            const float count = static_cast<float>(players.size());
+            const float pickWidth = (width - (split ? teamGap : 0) - gap * (count - 1)) / count;
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const float portrait = Px(34);
+            float x = at.x;
+            bool passedGap = false;
+            for (const Player* p : players) {
+                if (split && !passedGap && p->team != firstTeam) {
+                    passedGap = true;
+                    x += teamGap;
+                }
+                const ImVec2 from(x, at.y);
+                const ImVec2 to(x + pickWidth, at.y + height);
+                const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(from, to);
+                if (p->id == shown.id)
+                    draw->AddRectFilled(from, to, UiColor::ScaleAlpha(Palette::Fill, alpha), Px(10));
+                else if (hovered)
+                    draw->AddRectFilled(from, to, UiColor::ScaleAlpha(Palette::BoxHover, alpha), Px(10));
+                Portrait(p->champion, {x + Px(5), at.y + (height - portrait) * 0.5f}, portrait);
+                const float textX = x + Px(5) + portrait + Px(8);
+                const float textWidth = (std::max)(0.0f, to.x - textX - Px(6));
+                TextAt({textX, at.y + (height - ImGui::GetTextLineHeight() * 0.93f) * 0.5f}, textWidth, PlayerName(*p), TeamColor(s, *p), true, 0.93f);
+                ImGui::SetCursorScreenPos(from);
+                ImGui::PushID(p->id);
+                if (ImGui::InvisibleButton("##pick", {pickWidth, height})) SelectPlayer(*p);
+                if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::PopID();
+                x += pickWidth + gap;
+            }
+            ImGui::SetCursorScreenPos({at.x, at.y + height});
+        }
+
+        struct Figure {
+            std::string value;
+            const char* label;
+            const char* help = nullptr;
+        };
+
+        std::array<Figure, 9> Figures(const Snapshot& s, const Player& p) {
+            const auto [hits, shots] = HitCounts(p);
+            // Makoa's cannon has no headshots, so his hook's aim stands in.
+            const bool hooks = p.champion == "Makoa";
+            const std::string aimRate = hooks ? (p.hookThrows ? Rate(p.hookHits, p.hookThrows) : "-") : ShowsHeadshotRate(p) ? Rate(p.aim.headshots, p.aim.hits) : "-";
+            const auto amount = [](int value) { return value > 0 ? Number(static_cast<double>(value)) : std::string("-"); };
+            return {{
+                {std::to_string(p.scores.kills), "Kills"},
+                {std::to_string(p.scores.deaths), "Deaths"},
+                {std::to_string(p.scores.assists), "Assists"},
+                {Number(static_cast<double>(p.scores.damage)), "Damage"},
+                {amount(p.scores.healing), "Healing"},
+                {amount(p.scores.shielding), "Shielding"},
+                {Rate(hits, shots), "Hit rate"},
+                {aimRate, hooks ? "Hook hit rate" : "Headshot rate"},
+                {Number(std::round(OverallScore(s, p))), "Overall", "Out of 100, from their best four of kills, kill share, damage, damage per death, dealt per taken, healing, shielding, objective and assists, each against the best in the match."},
+            }};
+        }
+
+        // The line under the champion: how you did with or against them before, or against your own usual.
+        std::pair<std::string, ImU32> HistoryLine(const Snapshot& s, const Player& p) {
+            if (p.local) return {VersusAverage(s, p), Palette::TextMuted};
+            const auto* person = KnownPlayer(p);
+            if (!person) return {};
+            const auto flagged = FlaggedBefore(*person);
+            if (!flagged.empty()) return {flagged, Palette::Warning};
+            return {KnownPlayerText(*person), Palette::TextMuted};
+        }
+
+        constexpr float IdentPortrait = 52;
+        constexpr float FigureValueScale = 1.15f;
+        constexpr float FigureLabelScale = 0.82f;
+
+        float FigureRowHeight() {
+            const float line = ImGui::GetTextLineHeight();
+            return line * FigureValueScale + line * FigureLabelScale + Px(6);
+        }
+
+        float IdentHeight() {
+            return Px(IdentPortrait) + Px(12) + FigureRowHeight() * 3 - Px(6);
+        }
+
+        // Portrait with the name and the line about them beside it, then the nine figures in three columns.
+        void Ident(const Snapshot& s, const Player& p, ImVec2 at, float width) {
+            const float portrait = Px(IdentPortrait);
+            const float line = ImGui::GetTextLineHeight();
+            TeamPortrait(s, p, at, portrait);
+            const float textX = at.x + portrait + Px(12);
+            const float textWidth = at.x + width - textX;
+            const auto [note, noteColor] = HistoryLine(s, p);
+            if (note.empty()) {
+                WhoCell(p, {textX, at.y}, textWidth, portrait, 1.45f);
+            } else {
+                const float nameHeight = line * 1.45f;
+                const float top = at.y + (portrait - nameHeight - Px(3) - line * 0.85f) * 0.5f;
+                WhoCell(p, {textX, top}, textWidth, nameHeight, 1.45f);
+                const float noteY = top + nameHeight + Px(3);
+                TextAt({textX, noteY}, textWidth, note, noteColor, false, 0.85f);
+                if (TextWidth(note, false, 0.85f) > textWidth) HoverTooltip({textX, noteY}, {textWidth, line}, note);
+            }
+
+            const auto figures = Figures(s, p);
+            const float column = width / 3;
+            const float rowHeight = FigureRowHeight();
+            const float y = at.y + portrait + Px(12);
+            for (std::size_t index = 0; index < figures.size(); ++index) {
+                const Figure& figure = figures[index];
+                const ImVec2 cell(at.x + column * static_cast<float>(index % 3), y + rowHeight * static_cast<float>(index / 3));
+                const bool missing = figure.value == "--";
+                TextAt(cell, column - Px(6), missing ? "-" : figure.value, missing ? Palette::TextFaint : Palette::Text, true, FigureValueScale);
+                TextAt({cell.x, cell.y + line * FigureValueScale}, column - Px(6), figure.label, Palette::TextMuted, false, FigureLabelScale);
+                if (figure.help) HoverTooltip(cell, {column, rowHeight - Px(6)}, figure.help);
+            }
+        }
+
+        struct CardSizes {
+            float talent = 0;
+            float talentColumn = 0;
+            float card = 0;
+            float cardHeight = 0;
+            float gap = 0;
+            float width = 0;
+        };
+
+        constexpr float CardNameScale = 0.86f;
+
+        CardSizes CardSizesFor(float room) {
+            CardSizes sizes;
+            sizes.gap = Px(10);
+            sizes.talentColumn = Px(80);
+            const float card = (room - sizes.talentColumn - sizes.gap * 5) / 5;
+            sizes.card = std::clamp(std::floor(card), Px(52), Px(72));
+            sizes.cardHeight = std::round(sizes.card * 84.0f / 110.0f);
+            sizes.talent = sizes.cardHeight;
+            sizes.width = sizes.talentColumn + (sizes.card + sizes.gap) * 5;
+            return sizes;
+        }
+
+        float CardsHeight(const CardSizes& sizes) {
+            return sizes.cardHeight + Px(6) + ImGui::GetTextLineHeight() * CardNameScale;
+        }
+
+        // The talent and the five cards, each with its level on the art and its name under it.
+        void Cards(const PlayerLoadout& loadout, ImVec2 at, const CardSizes& sizes) {
+            const float line = ImGui::GetTextLineHeight();
+            const float nameY = at.y + sizes.cardHeight + Px(6);
+            const float talentX = at.x + (sizes.talentColumn - sizes.talent) * 0.5f;
+            if (loadout.talent > 0) {
+                LoadoutArt(loadout.talent, {talentX, at.y}, {sizes.talent, sizes.talent}, sizes.talent * 0.5f);
+                CenterText(at.x, sizes.talentColumn, nameY, LoadoutName(loadout.talent), Palette::Text, true, CardNameScale);
+                LoadoutHover(loadout.talent, 1, {at.x, at.y}, {sizes.talentColumn, nameY + line - at.y});
+            } else {
+                ImGui::GetWindowDrawList()->AddCircleFilled({talentX + sizes.talent * 0.5f, at.y + sizes.talent * 0.5f}, sizes.talent * 0.5f, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha * 0.5f));
+                CenterText(at.x, sizes.talentColumn, nameY, loadout.recorded ? "No talent" : "Not recorded", Palette::TextFaint, false, CardNameScale);
+            }
+
+            // A long name may run into the gap after its card, as the next name starts at its own card.
+            float x = at.x + sizes.talentColumn + sizes.gap;
+            for (std::size_t slot = 0; slot < loadout.cards.size(); ++slot) {
+                const int card = loadout.cards[slot];
+                LoadoutTile(card, loadout.cardLevels[slot], {x, at.y}, {sizes.card, sizes.cardHeight}, Px(6));
+                if (card > 0) {
+                    TextAt({x, nameY}, sizes.card + sizes.gap - Px(4), LoadoutName(card), Palette::TextMuted, false, CardNameScale);
+                    LoadoutHover(card, loadout.cardLevels[slot], {x, at.y}, {sizes.card, nameY + line - at.y});
+                }
+                x += sizes.card + sizes.gap;
+            }
+        }
+
+        float ItemRowHeight() {
+            const float line = ImGui::GetTextLineHeight();
+            return (std::max)(Px(36), line * 0.93f + Px(3) + line * 0.85f);
+        }
+
+        float ItemsHeight(const PlayerLoadout& loadout, int columns) {
+            if (loadout.items.empty()) return ImGui::GetTextLineHeight();
+            const int rows = (static_cast<int>(loadout.items.size()) + columns - 1) / columns;
+            return static_cast<float>(rows) * (ItemRowHeight() + Px(8)) - Px(8);
+        }
+
+        // The items held at the end, each one's level on its icon and the times it reached each level under its name, in
+        // `columns` of `width` each.
+        void Items(const PlayerLoadout& loadout, ImVec2 at, float width, int columns, float columnGap) {
+            const float line = ImGui::GetTextLineHeight();
+            if (loadout.items.empty()) {
+                TextAt(at, width, loadout.recorded ? "No items bought" : "", Palette::TextMuted, false, 0.93f);
+                return;
+            }
+            const float icon = Px(36);
+            const float rowStep = ItemRowHeight() + Px(8);
+            for (std::size_t slot = 0; slot < loadout.items.size(); ++slot) {
+                const ItemBought& bought = loadout.items[slot];
+                const float x = at.x + static_cast<float>(slot % columns) * (width + columnGap);
+                const float y = at.y + static_cast<float>(slot / columns) * rowStep;
+                std::string times;
+                for (const double reached : bought.reached)
+                    if (reached >= 0) times += (times.empty() ? "" : "  ") + Duration(reached);
+                LoadoutTile(bought.item, bought.level, {x, y}, {icon, icon}, Px(6));
+                const float textX = x + icon + Px(10);
+                const float textTop = y + (icon - line * 0.93f - Px(3) - line * 0.85f) * 0.5f;
+                TextAt({textX, textTop}, x + width - textX, LoadoutName(bought.item), Palette::Text, true, 0.93f);
+                TextAt({textX, textTop + line * 0.93f + Px(3)}, x + width - textX, times, Palette::TextMuted, false, 0.85f);
+                LoadoutHover(bought.item, bought.level, {x, y}, {width, icon});
+            }
+        }
+
+        // The lives strip is as tall as a button and the killers' portraits over it.
+        float LivesHeight() {
+            return ImGui::GetFrameHeight() + Px(16);
+        }
+
+        // Each life as a bar at its time in the match with its kills, and who ended it, after the label. Its bar is
+        // level with the middle of a button at the strip's foot.
+        void Lives(const Snapshot& s, const Player& p, ImVec2 at, float fullWidth) {
+            const float line = ImGui::GetTextLineHeight();
+            const float barHeight = Px(14);
+            const float barCenter = at.y + LivesHeight() - ImGui::GetFrameHeight() * 0.5f;
+            const float barY = barCenter - barHeight * 0.5f;
+            const float labelWidth = TextWidth("Lives", true, 0.89f) + Px(14);
+            PanelLabel({at.x, barCenter - line * 0.89f * 0.5f}, "Lives");
+            if (p.lives.empty() || s.seconds <= 0) return;
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const float killer = Px(18);
+            const float left = at.x + labelWidth;
+            const float width = fullWidth - labelWidth;
+            const auto xOf = [&](double seconds) { return left + width * static_cast<float>(std::clamp(seconds / s.seconds, 0.0, 1.0)); };
+            const ImVec2 cursor = ImGui::GetCursorScreenPos();
+            for (std::size_t index = 0; index < p.lives.size(); ++index) {
+                const auto& life = p.lives[index];
+                const float from = xOf(life.start);
+                const float to = (std::max)(from + Px(3), xOf(life.end));
+                draw->AddRectFilled({from, barY}, {to, barY + barHeight}, UiColor::ScaleAlpha(Palette::Raised, alpha), Px(3));
+                const std::string kills = Counted(static_cast<std::uint64_t>(life.kills), "kill", "kills");
+                if (life.kills > 0 && to - from > TextWidth(kills, true, 0.78f) + Px(10)) TextAt({from + Px(5), barY + (barHeight - ImGui::GetTextLineHeight() * 0.78f) * 0.5f}, to - from - Px(5), kills, Palette::Text, true, 0.78f);
+                HoverTooltip({from, barY}, {to - from, barHeight}, "Life " + std::to_string(index + 1) + ", " + Duration(life.start) + " to " + Duration(life.end) + ", " + kills);
+
+                const bool died = life.end < s.seconds - 2;
+                if (!died) continue;
+                draw->AddRectFilled({to - Px(1), barY - Px(3)}, {to + Px(1), barY + barHeight + Px(2)}, UiColor::ScaleAlpha(Palette::Danger, alpha), 1);
+                if (const Player* by = PlayerById(s, life.killer)) {
+                    const ImVec2 portraitAt(to - killer * 0.5f, barY - Px(4) - killer);
+                    Portrait(by->champion, portraitAt, killer);
+                    ImGui::SetCursorScreenPos(portraitAt);
+                    // The kill itself, which a life's end can follow by a moment.
+                    const auto killedAt = [&] {
+                        double at = life.end;
+                        for (const auto& kill : s.killLog)
+                            if (kill.victim == p.id && kill.killer == by->id && kill.at <= life.end && life.end - kill.at < 5) at = kill.at;
+                        return at;
+                    };
+                    ImGui::PushID(static_cast<int>(index));
+                    if (ImGui::InvisibleButton("##killer", {killer, killer})) WatchDeath(s, killedAt(), by->id);
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        const std::string tooltip = "Killed by " + PlayerName(*by) + " at " + Duration(killedAt()) + "\nClick for the killcam.";
+                        UiWidgets::Tooltip(tooltip.c_str());
+                    }
+                    ImGui::PopID();
+                }
+            }
+            ImGui::SetCursorScreenPos(cursor);
+        }
+
+        // Shortens the name until the button's label fits.
+        std::string WatchLabel(const Player& p, float room) {
+            std::string name = PlayerName(p);
+            const float padding = ImGui::GetFontSize() * 1.6f;
+            while (!name.empty() && TextWidth("Watch as " + name + "...", true) + padding > room) {
+                name.pop_back();
+                while (!name.empty() && (static_cast<unsigned char>(name.back()) & 0xC0) == 0x80)
+                    name.pop_back();
+            }
+            return name == PlayerName(p) ? "Watch as " + name : "Watch as " + name + "...";
+        }
+
+        // Report and Watch as, ending at `right`. Returns their left edge.
+        float Actions(const Snapshot& s, const Player& p, float right, float y, float room) {
+            const float frame = ImGui::GetFrameHeight();
+            const float gap = Px(10);
+            const float watchRoom = (std::min)(Px(230), room);
+            const std::string label = WatchLabel(p, watchRoom);
+            const float watchWidth = (std::min)(watchRoom, TextWidth(label, true) + ImGui::GetFontSize() * 1.6f);
+            ImGui::SetCursorScreenPos({right - watchWidth, y});
+            if (UiWidgets::Button(label.c_str(), {watchWidth, frame}, UiWidgets::ButtonKind::Primary)) WatchAs(s, p.id);
+            float left = right - watchWidth;
+            if (const float report = ReportButton(p, left - gap, y, frame)) left -= gap + report;
+            return left;
+        }
+
+        float Hero(const Snapshot& s, const Player& p, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            const float padX = Px(18);
+            const float padTop = Px(16);
+            const float padBottom = Px(14);
+            const float columnGap = Px(28);
+            const float rowGap = Px(10);
+            const float inner = width - padX * 2;
+            const float identWidth = Px(268);
+            const float itemsWidth = Px(150);
+            const float itemGap = Px(16);
+            const float actionsRoom = Px(210);
+            const PlayerLoadout& loadout = LoadoutOf(s, p);
+            // The buttons sit beside the lives. The items stand at the right edge in two columns, so they are no
+            // taller than the cards; as the menu narrows in one, then under the cards, then the cards, items and lives
+            // go under the figures, with the buttons beside the figures.
+            const float smallest = CardSizesFor(0).width;
+            const bool stacked = inner - identWidth - columnGap < smallest;
+            const float beside = stacked ? inner : inner - identWidth - columnGap;
+            const auto itemsBlock = [&](int columns) { return itemsWidth * static_cast<float>(columns) + itemGap * static_cast<float>(columns - 1); };
+            int itemColumns = 0;
+            for (const int columns : {2, 1}) {
+                if (stacked || beside - itemsBlock(columns) - columnGap < smallest) continue;
+                itemColumns = columns;
+                break;
+            }
+            const bool itemsBeside = itemColumns > 0;
+            const float cardsRoom = itemsBeside ? beside - itemsBlock(itemColumns) - columnGap : beside;
+            const CardSizes sizes = CardSizesFor(cardsRoom);
+            if (!itemsBeside) itemColumns = (std::max)(1, static_cast<int>((beside + itemGap) / (itemsWidth + itemGap)));
+
+            // Measured first, so the box is drawn under everything.
+            const float cardsHeight = CardsHeight(sizes);
+            const float itemsHeight = ItemsHeight(loadout, itemColumns);
+            const float loadoutHeight = itemsBeside ? (std::max)({cardsHeight, itemsHeight, ImGui::GetFrameHeight()}) : cardsHeight + rowGap + itemsHeight;
+            const float livesHeight = LivesHeight();
+            const float identHeight = IdentHeight();
+            const float besideHeight = loadoutHeight + rowGap + livesHeight;
+            const float height = padTop + (stacked ? identHeight + rowGap + besideHeight : (std::max)(identHeight, besideHeight)) + padBottom;
+            PanelBox(at, {width, height});
+
+            const float top = at.y + padTop;
+            const float left = at.x + padX;
+            Ident(s, p, {left, top}, identWidth);
+            const float cardsX = stacked ? left : left + identWidth + columnGap;
+            const float cardsY = stacked ? top + identHeight + rowGap : top;
+            Cards(loadout, {cardsX, cardsY}, sizes);
+            const float itemsX = itemsBeside ? left + inner - itemsBlock(itemColumns) : cardsX;
+            Items(loadout, {itemsX, itemsBeside ? cardsY : cardsY + cardsHeight + rowGap}, itemsWidth, itemColumns, itemGap);
+            const float livesTop = at.y + height - padBottom - livesHeight;
+            if (stacked) {
+                const float actionsLeft = left + identWidth + columnGap;
+                Actions(s, p, left + inner, top, left + inner - actionsLeft);
+                Lives(s, p, {cardsX, livesTop}, left + inner - cardsX);
+            } else {
+                const float actionsLeft = Actions(s, p, left + inner, livesTop + livesHeight - ImGui::GetFrameHeight(), actionsRoom);
+                Lives(s, p, {cardsX, livesTop}, actionsLeft - columnGap - cardsX);
+            }
+            ImGui::SetCursorScreenPos({at.x, at.y + height});
+            return height;
+        }
+
+        // The device the loadout holds in an equip slot, 0 for a slot it doesn't keep.
+        int SlotDevice(const PlayerLoadout& loadout, int slot) {
+            const auto held = std::find(LoadoutDeviceSlots.begin(), LoadoutDeviceSlots.end(), slot);
+            return held == LoadoutDeviceSlots.end() ? 0 : loadout.devices[static_cast<std::size_t>(held - LoadoutDeviceSlots.begin())];
+        }
+
+        std::string SourceName(const SourceSlot& slot, int device) {
+            const std::string_view game = LocalAnticheat::DeviceCatalogue::NameFor(device);
+            return game.empty() ? slot.name : std::string(game);
+        }
+
+        // The ability's HUD icon, cut to the window the HUD shows it through, in a rim of its colour that ties it to its
+        // part of a bar. Without an icon, the colour alone.
+        void AbilityIcon(int device, ImU32 color, ImVec2 at, float size) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const ImVec2 end(at.x + size, at.y + size);
+            const float rounding = Px(4);
+            if (const HudArt::Picture icon = HudArt::DeviceIcon(device)) {
+                // The HUD draws an icon 80 across and shows 3 to 75 of it.
+                const ImVec2 uv0(icon.uv1.x * 3 / 80, icon.uv1.y * 3 / 80);
+                const ImVec2 uv1(icon.uv1.x * 75 / 80, icon.uv1.y * 75 / 80);
+                draw->AddImageRounded(icon.texture, at, end, uv0, uv1, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), rounding);
+            } else {
+                draw->AddRectFilled(at, end, UiColor::ScaleAlpha(color, alpha * 0.35f), rounding);
+            }
+            draw->AddRect(at, end, UiColor::ScaleAlpha(color, alpha), rounding, 0, Px(1.5f));
+        }
+
+        struct Source {
+            std::string name;
+            int device;
+            double amount;
+            double unsure;
+            double couldAdd;
+            ImU32 color;
+        };
+
+        // A bar split by source, and under it a row per source that starts below its part of the bar, as far as the row
+        // fits. Healing's ranges fade the part of a source that could be another's, and show its share as a range.
+        void SourceBreakdown(std::vector<Source> sources, double total, float width) {
+            std::erase_if(sources, [](const Source& source) { return source.amount <= 0; });
+            if (total <= 0 || sources.empty()) {
+                TextAt(ImGui::GetCursorScreenPos(), width, "None", Palette::TextMuted, false, 0.93f);
+                ImGui::Dummy({width, ImGui::GetTextLineHeight()});
+                return;
+            }
+            const auto share = [total](const Source& source) {
+                const long low = std::lround(100.0 * (source.amount - source.unsure) / total);
+                const long high = (std::min)(100L, std::lround(100.0 * (source.amount + source.couldAdd) / total));
+                // A range narrower than 2 points reads as the single share.
+                return high - low >= 2 ? std::to_string(low) + "-" + std::to_string(high) + "%" : Percent(100.0 * source.amount / total);
+            };
+
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            auto at = ImGui::GetCursorScreenPos();
+            const float barHeight = Px(10);
+            const float gap = 2;
+            const float usable = width - gap * static_cast<float>(sources.size() - 1);
+            float x = at.x;
+            for (const Source& source : sources) {
+                const float part = usable * static_cast<float>(source.amount / total);
+                const float sure = part * static_cast<float>((source.amount - source.unsure) / source.amount);
+                if (sure > 0) draw->AddRectFilled({x, at.y}, {x + sure, at.y + barHeight}, UiColor::ScaleAlpha(source.color, alpha), 2);
+                if (sure < part) draw->AddRectFilled({x + sure, at.y}, {x + part, at.y + barHeight}, UiColor::ScaleAlpha(source.color, alpha * 0.4f), 2);
+                x += part + gap;
+            }
+
+            const float line = ImGui::GetTextLineHeight();
+            const float icon = Px(22);
+            const float rowHeight = Px(30);
+            const float labelGap = Px(14);
+            const float top = at.y + barHeight + Px(8);
+            // Where each row of labels ends; a label takes the first row it fits in after the labels already there.
+            std::vector<float> rowEnds;
+            x = at.x;
+            for (const Source& source : sources) {
+                const std::string amount = Number(source.amount);
+                const std::string shareText = share(source);
+                const float amountWidth = TextWidth(amount, true, 0.96f) + 1;
+                const float shareWidth = TextWidth(shareText, false, 0.96f) + 1;
+                const float fixed = icon + Px(8) + amountWidth + Px(8) + shareWidth;
+                // An ability is told by its icon; what has none (Other, passives, items) by its name.
+                const bool named = source.device <= 0;
+                const float nameWidth = named ? (std::min)(TextWidth(source.name, false, 0.96f) + 1 + Px(12), (std::max)(0.0f, width - fixed)) : 0.0f;
+                const float left = (std::max)(at.x, (std::min)(x, at.x + width - fixed - nameWidth));
+                auto row = std::find_if(rowEnds.begin(), rowEnds.end(), [&](float end) { return end + labelGap <= left; });
+                if (row == rowEnds.end()) row = rowEnds.insert(rowEnds.end(), 0.0f);
+                *row = left + fixed + nameWidth;
+                const float centre = top + static_cast<float>(row - rowEnds.begin()) * rowHeight + rowHeight * 0.5f;
+                const float textY = centre - line * 0.5f;
+                AbilityIcon(source.device, source.color, {left, centre - icon * 0.5f}, icon);
+                float textX = left + icon + Px(8);
+                if (named) TextAt({textX, textY}, nameWidth - Px(12), source.name, Palette::Text, false, 0.96f);
+                textX += nameWidth;
+                TextAt({textX, textY}, amountWidth, amount, Palette::Text, true, 0.96f);
+                textX += amountWidth + Px(8);
+                TextAt({textX, textY}, shareWidth, shareText, Palette::TextFaint, false, 0.96f);
+                x += usable * static_cast<float>(source.amount / total) + gap;
+            }
+            ImGui::SetCursorScreenPos({at.x, top + static_cast<float>(rowEnds.size()) * rowHeight});
+            ImGui::Dummy({width, 0});
+        }
+
+        void DamageBody(const Snapshot& s, const Player& p, float width) {
+            const PlayerLoadout& loadout = LoadoutOf(s, p);
+            std::vector<Source> sources;
+            double named = 0;
+            for (const SourceSlot& slot : DamageSourceSlots) {
+                const double amount = p.damageByAbility[static_cast<std::size_t>(slot.slot)];
+                const int device = SlotDevice(loadout, slot.slot);
+                sources.push_back({SourceName(slot, device), device, amount, 0, 0, slot.color});
+                named += amount;
+            }
+            const double total = (std::max)(named, std::accumulate(p.damageByAbility.begin(), p.damageByAbility.end(), 0.0));
+            sources.push_back({"Other", 0, total - named, 0, 0, OtherSourceColor});
+            SourceBreakdown(std::move(sources), total, width);
+
+            const bool used = std::any_of(DamageSourceSlots.begin(), DamageSourceSlots.end(), [&p](const SourceSlot& slot) { return p.abilityUses[static_cast<std::size_t>(slot.slot)] > 0; });
+            if (used) {
+                ImGui::Dummy({width, Px(8)});
+                Hairline(ImGui::GetCursorScreenPos(), width);
+                ImGui::Dummy({width, Px(10)});
+                // Uses of each ability by its icon, wrapping like words.
+                const auto at = ImGui::GetCursorScreenPos();
+                const float line = ImGui::GetTextLineHeight();
+                const float icon = Px(20);
+                const float rowHeight = Px(24);
+                const float textY = (rowHeight - line) * 0.5f;
+                const float labelWidth = TextWidth("Uses", false, 0.93f) + Px(6);
+                TextAt({at.x, at.y + textY}, labelWidth, "Uses", Palette::TextMuted, false, 0.93f);
+                float x = at.x + labelWidth;
+                float y = at.y;
+                for (const SourceSlot& slot : DamageSourceSlots) {
+                    const auto count = p.abilityUses[static_cast<std::size_t>(slot.slot)];
+                    if (count <= 0) continue;
+                    const std::string text = Number(static_cast<double>(count));
+                    const float textWidth = TextWidth(text, true, 0.93f) + 1;
+                    if (x + icon + Px(6) + textWidth > at.x + width) {
+                        x = at.x;
+                        y += rowHeight + Px(6);
+                    }
+                    AbilityIcon(SlotDevice(loadout, slot.slot), slot.color, {x, y + (rowHeight - icon) * 0.5f}, icon);
+                    TextAt({x + icon + Px(6), y + textY}, textWidth, text, Palette::Text, true, 0.93f);
+                    x += icon + Px(6) + textWidth + Px(16);
+                }
+                ImGui::SetCursorScreenPos({at.x, y + rowHeight});
+                ImGui::Dummy({width, 0});
+            }
+
+            if (p.local && !archived && s.practice && s.calibration.valid) {
+                ImGui::Dummy({width, Px(12)});
+                UiWidgets::SubHeader("Calibration");
+                CalibrationBody(s, p, width);
+            }
+        }
+
+        bool HealsOthers(const Player& p) {
+            return std::any_of(p.healingBySource.likeliest.begin(), p.healingBySource.likeliest.end(), [](double amount) { return amount > 0; });
+        }
+
+        constexpr const char* HealingHelp = "Healing on teammates, as the scoreboard counts it. The game doesn't say which ability a heal came from. Each heal is put to what the healer used just before it. Where two abilities fit a heal about as well, their shares show as ranges and the bar fades the part that could be either. Heals that fit none of them are Other.";
+
+        void HealingBody(const Snapshot& s, const Player& p, float width) {
+            const auto& healing = p.healingBySource;
+            const PlayerLoadout& loadout = LoadoutOf(s, p);
+            std::vector<Source> sources;
+            double named = 0;
+            for (const SourceSlot& slot : HealingSourceSlots) {
+                const auto index = static_cast<std::size_t>(slot.slot);
+                const double amount = healing.likeliest[index];
+                const int device = SlotDevice(loadout, slot.slot);
+                sources.push_back({SourceName(slot, device), device, amount, (std::min)(healing.unsure[index], amount), healing.couldAdd[index], slot.color});
+                named += amount;
+            }
+            const double total = (std::max)(named, p.healingDone - p.selfHealing);
+            // Less than a hundredth left over is rounding, not a source.
+            if (total - named > total * 0.01) sources.push_back({"Other", 0, total - named, 0, 0, OtherSourceColor});
+            SourceBreakdown(std::move(sources), total, width);
+
+            const auto recipients = Recipients(s, p);
+            if (!recipients.empty()) {
+                ImGui::Dummy({width, Px(8)});
+                Hairline(ImGui::GetCursorScreenPos(), width);
+                ImGui::Dummy({width, Px(4)});
+                const float rowHeight = Px(28);
+                const float icon = Px(22);
+                const float nameWidth = Px(110);
+                const float valueWidth = Px(56);
+                const double top = recipients.front().healing;
+                for (const Recipient& recipient : recipients) {
+                    const auto at = ImGui::GetCursorScreenPos();
+                    const float textY = at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
+                    Portrait(recipient.player->champion, {at.x, at.y + (rowHeight - icon) * 0.5f}, icon);
+                    TextAt({at.x + icon + Px(10), textY}, nameWidth, PlayerName(*recipient.player), Palette::Text, false, 0.96f);
+                    const float barX = at.x + icon + nameWidth + Px(20);
+                    Bar({barX, at.y + (rowHeight - Px(6)) * 0.5f}, at.x + width - valueWidth - Px(10) - barX, recipient.healing, top, Palette::TextMuted, Px(6));
+                    RightText(at.x + width, textY, Number(recipient.healing), Palette::Text, false, 0.96f);
+                    ImGui::Dummy({width, rowHeight});
+                }
+            }
+        }
+
+        struct AbilityPart {
+            int device = 0;
+            ImU32 color = OtherSourceColor;
+            double damage = 0;
+        };
+
+        using AbilityParts = std::array<AbilityPart, DamageSourceSlots.size() + 1>;
+
+        // One side of a pair's damage by the ability that dealt it, as Damage by ability splits it, with the source's
+        // device in each slot: in DamageSourceSlots' order, the rest last.
+        AbilityParts PartsOf(const Pair& pair, const PlayerLoadout& source) {
+            AbilityParts parts{};
+            AbilityPart& other = parts.back();
+            other.damage = std::accumulate(pair.damageByAbility.begin(), pair.damageByAbility.end(), 0.0);
+            for (std::size_t index = 0; index < DamageSourceSlots.size(); ++index) {
+                const SourceSlot& slot = DamageSourceSlots[index];
+                parts[index] = {SlotDevice(source, slot.slot), slot.color, pair.damageByAbility[static_cast<std::size_t>(slot.slot)]};
+                other.damage -= parts[index].damage;
+            }
+            // What is left over from adding up is rounding, not damage.
+            if (other.damage < 0.5) other.damage = 0;
+            return parts;
+        }
+
+        double TotalOf(const AbilityParts& parts) {
+            return std::accumulate(parts.begin(), parts.end(), 0.0, [](double total, const AbilityPart& part) { return total + part.damage; });
+        }
+
+        const AbilityPart& TopPart(const AbilityParts& parts) {
+            return *std::max_element(parts.begin(), parts.end(), [](const AbilityPart& a, const AbilityPart& b) { return a.damage < b.damage; });
+        }
+
+        // One side's bar from the middle outward, a part per ability in slot order.
+        void SplitBar(const AbilityParts& parts, float middle, float y, float length, float height, float rounding, bool toLeft) {
+            const double total = TotalOf(parts);
+            if (length <= 0 || total <= 0) return;
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const auto outermost = std::find_if(parts.rbegin(), parts.rend(), [](const AbilityPart& part) { return part.damage > 0; });
+            float from = 0;
+            for (const AbilityPart& part : parts) {
+                if (part.damage <= 0) continue;
+                const float to = from + length * static_cast<float>(part.damage / total);
+                const bool outer = &part == &*outermost;
+                // A pixel's seam between parts.
+                const float end = outer ? to : (std::max)(from, to - 1);
+                const float left = toLeft ? middle - end : middle + from;
+                const float right = toLeft ? middle - from : middle + end;
+                const ImDrawFlags corners = outer ? (toLeft ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersRight) : ImDrawFlags_RoundCornersNone;
+                if (right > left) draw->AddRectFilled({left, y}, {right, y + height}, UiColor::ScaleAlpha(part.color, alpha * 0.9f), outer ? rounding : 0, corners);
+                from = to;
+            }
+        }
+
+        // The hover over a row's bars: both champions with their total's bar split by ability, then a line per ability
+        // slot with both sides' icons in the middle, theirs on you to the left and yours on them to the right. Every bar
+        // grows out from its icon on one scale, with its damage and share at the tip. A slot that dealt nothing stays,
+        // dimmed.
+        void AbilityCard(const Player& p, const Matchup& row, const AbilityParts& dealt, const AbilityParts& taken) {
+            UiWidgets::BeginTooltip();
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const float line = ImGui::GetTextLineHeight();
+            const float icon = Px(24);
+            const float rowHeight = Px(30);
+            const float gap = Px(6);
+            const float labelWidth = Px(84);
+            const float barWidth = Px(130);
+            const float barHeight = Px(8);
+            const float side = labelWidth + gap + barWidth + gap + icon;
+            const float width = side * 2 + gap;
+            const double takenTotal = TotalOf(taken);
+            const double dealtTotal = TotalOf(dealt);
+            const double largest = (std::max)(takenTotal, dealtTotal);
+
+            const ImVec2 top = ImGui::GetCursorScreenPos();
+            const float theirsX = top.x + side - icon;
+            const float yoursX = top.x + side + gap;
+            const float totalScale = 1.08f;
+            const float totalY = top.y + (icon - line * totalScale) * 0.5f;
+            const float totalBar = Px(10);
+            const float totalBarY = top.y + (icon - totalBar) * 0.5f;
+            const float takenLength = barWidth * static_cast<float>(takenTotal / largest);
+            const float dealtLength = barWidth * static_cast<float>(dealtTotal / largest);
+            Portrait(row.opponent->champion, {theirsX, top.y}, icon);
+            SplitBar(taken, theirsX - gap, totalBarY, takenLength, totalBar, Px(2), true);
+            RightText(theirsX - gap - takenLength - (takenLength > 0 ? gap : 0.0f), totalY, Number(row.taken.damage), Palette::Text, true, totalScale);
+            Portrait(p.champion, {yoursX, top.y}, icon);
+            SplitBar(dealt, yoursX + icon + gap, totalBarY, dealtLength, totalBar, Px(2), false);
+            TextAt({yoursX + icon + gap + dealtLength + (dealtLength > 0 ? gap : 0.0f), totalY}, labelWidth, Number(row.dealt.damage), Palette::Text, true, totalScale);
+            ImGui::Dummy({width, icon + Px(10)});
+
+            const auto half = [&](const AbilityPart& part, double total, float iconX, float centre, bool toLeft) {
+                const bool used = part.damage > 0;
+                const float length = used ? (std::max)(Px(2), barWidth * static_cast<float>(part.damage / largest)) : 0.0f;
+                const float barFrom = toLeft ? iconX - gap - length : iconX + icon + gap;
+                if (used) {
+                    const float barY = centre - barHeight * 0.5f;
+                    draw->AddRectFilled({barFrom, barY}, {barFrom + length, barY + barHeight}, UiColor::ScaleAlpha(part.color, alpha * 0.9f), Px(2), toLeft ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersRight);
+                }
+                const std::string amount = used ? Number(part.damage) : "0";
+                const float amountY = centre - line * 0.96f * 0.5f;
+                const float shareY = centre - line * 0.89f * 0.5f;
+                const float amountWidth = TextWidth(amount, used, 0.96f);
+                const ImU32 amountColor = used ? Palette::Text : Palette::TextFaint;
+                if (toLeft) {
+                    const float right = barFrom - (used ? gap : 0.0f);
+                    RightText(right, amountY, amount, amountColor, used, 0.96f);
+                    if (used) RightText(right - amountWidth - gap, shareY, Percent(100.0 * part.damage / total), Palette::TextFaint, false, 0.89f);
+                } else {
+                    const float left = barFrom + length + (used ? gap : 0.0f);
+                    TextAt({left, amountY}, labelWidth, amount, amountColor, used, 0.96f);
+                    if (used) TextAt({left + amountWidth + gap, shareY}, labelWidth, Percent(100.0 * part.damage / total), Palette::TextFaint, false, 0.89f);
+                }
+            };
+            const auto slotIcon = [&](const AbilityPart& part, float x, float centre) {
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, part.damage > 0 ? alpha : alpha * 0.35f);
+                AbilityIcon(part.device, part.color, {x, centre - icon * 0.5f}, icon);
+                ImGui::PopStyleVar();
+            };
+
+            for (std::size_t index = 0; index < dealt.size(); ++index) {
+                const bool other = index == DamageSourceSlots.size();
+                if (other && taken[index].damage <= 0 && dealt[index].damage <= 0) continue;
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const float centre = at.y + rowHeight * 0.5f;
+                if (other) {
+                    const float nameWidth = TextWidth("Other", false, 0.89f);
+                    TextAt({at.x + side + (gap - nameWidth) * 0.5f, centre - line * 0.89f * 0.5f}, nameWidth, "Other", Palette::TextFaint, false, 0.89f);
+                } else {
+                    slotIcon(taken[index], theirsX, centre);
+                    slotIcon(dealt[index], yoursX, centre);
+                }
+                half(taken[index], takenTotal, theirsX, centre, true);
+                half(dealt[index], dealtTotal, yoursX, centre, false);
+                ImGui::Dummy({width, rowHeight});
+            }
+            UiWidgets::EndTooltip();
+        }
+
+        void OpponentsBody(const Snapshot& s, const Player& p, float width) {
+            auto rows = Matchups(s, p);
+            std::stable_sort(rows.begin(), rows.end(), [](const Matchup& a, const Matchup& b) { return a.opponent->id < b.opponent->id; });
+            const float line = ImGui::GetTextLineHeight();
+            const float icon = Px(22);
+            const float nameWidth = Px(120);
+            const float killsWidth = Px(44);
+            const float hitWidth = Px(52);
+            const float gap = Px(10);
+            const float barsLeft = icon + gap + nameWidth + gap;
+            const float barsWidth = width - barsLeft - gap - killsWidth - gap - hitWidth;
+            const float half = (std::max)(0.0f, (barsWidth - gap) * 0.5f);
+            const float killsRight = width - hitWidth - gap;
+
+            const PlayerLoadout& own = LoadoutOf(s, p);
+            std::vector<std::pair<AbilityParts, AbilityParts>> parts;
+            parts.reserve(rows.size());
+            bool byAbility = false;
+            for (const Matchup& row : rows) {
+                parts.emplace_back(PartsOf(row.dealt, own), PartsOf(row.taken, LoadoutOf(s, *row.opponent)));
+                byAbility = byAbility || TotalOf(parts.back().first) > 0 || TotalOf(parts.back().second) > 0;
+            }
+            // Each side's top ability stands at the tip of its bar.
+            const float abilityIcon = byAbility ? Px(22) : 0.0f;
+            const float abilityGap = byAbility ? Px(8) : 0.0f;
+            const float span = (std::max)(0.0f, half - abilityIcon - abilityGap);
+
+            const auto header = ImGui::GetCursorScreenPos();
+            RightText(header.x + barsLeft + half, header.y, "Taken", Palette::TextFaint, false, 0.89f);
+            TextAt({header.x + barsLeft + half + gap, header.y}, half, "Dealt", Palette::TextFaint, false, 0.89f);
+            RightText(header.x + killsRight, header.y, "Kills", Palette::TextFaint, false, 0.89f);
+            RightText(header.x + width, header.y, "Hit", Palette::TextFaint, false, 0.89f);
+            ImGui::Dummy({width, line + Px(2)});
+            if (rows.empty()) {
+                TextAt(ImGui::GetCursorScreenPos(), width, "No opponents recorded yet.", Palette::TextMuted, false, 0.93f);
+                ImGui::Dummy({width, line});
+            }
+
+            double largest = 1;
+            for (const Matchup& row : rows)
+                largest = (std::max)({largest, row.dealt.damage, row.taken.damage});
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const float barHeight = Px(8);
+            const float rowHeight = byAbility ? Px(34) : Px(30);
+            for (std::size_t index = 0; index < rows.size(); ++index) {
+                const Matchup& row = rows[index];
+                const auto at = ImGui::GetCursorScreenPos();
+                const Player& other = *row.opponent;
+                const float centre = at.y + rowHeight * 0.5f;
+                const float barY = centre - barHeight * 0.5f;
+                const float textY = centre - line * 0.5f;
+                Portrait(other.champion, {at.x, centre - icon * 0.5f}, icon);
+                TextAt({at.x + icon + gap, textY}, nameWidth, PlayerName(other), Palette::Text, false, 0.96f);
+                const float middle = at.x + barsLeft + half;
+                const float taken = span * static_cast<float>(row.taken.damage / largest);
+                const float dealt = span * static_cast<float>(row.dealt.damage / largest);
+                const auto& [dealtParts, takenParts] = parts[index];
+                // Without a split, as for a save with no recording, each side in its team's colour.
+                if (TotalOf(takenParts) > 0) {
+                    SplitBar(takenParts, middle, barY, taken, barHeight, barHeight * 0.5f, true);
+                    AbilityIcon(TopPart(takenParts).device, TopPart(takenParts).color, {middle - taken - abilityGap - abilityIcon, centre - abilityIcon * 0.5f}, abilityIcon);
+                } else if (taken > 0) {
+                    draw->AddRectFilled({middle - taken, barY}, {middle, barY + barHeight}, UiColor::ScaleAlpha(TeamColor(s, other), alpha * 0.7f), barHeight * 0.5f, ImDrawFlags_RoundCornersLeft);
+                }
+                if (TotalOf(dealtParts) > 0) {
+                    SplitBar(dealtParts, middle + gap, barY, dealt, barHeight, barHeight * 0.5f, false);
+                    AbilityIcon(TopPart(dealtParts).device, TopPart(dealtParts).color, {middle + gap + dealt + abilityGap, centre - abilityIcon * 0.5f}, abilityIcon);
+                } else if (dealt > 0) {
+                    draw->AddRectFilled({middle + gap, barY}, {middle + gap + dealt, barY + barHeight}, UiColor::ScaleAlpha(TeamColor(s, p), alpha * 0.8f), barHeight * 0.5f, ImDrawFlags_RoundCornersRight);
+                }
+                RightText(at.x + killsRight, textY, std::to_string(row.dealt.kills) + " : " + std::to_string(row.taken.kills), Palette::Text, false, 0.96f);
+                // A projectile hit rate only exists in total, not per opponent.
+                const bool hasRate = !p.ProjectileWeapon() && row.dealt.aim.shots >= 10;
+                RightText(at.x + width, textY, hasRate ? Rate(row.dealt.aim.hits, row.dealt.aim.shots) : "-", hasRate ? Palette::Text : Palette::TextFaint, false, 0.96f);
+                const ImVec2 barsFrom(middle - taken - abilityGap - abilityIcon, at.y);
+                const ImVec2 barsTo(middle + gap + dealt + abilityGap + abilityIcon, at.y + rowHeight);
+                const bool split = TotalOf(dealtParts) > 0 || TotalOf(takenParts) > 0;
+                if (split && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(barsFrom, barsTo)) AbilityCard(p, row, dealtParts, takenParts);
+                ImGui::Dummy({width, rowHeight});
+            }
+        }
+
+        // Damage, healing for those who heal, and each opponent side by side, all as tall as the tallest of them.
+        void Panels(const Snapshot& s, const Player& p, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            const bool healing = HealsOthers(p);
+            const auto columns = healing ? Columns(at.x, width, {0.31f, 0.31f, 0.38f}) : Columns(at.x, width, {0.42f, 0.58f});
+            auto* draw = ImGui::GetWindowDrawList();
+            // The boxes go under the panels, and their height is only known once every panel is drawn.
+            draw->ChannelsSplit(2);
+            draw->ChannelsSetCurrent(1);
+            float tallest = PanelContent({columns[0].x, at.y}, columns[0].width, "Damage by ability", nullptr, [&](float inner) { DamageBody(s, p, inner); });
+            if (healing) tallest = (std::max)(tallest, PanelContent({columns[1].x, at.y}, columns[1].width, "Healing", HealingHelp, [&](float inner) { HealingBody(s, p, inner); }));
+            tallest = (std::max)(tallest, PanelContent({columns.back().x, at.y}, columns.back().width, "Against each opponent", nullptr, [&](float inner) { OpponentsBody(s, p, inner); }));
+            draw->ChannelsSetCurrent(0);
+            for (const Column& column : columns)
+                PanelBox({column.x, at.y}, {column.width, tallest});
+            draw->ChannelsMerge();
+            ImGui::SetCursorScreenPos({at.x, at.y + tallest});
+            ImGui::Dummy({width, 0});
+        }
+
+    } // namespace
+
+    void PlayersPage(const Snapshot& s) {
+        if (BeginPageScroll("players")) {
+            static int shown = 0;
+            const Player& p = KnownPlayer(s, selected);
+            if (shown != p.id) {
+                shown = p.id;
+                ImGui::SetScrollY(0);
+            }
+            const float inner = ScrollInner();
+            const float gap = Px(12);
+            Picker(s, p, inner);
+            ImGui::Dummy({inner, gap});
+            Hero(s, p, inner);
+            ImGui::Dummy({inner, gap});
+            Panels(s, p, inner);
+        }
+        EndPageScroll();
+    }
+
+} // namespace MatchLedger::Ui::Detail

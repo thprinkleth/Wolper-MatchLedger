@@ -1,0 +1,2156 @@
+#include "Assets/MatchLedgerChampionAssetsInternal.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace MatchLedger::ChampionAssets::Detail {
+
+    // A node's children with each one's export and name.
+    struct TreeChild {
+        int index = -1; // -1 for an empty slot.
+        std::string name;
+    };
+
+    std::vector<TreeChild> ChildrenOf(const PackageFile& file, const PackageFile::Object* node) {
+        std::vector<TreeChild> children;
+        if (node) file.ForEachStruct(Field(node->properties, "children"), [&](const Members& child) { children.push_back({ExportIn(Field(child, "anim")), file.NameIn(Field(child, "name"))}); });
+        return children;
+    }
+
+    // The ring code with which the devices of channel nodes whose children are their states flash each change: Generic1,
+    // Generic3 for Talus's Telepunch and Zhin's ultimate (their Generic1 steers other things). 0 for any other node.
+    // Nyx's and Caspian's nodes are of the kind, but their recordings don't flash the states in this way.
+    std::uint8_t StateFlashOf(std::string_view className) {
+        constexpr std::uint8_t Generic1 = 0x50, Generic3 = 0x52;
+        if (className == "tganimnodechannelfire_azaanult" || className == "tganimnodechannelfire_corvusult" || className == "tganimnodechannelfire_vatuult" || className == "tganimnodechannelfire_omenq") return Generic1;
+        return className == "tganimnodechannelfire_telepunch" || className == "tganimnodechannelfire_spite" ? Generic3 : 0;
+    }
+
+    // The equip slot of a node's equip point (m_EqpPoint): the alternate fire's, and offhands 1 to 3 at slots 2 to 4. 0 for
+    // any other.
+    unsigned EquipOfPoint(std::string_view point) {
+        constexpr std::string_view Offhand = "eqp_offhand_";
+        constexpr unsigned AltFireEquip = 16;
+        if (point == "eqp_alt_fire") return AltFireEquip;
+        if (!point.starts_with(Offhand) || point.size() != Offhand.size() + 1 || point.back() < '1' || point.back() > '3') return 0;
+        return static_cast<unsigned>(point.back() - '0') + 1;
+    }
+
+    // The place among the abilities (ChampionMoves::AbilityEquipSlotOf) of the device at an equip point, -1 for none.
+    int AbilityAtPoint(std::string_view point) {
+        const auto& slots = ChampionMoves::AbilityEquipSlotOf;
+        const auto found = std::find(slots.begin(), slots.end(), EquipOfPoint(point));
+        return found == slots.end() ? -1 : static_cast<int>(found - slots.begin());
+    }
+
+    // TgAnimNodeBlendList's DefaultBlendTime, which a node of its class or a subclass takes where it keeps none.
+    constexpr float BlendListDefaultTime = 0.25f;
+
+    // A direction node's clips clockwise from straight ahead, and the one it plays standing when it has one.
+    struct DirectionClips {
+        std::array<std::string, ChampionMoves::RunDirections> run;
+        std::string standing;
+    };
+
+    DirectionClips DirectionClipsOf(const PackageFile& file, const PackageFile::Object& node) {
+        // The node's order is forward, back, left, right, forward right, forward left, back right and back left, then standing.
+        constexpr std::array<std::size_t, ChampionMoves::RunDirections> Clockwise = {0, 4, 3, 6, 1, 7, 2, 5};
+        std::vector<std::string> anims;
+        file.ForEachStruct(Field(node.properties, "anims"), [&](const Members& anim) { anims.push_back(file.NameIn(Field(anim, "animname"))); });
+        DirectionClips clips;
+        for (std::size_t direction = 0; direction < Clockwise.size(); ++direction)
+            if (Clockwise[direction] < anims.size() && anims[Clockwise[direction]] != "none") clips.run[direction] = anims[Clockwise[direction]];
+        if (FlagIn(Field(node.properties, "m_bincludestandinganim"), false) && anims.size() > Clockwise.size() && anims[Clockwise.size()] != "none") clips.standing = anims[Clockwise.size()];
+        return clips;
+    }
+
+    // Reads a tree with its toggles (TgAnimNodeToggleWithTransition) off, or on when toggled.
+    class TreeReader {
+    public:
+        explicit TreeReader(PackageFile& file, bool toggled = false) : file_(file), toggled_(toggled) {}
+        std::vector<TreeChild> Children(int index) {
+            return ChildrenOf(file_, file_.At(index));
+        }
+
+        // The first clip down a node's usual branches, and whether it loops. Trees share nodes between branches
+        // many times over, so each node's answer is kept, and one being worked out reads as none.
+        std::pair<std::string, bool> FirstClip(int index, int depth = 0) {
+            if (index < 0 || depth > Deepest) return {};
+            if (const auto known = firstClips_.find(index); known != firstClips_.end()) return known->second;
+            firstClips_[index] = {};
+            const auto* node = file_.At(index);
+            auto clip = ClipOf(node);
+            for (const int child : Branches(node)) {
+                if (!clip.first.empty()) break;
+                clip = FirstClip(child, depth + 1);
+            }
+            return firstClips_[index] = clip;
+        }
+
+        // What a held loop plays: the first clip down its branches that loops, as Raum's channel warms up before "fire_loop".
+        std::string LoopingClip(int index) {
+            std::set<int> seen;
+            if (auto found = FindLooping(index, 0, seen); !found.empty()) return found;
+            return FirstClip(index).first;
+        }
+
+        // The first node of a class down a node's branches, -1 for none.
+        int FindNode(int index, std::string_view className) {
+            std::set<int> seen;
+            return FindNode(index, className, 0, seen);
+        }
+
+        // The same for a class whose name holds a word.
+        int FindNodeLike(int index, std::string_view classWord) {
+            std::set<int> seen;
+            return FindNodeLike(index, classWord, 0, seen);
+        }
+
+        // Every node of a class whose name holds a word, in the order the usual branches come to them.
+        std::vector<int> NodesLike(int index, std::string_view classWord) {
+            std::set<int> seen;
+            std::vector<int> found;
+            FindNodesLike(index, classWord, 0, seen, found);
+            return found;
+        }
+
+        // What a slot plays. A node that names its children as a channel or a grenade's cook chains them,
+        // and a sequence chain plays its first child, then its second.
+        ChampionMoves::SlotNames Slot(int index, int depth = 0) {
+            if (index < 0 || depth > Deepest) return {};
+            if (const auto known = slots_.find(index); known != slots_.end()) return known->second;
+            slots_[index] = {};
+            return slots_[index] = ReadSlot(index, depth);
+        }
+
+        // The children of the first node down the usual branches that picks by fire mode, in mode order, and the fit
+        // node above it, which fits every mode's shot to its refire time (Zhin's strikes).
+        std::vector<int> FireModes(int index, ChampionMoves::DurationFit& fit, int depth = 0) {
+            constexpr int DeepestMode = 6;
+            if (index < 0 || depth > DeepestMode) return {};
+            const auto* node = file_.At(index);
+            if (node && node->className.find("firemode") != std::string::npos) {
+                std::vector<int> modes;
+                for (const auto& child : ChildrenOf(file_, node))
+                    modes.push_back(child.index);
+                return modes;
+            }
+            if (!fit.fits && !FitsReload(node)) fit = FitOf(node);
+            const auto branches = Branches(node);
+            return branches.empty() ? std::vector<int>{} : FireModes(branches.front(), fit, depth + 1);
+        }
+
+        // What a fire mode plays. A mode that leans its shot into the way the player runs plays its standing clip, which
+        // the shot plays over the run as every shot does: Zhin's strikes.
+        ChampionMoves::SlotNames ModeSlot(int index) {
+            const auto* node = file_.At(index);
+            if (!node || node->className != "tganimnodeblendanimsbydirection") return Slot(index);
+            const DirectionClips clips = DirectionClipsOf(file_, *node);
+            ChampionMoves::SlotNames slot;
+            slot.start = clips.standing.empty() ? clips.run[0] : clips.standing;
+            return slot;
+        }
+
+        // The stance the nodes under a slot play: its standing loop, its direction node's runs, and the jump of
+        // the fall node that holds clips of its own (a tree's outer fall nodes hold whole slot nodes in every child).
+        ChampionMoves::StanceNames Stance(int index) {
+            ChampionMoves::StanceNames stance;
+            stance.idle = FirstClip(index).first;
+            std::set<int> seen;
+            if (const int runs = RunNode(index, 0, seen); runs >= 0) stance.run = DirectionClipsOf(file_, *file_.At(runs)).run;
+            if (const int fall = StanceFall(index); fall >= 0) {
+                stance.jumpUp = FallClip(fall, "uploop");
+                stance.jumpDown = FallClip(fall, "down");
+                stance.land = FallClip(fall, "land");
+            }
+            return stance;
+        }
+
+        // The fall node of the stance under a slot, as Stance takes its jump from. -1 for none.
+        int StanceFall(int index) {
+            std::set<int> seen;
+            std::vector<int> falls;
+            FindNodes(index, "tganimblendbyfall", 0, seen, falls);
+            for (const int fall : falls) {
+                const std::string up = FallClip(fall, "uploop");
+                if (!up.empty() && up != FallClip(fall, "none")) return fall;
+            }
+            return -1;
+        }
+
+        std::string FallClip(int fall, std::string_view name) {
+            const auto children = ChildrenOf(file_, file_.At(fall));
+            const auto found = std::find_if(children.begin(), children.end(), [name](const TreeChild& child) { return child.name == name && child.index >= 0; });
+            return found == children.end() ? std::string() : FirstClip(found->index).first;
+        }
+
+        // What the other stance of the first stance transitioner under a node plays, and the seconds after which it goes
+        // back. Empty for none. Such a node with no transitions of its own only follows the others' stance.
+        std::pair<std::string, float> SecondStance(int index) {
+            const int node = FindNode(index, "tganimnodestancetransitionersynchronized");
+            const auto children = node >= 0 ? Children(node) : std::vector<TreeChild>{};
+            if (children.size() != 2 || children[1].index < 0) return {};
+            return {FirstClip(children[1].index).first, AlternateReset(node)};
+        }
+
+        // The clips of the first stance transitioner under a node that steps through three stances or more and back to its
+        // first, in the order its plays show them, and the seconds without a play after which it starts over: Koga's claws
+        // strike 01, 02, 03, then 01 again. A play shows the stance it is in and moves the node on as it starts, though the
+        // switch to the next only comes with the next play, or at once where the node resets on tick. Empty for none.
+        std::pair<std::vector<std::string>, float> StanceCycle(int index) {
+            const int node = FindNode(index, "tganimnodestancetransitionersynchronized");
+            const auto* object = node >= 0 ? file_.At(node) : nullptr;
+            if (!object) return {};
+            const auto children = ChildrenOf(file_, object);
+            // The node takes the first transition from its stance.
+            std::map<int, int> next;
+            file_.ForEachStruct(Field(object->properties, "stancetransitioncontrol"), [&](const Members& each) { next.try_emplace(IntegerIn(Field(each, "fromchild"), 0), IntegerIn(Field(each, "tochild"), 0)); });
+            std::vector<std::string> stances;
+            int stance = 0;
+            do {
+                if (stance < 0 || static_cast<std::size_t>(stance) >= children.size() || children[static_cast<std::size_t>(stance)].index < 0 || stances.size() == children.size()) return {};
+                stances.push_back(FirstClip(children[static_cast<std::size_t>(stance)].index).first);
+                const auto to = next.find(stance);
+                if (to == next.end()) return {};
+                stance = to->second;
+            } while (stance != 0);
+            constexpr std::size_t FewestStances = 3;
+            if (stances.size() < FewestStances || stances.size() != children.size()) return {};
+            if (FlagIn(Field(object->properties, "canresetstanceontick"), false)) std::rotate(stances.begin(), stances.begin() + 1, stances.end());
+            return {std::move(stances), NumberIn(Field(object->properties, "stanceresettime"), 3)};
+        }
+
+        // The clips a toggle under a node plays as it goes on and off, of the first that has any.
+        std::pair<std::string, std::string> ToggleTransitions(int index) {
+            std::set<int> seen;
+            std::vector<int> toggles;
+            FindNodes(index, "tganimnodetogglewithtransition", 0, seen, toggles);
+            for (const int toggle : toggles) {
+                std::pair<std::string, std::string> clips;
+                for (const auto& child : ChildrenOf(file_, file_.At(toggle))) {
+                    if (child.index < 0) continue;
+                    if (child.name == "inactivetoactive") clips.first = TransitionClip(child.index, child.name);
+                    if (child.name == "activetoinactive") clips.second = TransitionClip(child.index, child.name);
+                }
+                if (!clips.first.empty() || !clips.second.empty()) return clips;
+            }
+            return {};
+        }
+
+        // The clip under a toggle's switch child. Running, it is the target of a blend over the legs, and a part of a
+        // blend that is a toggle of its own plays that toggle's switch (Imani's flames, over the upper body).
+        std::string TransitionClip(int index, const std::string& switchName, int depth = 0) {
+            const auto* node = file_.At(index);
+            if (!node || depth > Deepest) return {};
+            if (depth > 0 && node->className == "tganimnodetogglewithtransition") {
+                for (const auto& child : ChildrenOf(file_, node))
+                    if (child.name == switchName && child.index >= 0) return TransitionClip(child.index, switchName, depth + 1);
+                return {};
+            }
+            if (node->className == "tganimblendperbone") {
+                const auto parts = ChildrenOf(file_, node);
+                for (const auto& part : parts)
+                    if (const auto* inner = file_.At(part.index); inner && inner->className == "tganimnodetogglewithtransition") return TransitionClip(part.index, switchName, depth + 1);
+                if (parts.size() >= 2) return TransitionClip(parts[1].index, switchName, depth + 1);
+            }
+            return FirstClip(index).first;
+        }
+
+        bool HasToggle(int index) {
+            return FindNode(index, "tganimnodetogglewithtransition") >= 0;
+        }
+
+        // The clips of the first percent node under a slot (TgAnimBlendByPercent), each with its child's share.
+        std::vector<std::pair<float, std::string>> ByCharge(int index) {
+            std::vector<std::pair<float, std::string>> byCharge;
+            const auto* node = file_.At(FindNode(index, "tganimblendbypercent"));
+            if (!node) return byCharge;
+            std::vector<float> shares;
+            file_.ForEachStruct(Field(node->properties, "m_childparams"), [&](const Members& entry) { shares.push_back(NumberIn(Field(entry, "fpercent"), 0)); });
+            const auto children = ChildrenOf(file_, node);
+            for (std::size_t child = 0; child < children.size() && child < shares.size(); ++child)
+                if (children[child].index >= 0) byCharge.emplace_back(shares[child], FirstClip(children[child].index).first);
+            return byCharge;
+        }
+
+        // Every clip the reload slot's branch can come to, each with what the nodes above it ask for.
+        void Reload(int index, ChampionMoves::ReloadNames& reload) {
+            CollectReload(index, {}, 0, reload);
+        }
+
+        // What the idle slot plays standing, by which a slot's side that only holds the body up is told. Before any slot is read.
+        void StandsOn(int idleSlot) {
+            standing_ = FirstClip(idleSlot).first;
+        }
+
+    private:
+        void FindNodes(int index, std::string_view className, int depth, std::set<int>& seen, std::vector<int>& found) {
+            if (index < 0 || depth > Deepest || !seen.insert(index).second) return;
+            const auto* node = file_.At(index);
+            if (!node) return;
+            if (node->className == className) found.push_back(index);
+            for (const int child : Branches(node))
+                FindNodes(child, className, depth + 1, seen, found);
+        }
+
+        void FindNodesLike(int index, std::string_view classWord, int depth, std::set<int>& seen, std::vector<int>& found) {
+            if (index < 0 || depth > Deepest || !seen.insert(index).second) return;
+            const auto* node = file_.At(index);
+            if (!node) return;
+            if (node->className.find(classWord) != std::string::npos) found.push_back(index);
+            for (const int child : Branches(node))
+                FindNodesLike(child, classWord, depth + 1, seen, found);
+        }
+
+        static ChampionMoves::DurationFit FitOf(const PackageFile::Object* node) {
+            if (!node || node->className != "tganimnodefittoduration") return {};
+            return {true, FlagIn(Field(node->properties, "ballowincreasedplayrate"), true), FlagIn(Field(node->properties, "ballowdecreasedplayrate"), false), NumberIn(Field(node->properties, "m_fdurationmultiplier"), 1)};
+        }
+
+        // The second child of a stance transitioner that goes from one of its two stances to the other on each play
+        // (TgAnimNodeStanceTransitionerSynchronized's StanceTransitionControl 0->1 and 1->0), -1 for any other node.
+        int AlternateChild(int index) {
+            const auto* node = index >= 0 ? file_.At(index) : nullptr;
+            if (!node || node->className != "tganimnodestancetransitionersynchronized") return -1;
+            const auto children = ChildrenOf(file_, node);
+            if (children.size() != 2 || children[0].index < 0 || children[1].index < 0) return -1;
+            bool there = false, back = false;
+            file_.ForEachStruct(Field(node->properties, "stancetransitioncontrol"), [&](const Members& each) {
+                const int from = IntegerIn(Field(each, "fromchild"), 0), to = IntegerIn(Field(each, "tochild"), 0);
+                there = there || (from == 0 && to == 1);
+                back = back || (from == 1 && to == 0);
+            });
+            return there && back ? children[1].index : -1;
+        }
+
+        // The seconds without a play after which a stance transitioner is back at its first stance (StanceResetTime, 3 by
+        // default), 0 for one that never goes back. Changing stance changes every synchronized transitioner of the tree with it,
+        // so one that never resets itself goes back with one that does, as Makoa's anchor swings with his ultimate's idle.
+        float AlternateReset(int index) {
+            const auto resetOf = [this](int node) {
+                const auto& properties = file_.At(node)->properties;
+                return FlagIn(Field(properties, "canresetstanceontick"), false) ? NumberIn(Field(properties, "stanceresettime"), 3) : 0.0f;
+            };
+            if (const float own = resetOf(index); own > 0) return own;
+            const int tree = file_.Package().exports[static_cast<std::size_t>(index)].outerIndex - 1;
+            for (const int other : file_.Inside(tree, "tganimnodestancetransitionersynchronized"))
+                if (const float reset = resetOf(other); reset > 0) return reset;
+            return 0;
+        }
+
+        static bool FitsReload(const PackageFile::Object* node) {
+            return node && FlagIn(Field(node->properties, "m_bscalebyreload"), false);
+        }
+
+        void CollectReload(int index, ChampionMoves::ReloadWhen when, int depth, ChampionMoves::ReloadNames& reload) {
+            const auto* node = file_.At(index);
+            if (!node || depth > Deepest) return;
+            const auto collect = [&](int child, const ChampionMoves::ReloadWhen& childWhen) {
+                if (child >= 0) CollectReload(child, childWhen, depth + 1, reload);
+            };
+
+            // A child under a node that asks what a node above it already settled is that node's pick or never plays.
+            const auto collectWhere = [&](int child, int ChampionMoves::ReloadWhen::* asked, int value) {
+                if (when.*asked >= 0 && when.*asked != value) return;
+                auto narrowed = when;
+                narrowed.*asked = value;
+                collect(child, narrowed);
+            };
+
+            const std::string& type = node->className;
+            if (type == "tganimnodeblendanimsbydirection") {
+                const DirectionClips clips = DirectionClipsOf(file_, *node);
+                for (int direction = 0; direction < ChampionMoves::RunDirections; ++direction) {
+                    if (clips.run[direction].empty()) continue;
+                    auto running = when;
+                    running.direction = direction;
+                    if (!clips.standing.empty()) running.moving = 1;
+                    reload.clips.push_back({clips.run[direction], running});
+                }
+                if (!clips.standing.empty()) {
+                    auto standing = when;
+                    standing.moving = 0;
+                    reload.clips.push_back({clips.standing, standing});
+                }
+                return;
+            }
+            if (auto clip = ClipOf(node); !clip.first.empty()) {
+                when.rate = NumberIn(Field(node->properties, "rate"), 1);
+                reload.clips.push_back({std::move(clip.first), when});
+                return;
+            }
+            const auto children = ChildrenOf(file_, node);
+            const auto childAt = [&children](std::size_t at) { return at < children.size() ? children[at].index : -1; };
+            if (type == "tganimnodefittoduration") {
+                if (FitsReload(node) && !reload.fit.fits) reload.fit = FitOf(node);
+                collect(childAt(0), when);
+            } else if (type == "tganimnodetogglewithtransition") {
+                // A toggle with nothing to switch to plays the one child either way.
+                if (childAt(0) < 0 || childAt(1) < 0) {
+                    collect(childAt(0) >= 0 ? childAt(0) : childAt(1), when);
+                } else {
+                    for (int on = 0; on < 2; ++on)
+                        collectWhere(childAt(static_cast<std::size_t>(on)), &ChampionMoves::ReloadWhen::toggled, on);
+                }
+            } else if (type == "tganimblendbyprogressivereload") {
+                for (int part = 0; part < 3; ++part)
+                    collectWhere(childAt(static_cast<std::size_t>(part)), &ChampionMoves::ReloadWhen::part, part);
+            } else if (type == "tganimblendbyammo") {
+                // The node's own defaults are two rounds or more for its first child and one for its second.
+                std::vector<std::array<int, 3>> ranges;
+                file_.ForEachStruct(Field(node->properties, "m_childammoparams"), [&](const Members& range) { ranges.push_back({IntegerIn(Field(range, "minammo"), 0), IntegerIn(Field(range, "maxammo"), 0), IntegerIn(Field(range, "childnum"), 0)}); });
+                if (!Field(node->properties, "m_childammoparams")) ranges = {{2, 10000, 0}, {1, 1, 1}};
+                for (const auto& [least, most, child] : ranges) {
+                    auto each = when;
+                    each.leastAmmo = least;
+                    each.mostAmmo = most;
+                    collect(childAt(static_cast<std::size_t>(child)), each);
+                }
+                collect(childAt(static_cast<std::size_t>(IntegerIn(Field(node->properties, "m_ndefaultchild"), 0))), when);
+            } else if (const int ability = type == "tganimnodeblendbyabilitysimple" && when.usedAbility < 0 ? AbilityAtPoint(file_.NameIn(Field(node->properties, "m_eqppoint"))) : -1; ability >= 0) {
+                when.usedAbility = ability;
+                for (const auto& child : children)
+                    if (child.name == "inactive" || child.name == "firing") collectWhere(child.index, &ChampionMoves::ReloadWhen::used, child.name == "firing" ? 1 : 0);
+            } else if (type.find("blendbyspeed") != std::string::npos) {
+                for (int moving = 0; moving < 2; ++moving)
+                    collectWhere(childAt(static_cast<std::size_t>(moving)), &ChampionMoves::ReloadWhen::moving, moving);
+            } else if (type.find("firemode") != std::string::npos) {
+                for (std::size_t mode = 0; mode < children.size(); ++mode)
+                    collectWhere(children[mode].index, &ChampionMoves::ReloadWhen::mode, static_cast<int>(mode));
+            } else if (type == "tganimblendperbone") {
+                // One side is the reload and the other the body it plays over, which is the side with a fall node.
+                for (const auto& child : children)
+                    if (child.index >= 0 && FindNode(child.index, "tganimblendbyfall") < 0) collect(child.index, when);
+            } else {
+                const std::size_t before = reload.clips.size();
+                for (const int child : Branches(node)) {
+                    collect(child, when);
+                    if (reload.clips.size() > before) break;
+                }
+            }
+        }
+
+        // Trees share nodes between branches many times over, so a walk visits each once.
+        std::string FindLooping(int index, int depth, std::set<int>& seen) {
+            if (index < 0 || depth > Deepest || !seen.insert(index).second) return {};
+            const auto* node = file_.At(index);
+            if (auto clip = ClipOf(node); !clip.first.empty()) return clip.second ? clip.first : std::string();
+            for (const int child : Branches(node))
+                if (auto found = FindLooping(child, depth + 1, seen); !found.empty()) return found;
+            return {};
+        }
+
+        int FindNode(int index, std::string_view className, int depth, std::set<int>& seen) {
+            if (index < 0 || depth > Deepest || !seen.insert(index).second) return -1;
+            const auto* node = file_.At(index);
+            if (!node) return -1;
+            if (node->className == className) return index;
+            for (const int child : Branches(node))
+                if (const int found = FindNode(child, className, depth + 1, seen); found >= 0) return found;
+            return -1;
+        }
+
+        // The direction node a stance runs on, the first down the usual branches. A chain plays a run's lead-in before the
+        // run itself, which is its last link: Seris's and Imani's "run_..._intro".
+        int RunNode(int index, int depth, std::set<int>& seen) {
+            if (index < 0 || depth > Deepest || !seen.insert(index).second) return -1;
+            const auto* node = file_.At(index);
+            if (!node) return -1;
+            if (node->className == "tganimnodeblendanimsbydirection") return index;
+            if (node->className.ends_with("sequencechain")) {
+                const auto links = ChildrenOf(file_, node);
+                const auto* leadIn = links.size() > 1 ? file_.At(links.front().index) : nullptr;
+                if (leadIn && leadIn->className == "tganimnodeblendanimsbydirection")
+                    if (const int run = RunNode(links.back().index, depth + 1, seen); run >= 0) return run;
+            }
+            for (const int child : Branches(node))
+                if (const int found = RunNode(child, depth + 1, seen); found >= 0) return found;
+            return -1;
+        }
+
+        int FindNodeLike(int index, std::string_view classWord, int depth, std::set<int>& seen) {
+            if (index < 0 || depth > Deepest || !seen.insert(index).second) return -1;
+            const auto* node = file_.At(index);
+            if (!node) return -1;
+            if (node->className.find(classWord) != std::string::npos) return index;
+            for (const int child : Branches(node))
+                if (const int found = FindNodeLike(child, classWord, depth + 1, seen); found >= 0) return found;
+            return -1;
+        }
+
+        ChampionMoves::SlotNames ReadSlot(int index, int depth) {
+            ChampionMoves::SlotNames slot;
+            const auto* node = file_.At(index);
+            if (auto clip = ClipOf(node); !clip.first.empty()) {
+                slot.start = std::move(clip.first);
+                slot.startLoops = clip.second;
+                return slot;
+            }
+            if (const int other = AlternateChild(index); other >= 0) {
+                slot = Slot(ChildrenOf(file_, node).front().index, depth + 1);
+                const ChampionMoves::SlotNames alternate = Slot(other, depth + 1);
+                slot.startAlternate = alternate.start;
+                slot.holdAlternate = alternate.hold;
+                slot.endAlternate = alternate.end;
+                slot.alternateReset = AlternateReset(index);
+                return slot;
+            }
+            const auto children = ChildrenOf(file_, node);
+            // The first of these names among the children. Androxus's TgAnimNodeBlendByAbilityReversal: buildup while it
+            // absorbs, then hit or miss. Talus's ultimate builds, then hits.
+            const auto named = [&children](std::initializer_list<std::string_view> names) {
+                for (const auto name : names)
+                    for (const auto& child : children)
+                        if (child.index >= 0 && child.name == name) return child.index;
+                return -1;
+            };
+            const auto clipOf = [&](std::string_view name) {
+                const int child = named({name});
+                return child >= 0 ? FirstClip(child).first : std::string();
+            };
+            const auto loopOf = [&](std::string_view name) {
+                const int child = named({name});
+                return child >= 0 ? LoopingClip(child) : std::string();
+            };
+
+            // Each of Drogoz's slots sits under a flight node (TgAnimNodeBlendByDrogozFlying) whose flying side plays only
+            // while his booster holds him up, which the replay doesn't know: the side on the ground.
+            if (node && node->className == "tganimnodeblendbydrogozflying")
+                if (const int ground = named({"notflying"}); ground >= 0) return Slot(ground, depth + 1);
+            if (node && node->className == "tganimnodeblendbyabilityvanguardgrab") {
+                slot.start = clipOf("start charge");
+                slot.hold = loopOf("charge loop");
+                slot.holdLoops = true;
+                slot.end = clipOf("throw");
+                slot.caught = clipOf("charge hit");
+                slot.caughtHold = loopOf("hold loop");
+                slot.missed = clipOf("charge missed");
+                return slot;
+            }
+            if (node && node->className == "tganimnodeblendbyabilitydrag") {
+                slot.start = clipOf("throw");
+                slot.caught = clipOf("hit");
+                slot.caughtHold = loopOf("prepullloop");
+                slot.pull = clipOf("pull");
+                slot.hold = loopOf("pullloop");
+                slot.holdLoops = true;
+                slot.end = clipOf("endpull");
+                slot.missed = clipOf("missthrow");
+                slot.missedEnd = clipOf("missthrowend");
+                slot.invalid = loopOf("missinvalid");
+                slot.invalidEnd = clipOf("missinvalidend");
+                slot.drags = true;
+                return slot;
+            }
+            // Terminus's Shatterfall takes off, then rises, falls and lands as its fall node plays them.
+            if (node && node->className == "tganimblendbyfalltransition") {
+                // Its children in order: up, uploop, pre-down, down, pre-land, land, airjump and none.
+                constexpr int UpLoop = 1, PreDown = 2;
+                slot.start = clipOf("up");
+                slot.hold = slot.jumpUp = loopOf("uploop");
+                slot.holdLoops = true;
+                slot.jumpApex = clipOf("pre-down");
+                slot.apexVelocity = NumberIn(Field(node->properties, "m_fpredownvelocity"), 0);
+                slot.apexBlend = NumberIn(Field(node->properties, "defaultblendtime"), BlendListDefaultTime);
+                file_.ForEachStruct(Field(node->properties, "specificchildblendtimes"), [&](const Members& entry) {
+                    if (IntegerIn(Field(entry, "fromchild"), -1) == UpLoop && IntegerIn(Field(entry, "tochild"), -1) == PreDown) slot.apexBlend = NumberIn(Field(entry, "blendtime"), slot.apexBlend);
+                });
+                slot.jumpDown = clipOf("down");
+                slot.land = clipOf("land");
+                return slot;
+            }
+
+            // Khan's ultimate (VanguardUltAnimUpdate: start, miss, pull, hold, throw) sets its own children by state.
+            if (node && node->className == "tganimnodeblendbyabilityvanguardult") {
+                slot.start = clipOf("start ability");
+                slot.states = {{slot.start, {}}, {clipOf("miss"), {}}, {clipOf("start pull"), loopOf("pull loop")}, {clipOf("start grab"), loopOf("hold")}, {clipOf("throw"), {}}};
+                slot.stateOnHit = 2;
+                return slot;
+            }
+            // Drogoz's Dragon Slam (TgDeviceForm_DragonSlam): ready from the ground, or the air where it starts there, flying
+            // from the device's shot and the punch from its hit. The end of the flight has no clip.
+            if (node && node->className == "tganimnodeblendbyabilitydragonslam") {
+                slot.start = clipOf("readyflightfromground");
+                slot.states = {{slot.start, {}}, {clipOf("readyflightfromair"), {}}, {{}, loopOf("flying")}, {clipOf("punch"), {}}};
+                slot.stateInAir = 1;
+                slot.stateOnFire = 2;
+                slot.stateOnHit = 3;
+                slot.stateFlash = 0;
+                return slot;
+            }
+            // Nyx's Rift Slash (TgDeviceForm_NyxClaw) charges from the device's start, its build-up holding nothing, and
+            // strikes on its shot.
+            if (node && node->className == "tganimnodechannelfire_nyxclaw") {
+                slot.start = clipOf("charge up");
+                slot.hold = loopOf("charge up");
+                slot.holdLoops = true;
+                slot.states = {{}, {slot.start, slot.hold}, {clipOf("fire"), {}}};
+                slot.stateOnFire = 2;
+                slot.stateFlash = 0;
+                return slot;
+            }
+            // Vora's ultimate (TgAnimNodeChannelFire_CorrupterUlt) builds up and waits underground until the device's shot
+            // brings her out. The shot's success and its socket pick execute, damage or no target; the recording carries
+            // neither, so a shot whose hit lands plays the execute, and any other use ends as the device stops.
+            if (node && node->className == "tganimnodechannelfire_corrupterult") {
+                slot.start = clipOf("build up");
+                slot.hold = loopOf("underground");
+                slot.holdLoops = true;
+                slot.states = {{}, {}, {clipOf("execute"), {}}};
+                slot.stateOnFire = 2;
+                slot.fireStateNeedsHit = true;
+                slot.stateFlash = 0;
+                return slot;
+            }
+            // Yagorath's (YagorathUltAnimState: start, pull, eat, pull cancelled), whose later states are all flashed.
+            if (node && node->className == "tganimnodeblendbyabilityyagorathult") {
+                slot.start = clipOf("start ability");
+                slot.states = {{slot.start, {}}, {clipOf("start pull"), loopOf("start pull")}, {clipOf("eat"), {}}, {clipOf("pull cancelled"), {}}};
+                return slot;
+            }
+            // A node that picks by whether an ability's device is in use (TgAnimNodeBlendByAbilitySimple): Strix's flashbang and
+            // reload from his pistol while his Q has it out. Read with the toggles on, its alternate fire is in use.
+            if (const int ability = node && node->className == "tganimnodeblendbyabilitysimple" ? AbilityAtPoint(file_.NameIn(Field(node->properties, "m_eqppoint"))) : -1; ability >= 0) {
+                const int unused = named({"inactive"}), used = named({"firing"});
+                if (toggled_ && ability == 0 && used >= 0) return Slot(used, depth + 1);
+                if (unused >= 0 && used >= 0) {
+                    slot = Slot(unused, depth + 1);
+                    const ChampionMoves::SlotNames other = Slot(used, depth + 1);
+                    slot.startWhileUsed = other.startLoops ? std::string() : other.start;
+                    slot.holdWhileUsed = other.startLoops ? other.start : other.hold;
+                    slot.endWhileUsed = other.end;
+                    slot.usedAbility = ability;
+                    return slot;
+                }
+            }
+            const std::uint8_t stateFlash = node ? StateFlashOf(node->className) : 0;
+            const bool byState = stateFlash != 0;
+            if (byState) {
+                slot.stateFlash = stateFlash;
+                for (const auto& child : children) {
+                    const auto [clip, loops] = FirstClip(child.index);
+                    slot.states.push_back(loops ? ChampionMoves::SlotNames::StateNames{{}, clip} : ChampionMoves::SlotNames::StateNames{clip, {}});
+                }
+            }
+            const int start = named({"start", "retrievegrenade", "intro", "intro_16", "buildup", "build up", "start charge", "start pull", "build", "build/dash", "fly up", "readyflightfromground", "throw"});
+            if (start >= 0) slot.start = FirstClip(start).first;
+            const int hold = named({"hold loop", "hold", "loop", "cookloop", "charge loop", "pull loop", "pullloop", "throwloop", "hover", "flying", "charge up", "charge", "underground", "travel", "hit chain"});
+            if (hold >= 0) slot.hold = LoopingClip(hold);
+            if (const auto* percent = hold >= 0 ? file_.At(hold) : nullptr; percent && percent->className == "tganimblendbypercent") {
+                const auto parts = ChildrenOf(file_, percent);
+                const auto* below = !parts.empty() ? file_.At(parts.front().index) : nullptr;
+                if (below && below->className == "tganimsequencechain") {
+                    for (const auto& link : ChildrenOf(file_, below))
+                        slot.spinningUp.push_back(FirstClip(link.index).first);
+                } else if (below) {
+                    slot.spinningUp.push_back(FirstClip(parts.front().index).first);
+                }
+                if (!slot.spinningUp.empty() && slot.spinningUp.front() == slot.hold) slot.spinningUp.clear();
+                slot.spunBlend = NumberIn(Field(percent->properties, "defaultblendtime"), BlendListDefaultTime);
+            }
+            if (const auto* split = hold >= 0 ? file_.At(hold) : nullptr; split && split->className == "tganimblendperbone") {
+                const auto sides = ChildrenOf(file_, split);
+                const auto source = std::find_if(sides.begin(), sides.end(), [](const TreeChild& side) { return side.name == "source" && side.index >= 0; });
+                if (ChampionMoves::StanceNames legs = source != sides.end() ? Stance(source->index) : ChampionMoves::StanceNames{}; !legs.run[0].empty() && legs.idle != standing_) {
+                    slot.legs = std::move(legs);
+                    slot.overJoint = OnlyBranchOf(split);
+                }
+            }
+            const int end = named({"end", "endpull", "outro", "outro_17", "hit outro", "final hit outro", "hitpostfire", "whirl", "execute", "punch", "slam", "fire", "throw", "miss"});
+            if (end >= 0 && end != start && !byState) slot.end = FirstClip(end).first;
+            slot.endsOnGeneric1 = node && node->className == "tganimnodeblendbyabilityfraggrenade";
+            if (const int other = AlternateChild(start); other >= 0) {
+                slot.startAlternate = FirstClip(other).first;
+                slot.alternateReset = AlternateReset(start);
+            }
+            if (const int other = AlternateChild(hold); other >= 0) slot.holdAlternate = LoopingClip(other);
+            if (const int other = end != start ? AlternateChild(end) : -1; other >= 0) slot.endAlternate = FirstClip(other).first;
+            if (slot.hold.empty() && (!slot.start.empty() || !slot.end.empty()))
+                if (const int hold = named({"idle_0"}); hold >= 0) slot.hold = LoopingClip(hold);
+            if (node && node->className.find("paladinscharacter") != std::string::npos)
+                if (const int fire = named({"fire inhand_1"}); fire >= 0) slot.fire = FirstClip(fire).first;
+            if (!slot.start.empty() || !slot.hold.empty()) {
+                slot.holdLoops = true;
+                slot.channel = node && node->className == "tganimnodechannelfire";
+                return slot;
+            }
+            if (node && node->className == "tganimnodeblendbysimplestance" && children.size() >= 2 && children[0].index >= 0 && children[1].index >= 0) {
+                slot = Slot(children[0].index, depth + 1);
+                slot.secondStance = FirstClip(children[1].index).first;
+                return slot;
+            }
+            if (const int standing = node && node->className == "tganimblendbyfall" ? named({"none"}) : -1; standing >= 0) {
+                slot = Slot(standing, depth + 1);
+                if (const std::string up = clipOf("uploop"); !up.empty() && up != FirstClip(standing).first) {
+                    slot.jumpUp = up;
+                    slot.jumpDown = clipOf("down");
+                    slot.land = clipOf("land");
+                }
+                if (!slot.start.empty() || !slot.hold.empty()) return slot;
+            }
+            // One with nothing on the ground plays only in the air, as Ash's leap: it takes off, then rises, falls and lands
+            // as the player does, as Terminus's Shatterfall.
+            if (node && node->className == "tganimblendbyfall" && named({"none"}) < 0)
+                if (const std::string up = loopOf("uploop"); !up.empty()) {
+                    slot.start = clipOf("up");
+                    slot.hold = slot.jumpUp = up;
+                    slot.holdLoops = true;
+                    slot.jumpDown = clipOf("down");
+                    slot.land = clipOf("land");
+                    slot.airOnly = true;
+                    return slot;
+                }
+            const auto branches = Branches(node);
+            if (node && node->className.ends_with("sequencechain") && branches.size() >= 2) {
+                slot.start = FirstClip(branches[0]).first;
+                std::tie(slot.hold, slot.holdLoops) = FirstClip(branches[1]);
+                if (FlagIn(Field(node->properties, "m_badvanceonreplay"), true) && !FlagIn(Field(node->properties, "m_badvanceonanimend"), true)) {
+                    for (const auto& child : children)
+                        if (child.index >= 0) slot.chain.push_back(ShotClip(child.index));
+                    slot.chainResets = FlagIn(Field(node->properties, "m_bresetonrelevant"), false);
+                }
+                return slot;
+            }
+            // A blend over part of the body holds the body's own standing, running and jumps on one side and what the slot
+            // plays on the other, whichever side that is: Seven's ultimate and Moji's barrier are the target, which takes
+            // the joints from the blend's branch down.
+            const bool overPart = node && node->className == "tganimblendperbone";
+            ChampionMoves::SlotNames body;
+            for (const int child : branches) {
+                slot = Slot(child, depth + 1);
+                if (slot.start.empty() && slot.hold.empty()) continue;
+                // Such a node over a shot's clip is given the refire time.
+                if (!slot.fit.fits && !FitsReload(node)) slot.fit = FitOf(node);
+                if (!overPart || !OnlyStands(slot)) {
+                    if (!body.start.empty() && slot.overJoint.empty()) slot.overJoint = OnlyBranchOf(node);
+                    return slot;
+                }
+                if (body.start.empty()) body = slot;
+            }
+            return body;
+        }
+
+        // The joint a blend over part of the body branches at, empty for one that branches at several.
+        std::string OnlyBranchOf(const PackageFile::Object* node) const {
+            const auto branches = file_.NamesIn(Field(node->properties, "branchstartbonename"));
+            return branches.size() == 1 ? branches.front() : std::string();
+        }
+
+        // A link of a chain of shots that leans into the way the player runs plays its standing clip, as a fire mode's does.
+        std::string ShotClip(int index) {
+            const auto* node = file_.At(index);
+            if (node && node->className == "tganimnodeblendanimsbydirection")
+                if (std::string standing = DirectionClipsOf(file_, *node).standing; !standing.empty()) return standing;
+            return FirstClip(index).first;
+        }
+
+        bool OnlyStands(const ChampionMoves::SlotNames& slot) const {
+            return !standing_.empty() && slot.start == standing_ && slot.hold.empty() && slot.end.empty() && slot.fire.empty();
+        }
+
+        static constexpr int Deepest = 10;
+        std::pair<std::string, bool> ClipOf(const PackageFile::Object* node) const {
+            if (!node) return {};
+            std::string clip = file_.NameIn(Field(node->properties, "animseqname"));
+            if (clip.empty() || clip == "none") return {};
+            const auto* loops = Field(node->properties, "blooping");
+            return {std::move(clip), loops && loops->flag};
+        }
+
+        // Children in the order worth following: standing still and the usual input first, never a turn's transition.
+        std::vector<int> Branches(const PackageFile::Object* node) const {
+            constexpr std::string_view Preferred[] = {"none", "input", "source", "active", "inactive", "child1", "idle_0", "default", "idle"};
+            auto children = ChildrenOf(file_, node);
+            std::erase_if(children, [](const TreeChild& child) { return child.index < 0 || child.name == "turntransition"; });
+            std::vector<int> order;
+            for (const auto name : Preferred)
+                for (const auto& child : children)
+                    if (child.name == name && (toggled_ || name != "active")) order.push_back(child.index);
+            for (const auto& child : children)
+                if (std::find(order.begin(), order.end(), child.index) == order.end()) order.push_back(child.index);
+            return order;
+        }
+
+        PackageFile& file_;
+        bool toggled_ = false;
+        std::string standing_;
+        std::map<int, std::pair<std::string, bool>> firstClips_;
+        std::map<int, ChampionMoves::SlotNames> slots_;
+    };
+
+    // Every node that picks a clip by which device fires, the fullest first. A tree has two to five, and a
+    // slot left empty in one can be filled in another: Evie's soar is only under her jumps. Of nodes as full, the one the
+    // usual branches come to first: Rei's arms, before the node that plays her spirit's own clips over its bones.
+    std::vector<int> SlotNodes(const PackageFile& file, const Found& tree, TreeReader& reader) {
+        std::vector<int> order = reader.NodesLike(tree.index, "paladinscharacter");
+        for (const int index : file.Inside(tree.index, "paladinscharacter"))
+            if (std::find(order.begin(), order.end(), index) == order.end()) order.push_back(index);
+        std::vector<std::pair<int, int>> filled;
+        for (const int index : order) {
+            const auto children = reader.Children(index);
+            filled.emplace_back(static_cast<int>(std::count_if(children.begin(), children.end(), [](const TreeChild& child) { return child.index >= 0; })), index);
+        }
+
+        std::stable_sort(filled.begin(), filled.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::vector<int> nodes;
+        for (const auto& [count, index] : filled)
+            nodes.push_back(index);
+        return nodes;
+    }
+
+    // ETG_POSTURE by number, as the posture node's profiles name them after "tg_posture_".
+    constexpr std::array<std::string_view, 23> PostureWords = {"default", "rest", "fussy", "intro", "enraged", "patrol", "genericfire1", "genericfire2", "genericfire3", "dead", "searching", "falling", "mount", "stasis", "knockback", "mesmerize", "disarmed", "scared", "stunned", "pulled", "fearlift", "shootwhilepull", "none"};
+    int PostureNumber(std::string_view name) {
+        constexpr std::string_view Prefix = "tg_posture_";
+        if (name.starts_with(Prefix)) name.remove_prefix(Prefix.size());
+        const auto found = std::find(PostureWords.begin(), PostureWords.end(), name);
+        return found == PostureWords.end() ? -1 : static_cast<int>(found - PostureWords.begin());
+    }
+
+    // The branches of the tree's posture node (TgAnimBlendByPosture) that play something of their own. Its profiles
+    // name the posture of each child after the first, which is the transition's. A first-person tree keeps its
+    // ultimate's in a node of its own after the stuns' (Makoa's anchor), so every node is read there.
+    std::vector<ChampionMoves::PostureNames> ReadPostures(PackageFile& file, const Found& tree, TreeReader& reader, bool everyNode) {
+        constexpr int Default = 0, Mount = 12;
+        std::vector<ChampionMoves::PostureNames> postures;
+        for (const int index : file.Inside(tree.index, "tganimblendbyposture")) {
+            const auto* node = file.At(index);
+            if (!node || node->className != "tganimblendbyposture") continue;
+            const auto children = ChildrenOf(file, node);
+            std::vector<int> order;
+            std::map<std::pair<int, int>, std::string> transitions; // By the postures from and to.
+            file.ForEachStruct(Field(node->properties, "m_postureprofiles"), [&](const Members& profile) {
+                const int posture = PostureNumber(file.NameIn(Field(profile, "m_posture")));
+                order.push_back(posture);
+                file.ForEachStruct(Field(profile, "m_transitionanimsets"), [&](const Members& transition) { transitions[{posture, PostureNumber(file.NameIn(Field(transition, "m_transitiontoposture")))}] = file.NameIn(Field(transition, "m_transitionanimname")); });
+            });
+            // By child; one the node lists no time for takes its DefaultBlendTime, 0.2 in the class's own defaults.
+            constexpr float ClassBlend = 0.2f;
+            const float defaultBlend = NumberIn(Field(node->properties, "defaultblendtime"), ClassBlend);
+            std::vector<float> blends;
+            if (const auto* listed = Field(node->properties, "childblendtimes")) {
+                GamePackage::Reader values(listed->value);
+                const std::size_t count = values.ReadSize();
+                for (std::size_t each = 0; each < count && !values.Failed(); ++each)
+                    blends.push_back(values.Read<float>());
+                if (values.Failed()) blends.clear();
+            }
+
+            const auto childOf = [&](std::size_t profile) { return profile + 1 < children.size() ? children[profile + 1].index : -1; };
+            const auto blendTo = [&](std::size_t profile) { return profile + 1 < blends.size() ? blends[profile + 1] : defaultBlend; };
+            const auto defaultAt = std::find(order.begin(), order.end(), Default);
+            const int defaultChild = defaultAt == order.end() ? -1 : childOf(static_cast<std::size_t>(defaultAt - order.begin()));
+            const float blendToDefault = defaultAt == order.end() ? defaultBlend : blendTo(static_cast<std::size_t>(defaultAt - order.begin()));
+            for (std::size_t profile = 0; profile < order.size(); ++profile) {
+                const int posture = order[profile], child = childOf(profile);
+                if (posture < 0 || posture == Default || posture == Mount || child < 0 || child == defaultChild) continue;
+                if (std::any_of(postures.begin(), postures.end(), [posture](const auto& known) { return known.posture == posture; })) continue;
+                ChampionMoves::PostureNames names{posture};
+                names.idle = reader.FirstClip(child).first;
+                names.blend = blendTo(profile);
+                names.blendToDefault = blendToDefault;
+                std::tie(names.idleAlternate, names.alternateReset) = reader.SecondStance(child);
+                // A child that holds the legs in one clip under the usual tree's upper body (TgAnimBlendPerBone over a plain
+                // clip, as the fall of someone lifted who can still shoot) runs on nothing: the runs below it are that tree's.
+                const auto parts = reader.Children(child);
+                const auto* holder = file.At(child);
+                const auto* legs = holder && holder->className == "tganimblendperbone" && !parts.empty() && parts.front().index >= 0 ? file.At(parts.front().index) : nullptr;
+                const bool legsHeld = !everyNode && legs && legs->className.find("sequence") != std::string::npos;
+                if (const int runs = legsHeld ? -1 : reader.FindNode(child, "tganimnodeblendanimsbydirection"); runs >= 0) {
+                    names.run = DirectionClipsOf(file, *file.At(runs)).run;
+                } else if (const int speed = legsHeld ? -1 : reader.FindNode(child, "tganimblendbyspeed"); speed >= 0) {
+                    // A first-person posture moves on one clip of its own, as Makoa's "ultimate_idle_moving".
+                    const auto speeds = reader.Children(speed);
+                    if (speeds.size() >= 2 && speeds[1].index >= 0) names.moving = reader.FirstClip(speeds[1].index).first;
+                }
+                if (const auto in = transitions.find({Default, posture}); in != transitions.end()) names.intro = in->second;
+                if (const auto out = transitions.find({posture, Default}); out != transitions.end()) names.outro = out->second;
+                postures.push_back(std::move(names));
+            }
+            if (!everyNode) break;
+        }
+        return postures;
+    }
+
+    // The blend times of the posture node that holds the stuns, between its default and stunned children.
+    ChampionMoves::HelplessBlend ReadHelplessBlend(PackageFile& file, const Found& tree) {
+        constexpr int Default = 0;
+        constexpr int Stunned = 18;
+        for (const int index : file.Inside(tree.index, "tganimblendbyposture")) {
+            const auto* node = file.At(index);
+            if (!node || node->className != "tganimblendbyposture") continue;
+            // The first child is the transition's; the profiles name the rest in order.
+            int defaultChild = -1, stunnedChild = -1, child = 0;
+            file.ForEachStruct(Field(node->properties, "m_postureprofiles"), [&](const Members& profile) {
+                const int posture = PostureNumber(file.NameIn(Field(profile, "m_posture")));
+                ++child;
+                if (posture == Default && defaultChild < 0) defaultChild = child;
+                if (posture == Stunned && stunnedChild < 0) stunnedChild = child;
+            });
+            if (stunnedChild < 0) continue;
+            ChampionMoves::HelplessBlend blend;
+            blend.in = blend.out = NumberIn(Field(node->properties, "defaultblendtime"), blend.in);
+            file.ForEachStruct(Field(node->properties, "specificchildblendtimes"), [&](const Members& entry) {
+                const int from = IntegerIn(Field(entry, "fromchild"), -1), to = IntegerIn(Field(entry, "tochild"), -1);
+                const float seconds = NumberIn(Field(entry, "blendtime"), -1);
+                if (seconds < 0) return;
+                if (from == defaultChild && to == stunnedChild) blend.in = seconds;
+                if (from == stunnedChild && to == defaultChild) blend.out = seconds;
+            });
+            return blend;
+        }
+        return {};
+    }
+
+    // The run additives a first-person tree swaps in while an ability fires, by the equip slot of the node's offhand.
+    std::vector<ChampionMoves::AbilityRunNames> ReadAbilityRuns(PackageFile& file, const Found& tree, TreeReader& reader) {
+        std::vector<ChampionMoves::AbilityRunNames> runs;
+        for (const int index : file.Inside(tree.index, "tganimnodeblendbyabilitysimple")) {
+            const auto* node = file.At(index);
+            if (!node) continue;
+            const unsigned equip = EquipOfPoint(file.NameIn(Field(node->properties, "m_eqppoint")));
+            if (equip < 2 || equip > 4) continue;
+            for (const auto& child : reader.Children(index)) {
+                if (child.name != "firing" || child.index < 0) continue;
+                if (const int directions = reader.FindNode(child.index, "tganimnodeblendanimsbydirection"); directions >= 0) runs.push_back({static_cast<std::uint8_t>(equip), DirectionClipsOf(file, *file.At(directions)).run});
+            }
+        }
+
+        // A device-slot node over the run additive holds an ability's own in that ability's child (Viktor's Hustle).
+        using ChampionMoves::TreeSlot;
+        for (const int index : file.Inside(tree.index, "paladinscharacter")) {
+            const auto children = reader.Children(index);
+            for (auto slot = static_cast<std::size_t>(TreeSlot::Alt); slot <= static_cast<std::size_t>(TreeSlot::Ultimate) && slot < children.size(); ++slot) {
+                const int directions = children[slot].index >= 0 ? reader.FindNode(children[slot].index, "tganimnodeblendanimsbydirection") : -1;
+                if (directions < 0) continue;
+                auto run = DirectionClipsOf(file, *file.At(directions)).run;
+                const std::uint8_t equip = static_cast<std::uint8_t>(ChampionMoves::AbilityEquipSlotOf[slot - static_cast<std::size_t>(TreeSlot::Alt)]);
+                if (!run[0].starts_with("add_") || std::any_of(runs.begin(), runs.end(), [equip](const auto& known) { return known.equip == equip; })) continue;
+                runs.push_back({equip, std::move(run)});
+            }
+        }
+        return runs;
+    }
+
+    // A speed node's constraints. AnimNodeBlendBySpeed's own defaults are 0, 180, 350 and 900, which a node that doesn't
+    // list its constraints keeps.
+    std::vector<float> SpeedConstraints(PackageFile& file, int index) {
+        std::vector<float> constraints;
+        const auto* node = file.At(index);
+        if (const auto* listed = node ? Field(node->properties, "constraints") : nullptr) {
+            GamePackage::Reader values(listed->value);
+            const std::size_t count = values.ReadSize();
+            for (std::size_t each = 0; each < count && !values.Failed(); ++each)
+                constraints.push_back(values.Read<float>());
+            if (values.Failed()) constraints.clear();
+        }
+        if (constraints.empty()) constraints = {0, 180, 350, 900};
+        return constraints;
+    }
+
+    // A speed node's children with the speed each plays whole at, its place in the constraints, where every child is a
+    // plain clip. None otherwise.
+    std::vector<std::pair<float, std::string>> ClipsBySpeed(PackageFile& file, TreeReader& reader, int index) {
+        const auto constraints = SpeedConstraints(file, index);
+        const auto children = reader.Children(index);
+        std::vector<std::pair<float, std::string>> clips;
+        for (std::size_t child = 0; child < children.size() && child < constraints.size(); ++child) {
+            const auto* node = file.At(children[child].index);
+            if (!node || node->className.find("sequence") == std::string::npos) return {};
+            clips.emplace_back(constraints[child], reader.FirstClip(children[child].index).first);
+        }
+        if (clips.size() < 2) clips.clear();
+        return clips;
+    }
+
+    // A first-person tree's speed node over its run additive: the node switches from standing to running at its
+    // second constraint and the view eases the run in up to the third. The additive's direction node names its clips.
+    void ReadRunAdditive(PackageFile& file, const Found& tree, TreeReader& reader, ChampionMoves::TreeSlots& slots) {
+        for (const int index : file.Inside(tree.index, "blendbyspeed")) {
+            const int runs = reader.FindNode(index, "tganimnodeblendanimsbydirection");
+            if (runs < 0) continue;
+            const DirectionClips clips = DirectionClipsOf(file, *file.At(runs));
+            if (!clips.run[0].starts_with("add_")) continue;
+            if (slots.runAdditives[0].empty()) slots.runAdditives = clips.run;
+            const auto constraints = SpeedConstraints(file, index);
+            if (constraints.size() < 3 || constraints[2] <= constraints[1]) continue;
+            slots.runSpeeds = std::pair{constraints[1], constraints[2]};
+            return;
+        }
+    }
+
+    // A skeletal control's joint and the scale it holds that joint at when no clip says otherwise, 1 unless the
+    // control's own BoneScale says less, as for Vivian's ward until it is thrown.
+    struct ControlJoint {
+        std::string joint;
+        float scale = 1;
+        float boneScale = 1; // At full strength.
+        float nodeScale = 1; // While one of nodeNames plays.
+        std::vector<std::string> nodeNames;
+    };
+
+    // The tree's skeletal controls, each by name. Several joints can share one control name, as Ruckus's four ultimate guns do.
+    std::map<std::string, std::vector<ControlJoint>> ReadControlJoints(PackageFile& file, const Found& tree) {
+        constexpr int LongestChain = 8;
+        std::map<std::string, std::vector<ControlJoint>> joints;
+        const auto* treeObject = file.At(tree.index);
+        if (!treeObject) return joints;
+        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
+            const std::string bone = file.NameIn(Field(list, "bonename"));
+            if (bone.empty()) return;
+            int control = ExportIn(Field(list, "controlhead"));
+            for (int step = 0; step < LongestChain && control >= 0; ++step) {
+                const auto* object = file.At(control);
+                if (!object) break;
+                // A control at no strength leaves its joint alone.
+                const float boneScale = NumberIn(Field(object->properties, "bonescale"), 1);
+                const float held = 1 + (boneScale - 1) * NumberIn(Field(object->properties, "controlstrength"), 1);
+                ControlJoint entry{bone, held, boneScale};
+                if (FlagIn(Field(object->properties, "bsetstrengthfromanimnode"), false) && boneScale < 0.5f) {
+                    entry.nodeScale = FlagIn(Field(object->properties, "binvertstrengthfromanimnode"), false) ? 1.0f : boneScale;
+                    entry.nodeNames = file.NamesIn(Field(object->properties, "strengthanimnodenamelist"));
+                }
+                if (const std::string name = file.NameIn(Field(object->properties, "controlname")); !name.empty()) joints[name].push_back(std::move(entry));
+                control = ExportIn(Field(object->properties, "nextcontrol"));
+            }
+        });
+        return joints;
+    }
+
+    // Every clip beneath the tree nodes whose NodeName is in wanted, by that name. Poses go by clip name, so a clip the tree
+    // also plays outside those nodes is left out: Kinessa's first-person "scope" nodes are scoped copies of her idle and
+    // reload, which would hide her arms whenever they play unscoped.
+    std::map<std::string, std::set<std::string>> ReadNodeClips(PackageFile& file, const Found& tree, const std::set<std::string>& wanted) {
+        constexpr int Deepest = 16;
+        std::map<std::string, std::set<std::string>> clips;
+        if (wanted.empty()) return clips;
+        const auto clipOf = [&](const PackageFile::Object& node) {
+            std::string clip = file.NameIn(Field(node.properties, "animseqname"));
+            return clip == "none" ? std::string() : clip;
+        };
+
+        std::set<int> beneath;
+        const auto collect = [&](auto& self, int index, int depth, std::set<std::string>& out) -> void {
+            if (index < 0 || depth > Deepest || !beneath.insert(index).second) return;
+            const auto* node = file.At(index);
+            if (!node) return;
+            if (std::string clip = clipOf(*node); !clip.empty()) out.insert(std::move(clip));
+            for (const auto& child : ChildrenOf(file, node))
+                self(self, child.index, depth + 1, out);
+        };
+
+        const auto nodes = file.Inside(tree.index, "anim");
+        for (const int index : nodes) {
+            const auto* node = file.At(index);
+            if (node && wanted.contains(file.NameIn(Field(node->properties, "nodename")))) collect(collect, index, 0, clips[file.NameIn(Field(node->properties, "nodename"))]);
+        }
+        for (const int index : nodes) {
+            const auto* node = file.At(index);
+            if (!node || beneath.contains(index)) continue;
+            if (const std::string clip = clipOf(*node); !clip.empty())
+                for (auto& [name, found] : clips)
+                    found.erase(clip);
+        }
+        return clips;
+    }
+
+    // A lobby tree's node per lobby pose (TgAnimNodeBlendByLobby) holds the match pose's champion-select intro as its
+    // "matchlobbyintro" child, played once, and the clip it then rests in beneath its "input" child. The other poses'
+    // nodes have no intro, as Atlas's battle pass one.
+    std::pair<std::string, std::string> ReadLobbyClips(PackageFile& file, const Found& tree) {
+        constexpr int Deepest = 16;
+        const auto firstClip = [&file](auto& self, int index, int depth) -> std::string {
+            const auto* node = depth <= Deepest ? file.At(index) : nullptr;
+            if (!node) return {};
+            if (std::string clip = Lower(file.NameIn(Field(node->properties, "animseqname"))); !clip.empty() && clip != "none") return clip;
+            for (const auto& child : ChildrenOf(file, node))
+                if (std::string clip = self(self, child.index, depth + 1); !clip.empty()) return clip;
+            return {};
+        };
+
+        for (const int index : file.Inside(tree.index, "blendbylobby")) {
+            std::pair<std::string, std::string> clips;
+            for (const auto& child : ChildrenOf(file, file.At(index))) {
+                if (child.name == "matchlobbyintro") clips.first = firstClip(firstClip, child.index, 0);
+                if (child.name == "input") clips.second = firstClip(firstClip, child.index, 0);
+            }
+            if (!clips.first.empty()) return clips;
+        }
+        return {};
+    }
+
+    float ReadTreeScale(const Call& call, int treeResource) {
+        if (!treeResource) return 1;
+        try {
+            const auto tree = FindResource(call, treeResource, "AnimTree");
+            if (!tree) return 1;
+            PackageFile file(tree->package);
+            for (const auto& [name, controls] : ReadControlJoints(file, *tree))
+                for (const auto& control : controls)
+                    if (control.scale > 0 && control.scale != 1) return control.scale;
+        } catch (const std::exception&) {
+        }
+        return 1;
+    }
+
+    // A projectile turns by its tree's looping clip, Grover's axe by projectile_vertical. Only the clip's name says which way,
+    // and one loop is taken as one whole turn.
+    ProjectileTurn ReadProjectileTurn(const Call& call, const Json& assembly) {
+        const Json sets = assembly.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array());
+        const int treeResource = IntOf(assembly, "ANIM_TREE_RES_ID");
+        if (!treeResource || !sets.is_array() || sets.empty()) return {};
+        try {
+            const auto tree = FindResource(call, treeResource, "AnimTree");
+            const auto set = FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
+            if (!tree || !set) return {};
+            PackageFile treeFile(tree->package);
+            std::string clip;
+            for (const int index : treeFile.Inside(tree->index, "sequence"))
+                if (const auto* node = treeFile.At(index); node && FlagIn(Field(node->properties, "blooping"), false)) {
+                    clip = Lower(treeFile.NameIn(Field(node->properties, "animseqname")));
+                    break;
+                }
+            ProjectileTurn turn;
+            turn.flat = clip.find("horizontal") != std::string::npos;
+            if (!turn.flat && clip.find("vertical") == std::string::npos) return {};
+            PackageFile setFile(set->package);
+            const auto& exports = setFile.Package().exports;
+            for (std::size_t index = 0; index < exports.size(); ++index) {
+                if (exports[index].outerIndex != set->index + 1) continue;
+                const auto* sequence = setFile.At(static_cast<int>(index));
+                if (!sequence || Lower(setFile.NameIn(Field(sequence->properties, "sequencename"))) != clip) continue;
+                turn.seconds = NumberIn(Field(sequence->properties, "sequencelength"), 0);
+                return turn.seconds > 0 ? turn : ProjectileTurn{};
+            }
+        } catch (const std::exception&) {
+        }
+        return {};
+    }
+
+    namespace {
+        // The tree of an assembly that can be posed: one with a skeletal mesh and an anim set for its tree's clips.
+        std::optional<Found> PosedAssemblyTree(const Call& call, const Json& assembly) {
+            const Json sets = assembly.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array());
+            const int treeResource = IntOf(assembly, "ANIM_TREE_RES_ID");
+            if (!treeResource || !sets.is_array() || sets.empty() || !FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh")) return std::nullopt;
+            return FindResource(call, treeResource, "AnimTree");
+        }
+    } // namespace
+
+    // A skinned assembly's tree's clips, lowercase: the first that plays once by itself, as a deployable's arrival, and the
+    // first that loops. Empty without a tree, a set or a skeletal mesh. A tree with no loop leaves its one clip first, as
+    // Mal'Damba's serpent plays "offhand_01" once over its four seconds.
+    std::pair<std::string, std::string> ReadIntroAndLoop(const Call& call, const Json& assembly) {
+        std::pair<std::string, std::string> clips;
+        try {
+            const auto tree = PosedAssemblyTree(call, assembly);
+            if (!tree) return {};
+            PackageFile treeFile(tree->package);
+            for (const int index : treeFile.Inside(tree->index, "sequence")) {
+                const auto* node = treeFile.At(index);
+                if (!node) continue;
+                const std::string clip = Lower(treeFile.NameIn(Field(node->properties, "animseqname")));
+                if (clip.empty() || clip == "none") continue;
+                std::string& into = FlagIn(Field(node->properties, "blooping"), false) ? clips.second : clips.first;
+                if (into.empty()) into = clip;
+            }
+        } catch (const std::exception&) {
+            return {};
+        }
+        return clips;
+    }
+
+    // What a deployable's tree plays while it stands, lowercase: the clip it arrives on and the one it then loops. The
+    // tree's root may first tell standing from destroyed (AnimNodeBlendByProperty on m_bInDestroyedState); what stands is
+    // a sequence chain of the arrival and the loop (Grohk's totem), a node with a child for spawned and one for idle
+    // (TgAnimBlendByDeployable, Vivian's drones) or one clip (Ash's flag). Empty for any other tree.
+    std::pair<std::string, std::string> ReadDeployedClips(const Call& call, const Json& assembly) {
+        std::pair<std::string, std::string> clips;
+        try {
+            const auto tree = PosedAssemblyTree(call, assembly);
+            if (!tree) return {};
+            PackageFile treeFile(tree->package);
+            TreeReader reader(treeFile);
+            const auto childOf = [&](int index, std::string_view name) {
+                for (const auto& child : reader.Children(index))
+                    if (child.index >= 0 && (name.empty() || child.name == name)) return child.index;
+                return -1;
+            };
+
+            int standing = childOf(tree->index, {});
+            const auto* root = standing >= 0 ? treeFile.At(standing) : nullptr;
+            if (root && root->className == "animnodeblendbyproperty" && Lower(treeFile.NameIn(Field(root->properties, "propertyname"))) == "m_bindestroyedstate") standing = childOf(standing, "false");
+            const auto* node = standing >= 0 ? treeFile.At(standing) : nullptr;
+            if (!node) return {};
+            const auto links = reader.Children(standing);
+            if (node->className.ends_with("sequencechain") && links.size() >= 2 && links[0].index >= 0 && links[1].index >= 0) {
+                clips.first = reader.FirstClip(links[0].index).first;
+                clips.second = reader.LoopingClip(links[1].index);
+            } else if (const int spawned = childOf(standing, "spawned"), idle = childOf(standing, "idle"); spawned >= 0 && idle >= 0) {
+                clips.first = reader.FirstClip(spawned).first;
+                clips.second = reader.FirstClip(idle).first;
+            } else if (links.empty()) {
+                const auto [clip, loops] = reader.FirstClip(standing);
+                (loops ? clips.second : clips.first) = clip;
+            }
+        } catch (const std::exception&) {
+            return {};
+        }
+        return {Lower(clips.first), Lower(clips.second)};
+    }
+
+    // The clip a skinned assembly's tree plays once before anything else, lowercase: the first link of a sequence chain
+    // that starts over whenever it comes into use (m_bResetOnRelevant), where that link is a plain clip, as Moji's treat
+    // pops up before it stands. Empty for a tree without.
+    std::string ReadArrival(const Call& call, const Json& assembly) {
+        try {
+            const auto tree = PosedAssemblyTree(call, assembly);
+            if (!tree) return {};
+            PackageFile treeFile(tree->package);
+            for (const int index : treeFile.Inside(tree->index, "sequencechain")) {
+                const auto* chain = treeFile.At(index);
+                if (!chain || !FlagIn(Field(chain->properties, "m_bresetonrelevant"), false)) continue;
+                const auto links = ChildrenOf(treeFile, chain);
+                const auto* first = links.size() >= 2 && links.front().index >= 0 ? treeFile.At(links.front().index) : nullptr;
+                if (!first || FlagIn(Field(first->properties, "blooping"), false)) continue;
+                const std::string clip = Lower(treeFile.NameIn(Field(first->properties, "animseqname")));
+                if (!clip.empty() && clip != "none") return clip;
+            }
+        } catch (const std::exception&) {
+        }
+        return {};
+    }
+
+    // Clips that scale joints through those controls, from bone-scale metadata on the set's sequences: a handful of
+    // a set's sequences have any, so only those are read. Nothing found leaves every joint as the clips put it.
+    std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree) {
+        std::vector<ChampionMoves::ScaleNames> scales;
+        try {
+            const auto joints = tree ? ReadControlJoints(FileOf(files, tree->package), *tree) : std::map<std::string, std::vector<ControlJoint>>{};
+            // With no clip, a joint the tree holds hidden, and the clips under any node whose weight drives a control.
+            std::set<std::string> wantedNodes;
+            for (const auto& [name, controls] : joints) {
+                for (const auto& control : controls) {
+                    if (control.scale < 0.5f) scales.push_back({{}, control.joint, {{0.0f, control.scale}}});
+                    wantedNodes.insert(control.nodeNames.begin(), control.nodeNames.end());
+                }
+            }
+            if (tree && !wantedNodes.empty()) {
+                const auto nodeClips = ReadNodeClips(FileOf(files, tree->package), *tree, wantedNodes);
+                for (const auto& [name, controls] : joints)
+                    for (const auto& control : controls)
+                        for (const auto& nodeName : control.nodeNames)
+                            if (const auto found = nodeClips.find(nodeName); found != nodeClips.end())
+                                for (const auto& clip : found->second)
+                                    scales.push_back({clip, control.joint, {{0.0f, control.nodeScale}}});
+            }
+            if (!joints.empty()) {
+                PackageFile& file = FileOf(files, set.package);
+                const auto& exports = file.Package().exports;
+                std::map<int, std::vector<int>> metadataOf;
+                for (std::size_t index = 0; index < exports.size(); ++index) {
+                    const int sequence = exports[index].outerIndex - 1;
+                    if (sequence < 0 || static_cast<std::size_t>(sequence) >= exports.size() || exports[static_cast<std::size_t>(sequence)].outerIndex != set.index + 1) continue;
+                    if (file.Package().ClassName(exports[index]).find("animmetadata_skelcontrol") != std::string::npos) metadataOf[sequence].push_back(static_cast<int>(index));
+                }
+                for (const auto& [sequence, metadata] : metadataOf) {
+                    const auto* sequenceObject = file.At(sequence);
+                    const std::string clip = sequenceObject ? file.NameIn(Field(sequenceObject->properties, "sequencename")) : std::string();
+                    for (const int index : metadata) {
+                        const auto* object = file.At(index);
+                        if (!object) continue;
+                        // Keyed scales over the clip's length, or one scale for all of it. A key's zeros aren't stored.
+                        // TgAnimMetaData_SkelControlKeyFrame (bAdjustControllerStrength) keys the control's strength
+                        // instead, which takes the joint from its own size to the control's BoneScale: Kinessa's
+                        // transition_from_scope brings her arms back at strength 0, where read as a scale it hid them.
+                        const bool keysStrength = file.Package().ClassName(file.Package().exports[static_cast<std::size_t>(index)]) == "tganimmetadata_skelcontrolkeyframe";
+                        std::vector<std::pair<float, float>> keys;
+                        const bool stepped = FlagIn(Field(object->properties, "bsetkeysnointerp"), false);
+                        file.ForEachStruct(Field(object->properties, "keyframes"), [&keys, stepped](const Members& key) {
+                            const float time = NumberIn(Field(key, "time"), 0);
+                            // Without blending, a key's value holds until the next key's time.
+                            if (stepped && !keys.empty()) keys.emplace_back(time, keys.back().second);
+                            keys.emplace_back(time, NumberIn(Field(key, "targetstrength"), 0));
+                        });
+                        if (const auto* held = Field(object->properties, "bonescale"); keys.empty() && held) keys.emplace_back(0.0f, NumberIn(held, 1));
+                        for (const auto& controlName : file.NamesIn(Field(object->properties, "skelcontrolnamelist"))) {
+                            const auto joint = joints.find(controlName);
+                            if (joint == joints.end()) continue;
+                            for (const auto& control : joint->second) {
+                                ChampionMoves::ScaleNames scale{clip, control.joint, keys};
+                                if (keysStrength)
+                                    for (auto& [time, value] : scale.keys)
+                                        value = 1 + (control.boneScale - 1) * value;
+                                scales.push_back(std::move(scale));
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (const std::exception&) {
+        }
+        return scales;
+    }
+
+    // A key of an InterpCurveVector, as InterpCurve::Eval reads it.
+    struct CurveKey {
+        float in = 0;
+        std::array<float, 3> out{}, arrive{}, leave{};
+        std::string mode;
+    };
+
+    std::array<float, 3> VectorIn(const PackageObjects::Property* property) {
+        std::array<float, 3> vector{};
+        if (property && property->value.size() == sizeof(vector)) std::memcpy(vector.data(), property->value.data(), sizeof(vector));
+        return vector;
+    }
+
+    std::array<float, 3> CurveAt(const std::vector<CurveKey>& keys, float time) {
+        if (time <= keys.front().in) return keys.front().out;
+        if (time >= keys.back().in) return keys.back().out;
+        const auto next = std::upper_bound(keys.begin(), keys.end(), time, [](float at, const CurveKey& key) { return at < key.in; });
+        const CurveKey &from = next[-1], &to = *next;
+        const float span = to.in - from.in, a = span > 0 ? (time - from.in) / span : 0;
+        std::array<float, 3> value{};
+        for (std::size_t axis = 0; axis < value.size(); ++axis) {
+            if (from.mode == "cim_constant") {
+                value[axis] = from.out[axis];
+            } else if (from.mode.starts_with("cim_curve")) {
+                const float a2 = a * a, a3 = a2 * a;
+                value[axis] = (2 * a3 - 3 * a2 + 1) * from.out[axis] + (a3 - 2 * a2 + a) * from.leave[axis] * span + (3 * a2 - 2 * a3) * to.out[axis] + (a3 - a2) * to.arrive[axis] * span;
+            } else {
+                value[axis] = from.out[axis] + (to.out[axis] - from.out[axis]) * a;
+            }
+        }
+        return value;
+    }
+
+    // One curve of a camera animation's move track from where it starts, KickSamplesPerSecond times a second: "eulertrack"
+    // (roll, pitch, yaw in degrees) or "postrack" (ahead, right, up in the view's frame).
+    std::vector<std::array<float, 3>> CameraAnimCurve(PackageFile& file, int anim, std::string_view curve) {
+        const auto* animation = file.At(anim);
+        if (!animation || animation->className != "cameraanim") return {};
+        const float length = NumberIn(Field(animation->properties, "animlength"), 0);
+        const int group = ExportIn(Field(animation->properties, "camerainterpgroup"));
+        const auto tracks = group >= 0 ? file.Inside(group, "interptrackmove") : std::vector<int>{};
+        const auto* move = tracks.empty() ? nullptr : file.At(tracks.front());
+        if (length <= 0 || !move) return {};
+        std::vector<CurveKey> keys;
+        const Members track = file.MembersOf(Field(move->properties, curve));
+        file.ForEachStruct(Field(track, "points"), [&](const Members& point) {
+            CurveKey key{NumberIn(Field(point, "inval"), 0), VectorIn(Field(point, "outval")), VectorIn(Field(point, "arrivetangent")), VectorIn(Field(point, "leavetangent")), file.NameIn(Field(point, "interpmode"))};
+            keys.push_back(std::move(key));
+        });
+        if (keys.empty()) return {};
+        const auto first = CurveAt(keys, 0);
+        std::vector<std::array<float, 3>> samples;
+        for (int sample = 0; sample <= static_cast<int>(std::ceil(length * KickSamplesPerSecond)); ++sample) {
+            const auto value = CurveAt(keys, sample / KickSamplesPerSecond);
+            samples.push_back({value[0] - first[0], value[1] - first[1], value[2] - first[2]});
+        }
+        return samples;
+    }
+
+    // How a camera animation turns the view, pitch and yaw. Nothing for one that doesn't turn it, as most weapons' fire
+    // animations only widen the view.
+    std::vector<std::array<float, 2>> CameraAnimTurns(PackageFile& file, int anim) {
+        std::vector<std::array<float, 2>> turns;
+        bool turned = false;
+        for (const auto& euler : CameraAnimCurve(file, anim, "eulertrack")) {
+            turns.push_back({euler[1], euler[2]});
+            turned = turned || std::abs(euler[1]) > 0.01f || std::abs(euler[2]) > 0.01f;
+        }
+        return turned ? turns : std::vector<std::array<float, 2>>{};
+    }
+
+    std::vector<PostureCamera> ReadPostureCameras(PackageFiles& files, const Found& tree) {
+        std::vector<PostureCamera> cameras;
+        PackageFile& file = FileOf(files, tree.package);
+        for (const int index : file.Inside(tree.index, "tganimblendbyposture")) {
+            const auto* node = file.At(index);
+            if (!node || node->className != "tganimblendbyposture") continue;
+            file.ForEachStruct(Field(node->properties, "m_postureprofiles"), [&](const Members& profile) {
+                const int posture = PostureNumber(file.NameIn(Field(profile, "m_posture")));
+                const int anim = ExportIn(Field(profile, "m_cameraanim"));
+                if (posture < 0 || anim < 0 || std::any_of(cameras.begin(), cameras.end(), [posture](const auto& known) { return known.posture == posture; })) return;
+                PostureCamera camera{posture};
+                camera.turns = CameraAnimTurns(file, anim);
+                camera.moves = CameraAnimCurve(file, anim, "postrack");
+                if (std::all_of(camera.moves.begin(), camera.moves.end(), [](const auto& move) { return std::abs(move[0]) + std::abs(move[1]) + std::abs(move[2]) < 0.01f; })) camera.moves.clear();
+                if (camera.turns.empty() && camera.moves.empty()) return;
+                // The profile's own defaults.
+                camera.blendIn = NumberIn(Field(profile, "m_fcameraanimblendintime"), 0.1f);
+                camera.blendOut = NumberIn(Field(profile, "m_fcameraanimblendouttime"), 0.1f);
+                cameras.push_back(std::move(camera));
+            });
+        }
+        return cameras;
+    }
+
+    // The view kicks a first-person clip set's sequences start through their TgAnimNotify_ViewShake notifies, by clip
+    // name. Of a camera shake only its animation is kept, as its oscillation is random; an animation in another package
+    // is left out.
+    std::vector<std::pair<std::string, CameraKick>> ReadCameraKicks(PackageFiles& files, const Found& set) {
+        std::vector<std::pair<std::string, CameraKick>> kicks;
+        PackageFile& file = FileOf(files, set.package);
+        for (const int sequence : file.Inside(set.index, "animsequence")) {
+            const auto* object = file.At(sequence);
+            if (!object) continue;
+            const std::string clip = file.NameIn(Field(object->properties, "sequencename"));
+            file.ForEachStruct(Field(object->properties, "notifies"), [&](const Members& entry) {
+                const auto* notify = file.At(ExportIn(Field(entry, "notify")));
+                if (!notify || notify->className.find("viewshake") == std::string::npos) return;
+                const auto* shake = file.At(ExportIn(Field(notify->properties, "shakeparams")));
+                if (!shake || FlagIn(Field(shake->properties, "brandomanimsegment"), false)) return;
+                CameraKick kick;
+                kick.turns = CameraAnimTurns(file, ExportIn(Field(shake->properties, "anim")));
+                if (kick.turns.empty()) return;
+                kick.at = NumberIn(Field(entry, "time"), 0);
+                kick.rate = NumberIn(Field(shake->properties, "animplayrate"), 1);
+                kick.scale = NumberIn(Field(shake->properties, "animscale"), 1);
+                // CameraShake's own defaults.
+                kick.blendIn = NumberIn(Field(shake->properties, "animblendintime"), 0.2f);
+                kick.blendOut = NumberIn(Field(shake->properties, "animblendouttime"), 0.2f);
+                kicks.emplace_back(clip, std::move(kick));
+            });
+        }
+        return kicks;
+    }
+
+    // A struct value's member as the tool writes one, by lowercase name.
+
+    std::vector<std::pair<std::string, CameraKick>> ReadTreeCameraKicks(PackageFiles& files, const Found& tree) {
+        std::vector<std::pair<std::string, CameraKick>> kicks;
+        PackageFile& file = FileOf(files, tree.package);
+        TreeReader reader(file);
+        for (const int index : file.Inside(tree.index, "tganimnodetriggercameraanim")) {
+            const auto* node = file.At(index);
+            if (!node) continue;
+            const auto children = reader.Children(index);
+            const std::string clip = children.empty() ? std::string() : reader.FirstClip(children.front().index).first;
+            if (clip.empty()) continue;
+            CameraKick kick;
+            kick.turns = CameraAnimTurns(file, ExportIn(Field(node->properties, "cameraanim")));
+            if (kick.turns.empty()) continue;
+            kick.blendIn = NumberIn(Field(node->properties, "fblendintime"), 0);
+            kick.blendOut = NumberIn(Field(node->properties, "fblendouttime"), 0);
+            kicks.emplace_back(clip, std::move(kick));
+        }
+        return kicks;
+    }
+
+    // The particle systems a clip set's sequences start through their TgAnimNotify_PlayParticleEffect notifies, by clip name,
+    // the template a notify's m_SkinOverrideList gives one of the look's skins in place of its own.
+    std::vector<std::pair<std::string, ClipEffect>> ReadClipEffects(PackageFiles& files, const Found& set, const Look& look) {
+        std::vector<std::pair<std::string, ClipEffect>> effects;
+        PackageFile& file = FileOf(files, set.package);
+        for (const int sequence : file.Inside(set.index, "animsequence")) {
+            const auto* object = file.At(sequence);
+            if (!object) continue;
+            const std::string clip = file.NameIn(Field(object->properties, "sequencename"));
+            file.ForEachStruct(Field(object->properties, "notifies"), [&](const Members& entry) {
+                const auto* notify = file.At(ExportIn(Field(entry, "notify")));
+                if (!notify || notify->className.find("playparticleeffect") == std::string::npos) return;
+                std::string system = file.PathIn(Field(notify->properties, "pstemplate"));
+                file.ForEachStruct(Field(notify->properties, "m_skinoverridelist"), [&](const Members& skin) {
+                    const int id = IntegerIn(Field(skin, "nskinid"), 0);
+                    if (id > 0 && (id == look.skin || id == look.weaponSkin)) system = file.PathIn(Field(skin, "pstemplate"));
+                });
+                if (system.empty()) return;
+                ClipEffect effect;
+                effect.at = NumberIn(Field(entry, "time"), 0);
+                effect.effect = {{Effects::Intern(system), 1}, Lower(file.NameIn(Field(notify->properties, "socketname")))};
+                effect.attached = FlagIn(Field(notify->properties, "battach"), false);
+                effects.emplace_back(clip, std::move(effect));
+            });
+        }
+        return effects;
+    }
+
+    std::vector<ClipGroup> ReadClipGroups(PackageFiles& files, const Found& set, std::span<const std::string> clips) {
+        std::vector<ClipGroup> groups;
+        PackageFile& file = FileOf(files, set.package);
+        const auto& exports = file.Package().exports;
+        for (std::size_t index = 0; index < exports.size(); ++index) {
+            const int sequence = exports[index].outerIndex - 1;
+            if (sequence < 0 || static_cast<std::size_t>(sequence) >= exports.size() || exports[static_cast<std::size_t>(sequence)].outerIndex != set.index + 1) continue;
+            if (file.Package().ClassName(exports[index]) != "tganimmetadata_displaygrouppscparam") continue;
+            const auto* sequenceObject = file.At(sequence);
+            const auto* object = file.At(static_cast<int>(index));
+            const std::string clip = sequenceObject ? Lower(file.NameIn(Field(sequenceObject->properties, "sequencename"))) : std::string();
+            if (!object || std::find(clips.begin(), clips.end(), clip) == clips.end() || !FlagIn(Field(object->properties, "bactivategrouponrelevant"), false)) continue;
+            ClipGroup group{Lower(file.NameIn(Field(object->properties, "displaygroup"))), Lower(file.NameIn(Field(object->properties, "paramname")))};
+            bool first = true;
+            file.ForEachStruct(Field(object->properties, "keyframes"), [&](const Members& key) {
+                if (first) group.value = NumberIn(Field(key, "targetvalue"), 0);
+                first = false;
+            });
+            if (group.parameter == "none") group.parameter.clear();
+            if (!group.group.empty()) groups.push_back(std::move(group));
+        }
+        return groups;
+    }
+
+    // How a device-slot node plays one of its slots: its blend times from standing and back, and the slot's
+    // ChildAnimParameters, of which only what differs from the class's defaults is stored. By those defaults only the
+    // weapon's own slot plays its clip in the time the game gives it.
+    ChampionMoves::SlotPlay ReadSlotPlay(PackageFile& file, int nodeIndex, std::size_t slot) {
+        ChampionMoves::SlotPlay play;
+        play.fitsDuration = slot == static_cast<std::size_t>(ChampionMoves::TreeSlot::Fire);
+        const auto* node = file.At(nodeIndex);
+        if (!node || slot == 0) return play;
+        play.blendIn = play.blendOut = NumberIn(Field(node->properties, "defaultblendtime"), play.blendIn);
+        file.ForEachStruct(Field(node->properties, "specificchildblendtimes"), [&](const Members& each) {
+            const int from = IntegerIn(Field(each, "fromchild"), 0), to = IntegerIn(Field(each, "tochild"), 0);
+            const float seconds = NumberIn(Field(each, "blendtime"), 0);
+            if (from == 0 && to == static_cast<int>(slot)) play.blendIn = seconds;
+            if (from == static_cast<int>(slot) && to == 0) play.blendOut = seconds;
+        });
+        const Members params = file.MembersOf(node->Element("m_childparams", static_cast<int>(slot) - 1));
+        play.replays = FlagIn(Field(params, "breplayifactive"), play.replays);
+        play.fitsDuration = FlagIn(Field(params, "bautoscalebyduration"), play.fitsDuration);
+        play.untilStopped = FlagIn(Field(params, "bblendoutifstopped"), play.untilStopped);
+        play.untilClipEnds = FlagIn(Field(params, "bblendoutonanimend"), play.untilClipEnds);
+        play.startsOnFire = !FlagIn(Field(params, "bblendinonstartfire"), true) && FlagIn(Field(params, "bblendinonfire"), false);
+        play.rateScale = NumberIn(Field(params, "fautoscaledplayratemultiplier"), play.rateScale);
+        return play;
+    }
+
+    // A first-person tree's drones (ChampionMoves::DroneNames): each TgAnimBlendByChurchillDrone node's clips, and the
+    // first joint of the innermost per-bone blend holding it in its target, whose branch it poses (Vivian's left drone from
+    // drone_bn, her right one from r_drone_bn within it).
+    std::vector<ChampionMoves::DroneNames> ReadDrones(PackageFile& file, const Found& tree, TreeReader& reader) {
+        const auto holds = [&file](int from, int wanted) {
+            std::set<int> seen;
+            std::vector<int> open{from};
+            while (!open.empty()) {
+                const int at = open.back();
+                open.pop_back();
+                if (at == wanted) return true;
+                if (at < 0 || !seen.insert(at).second) continue;
+                for (const auto& child : ChildrenOf(file, file.At(at)))
+                    open.push_back(child.index);
+            }
+            return false;
+        };
+
+        struct Branch {
+            int blend, target;
+            std::string joint;
+        };
+
+        std::vector<Branch> branches;
+        for (const int blend : file.Inside(tree.index, "tganimblendperbone")) {
+            const auto* node = file.At(blend);
+            const auto parts = ChildrenOf(file, node);
+            const auto joints = node ? file.NamesIn(Field(node->properties, "branchstartbonename")) : std::vector<std::string>();
+            if (parts.size() >= 2 && !joints.empty()) branches.push_back({blend, parts[1].index, joints.front()});
+        }
+
+        std::vector<ChampionMoves::DroneNames> drones;
+        for (const int index : file.Inside(tree.index, "tganimblendbychurchilldrone")) {
+            const auto* node = file.At(index);
+            if (!node) continue;
+            ChampionMoves::DroneNames drone;
+            drone.left = FlagIn(Field(node->properties, "m_bleftdrone"), false);
+            for (const auto& child : reader.Children(index)) {
+                std::string* clip = child.name == "inactive" ? &drone.inactive : child.name == "spawned" ? &drone.spawned : child.name == "idle" ? &drone.idle : child.name == "destroyed" ? &drone.destroyed : nullptr;
+                if (clip && child.index >= 0) *clip = reader.FirstClip(child.index).first;
+            }
+            const Branch* innermost = nullptr;
+            for (const auto& branch : branches)
+                if (holds(branch.target, index) && (!innermost || holds(innermost->target, branch.blend))) innermost = &branch;
+            if (!innermost) continue;
+            drone.joint = innermost->joint;
+            drones.push_back(std::move(drone));
+        }
+
+        std::stable_sort(drones.begin(), drones.end(), [](const auto& a, const auto& b) { return a.left > b.left; });
+        return drones;
+    }
+
+    // A first-person tree's gates over its run and jump additives (ChampionMoves::HandGates). The nodes above an additive
+    // that switch away from the child holding it by the names of nodes playing (TgAnimBlendByNodeName's map, or a per-bone
+    // blend's m_bSetStrengthFromAnimNode list over its source) give those names, and each name stands for the slots of the
+    // device-slot node whose branch holds a node of that name ("fire" names both Lian's shot and her alternate fire).
+    ChampionMoves::HandGates ReadHandGates(PackageFile& file, const Found& tree, TreeReader& reader, int slotNode, std::vector<ChampionMoves::JumpSwapNames>& jumpSwaps) {
+        using ChampionMoves::HandGates;
+        using ChampionMoves::TreeSlot;
+        constexpr int Deepest = 64;
+        HandGates gates;
+        if (slotNode < 0) return gates;
+        // Every node's parents, with the child each holds it as.
+        std::map<int, std::vector<std::pair<int, int>>> parents;
+        std::set<int> seen{tree.index};
+        std::vector<int> open{tree.index};
+        while (!open.empty()) {
+            const int at = open.back();
+            open.pop_back();
+            const auto children = reader.Children(at);
+            for (std::size_t slot = 0; slot < children.size(); ++slot) {
+                const int child = children[slot].index;
+                if (child < 0) continue;
+                parents[child].emplace_back(at, static_cast<int>(slot));
+                if (seen.insert(child).second) open.push_back(child);
+            }
+        }
+
+        std::map<std::string, unsigned> slotsNamed;
+        const auto slots = reader.Children(slotNode);
+        // The champion's own children too: Imani's flame cannon is one the jump gate names.
+        for (std::size_t slot = 0; slot < slots.size() && slot < static_cast<std::size_t>(HandGates::Children); ++slot) {
+            if (slots[slot].index < 0) continue;
+            const unsigned off = HandGates::Bit(static_cast<TreeSlot>(slot)), on = HandGates::Toggled(static_cast<TreeSlot>(slot));
+            if (reader.FindNode(slots[slot].index, "tganimnodeaimoffset") >= 0) gates.leads |= off;
+            // A name stands for the slot with the toggles off under a toggle's switched-off branches, with them on under its
+            // switched-on ones, and for both outside any toggle. The idle slot plays whenever no other does, so there a name
+            // stands for the toggled stance only under a switched-on branch.
+            const bool idleSlot = slot == static_cast<std::size_t>(TreeSlot::Idle);
+            struct Reached {
+                int node = -1;
+                unsigned bits = 0;
+                bool switchedOn = false;
+                auto operator<=>(const Reached&) const = default;
+            };
+
+            std::set<Reached> walked;
+            std::vector<Reached> under{{slots[slot].index, off | on, false}};
+            while (!under.empty()) {
+                const Reached at = under.back();
+                under.pop_back();
+                const auto* node = file.At(at.node);
+                if (!node || !walked.insert(at).second) continue;
+                if (const std::string name = file.NameIn(Field(node->properties, "nodename")); !name.empty() && name != "none") slotsNamed[name] |= idleSlot && !at.switchedOn ? at.bits & off : at.bits;
+                const bool toggles = node->className == "tganimnodetogglewithtransition";
+                for (const auto& child : ChildrenOf(file, node)) {
+                    if (child.index < 0) continue;
+                    const bool intoOn = toggles && (child.name == "active" || child.name == "inactivetoactive");
+                    const unsigned bits = !toggles ? at.bits : at.bits & (intoOn ? on : off);
+                    if (bits) under.push_back({child.index, bits, at.switchedOn || intoOn});
+                }
+            }
+        }
+
+        const auto bitsOf = [&slotsNamed](const std::string& name) {
+            const auto found = slotsNamed.find(name);
+            return found == slotsNamed.end() ? 0u : found->second;
+        };
+
+        // Each gate's slots and the child it switches to for them, innermost first.
+        std::vector<std::pair<unsigned, int>> jumpGates;
+        const auto gatesAbove = [&](int additive, unsigned& stills, bool* fallStills, std::vector<std::pair<unsigned, int>>* switchesTo) {
+            int at = additive;
+            for (int step = 0; step < Deepest; ++step) {
+                const auto up = parents.find(at);
+                if (up == parents.end() || up->second.empty()) return;
+                const auto [parent, slot] = up->second.front();
+                const auto* node = file.At(parent);
+                if (!node) return;
+                const auto childOf = [&](int child) {
+                    const auto children = reader.Children(parent);
+                    return child >= 0 && static_cast<std::size_t>(child) < children.size() ? children[static_cast<std::size_t>(child)].index : -1;
+                };
+                if (node->className == "tganimblendbynodename") {
+                    std::map<int, unsigned> byChild;
+                    file.ForEachStruct(Field(node->properties, "m_nodenametochildindex"), [&](const Members& entry) {
+                        if (const int child = IntegerIn(Field(entry, "childindex"), 0); child != slot) byChild[child] |= bitsOf(file.NameIn(Field(entry, "nodename")));
+                    });
+                    for (const auto& [child, bits] : byChild) {
+                        stills |= bits;
+                        if (switchesTo) switchesTo->emplace_back(bits, childOf(child));
+                    }
+                } else if (node->className == "tganimblendperbone" && slot == 0 && FlagIn(Field(node->properties, "m_bsetstrengthfromanimnode"), false)) {
+                    unsigned bits = 0;
+                    for (const auto& name : file.NamesIn(Field(node->properties, "m_strengthanimnodenamelist")))
+                        bits |= bitsOf(name);
+                    stills |= bits;
+                    if (switchesTo) switchesTo->emplace_back(bits, childOf(1));
+                } else if (fallStills && node->className.find("blendbyphysics") != std::string::npos) {
+                    // The children's EPhysics, which the file keeps by name.
+                    auto kinds = file.NamesIn(Field(node->properties, "m_physicschildren"));
+                    for (auto& kind : kinds)
+                        kind = Lower(kind);
+                    if (static_cast<std::size_t>(slot) < kinds.size() && kinds[static_cast<std::size_t>(slot)] == "phys_walking") *fallStills = std::find(kinds.begin(), kinds.end(), "phys_falling") != kinds.end();
+                    // Its class's DefaultBlendTime where the node keeps none: TgAnimNodeBlendByPhysics's own 0.2, or
+                    // TgAnimNodeBlendList's 0.25 for a TgAnimBlendByPhysics.
+                    const float classDefault = node->className == "tganimnodeblendbyphysics" ? 0.2f : BlendListDefaultTime;
+                    if (*fallStills) gates.fallBlend = NumberIn(Field(node->properties, "defaultblendtime"), classDefault);
+                }
+                at = parent;
+            }
+        };
+
+        for (const int index : file.Inside(tree.index, "tganimnodeblendanimsbydirection")) {
+            std::string first;
+            file.ForEachStruct(Field(file.At(index)->properties, "anims"), [&](const Members& anim) {
+                if (first.empty()) first = file.NameIn(Field(anim, "animname"));
+            });
+            if (!first.starts_with("add_run")) continue;
+            gatesAbove(index, gates.stillsRun, &gates.fallStillsRun, nullptr);
+            gates.read = true;
+            break;
+        }
+
+        const auto fallClip = [&](int fall, std::string_view name) {
+            const auto children = ChildrenOf(file, file.At(fall));
+            const auto found = std::find_if(children.begin(), children.end(), [name](const TreeChild& child) { return child.name == name && child.index >= 0; });
+            return found == children.end() ? std::string() : reader.FirstClip(found->index).first;
+        };
+
+        for (const int index : file.Inside(tree.index, "tganimblendbyfall")) {
+            if (!fallClip(index, "up").starts_with("add_jump")) continue;
+            gatesAbove(index, gates.stillsJump, nullptr, &jumpGates);
+            break;
+        }
+
+        // A gate's other child that holds a jump additive of its own plays it, and one that holds none stills the jump.
+        for (const auto& [slots, child] : jumpGates) {
+            ChampionMoves::JumpSwapNames swap{slots};
+            const int fall = child >= 0 ? reader.FindNode(child, "tganimblendbyfall") : -1;
+            if (const std::string up = fall >= 0 ? fallClip(fall, "up") : std::string(); up.starts_with("add_") && fallClip(fall, "uploop") != fallClip(fall, "none")) {
+                swap.up = up;
+                swap.upLoop = fallClip(fall, "uploop");
+                swap.down = fallClip(fall, "down");
+                swap.land = fallClip(fall, "land");
+                swap.still = fallClip(fall, "none");
+            }
+            jumpSwaps.push_back(std::move(swap));
+        }
+        return gates;
+    }
+
+    // The blend times of a fall node, by its children's names.
+    ChampionMoves::FallBlends FallBlendsOf(PackageFile& file, int index) {
+        const auto* node = file.At(index);
+        const auto children = ChildrenOf(file, node);
+        const auto childNamed = [&children](std::string_view name) {
+            const auto found = std::find_if(children.begin(), children.end(), [name](const TreeChild& child) { return child.name == name; });
+            return found == children.end() ? -1 : static_cast<int>(found - children.begin());
+        };
+        const int up = childNamed("up"), down = childNamed("down"), land = childNamed("land"), none = childNamed("none");
+        ChampionMoves::FallBlends blends;
+        // A change the node lists no time for takes its DefaultBlendTime.
+        blends.toAir = blends.toLand = blends.toStanding = NumberIn(Field(node->properties, "defaultblendtime"), BlendListDefaultTime);
+        file.ForEachStruct(Field(node->properties, "specificchildblendtimes"), [&](const Members& entry) {
+            const int from = IntegerIn(Field(entry, "fromchild"), -1), to = IntegerIn(Field(entry, "tochild"), -1);
+            const float seconds = NumberIn(Field(entry, "blendtime"), -1);
+            if (seconds < 0) return;
+            if (from == none && to == up) blends.toAir = seconds;
+            if (from == down && to == land) blends.toLand = seconds;
+            if (from == land && to == none) blends.toStanding = seconds;
+        });
+        return blends;
+    }
+
+    // The blend times of the fall node that holds a first-person tree's jump additive.
+    ChampionMoves::FallBlends ReadFallBlends(PackageFile& file, const Found& tree, TreeReader& reader) {
+        for (const int index : file.Inside(tree.index, "tganimblendbyfall")) {
+            const auto children = ChildrenOf(file, file.At(index));
+            const auto up = std::find_if(children.begin(), children.end(), [](const TreeChild& child) { return child.name == "up"; });
+            if (up != children.end() && up->index >= 0 && reader.FirstClip(up->index).first.starts_with("add_jump")) return FallBlendsOf(file, index);
+        }
+        return {};
+    }
+
+    // The blend times of the fall node a third-person tree's stance jumps with: the one under the idle slot, else the first
+    // that plays whole jump clips, as where an outer fall node holds the slot nodes (Jenos's). A tree's such nodes keep
+    // nearly the same times.
+    ChampionMoves::FallBlends ReadStanceFallBlends(PackageFile& file, const Found& tree, TreeReader& reader, int idle) {
+        if (const int fall = reader.StanceFall(idle); fall >= 0) return FallBlendsOf(file, fall);
+        for (const int index : file.Inside(tree.index, "tganimblendbyfall")) {
+            const std::string up = reader.FallClip(index, "uploop");
+            if (!up.empty() && !up.starts_with("add_") && up != reader.FallClip(index, "none")) return FallBlendsOf(file, index);
+        }
+        return {};
+    }
+
+    // An aim node's first profile, the bones it turns or moves: the engine's offsets in the exported clips' axes, which swap
+    // the engine's y and z, so a turn's axis flips with them, and count in metres. The engine writes profiles untagged: a
+    // name and two ranges, then for each bone its name and nine offsets of a quaternion and a translation, left to right
+    // and up to down within each. Empty for one that doesn't read through.
+    ChampionMoves::AimNames ReadAimProfile(const PackageFile& file, const PackageFile::Object& node) {
+        constexpr float UnitsPerMetre = 100;
+        constexpr float StillTurn = 1e-6f;
+        constexpr float StillMove = 0.001f;
+        constexpr std::size_t Name = 8, Ranges = 16, Offsets = 9, CentreUp = 3, MostBones = 512;
+        struct Offset {
+            float turn[4];
+            float move[3];
+        };
+
+        const auto* profiles = Field(node.properties, "profiles");
+        if (!profiles) return {};
+        GamePackage::Reader reader(profiles->value);
+        if (reader.ReadSize() < 1) return {};
+        reader.Skip(Name + Ranges);
+        const std::size_t count = reader.ReadSize();
+        ChampionMoves::AimNames bones;
+        for (std::size_t each = 0; each < count && count <= MostBones && !reader.Failed(); ++each) {
+            ChampionMoves::AimBoneName bone{file.Package().ReadName(reader), {}};
+            bool used = false;
+            const auto take = [&](const Offset& engine, std::array<float, 4>& turn, std::array<float, 3>& move) {
+                const float length = std::sqrt(engine.turn[0] * engine.turn[0] + engine.turn[1] * engine.turn[1] + engine.turn[2] * engine.turn[2] + engine.turn[3] * engine.turn[3]);
+                if (length > 0.5f) turn = {-engine.turn[0] / length, -engine.turn[2] / length, -engine.turn[1] / length, engine.turn[3] / length};
+                move = {engine.move[0] / UnitsPerMetre, engine.move[2] / UnitsPerMetre, engine.move[1] / UnitsPerMetre};
+                used = used || std::abs(turn[3]) < 1 - StillTurn || std::abs(move[0]) > StillMove || std::abs(move[1]) > StillMove || std::abs(move[2]) > StillMove;
+            };
+
+            std::array<Offset, Offsets> offsets{};
+            for (Offset& offset : offsets)
+                offset = reader.Read<Offset>();
+            take(offsets[CentreUp + 1], bone.offsets.centre, bone.offsets.centreMove);
+            take(offsets[CentreUp], bone.offsets.up, bone.offsets.upMove);
+            take(offsets[CentreUp + 2], bone.offsets.down, bone.offsets.downMove);
+            if (used && !bone.bone.empty()) bones.push_back(std::move(bone));
+        }
+        return reader.Failed() ? ChampionMoves::AimNames{} : bones;
+    }
+
+    // The PHYS_Custom child of the tree's physics node (TgAnimNodeBlendByPhysics keeps its children's EPhysics by name),
+    // and an ability node's firing side under it.
+    std::pair<std::string, std::string> ReadClimb(PackageFile& file, TreeReader& reader, int tree) {
+        for (const int index : file.Inside(tree, "blendbyphysics")) {
+            const auto kinds = file.NamesIn(Field(file.At(index)->properties, "m_physicschildren"));
+            const auto custom = std::find_if(kinds.begin(), kinds.end(), [](const std::string& kind) { return Lower(kind) == "phys_custom"; });
+            const auto children = reader.Children(index);
+            const auto at = static_cast<std::size_t>(custom - kinds.begin());
+            if (custom == kinds.end() || at >= children.size() || children[at].index < 0) continue;
+            const int climb = children[at].index;
+            std::pair<std::string, std::string> clips{reader.FirstClip(climb).first, {}};
+            if (file.At(climb)->className.find("blendbyability") != std::string::npos)
+                for (const auto& side : reader.Children(climb))
+                    if (side.name == "firing") clips.second = reader.FirstClip(side.index).first;
+            if (!clips.first.empty()) return clips;
+        }
+        return {};
+    }
+
+    // The flying children of the tree's booster nodes that stand in for the idle slot's clips: a loop for standing and
+    // a direction node for running. The node's own default looks back a second (Default__TgAnimNodeBlendByDrogozFlying).
+    void ReadFlying(PackageFile& file, TreeReader& reader, int tree, ChampionMoves::TreeSlots& slots) {
+        constexpr float DefaultWindow = 1;
+        for (const int index : file.Inside(tree, "blendbydrogozflying")) {
+            const auto* booster = file.At(index);
+            for (const auto& child : reader.Children(index)) {
+                const auto* node = child.name == "flying" && child.index >= 0 ? file.At(child.index) : nullptr;
+                if (!node) continue;
+                const bool runs = node->className == "tganimnodeblendanimsbydirection";
+                if (!runs && node->className.find("sequence") == std::string::npos) continue;
+                if (runs && slots.flying.run[0].empty()) slots.flying.run = DirectionClipsOf(file, *node).run;
+                if (!runs && slots.flying.idle.empty()) slots.flying.idle = reader.FirstClip(child.index).first;
+                slots.flyingWindow = NumberIn(Field(booster->properties, "m_fboosterrelevancywindow"), DefaultWindow);
+                slots.flyingBlend = NumberIn(Field(booster->properties, "defaultblendtime"), 0);
+            }
+        }
+    }
+
+    // The tree's control that rolls a joint as the pawn travels (TgSkelCon_YagorathSpinner), with the clips of the nodes
+    // its strength follows (StrengthAnimNodeNameList). No joint for a tree without one.
+    ChampionMoves::RollNames ReadRoll(PackageFile& file, const Found& tree) {
+        constexpr int LongestChain = 8;
+        ChampionMoves::RollNames roll;
+        const auto* treeObject = file.At(tree.index);
+        if (!treeObject) return roll;
+        std::vector<std::string> nodeNames;
+        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
+            int control = ExportIn(Field(list, "controlhead"));
+            for (int step = 0; step < LongestChain && control >= 0 && roll.joint.empty(); ++step) {
+                const auto* object = file.At(control);
+                if (!object) break;
+                if (object->className == "tgskelcon_yagorathspinner") {
+                    roll.joint = file.NameIn(Field(list, "bonename"));
+                    roll.axis = VectorIn(Field(object->properties, "m_vaxis"));
+                    roll.degreesPerSecond = NumberIn(Field(object->properties, "m_fdegreespersecond"), 180);
+                    nodeNames = file.NamesIn(Field(object->properties, "strengthanimnodenamelist"));
+                }
+                control = ExportIn(Field(object->properties, "nextcontrol"));
+            }
+        });
+
+        for (const int index : roll.joint.empty() ? std::vector<int>{} : file.Inside(tree.index, "anim")) {
+            const auto* node = file.At(index);
+            if (!node || std::find(nodeNames.begin(), nodeNames.end(), file.NameIn(Field(node->properties, "nodename"))) == nodeNames.end()) continue;
+            if (std::string clip = file.NameIn(Field(node->properties, "animseqname")); !clip.empty() && clip != "none") roll.clips.push_back(std::move(clip));
+        }
+        return roll;
+    }
+
+    // The tree's turn in place node (TgAnimTurnInPlace) with what its player node (TgAnimTurnInPlace_Player) plays for each
+    // of its transitions, the first down the usual branches where a stance picks one (Strix's rifle, pistol and scope). None
+    // for a tree without one, or whose node never turns the legs (Seven's).
+    ChampionMoves::TurnNames ReadTurnInPlace(PackageFile& file, const Found& tree, TreeReader& reader) {
+        constexpr float DegreesPerUnit = 360.0f / 65536;
+        // The class's own, where a node keeps none.
+        constexpr std::pair<float, std::string_view> ClassTransitions[] = {{16384, "rt_90"}, {32768, "rt_180"}, {-16384, "lt_90"}, {-32768, "lt_180"}};
+        for (const int index : file.Inside(tree.index, "tganimturninplace")) {
+            const auto* node = file.At(index);
+            if (!node || node->className != "tganimturninplace") continue;
+            const auto& properties = node->properties;
+            if (FlagIn(Field(properties, "m_bdisableallturning"), false) || FlagIn(Field(properties, "m_bdisablerotation"), false)) return {};
+            std::map<std::string, std::string> clipOf;
+            for (const auto& child : reader.Children(index)) {
+                const int found = child.name == "turntransition" && child.index >= 0 ? reader.FindNode(child.index, "tganimturninplace_player") : -1;
+                if (const auto* player = found >= 0 ? file.At(found) : nullptr) file.ForEachStruct(Field(player->properties, "tip_transitions"), [&](const Members& each) { clipOf[Lower(file.NameIn(Field(each, "transname")))] = file.NameIn(Field(each, "animname")); });
+            }
+
+            ChampionMoves::TurnNames turn;
+            const auto take = [&](float units, const std::string& name) {
+                if (const auto clip = clipOf.find(Lower(name)); clip != clipOf.end() && units != 0) turn.transitions.push_back({units * DegreesPerUnit, clip->second});
+            };
+            if (const auto* own = Field(properties, "rottransitions"))
+                file.ForEachStruct(own, [&](const Members& each) { take(NumberIn(Field(each, "rotationoffset"), 0), file.NameIn(Field(each, "transname"))); });
+            else
+                for (const auto& [units, name] : ClassTransitions)
+                    take(units, std::string(name));
+            if (turn.transitions.empty()) continue;
+            turn.threshold = NumberIn(Field(properties, "transitionthresholdangle"), 4096) * DegreesPerUnit;
+            turn.blend = NumberIn(Field(properties, "transitionblendtime"), turn.blend);
+            turn.switchShare = FlagIn(Field(properties, "m_bcanchoosenewtransition"), true) ? NumberIn(Field(properties, "m_fchoosenewtransitionpercent"), turn.switchShare) : 0;
+            return turn;
+        }
+        return {};
+    }
+
+    // The tree's spinner controls in their joints' own frames that turn by themselves: one the package has spinning turns
+    // all along, and Raum's and Ruckus's barrels while their weapon fires. A plain one standing still is kept, with its name,
+    // for a weapon form that spins it as it fires. Others, which abilities switch on or whose strength their nodes set
+    // (Jenos's rings, Torvald's stones), stay still.
+    std::vector<ChampionMoves::SpinnerNames> ReadSpinners(PackageFile& file, const Found& tree) {
+        constexpr int LongestChain = 8;
+        // TgSkelCon_Spinner's own default.
+        constexpr float ClassDegreesPerSecond = 180;
+        std::vector<ChampionMoves::SpinnerNames> spinners;
+        const auto* treeObject = file.At(tree.index);
+        if (!treeObject) return spinners;
+        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
+            int control = ExportIn(Field(list, "controlhead"));
+            for (int step = 0; step < LongestChain && control >= 0; ++step) {
+                const auto* object = file.At(control);
+                if (!object) break;
+                const auto& properties = object->properties;
+                const bool barrels = object->className == "tgskelcon_raumspinner" || object->className == "tgskelcon_ruckusspinner";
+                const bool plain = object->className == "tgskelcon_spinner";
+                const bool ownFrame = file.NameIn(Field(properties, "bonerotationspace")) == "bcs_bonespace";
+                const bool turnedBySelf = !FlagIn(Field(properties, "bsetstrengthfromanimnode"), false) && NumberIn(Field(properties, "controlstrength"), 1) > 0;
+                if ((barrels || plain) && ownFrame && turnedBySelf) {
+                    ChampionMoves::SpinnerNames spinner;
+                    spinner.joint = file.NameIn(Field(list, "bonename"));
+                    spinner.name = Lower(file.NameIn(Field(properties, "controlname")));
+                    spinner.axis = VectorIn(Field(properties, "m_vaxis"));
+                    spinner.degreesPerSecond = NumberIn(Field(properties, "m_fdegreespersecond"), ClassDegreesPerSecond);
+                    spinner.spinning = plain && FlagIn(Field(properties, "m_bisspinning"), false);
+                    spinner.whileFiring = barrels;
+                    spinner.spinUp = NumberIn(Field(properties, "m_fspinuptime"), 0);
+                    spinner.spinDown = NumberIn(Field(properties, "m_fspindowntime"), 0);
+                    spinners.push_back(std::move(spinner));
+                }
+                control = ExportIn(Field(properties, "nextcontrol"));
+            }
+        });
+        return spinners;
+    }
+
+    // A tree that can't be read leaves every slot empty, which only leaves the abilities without clips.
+    ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands) {
+        ChampionMoves::TreeSlots slots;
+        try {
+            if (!found) return slots;
+            PackageFile& file = FileOf(files, found->package);
+            TreeReader reader(file);
+            const auto nodes = SlotNodes(file, *found, reader);
+            // A slot's child and the node that holds it, the fullest node that has one. -1 for an empty slot.
+            const auto holderOf = [&](ChampionMoves::TreeSlot which) -> std::pair<int, int> {
+                const auto slot = static_cast<std::size_t>(which);
+                for (const int node : nodes) {
+                    const auto children = reader.Children(node);
+                    if (slot < children.size() && children[slot].index >= 0) return {node, children[slot].index};
+                }
+                return {nodes.empty() ? -1 : nodes.front(), -1};
+            };
+
+            slots.read = !nodes.empty();
+            for (std::size_t slot = 0; slot < slots.plays.size(); ++slot)
+                slots.plays[slot] = ReadSlotPlay(file, holderOf(static_cast<ChampionMoves::TreeSlot>(slot)).first, slot);
+            const int idle = holderOf(ChampionMoves::TreeSlot::Idle).second, fire = holderOf(ChampionMoves::TreeSlot::Fire).second, reload = holderOf(ChampionMoves::TreeSlot::Reload).second;
+            reader.StandsOn(idle);
+            slots.stance = reader.Stance(idle);
+            std::tie(slots.climb, slots.swappedClimb) = ReadClimb(file, reader, found->index);
+            if (!hands) ReadFlying(file, reader, found->index, slots);
+            if (reload >= 0) reader.Reload(reload, slots.reload);
+            if (fire >= 0) slots.fireByCharge = reader.ByCharge(fire);
+            if (hands && !nodes.empty()) slots.gates = ReadHandGates(file, *found, reader, nodes.front(), slots.jumpSwaps);
+            slots.fallBlends = hands ? ReadFallBlends(file, *found, reader) : ReadStanceFallBlends(file, *found, reader, idle);
+            if (hands) slots.drones = ReadDrones(file, *found, reader);
+            if (reader.HasToggle(idle) || reader.HasToggle(fire) || reader.HasToggle(reload)) {
+                TreeReader toggled(file, true);
+                toggled.StandsOn(idle);
+                slots.toggled.withAltFire = holderOf(ChampionMoves::TreeSlot::Alt).second < 0;
+                slots.toggled.stance = toggled.Stance(idle);
+                // A toggle outside the slots can switch the jump and runs too, as Sha Lin's drawn bow does over his tree's fall
+                // and run nodes. Toggles name nothing to tell them apart, and other toggles hold other stances' moves (Viktor's
+                // Hustle jumps), so only clips named as the toggled idle is count ("drawn_jump_apex" for "drawn_idle").
+                auto& stance = slots.toggled.stance;
+                const auto idleAt = stance.idle.find("idle");
+                const std::string prefix = idleAt == std::string::npos ? std::string() : stance.idle.substr(0, idleAt);
+                const auto named = [&prefix](const std::string& clip) { return !prefix.empty() && (clip.starts_with(prefix) || clip.starts_with("add_" + prefix)); };
+                bool overJumpSeen = false;
+                for (const int toggle : file.Inside(found->index, "togglewithtransition")) {
+                    auto outside = toggled.Stance(toggle);
+                    if (hands) {
+                        // The toggles over the additives, each side read on its own: the readers look down every child.
+                        // The jump's blend time counts for both where they differ.
+                        const auto sides = ChildrenOf(file, file.At(toggle));
+                        const auto sideOf = [&](std::string_view name, TreeReader& from) {
+                            const auto side = std::find_if(sides.begin(), sides.end(), [name](const TreeChild& child) { return child.name == name && child.index >= 0; });
+                            return side == sides.end() ? ChampionMoves::StanceNames{} : from.Stance(side->index);
+                        };
+                        const auto off = sideOf("inactive", reader), on = sideOf("active", toggled);
+                        const bool overJump = off.jumpUp.starts_with("add_"), overRun = off.run[0].starts_with("add_");
+                        if (overJump || (overRun && !overJumpSeen)) slots.toggled.additiveBlend = NumberIn(Field(file.At(toggle)->properties, "defaultblendtime"), BlendListDefaultTime);
+                        overJumpSeen = overJumpSeen || overJump;
+                        if (overJump && on.jumpUp.empty()) slots.toggled.stillsJump = true;
+                        if (overRun && on.run[0].empty()) slots.toggled.stillsRun = true;
+                        if (overJump && std::any_of(sides.begin(), sides.end(), [](const TreeChild& child) { return child.name == "inactivetoactive" && child.index >= 0; })) slots.toggled.jumpAfterIntro = true;
+                        // Only an additive the switched-on side holds apart from the other is the toggled stance's own:
+                        // Strix's scope keeps the rifle's run on both sides and holds no jump, which the reader finds
+                        // down the other side.
+                        if (overJump && (on.jumpUp.empty() || on.jumpUp == off.jumpUp)) outside.jumpUp.clear();
+                        if (overRun && (on.run[0].empty() || on.run[0] == off.run[0])) outside.run[0].clear();
+                    }
+                    if (stance.jumpUp.empty() && named(outside.jumpUp)) {
+                        stance.jumpUp = outside.jumpUp;
+                        stance.jumpDown = outside.jumpDown;
+                        stance.land = outside.land;
+                    }
+                    if (stance.run[0].empty() && named(outside.run[0])) stance.run = outside.run;
+                }
+                std::tie(slots.toggled.intro, slots.toggled.outro) = reader.ToggleTransitions(idle);
+                slots.toggled.fire = toggled.Slot(fire);
+            }
+            for (std::size_t slot = 0; slot < slots.slots.size(); ++slot) {
+                // Third-person stances come from clip names, and only abilities and fire modes from the tree.
+                const auto which = static_cast<ChampionMoves::TreeSlot>(slot);
+                if (!hands && (which == ChampionMoves::TreeSlot::Idle || which == ChampionMoves::TreeSlot::Reload)) continue;
+                for (const int node : nodes) {
+                    const auto children = reader.Children(node);
+                    if (slot >= children.size() || children[slot].index < 0) continue;
+                    slots.slots[slot] = reader.Slot(children[slot].index);
+                    if (which == ChampionMoves::TreeSlot::Fire && slots.fireModes.empty()) {
+                        ChampionMoves::DurationFit fit;
+                        for (const int mode : reader.FireModes(children[slot].index, fit))
+                            slots.fireModes.push_back(reader.ModeSlot(mode));
+                        if (!slots.slots[slot].fit.fits) slots.slots[slot].fit = fit;
+                        if (std::any_of(slots.fireModes.begin(), slots.fireModes.end(), [](const auto& mode) { return !mode.start.empty() || !mode.hold.empty(); })) break;
+                    }
+                    if (!slots.slots[slot].start.empty() || !slots.slots[slot].hold.empty()) break;
+                }
+            }
+
+            // A support device's shot is over the upper body, which the slot's blend may put on either side of it, with
+            // the legs' standing and running on the other (Imani's fire stance in third person).
+            if (const int support = holderOf(ChampionMoves::TreeSlot::Support).second; support >= 0) {
+                auto& shot = slots.slots[static_cast<std::size_t>(ChampionMoves::TreeSlot::Support)];
+                if (const std::string standing = reader.FirstClip(idle).first; shot.start == standing)
+                    for (const auto& part : reader.Children(support))
+                        if (const auto other = reader.Slot(part.index); !other.start.empty() && other.start != standing) shot = other;
+                slots.supportByCharge = reader.ByCharge(support);
+                std::tie(slots.supportStances, slots.supportStanceReset) = reader.StanceCycle(support);
+            }
+
+            // The champion's own children past the usual ones and put away (child 10), whose equip slots the node class
+            // gives (AssignDeviceSlots).
+            if (!nodes.empty()) slots.nodeClass = file.At(nodes.front())->className;
+            constexpr std::size_t FirstOwnChild = 11;
+            for (const int node : nodes) {
+                const auto children = reader.Children(node);
+                for (std::size_t child = FirstOwnChild; child < children.size(); ++child) {
+                    const bool known = std::any_of(slots.deviceSlots.begin(), slots.deviceSlots.end(), [child](const auto& each) { return each.child == static_cast<int>(child); });
+                    if (children[child].index < 0 || known) continue;
+                    slots.deviceSlots.push_back({static_cast<int>(child), 0, reader.Slot(children[child].index), ReadSlotPlay(file, node, child)});
+                }
+            }
+            if (!hands) {
+                std::map<int, int> known;
+                const auto aimUnder = [&](int child) {
+                    const int node = reader.FindNodeLike(child, "aimoffset");
+                    const auto* object = node >= 0 ? file.At(node) : nullptr;
+                    if (!object) return -1;
+                    const auto [entry, added] = known.try_emplace(node, static_cast<int>(slots.aims.size()));
+                    if (added) slots.aims.push_back(ReadAimProfile(file, *object));
+                    return slots.aims[static_cast<std::size_t>(entry->second)].empty() ? -1 : entry->second;
+                };
+
+                for (std::size_t slot = 0; slot < slots.slotAims.size(); ++slot)
+                    slots.slotAims[slot] = aimUnder(holderOf(static_cast<ChampionMoves::TreeSlot>(slot)).second);
+                for (const int node : nodes) {
+                    const auto children = reader.Children(node);
+                    for (auto& own : slots.deviceSlots)
+                        if (own.aim < 0 && static_cast<std::size_t>(own.child) < children.size()) own.aim = aimUnder(children[static_cast<std::size_t>(own.child)].index);
+                }
+                if (std::all_of(slots.aims.begin(), slots.aims.end(), [](const ChampionMoves::AimNames& aim) { return aim.empty(); })) slots.aims.clear();
+                if (const int speeds = reader.FindNodeLike(idle, "blendbyspeed"); speeds >= 0) slots.stanceBySpeed = ClipsBySpeed(file, reader, speeds);
+                for (const int index : file.Inside(found->index, "blendbyintroduction"))
+                    for (const auto& child : reader.Children(index))
+                        if (child.name == "introduction" && child.index >= 0 && slots.introduction.empty()) slots.introduction = reader.FirstClip(child.index).first;
+                slots.roll = ReadRoll(file, *found);
+                slots.spinners = ReadSpinners(file, *found);
+                slots.turn = ReadTurnInPlace(file, *found, reader);
+                for (const int index : file.Inside(found->index, "tganimblendbyfire"))
+                    for (const auto& child : reader.Children(index)) {
+                        const auto* shot = child.name == "in-hand" && child.index >= 0 && slots.pawnFire.empty() ? file.At(child.index) : nullptr;
+                        if (!shot) continue;
+                        slots.pawnFire = reader.FirstClip(child.index).first;
+                        slots.pawnFireRate = NumberIn(Field(shot->properties, "rate"), 1);
+                    }
+                for (const int index : file.Inside(found->index, "animnodeblendbyproperty")) {
+                    const auto* node = file.At(index);
+                    if (!node || Lower(file.NameIn(Field(node->properties, "propertyname"))) != "m_bindestroyedstate") continue;
+                    for (const auto& child : reader.Children(index))
+                        if (child.name == "true" && child.index >= 0 && slots.destroyed.empty()) slots.destroyed = reader.FirstClip(child.index).first;
+                }
+            }
+            slots.postures = ReadPostures(file, *found, reader, hands);
+            if (hands) slots.helplessBlend = ReadHelplessBlend(file, *found);
+            if (hands) ReadRunAdditive(file, *found, reader, slots);
+            if (hands) slots.abilityRuns = ReadAbilityRuns(file, *found, reader);
+        } catch (const std::exception&) {
+        }
+        return slots;
+    }
+
+    // The equip slots the device-slot node's class gives its own children (m_ChildParams[child - 1].EquipSlot). Only
+    // those of EQP_SUPPORT_2 and EQP_SUPPORT_3 are kept: those devices flash on their own slots, while EQP_SUPPORT's
+    // children (Zhin's counters) take turns in the class's own code and the rest play from it (retrieves, wall climb).
+    void AssignDeviceSlots(const Call& call, ChampionMoves::TreeSlots& slots) {
+        if (slots.deviceSlots.empty() || slots.nodeClass.empty()) return;
+        if (const auto defaults = FindObject(call, "Default__" + slots.nodeClass, slots.nodeClass.c_str())) {
+            const Json object = ObjectAt(call, defaults->package, defaults->index);
+            for (const auto& property : object.value("properties", Json::array())) {
+                if (Lower(property.value("name", std::string())) != "m_childparams") continue;
+                const int child = property.value("index", 0) + 1;
+                const auto slot = std::find_if(slots.deviceSlots.begin(), slots.deviceSlots.end(), [child](const auto& each) { return each.child == child; });
+                if (slot == slots.deviceSlots.end()) continue;
+                for (const auto& member : property.at("value").value("v", Json::array())) {
+                    if (Lower(member.value("name", std::string())) != "equipslot") continue;
+                    const std::string equip = Lower(member.at("value").value("v", std::string()));
+                    slot->equip = equip == "eqp_support_2" ? 12 : equip == "eqp_support_3" ? 14 : 0;
+                }
+            }
+            call("package.close", {{"path", defaults->package}});
+        }
+
+        std::erase_if(slots.deviceSlots, [](const auto& each) { return each.equip == 0; });
+    }
+
+    // What a package's material instances give the game's character material, by an instance's path. An instance
+    // leaves most values to what it is made from, which is read first as far as it is an instance in this package.
+    // Needs no tool. A material that can't be read keeps the game's own values.
+
+} // namespace MatchLedger::ChampionAssets::Detail

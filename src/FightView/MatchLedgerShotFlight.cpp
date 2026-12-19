@@ -1,0 +1,823 @@
+#include "FightView/MatchLedgerShotFlight.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <mutex>
+#include <numeric>
+#include <tuple>
+#include "Assets/MatchLedgerGameFiles.h"
+#include "FightView/MatchLedgerMapLook.h"
+#include "FightView/MatchLedgerMapScene.h"
+
+namespace MatchLedger::ShotFlight {
+    namespace {
+        using Vector = std::array<double, 3>;
+        // The pawn's collision cylinder, with a projectile's own few units around it.
+        constexpr double PawnRadius = 35 + 8, PawnHalfHeight = 68;
+        // A projectile slower than this after a bounce off a floor lies still.
+        constexpr double RestSpeed = 60;
+        // A floor faces up at least this much, as the game's landing does.
+        constexpr double FloorNormalZ = 0.7;
+        constexpr int MostBounces = 12;
+
+        Vector Minus(const Position& a, const Position& b) {
+            return {a.x - b.x, a.y - b.y, a.z - b.z};
+        }
+
+        double Dot(const Vector& a, const Vector& b) {
+            return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        }
+
+        double Length(const Vector& v) {
+            return std::sqrt(Dot(v, v));
+        }
+
+        Position Along(const Position& from, const Vector& by, double share) {
+            return {from.x + by[0] * share, from.y + by[1] * share, from.z + by[2] * share};
+        }
+
+        Position Lerp(const Position& a, const Position& b, double share) {
+            return Along(a, Minus(b, a), share);
+        }
+
+        State StateOnLeg(const Leg& leg, double t) {
+            const double g = leg.gravity;
+            return {{leg.from.x + leg.velocity[0] * t, leg.from.y + leg.velocity[1] * t, leg.from.z + leg.velocity[2] * t + 0.5 * g * t * t}, {leg.velocity[0], leg.velocity[1], leg.velocity[2] + g * t}};
+        }
+
+        // Where a segment first enters an upright cylinder, as a share of the segment, with the side it came in by.
+        std::optional<Collision::Hit> EnterCylinder(const Position& from, const Position& to, const Position& center) {
+            const Vector d = Minus(to, from);
+            const double fx = from.x - center.x, fy = from.y - center.y;
+            double enter = 0, leave = 1;
+            std::array<float, 3> normal{};
+            const double a = d[0] * d[0] + d[1] * d[1];
+            const double c = fx * fx + fy * fy - PawnRadius * PawnRadius;
+            if (a < 1e-9) {
+                if (c > 0) return std::nullopt;
+            } else {
+                const double b = fx * d[0] + fy * d[1], disc = b * b - a * c;
+                if (disc < 0) return std::nullopt;
+                const double root = std::sqrt(disc), t0 = (-b - root) / a, t1 = (-b + root) / a;
+                enter = (std::max)(enter, t0);
+                leave = (std::min)(leave, t1);
+                const double hx = fx + d[0] * t0, hy = fy + d[1] * t0, flat = (std::max)(std::hypot(hx, hy), 1e-6);
+                normal = {static_cast<float>(hx / flat), static_cast<float>(hy / flat), 0};
+            }
+            const double low = center.z - PawnHalfHeight - from.z, high = center.z + PawnHalfHeight - from.z;
+            if (std::abs(d[2]) < 1e-9) {
+                if (low > 0 || high < 0) return std::nullopt;
+            } else {
+                double t0 = low / d[2], t1 = high / d[2];
+                const bool downward = d[2] < 0;
+                if (t0 > t1) std::swap(t0, t1);
+                if (t0 > enter) {
+                    enter = t0;
+                    normal = {0, 0, downward ? 1.0f : -1.0f};
+                }
+                leave = (std::min)(leave, t1);
+            }
+            if (enter > leave || enter > 1 || leave < 0) return std::nullopt;
+            return Collision::Hit{static_cast<float>((std::max)(enter, 0.0)), normal};
+        }
+
+        // Where a segment first goes past a distance from a point, as a share of it.
+        std::optional<double> LeaveSphere(const Position& from, const Position& to, const Position& center, double radius) {
+            const Vector d = Minus(to, from), f = Minus(from, center);
+            if (Dot(Minus(to, center), Minus(to, center)) <= radius * radius) return std::nullopt;
+            const double a = Dot(d, d), b = Dot(f, d), c = Dot(f, f) - radius * radius;
+            if (a < 1e-9) return 0.0;
+            const double disc = (std::max)(0.0, b * b - a * c);
+            return std::clamp((-b + std::sqrt(disc)) / a, 0.0, 1.0);
+        }
+
+        // Lets a recording's stop replace a traced one: the flight then ends at its moment closest to that point.
+        void EndNear(Flight& flight, const Position& point, End end, bool recorded) {
+            constexpr float Step = 1.0f / 240;
+            float best = 0;
+            double bestDistance = 1e30;
+            for (float t = 0; t <= flight.ends; t += Step) {
+                const double distance = Length(Minus(StateAt(flight, t).at, point));
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = t;
+                }
+            }
+
+            std::erase_if(flight.legs, [best](const Leg& leg) { return leg.start > best && leg.start > 0; });
+            const State state = StateAt(flight, best);
+            const double speed = (std::max)(Length(state.velocity), 1e-6);
+            flight.ends = best;
+            flight.end = end;
+            flight.stop = point;
+            flight.normal = {static_cast<float>(-state.velocity[0] / speed), static_cast<float>(-state.velocity[1] / speed), static_cast<float>(-state.velocity[2] / speed)};
+            flight.recorded = recorded;
+        }
+
+        double DistanceToPath(const Flight& flight, const Position& point) {
+            constexpr float Step = 1.0f / 120;
+            double best = 1e30;
+            for (float t = 0; t <= flight.ends + Step; t += Step)
+                best = (std::min)(best, Length(Minus(StateAt(flight, (std::min)(t, flight.ends)).at, point)));
+            return best;
+        }
+
+        struct Key {
+            const Streams* streams = nullptr;
+            std::uint8_t shooter = 0;
+            std::size_t index = 0;
+            int burstIndex = 0;
+            auto operator<=>(const Key&) const = default;
+        };
+
+        struct Entry {
+            std::weak_ptr<const Streams> streams;
+            std::shared_ptr<const Flight> flight;
+            float coveredUntil = 0;
+            bool working = false;
+        };
+
+        // The ring's spawn of this shot, if the server sent it here: by the shooter, about when and where they aimed.
+        const ProjectileRecord* SpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& aim) {
+            constexpr float Before = 0.2f, After = 0.25f;
+            constexpr double SameWay = 0.99; // About 8 degrees.
+            const ProjectileRecord* best = nullptr;
+            for (const auto& entry : Window(ring, at - Before, at + After)) {
+                if (entry.type != 0 || entry.player != shooter) continue;
+                const Vector velocity{entry.vx, entry.vy, entry.vz};
+                const double speed = Length(velocity);
+                if (speed <= 0 || Dot(velocity, aim) / speed < SameWay) continue;
+                if (!best || std::abs(entry.at - at) < std::abs(best->at - at)) best = &entry;
+            }
+            return best;
+        }
+
+        // A shot's spawn among its mode's (the low word of nOwnerFireModeId), taken in the order the mode fired: by nearness in time
+        // alone, a shot fired within about twice the shooter's latency of the one before takes that one's spawn, as Maeve's second
+        // dagger did. Kept only if it goes the shot's way; else the nearest.
+        const ProjectileRecord* InFiringOrder(std::span<const ProjectileRecord> ring, std::span<const ShotRecord> shots, std::size_t index, std::uint8_t shooter, const ProjectileRecord& nearest, const Vector& aim) {
+            constexpr float Before = 0.2f, After = 0.25f, Back = 0.6f;
+            constexpr double SameWay = 0.99;
+            const ShotRecord& record = shots[index];
+            std::vector<float> fired{record.at};
+            for (std::size_t each = index; each-- > 0 && record.at - shots[each].at < Back;) {
+                const ShotRecord& earlier = shots[each];
+                if (earlier.device == record.device && earlier.mode == record.mode && earlier.slot == record.slot && !(earlier.flags & ShotRepeat) && !RecordedTwice(shots, each)) fired.push_back(earlier.at);
+            }
+            std::reverse(fired.begin(), fired.end());
+
+            const int mode = nearest.fireMode & 0xffff;
+            std::vector<const ProjectileRecord*> spawns;
+            for (const auto& entry : Window(ring, fired.front() - Before, record.at + After))
+                if (entry.type == 0 && entry.player == shooter && (entry.fireMode & 0xffff) == mode) spawns.push_back(&entry);
+            std::size_t next = 0;
+            const ProjectileRecord* taken = nullptr;
+            for (const float at : fired) {
+                while (next < spawns.size() && spawns[next]->at < at - Before)
+                    ++next;
+                taken = next < spawns.size() && spawns[next]->at <= at + After ? spawns[next++] : nullptr;
+            }
+            if (!taken) return &nearest;
+            const Vector velocity{taken->vx, taken->vy, taken->vz};
+            const double speed = Length(velocity);
+            return speed > 0 && Dot(velocity, aim) / speed >= SameWay ? taken : &nearest;
+        }
+
+        // The server sends a spawn already moved on along its flight by about its shooter's latency (Sha Lin's arrows 0.11 s,
+        // over 1,000 units): carried back to where it passes the launch, so the flight leaves the weapon at the shot's moment.
+        // A spawn far off the line through the launch is left where it is.
+        void BackToLaunch(Position& at, Vector& velocity, const Position& launch, float gravity) {
+            constexpr double MostLead = 0.5, OffLine = 150;
+            const double speedSquared = Dot(velocity, velocity);
+            if (speedSquared < 1e-6) return;
+            const Vector ahead = Minus(at, launch);
+            const double lead = Dot(ahead, velocity) / speedSquared;
+            if (lead <= 0 || lead > MostLead) return;
+            const Vector off{ahead[0] - velocity[0] * lead, ahead[1] - velocity[1] * lead, ahead[2] - velocity[2] * lead};
+            if (Length(off) > OffLine) return;
+            at = {at.x - velocity[0] * lead, at.y - velocity[1] * lead, at.z - velocity[2] * lead + 0.5 * gravity * lead * lead};
+            velocity[2] -= gravity * lead;
+        }
+
+        // The projectile row a spawn put out, which the ring keeps above the mode's id in nOwnerFireModeId.
+        int SpawnedProjectileOf(const ProjectileRecord& spawn) {
+            return static_cast<int>(static_cast<std::uint32_t>(spawn.fireMode) >> 16);
+        }
+
+        // The ring's spawn of one projectile of a burst, whose spawns are read together: with the whole burst there, the one in
+        // its place from the left, as each turns further right; else the one turned nearest its own way, if nearer it than
+        // to its neighbours' ways.
+        const ProjectileRecord* BurstSpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& aim, int index, const Burst& burst) {
+            constexpr float Before = 0.2f, After = 0.25f, SameRead = 0.005f;
+            constexpr double SameWay = 0.99, Radians = 0.017453292519943295;
+            std::vector<const ProjectileRecord*> spawns;
+            for (const auto& entry : Window(ring, at - Before, at + After)) {
+                if (entry.type != 0 || entry.player != shooter) continue;
+                const Vector velocity{entry.vx, entry.vy, entry.vz};
+                const double speed = Length(velocity);
+                if (speed > 0 && Dot(velocity, aim) / speed >= SameWay) spawns.push_back(&entry);
+            }
+            if (spawns.empty()) return nullptr;
+
+            const float read = (*std::min_element(spawns.begin(), spawns.end(), [at](const auto* a, const auto* b) { return std::abs(a->at - at) < std::abs(b->at - at); }))->at;
+            std::erase_if(spawns, [read](const ProjectileRecord* entry) { return std::abs(entry->at - read) > SameRead; });
+            const auto turnFromAim = [&aim](const ProjectileRecord* entry) { return std::atan2(aim[0] * entry->vy - aim[1] * entry->vx, aim[0] * entry->vx + aim[1] * entry->vy); };
+            std::sort(spawns.begin(), spawns.end(), [&](const auto* a, const auto* b) { return turnFromAim(a) < turnFromAim(b); });
+            if (static_cast<int>(spawns.size()) == burst.count) return spawns[static_cast<std::size_t>(index)];
+            const auto nearest = std::min_element(spawns.begin(), spawns.end(), [&](const auto* a, const auto* b) { return std::abs(turnFromAim(a)) < std::abs(turnFromAim(b)); });
+            return std::abs(turnFromAim(*nearest)) < burst.degrees * Radians / 2 ? *nearest : nullptr;
+        }
+
+        constexpr std::uint8_t ExplodedSpecial = 2;
+
+        // What ended a spawned projectile, if the ring holds it: one of the events that give a place.
+        const ProjectileRecord* StopOf(std::span<const ProjectileRecord> ring, const ProjectileRecord& spawn) {
+            constexpr std::uint8_t Exploded = 1, HitTimeWall = 3, HitWall = 7;
+            const int instance = spawn.word >> 8;
+            for (const auto& entry : Window(ring, spawn.at, spawn.at + LongestFlight)) {
+                if ((entry.word >> 8) != instance || &entry == &spawn) continue;
+                if (entry.type == Exploded || entry.type == ExplodedSpecial || entry.type == HitTimeWall || entry.type == HitWall) return &entry;
+                if (entry.type == 0) return nullptr;
+            }
+            return nullptr;
+        }
+
+        // The bounces the ring holds of a spawned projectile before its stop: the server sends one (Proj_Bounce, with the
+        // place and the velocity it leaves with) only when a bounce changes the velocity enough.
+        std::vector<const ProjectileRecord*> BouncesOf(std::span<const ProjectileRecord> ring, const ProjectileRecord& spawn, const ProjectileRecord& stop) {
+            constexpr std::uint8_t Bounce = 11;
+            const int instance = spawn.word >> 8;
+            std::vector<const ProjectileRecord*> bounces;
+            for (const auto& entry : Window(ring, spawn.at, stop.at))
+                if (entry.type == Bounce && (entry.word >> 8) == instance && &entry != &stop) bounces.push_back(&entry);
+            return bounces;
+        }
+
+        // A bouncing projectile the ring followed, from its launch through each bounce it holds to where it went off. Between
+        // them it is played out on the map, which catches the smaller bounces and where it comes to lie. Each recorded event is
+        // read a little after it happened, so a bounce happens where the path before it passes nearest its place, no later than
+        // it was read; the stop, likewise, unless the path only reaches it long before, when it lay there until its fuse or land
+        // timer set it off at the moment it was read.
+        Flight Followed(const Position& start, const Vector& velocity, std::span<const ProjectileRecord* const> bounces, const ProjectileRecord& stop, const Ballistics& ballistics, float launchAt, const Collision* world, const PlayerAt& playerAt) {
+            constexpr float Step = 1.0f / 240, Late = 0.3f;
+            Ballistics between = ballistics;
+            between.bounces = -1;
+            between.range = 0;
+            between.restSeconds = 0;
+            between.fuseSeconds = 0;
+            Flight flight;
+            float from = 0;
+            Position at = start;
+            Vector moving = velocity;
+            // Follows from the last recorded state, whose leg comes first, toward a recorded place read at a moment, up to when
+            // it got nearest that place or, where it may have lain there, up to the moment read. Gives that end.
+            bool lay = false;
+            const auto follow = [&](const Position& place, float readAt, bool mayLie) {
+                readAt = (std::max)(readAt, from);
+                const Flight piece = Simulate(at, moving, between, launchAt + from, world, {}, playerAt);
+                float nearest = from;
+                double nearestDistance = 1e30;
+                for (float t = from; t <= readAt; t += Step) {
+                    const double distance = Length(Minus(StateAt(piece, t - from).at, place));
+                    if (distance < nearestDistance) {
+                        nearestDistance = distance;
+                        nearest = t;
+                    }
+                }
+                lay = mayLie && readAt - nearest > Late;
+                const float until = lay ? readAt : nearest;
+                for (Leg leg : piece.legs) {
+                    if (leg.start > 0 && leg.start + from >= until) break;
+                    leg.start += from;
+                    flight.legs.push_back(leg);
+                }
+                return until;
+            };
+
+            for (const ProjectileRecord* bounce : bounces) {
+                const Position place{bounce->x, bounce->y, bounce->z};
+                from = follow(place, bounce->at - launchAt, false);
+                at = place;
+                moving = {bounce->vx, bounce->vy, bounce->vz};
+            }
+            const Position recorded{stop.x, stop.y, stop.z};
+            flight.ends = follow(recorded, stop.at - launchAt, true);
+            flight.stop = recorded;
+            flight.end = lay ? End::Rest : End::World;
+            flight.recorded = true;
+            const State last = StateAt(flight, flight.ends);
+            const double speed = Length(last.velocity);
+            if (speed > 1e-6) flight.normal = {static_cast<float>(-last.velocity[0] / speed), static_cast<float>(-last.velocity[1] / speed), static_cast<float>(-last.velocity[2] / speed)};
+            if (ballistics.restSeconds > 0 && flight.legs.size() > 1) flight.landed = (std::max)(flight.legs[1].start, flight.ends - ballistics.restSeconds);
+            return flight;
+        }
+
+        // A flight found along the game's curve, drawn straight from its launch instead, ending when that one did.
+        Flight Straightened(Flight flight, const Position& start, const Vector& velocity) {
+            flight.legs = {{0, start, velocity, 0}};
+            flight.landed = -1;
+            flight.stop = StateAt(flight, flight.ends).at;
+            const double speed = Length(velocity);
+            if (speed > 1e-6) flight.normal = {static_cast<float>(-velocity[0] / speed), static_cast<float>(-velocity[1] / speed), static_cast<float>(-velocity[2] / speed)};
+            return flight;
+        }
+
+        std::optional<Position> PlayerOnTrack(std::span<const TrackRecord> points, float when) {
+            const auto after = std::upper_bound(points.begin(), points.end(), when, [](float time, const TrackRecord& point) { return time < point.at; });
+            if (after == points.begin() || after == points.end()) return std::nullopt;
+            const TrackRecord& later = *after;
+            const TrackRecord& earlier = *std::prev(after);
+            if (later.at - earlier.at > LongestTrackGap) return std::nullopt;
+            const float mix = (when - earlier.at) / (std::max)(0.001f, later.at - earlier.at);
+            return Position{earlier.x + (later.x - earlier.x) * mix, earlier.y + (later.y - earlier.y) * mix, earlier.z + (later.z - earlier.z) * mix};
+        }
+
+        Flight Work(const Shot& shot, const Collision* world) {
+            const PlayerStreams& own = shot.streams->Of(shot.shooter);
+            const ShotRecord& record = own.shots.View()[shot.index];
+            Vector aim = Minus(shot.aimEnd, shot.start);
+            const double reach = (std::max)(Length(aim), 1e-6);
+            aim = {aim[0] / reach, aim[1] / reach, aim[2] / reach};
+            Ballistics ballistics = shot.ballistics;
+            if (ballistics.range <= 0) ballistics.range = static_cast<float>(reach);
+            Position start = shot.start;
+            Vector velocity{aim[0] * ballistics.speed, aim[1] * ballistics.speed, aim[2] * ballistics.speed + ballistics.tossZ};
+            const float launchAt = record.at + static_cast<float>(shot.burstIndex) * shot.burst.secondsApart;
+            const auto ring = shot.streams->Projectiles().View();
+            const ProjectileRecord* spawn = shot.burst.count > 1 ? BurstSpawnOf(ring, shot.shooter, record.at, aim, shot.burstIndex, shot.burst) : SpawnOf(ring, shot.shooter, record.at, aim);
+            if (spawn && shot.burst.count <= 1) spawn = InFiringOrder(ring, own.shots.View(), shot.index, shot.shooter, *spawn, aim);
+            if (spawn) {
+                start = {spawn->x, spawn->y, spawn->z};
+                velocity = {spawn->vx, spawn->vy, spawn->vz};
+                BackToLaunch(start, velocity, shot.start, ballistics.gravity);
+            }
+            const auto spawned = [spawn](Flight flight) {
+                if (spawn) flight.projectile = SpawnedProjectileOf(*spawn);
+                return flight;
+            };
+            // A recorded end found along the game's curve, for a flight drawn straight.
+            const auto drawn = [&](Flight flight) { return spawned(ballistics.straightToAim ? Straightened(std::move(flight), start, velocity) : std::move(flight)); };
+
+            // With hits recorded, the recording says who was hit, and no player is traced.
+            const auto combat = shot.streams->Combat().View();
+            std::vector<int> targets;
+            if (combat.empty())
+                for (std::size_t slot = 0; slot < shot.teams.size(); ++slot)
+                    if (slot != shot.shooter && shot.teams[slot] >= 0 && shot.teams[slot] != shot.teams[shot.shooter]) targets.push_back(static_cast<int>(slot));
+            const auto playerAt = [&shot](int target, float when) { return PlayerOnTrack(shot.streams->Of(target).tracks.View(), when); };
+
+            if (spawn)
+                if (const auto* stop = StopOf(ring, *spawn); stop && (!ballistics.straightToAim || stop->type == ExplodedSpecial)) {
+                    if (ballistics.bounces != 0) return spawned(Followed(start, velocity, BouncesOf(ring, *spawn, *stop), *stop, ballistics, launchAt, world, playerAt));
+                    const Position recorded{stop->x, stop->y, stop->z};
+                    Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
+                    if (stop->at - spawn->at <= free.ends + 0.3f) {
+                        EndNear(free, recorded, End::World, true);
+                        free.detonated = stop->type == ExplodedSpecial;
+                        return drawn(std::move(free));
+                    }
+                }
+            if (!combat.empty() && ballistics.stopsAtPlayers) {
+                // A hit this close to the path was the projectile itself, not the edge of an explosion.
+                constexpr double DirectHit = 150;
+                constexpr float Late = 0.35f;
+                Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
+                for (const auto& hit : Window(combat, launchAt, launchAt + free.ends + Late)) {
+                    if (hit.code != static_cast<std::uint8_t>(EventCode::Hit) || hit.source != shot.shooter || (record.device && hit.device && hit.device != record.device)) continue;
+                    Position where{hit.x, hit.y, hit.z};
+                    if (where.x == 0 && where.y == 0 && where.z == 0) {
+                        const auto victim = hit.target < StreamPlayers ? PlayerOnTrack(shot.streams->Of(hit.target).tracks.View(), hit.at) : std::nullopt;
+                        if (!victim) continue;
+                        where = *victim;
+                    }
+                    if (DistanceToPath(free, where) > DirectHit) continue;
+                    // Along the path with no map: its drawn surfaces can stand in the way where the game's collision doesn't.
+                    EndNear(free, where, End::Player, true);
+                    return drawn(std::move(free));
+                }
+            }
+            if (ballistics.straightToAim) ballistics.gravity = 0;
+            return spawned(Simulate(start, velocity, ballistics, launchAt, world, targets, playerAt));
+        }
+
+        class Service {
+        public:
+            void UseMap(const std::string& map, std::function<std::shared_ptr<const Collision>()> build) {
+                std::scoped_lock lock(mutex_);
+                if (map == map_ && status_ != WorldStatus::None) return;
+                map_ = map;
+                world_.reset();
+                status_ = WorldStatus::Building;
+                const unsigned generation = ++mapGeneration_;
+                GameFiles::RunAside([this, build = std::move(build), generation] {
+                    std::shared_ptr<const Collision> built;
+                    try {
+                        built = build();
+                    } catch (const std::exception&) {
+                    }
+                    std::scoped_lock lock(mutex_);
+                    if (generation != mapGeneration_) return;
+                    world_ = std::move(built);
+                    status_ = WorldStatus::Ready;
+                });
+            }
+            WorldStatus World() {
+                std::scoped_lock lock(mutex_);
+                return status_;
+            }
+
+            std::shared_ptr<const Collision> WorldCollision() {
+                std::scoped_lock lock(mutex_);
+                return world_;
+            }
+
+            std::shared_ptr<const Flight> Find(const Shot& shot) {
+                if (!shot.streams || shot.shooter >= StreamPlayers || shot.index >= shot.streams->Of(shot.shooter).shots.View().size()) return nullptr;
+                std::scoped_lock lock(mutex_);
+                const Key key{shot.streams.get(), shot.shooter, shot.index, shot.burstIndex};
+                auto& entry = entries_[key];
+                if (entry.streams.expired() && entry.flight) entry = {};
+                if (entry.working) return entry.flight;
+                bool wanted = !entry.flight;
+                if (entry.flight) {
+                    // Hits and players' paths after the shot arrive as a live recording grows.
+                    constexpr float Margin = 0.5f, Step = 0.25f;
+                    const ShotRecord& record = shot.streams->Of(shot.shooter).shots.View()[shot.index];
+                    wanted = record.at + entry.flight->ends + Margin > entry.coveredUntil && shot.recordedUntil >= entry.coveredUntil + Step;
+                }
+                // While the map is still on its way, a moment's wait beats a path through walls.
+                if (!wanted || status_ != WorldStatus::Ready) return entry.flight;
+                entry.working = true;
+                entry.streams = shot.streams;
+                if (++asked_ % 512 == 0) std::erase_if(entries_, [](const auto& each) { return each.second.streams.expired() && !each.second.working; });
+                GameFiles::RunAside([this, shot, key, world = world_, generation = generation_] {
+                    // A shot whose path can't be worked out keeps the one it had, and is still marked done.
+                    std::shared_ptr<const Flight> flight;
+                    try {
+                        flight = std::make_shared<const Flight>(Work(shot, world.get()));
+                    } catch (...) {
+                    }
+                    std::scoped_lock lock(mutex_);
+                    if (generation != generation_) return;
+                    auto& done = entries_[key];
+                    if (flight) done.flight = std::move(flight);
+                    done.coveredUntil = shot.recordedUntil;
+                    done.working = false;
+                });
+                return entry.flight;
+            }
+
+            void Release() {
+                struct Retired {
+                    decltype(entries_) entries;
+                    std::shared_ptr<const Collision> world;
+                };
+                auto retired = std::make_shared<Retired>();
+                {
+                    std::scoped_lock lock(mutex_);
+                    ++generation_;
+                    ++mapGeneration_;
+                    retired->entries.swap(entries_);
+                    retired->world = std::move(world_);
+                    map_.clear();
+                    status_ = WorldStatus::None;
+                }
+                GameFiles::FreeInBackground(std::move(retired));
+            }
+
+        private:
+            std::mutex mutex_;
+            std::map<Key, Entry> entries_;
+            std::shared_ptr<const Collision> world_;
+            std::string map_;
+            WorldStatus status_ = WorldStatus::None;
+            unsigned generation_ = 0, mapGeneration_ = 0;
+            std::size_t asked_ = 0;
+        };
+
+        // Never destroyed: waiting jobs point at it.
+        Service& Instance() {
+            static Service* service = new Service;
+            return *service;
+        }
+    } // namespace
+
+    State StateAt(const Flight& flight, float since) {
+        since = std::clamp(since, 0.0f, flight.ends);
+        const auto leg = std::upper_bound(flight.legs.begin(), flight.legs.end(), since, [](float time, const Leg& each) { return time < each.start; });
+        const Leg& current = leg == flight.legs.begin() ? flight.legs.front() : *std::prev(leg);
+        return StateOnLeg(current, since - current.start);
+    }
+
+    Collision::Collision(std::vector<std::array<float, 9>> input) {
+        constexpr std::uint32_t LeafSize = 4;
+        const std::size_t count = input.size();
+        std::vector<std::uint32_t> order(count);
+        std::iota(order.begin(), order.end(), 0u);
+        std::vector<std::array<float, 3>> centers(count);
+        for (std::size_t i = 0; i < count; ++i)
+            for (int axis = 0; axis < 3; ++axis)
+                centers[i][axis] = (input[i][axis] + input[i][3 + axis] + input[i][6 + axis]) / 3;
+        nodes_.reserve(count / 2 + 1);
+        nodes_.push_back({});
+        struct Pending {
+            std::uint32_t node, begin, end;
+        };
+
+        std::vector<Pending> stack{{0, 0, static_cast<std::uint32_t>(count)}};
+        while (!stack.empty()) {
+            const Pending job = stack.back();
+            stack.pop_back();
+            Node node{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+            float centerLow[3] = {1e30f, 1e30f, 1e30f}, centerHigh[3] = {-1e30f, -1e30f, -1e30f};
+            for (std::uint32_t i = job.begin; i < job.end; ++i) {
+                const auto& triangle = input[order[i]];
+                for (int corner = 0; corner < 3; ++corner)
+                    for (int axis = 0; axis < 3; ++axis) {
+                        node.low[axis] = (std::min)(node.low[axis], triangle[corner * 3 + axis]);
+                        node.high[axis] = (std::max)(node.high[axis], triangle[corner * 3 + axis]);
+                    }
+                for (int axis = 0; axis < 3; ++axis) {
+                    centerLow[axis] = (std::min)(centerLow[axis], centers[order[i]][axis]);
+                    centerHigh[axis] = (std::max)(centerHigh[axis], centers[order[i]][axis]);
+                }
+            }
+
+            int axis = 0;
+            for (int each = 1; each < 3; ++each)
+                if (centerHigh[each] - centerLow[each] > centerHigh[axis] - centerLow[axis]) axis = each;
+            if (job.end - job.begin <= LeafSize || centerHigh[axis] - centerLow[axis] <= 0) {
+                node.first = job.begin;
+                node.count = job.end - job.begin;
+                nodes_[job.node] = node;
+                continue;
+            }
+            const std::uint32_t middle = job.begin + (job.end - job.begin) / 2;
+            std::nth_element(order.begin() + job.begin, order.begin() + middle, order.begin() + job.end, [&](std::uint32_t a, std::uint32_t b) { return centers[a][axis] < centers[b][axis]; });
+            node.first = static_cast<std::uint32_t>(nodes_.size());
+            node.count = 0;
+            nodes_[job.node] = node;
+            nodes_.push_back({});
+            nodes_.push_back({});
+            stack.push_back({node.first, job.begin, middle});
+            stack.push_back({node.first + 1, middle, job.end});
+        }
+
+        nodes_.shrink_to_fit();
+        triangles_.reserve(count);
+        for (const std::uint32_t index : order) {
+            const auto& t = input[index];
+            triangles_.push_back({{t[0], t[1], t[2]}, {t[3] - t[0], t[4] - t[1], t[5] - t[2]}, {t[6] - t[0], t[7] - t[1], t[8] - t[2]}});
+        }
+    }
+
+    std::size_t Collision::Bytes() const {
+        return nodes_.capacity() * sizeof(Node) + triangles_.capacity() * sizeof(Triangle);
+    }
+
+    std::optional<Collision::Hit> Collision::Trace(const Position& from, const Position& to) const {
+        if (nodes_.empty() || triangles_.empty()) return std::nullopt;
+        const float origin[3] = {static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)};
+        const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
+        float inverse[3];
+        for (int axis = 0; axis < 3; ++axis)
+            inverse[axis] = direction[axis] != 0 ? 1 / direction[axis] : 1e30f;
+        const auto enters = [&](const Node& node, float limit) {
+            float low = 0, high = limit;
+            for (int axis = 0; axis < 3; ++axis) {
+                float a = (node.low[axis] - origin[axis]) * inverse[axis], b = (node.high[axis] - origin[axis]) * inverse[axis];
+                if (a > b) std::swap(a, b);
+                low = (std::max)(low, a);
+                high = (std::min)(high, b);
+            }
+            return low <= high ? low : -1.0f;
+        };
+
+        float nearest = 1;
+        const Triangle* nearestTriangle = nullptr;
+        std::uint32_t stack[64];
+        int depth = 0;
+        if (enters(nodes_[0], nearest) < 0) return std::nullopt;
+        stack[depth++] = 0;
+        while (depth) {
+            const Node& node = nodes_[stack[--depth]];
+            if (node.count) {
+                for (std::uint32_t i = node.first; i < node.first + node.count; ++i) {
+                    const Triangle& t = triangles_[i];
+                    const float p[3] = {direction[1] * t.edge2[2] - direction[2] * t.edge2[1], direction[2] * t.edge2[0] - direction[0] * t.edge2[2], direction[0] * t.edge2[1] - direction[1] * t.edge2[0]};
+                    const float determinant = t.edge1[0] * p[0] + t.edge1[1] * p[1] + t.edge1[2] * p[2];
+                    if (std::abs(determinant) < 1e-12f) continue;
+                    const float inverseDeterminant = 1 / determinant;
+                    const float s[3] = {origin[0] - t.corner[0], origin[1] - t.corner[1], origin[2] - t.corner[2]};
+                    const float u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * inverseDeterminant;
+                    if (u < 0 || u > 1) continue;
+                    const float q[3] = {s[1] * t.edge1[2] - s[2] * t.edge1[1], s[2] * t.edge1[0] - s[0] * t.edge1[2], s[0] * t.edge1[1] - s[1] * t.edge1[0]};
+                    const float v = (direction[0] * q[0] + direction[1] * q[1] + direction[2] * q[2]) * inverseDeterminant;
+                    if (v < 0 || u + v > 1) continue;
+                    const float hit = (t.edge2[0] * q[0] + t.edge2[1] * q[1] + t.edge2[2] * q[2]) * inverseDeterminant;
+                    if (hit >= 0 && hit < nearest) {
+                        nearest = hit;
+                        nearestTriangle = &t;
+                    }
+                }
+                continue;
+            }
+            const float a = enters(nodes_[node.first], nearest), b = enters(nodes_[node.first + 1], nearest);
+            // The nearer child goes on top, so it is searched first.
+            const auto push = [&](std::uint32_t index) {
+                if (depth < 64) stack[depth++] = index;
+            };
+
+            if (a >= 0 && b >= 0) {
+                push(a <= b ? node.first + 1 : node.first);
+                push(a <= b ? node.first : node.first + 1);
+            } else if (a >= 0) {
+                push(node.first);
+            } else if (b >= 0) {
+                push(node.first + 1);
+            }
+        }
+        if (!nearestTriangle) return std::nullopt;
+        const Triangle& t = *nearestTriangle;
+        Vector normal{t.edge1[1] * t.edge2[2] - t.edge1[2] * t.edge2[1], t.edge1[2] * t.edge2[0] - t.edge1[0] * t.edge2[2], t.edge1[0] * t.edge2[1] - t.edge1[1] * t.edge2[0]};
+        const double length = (std::max)(Length(normal), 1e-12);
+        // Facing back the way the shot came, whichever way the triangle winds.
+        const double facing = Dot(normal, {direction[0], direction[1], direction[2]}) > 0 ? -1 : 1;
+        return Hit{nearest, {static_cast<float>(normal[0] / length * facing), static_cast<float>(normal[1] / length * facing), static_cast<float>(normal[2] / length * facing)}};
+    }
+
+    std::shared_ptr<const Collision> CollisionOf(const MapLook::Scene& scene) {
+        std::vector<std::array<float, 9>> triangles;
+        for (const auto& draw : scene.draws) {
+            if (draw.material < 0 || static_cast<std::size_t>(draw.material) >= scene.materials.size()) continue;
+            // Leaves are drawn from both sides, and shots go through them.
+            const auto& material = scene.materials[draw.material];
+            if (material.blend != MapLook::Blend::Opaque || material.twoSided) continue;
+            for (std::uint32_t i = 0; i + 2 < draw.indexCount; i += 3) {
+                std::array<float, 9> triangle{};
+                bool inside = true;
+                for (int corner = 0; corner < 3; ++corner) {
+                    const std::int64_t vertex = static_cast<std::int64_t>(draw.baseVertex) + scene.indices[draw.firstIndex + i + corner];
+                    if (vertex < 0 || static_cast<std::size_t>(vertex) >= scene.vertices.size()) {
+                        inside = false;
+                        break;
+                    }
+                    std::copy_n(scene.vertices[static_cast<std::size_t>(vertex)].position, 3, triangle.begin() + corner * 3);
+                }
+                if (inside) triangles.push_back(triangle);
+            }
+        }
+        return std::make_shared<const Collision>(std::move(triangles));
+    }
+
+    std::shared_ptr<const Collision> CollisionOf(const MapScene::Scene& scene) {
+        constexpr float UnitsPerMetre = 100;
+        std::vector<std::array<float, 9>> triangles;
+        for (const auto& batch : scene.batches) {
+            if (batch.image >= 0 && static_cast<std::size_t>(batch.image) < scene.images.size() && scene.images[batch.image].cutout) continue;
+            for (std::uint32_t i = 0; i + 2 < batch.indexCount; i += 3) {
+                std::array<float, 9> triangle{};
+                for (int corner = 0; corner < 3; ++corner) {
+                    // The exported map keeps engine X, puts engine Z up and engine Y across.
+                    const float* p = scene.vertices[scene.indices[batch.firstIndex + i + corner]].position;
+                    triangle[corner * 3] = p[0] * UnitsPerMetre;
+                    triangle[corner * 3 + 1] = p[2] * UnitsPerMetre;
+                    triangle[corner * 3 + 2] = p[1] * UnitsPerMetre;
+                }
+                triangles.push_back(triangle);
+            }
+        }
+        return std::make_shared<const Collision>(std::move(triangles));
+    }
+
+    Flight Simulate(const Position& from, const std::array<double, 3>& velocity, const Ballistics& ballistics, float launchAt, const Collision* world, std::span<const int> targets, const PlayerAt& playerAt) {
+        // Steps short enough that a curve is followed closely and a moving player can't slip between two.
+        constexpr double StepUnits = 150, ShortestStep = 1.0 / 240, LongestStep = 1.0 / 20;
+        Flight flight;
+        flight.legs.push_back({0, from, velocity, ballistics.gravity});
+        double t = 0;
+        int bounced = 0;
+        // When its own fuse or, once it has landed, its land timer sets it off. A running fuse keeps the land timer
+        // from starting, as StartLandExplodeTimer does.
+        const bool fused = ballistics.fuseSeconds > 0;
+        double goesOff = fused ? (std::min)(static_cast<double>(ballistics.fuseSeconds), static_cast<double>(LongestFlight)) : LongestFlight;
+        const auto lieUntil = [&flight](const Position& point, double until) {
+            flight.legs.push_back({flight.ends, point, {}, 0});
+            flight.end = End::Rest;
+            flight.ends = static_cast<float>(until);
+            return flight;
+        };
+        while (t < LongestFlight) {
+            const Leg& leg = flight.legs.back();
+            const State now = StateOnLeg(leg, t - leg.start);
+            if (t >= goesOff) {
+                flight.ends = static_cast<float>(t);
+                flight.stop = now.at;
+                flight.end = End::Rest;
+                return flight;
+            }
+            const double step = std::clamp(StepUnits / (std::max)(Length(now.velocity), 1.0), ShortestStep, LongestStep);
+            const double next = (std::min)(t + step, goesOff);
+            const Position there = StateOnLeg(leg, next - leg.start).at;
+            double first = 2;
+            End what = End::Range;
+            std::array<float, 3> normal{0, 0, 1};
+            if (ballistics.range > 0)
+                if (const auto leaves = LeaveSphere(now.at, there, from, ballistics.range)) first = *leaves;
+            if (world && ballistics.hitsWorld)
+                if (const auto hit = world->Trace(now.at, there); hit && hit->fraction < first) {
+                    first = hit->fraction;
+                    what = End::World;
+                    normal = hit->normal;
+                }
+            const float middle = launchAt + static_cast<float>((t + next) / 2);
+            for (const int target : targets)
+                if (const auto center = playerAt(target, middle))
+                    if (const auto hit = EnterCylinder(now.at, there, *center); hit && hit->fraction < first) {
+                        first = hit->fraction;
+                        what = End::Player;
+                        normal = hit->normal;
+                    }
+            if (first > 1) {
+                t = next;
+                continue;
+            }
+            const double at = t + (next - t) * first;
+            const Position point = Lerp(now.at, there, first);
+            flight.ends = static_cast<float>(at);
+            flight.stop = point;
+            flight.normal = normal;
+            flight.end = what;
+            if (what == End::Range) {
+                // In the air, a burst faces back along the flight.
+                const Vector moving = StateOnLeg(leg, at - leg.start).velocity;
+                const double speed = (std::max)(Length(moving), 1e-6);
+                flight.normal = {static_cast<float>(-moving[0] / speed), static_cast<float>(-moving[1] / speed), static_cast<float>(-moving[2] / speed)};
+                return flight;
+            }
+            const bool bounces = what == End::World ? ballistics.bounces != 0 : !ballistics.stopsAtPlayers;
+            if (!bounces) return flight;
+            const Vector before = StateOnLeg(leg, at - leg.start).velocity;
+            const Vector n{normal[0], normal[1], normal[2]};
+            const double into = Dot(before, n), speed = (std::max)(Length(before), 1e-6);
+            double damping = ballistics.bounceDamping;
+            const bool angled = ballistics.floorDamping != std::array<float, 2>{} || ballistics.wallDamping != std::array<float, 2>{};
+            if (what == End::World && angled) {
+                // Each as a share of a quarter turn: 0 for a floor and for a hit straight on.
+                constexpr double QuarterTurn = 1.5707963;
+                const double wall = std::acos(std::clamp(std::abs(n[2]), 0.0, 1.0)) / QuarterTurn, glancing = std::acos(std::clamp(std::abs(into) / speed, 0.0, 1.0)) / QuarterTurn;
+                const auto lerp = [](double a, double b, double share) { return a + (b - a) * share; };
+                damping = lerp(lerp(ballistics.floorDamping[0], ballistics.floorDamping[1], glancing), lerp(ballistics.wallDamping[0], ballistics.wallDamping[1], glancing), wall);
+            }
+            Vector moving{};
+            for (int axis = 0; axis < 3; ++axis)
+                moving[axis] = before[axis] - 2 * into * n[axis];
+            if (ballistics.bounceUpLimit > 0 && before[2] < 0 && moving[2] > 0) {
+                moving = {moving[0] * damping, moving[1] * damping, (std::min)(moving[2], static_cast<double>(ballistics.bounceUpLimit))};
+            } else {
+                moving = {moving[0] * damping, moving[1] * damping, moving[2] * damping};
+            }
+            ++bounced;
+            const bool floor = normal[2] >= FloorNormalZ;
+            if (floor && ballistics.restSeconds > 0 && !fused && goesOff >= LongestFlight) {
+                goesOff = (std::min)(at + ballistics.restSeconds, static_cast<double>(LongestFlight));
+                flight.landed = static_cast<float>(at);
+            }
+            if (ballistics.bounces > 0 && bounced >= ballistics.bounces) return flight;
+            if (bounced >= MostBounces || (floor && Length(moving) < RestSpeed)) return lieUntil(point, ballistics.restSeconds > 0 || fused ? goesOff : at);
+            // Off the surface a little, so the next step doesn't find it again at once.
+            flight.legs.push_back({flight.ends, Along(point, n, 1.0), moving, ballistics.gravity});
+            t = at;
+        }
+
+        flight.ends = LongestFlight;
+        flight.end = End::Range;
+        flight.stop = StateAt(flight, LongestFlight).at;
+        return flight;
+    }
+
+    void UseMap(const std::string& map, std::shared_ptr<const MapLook::Scene> scene) {
+        if (scene) Instance().UseMap(map, [scene = std::move(scene)] { return CollisionOf(*scene); });
+    }
+
+    void UseMap(const std::string& map, std::shared_ptr<const MapScene::Scene> scene) {
+        if (scene) Instance().UseMap(map, [scene = std::move(scene)] { return CollisionOf(*scene); });
+    }
+
+    WorldStatus World() {
+        return Instance().World();
+    }
+
+    std::shared_ptr<const Collision> WorldCollision() {
+        return Instance().WorldCollision();
+    }
+
+    std::shared_ptr<const Flight> Find(const Shot& shot) {
+        return Instance().Find(shot);
+    }
+
+    void Release() {
+        Instance().Release();
+    }
+} // namespace MatchLedger::ShotFlight

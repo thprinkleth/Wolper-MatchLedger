@@ -1,0 +1,822 @@
+#include "Assets/MatchLedgerChampionMoves.h"
+
+#include <algorithm>
+#include <cctype>
+#include <initializer_list>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace MatchLedger::ChampionMoves {
+    namespace {
+        using Words = std::vector<std::string>;
+
+        // "Fire01_run" reads as fire, 01, run.
+        Words Split(std::string_view name) {
+            Words words;
+            std::string word;
+            const auto finish = [&] {
+                const auto letters = word.find_last_not_of("0123456789");
+                if (letters != std::string::npos && letters + 1 < word.size()) {
+                    words.push_back(word.substr(0, letters + 1));
+                    word.erase(0, letters + 1);
+                }
+                if (!word.empty()) words.push_back(word);
+                word.clear();
+            };
+
+            for (const char c : name) {
+                if (c == '_' || c == ' ') {
+                    finish();
+                } else {
+                    word.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+                }
+            }
+            finish();
+            return words;
+        }
+
+        bool Contains(std::initializer_list<std::string_view> list, std::string_view word) {
+            return std::find(list.begin(), list.end(), word) != list.end();
+        }
+
+        // A word that makes a clip something other than plain movement, so that it doesn't count as the move.
+        bool IsOtherAction(std::string_view word) {
+            return word.starts_with("abil") || word.starts_with("run") || Contains({"ult", "ultimate", "fire", "reload", "rmb", "ads", "add", "offhand", "stimmed", "booster", "illusion", "noncom", "to", "intro", "outro", "var", "blend", "temp", "last", "round", "turn", "aim", "aimarray", "mount", "lobby"}, word);
+        }
+
+        // Words for the ordinary fighting stance, which say nothing more about a clip.
+        bool IsOrdinary(std::string_view word) {
+            return Contains({"com", "enraged", "drawn"}, word) || std::all_of(word.begin(), word.end(), [](unsigned char c) { return std::isdigit(c); });
+        }
+
+        constexpr std::array<std::string_view, RunDirections> DirectionNames{"f", "fr", "r", "br", "b", "bl", "l", "fl"};
+        int DirectionNamed(std::string_view word) {
+            const auto found = std::find(DirectionNames.begin(), DirectionNames.end(), word);
+            return found == DirectionNames.end() ? -1 : static_cast<int>(found - DirectionNames.begin());
+        }
+
+        // Runs in one direction, by the family of clips they belong to: "run_com_fl", "com_run_f",
+        // "smg_run_f", "runf", "combatrunfl", "run_com_f_loop".
+        struct RunClip {
+            int direction = -1;
+            std::string family;
+        };
+
+        std::optional<RunClip> ReadRunClip(Words words) {
+            if (words.size() > 1 && words.back() == "loop") words.pop_back();
+            const std::string last = words.back();
+            words.pop_back();
+            int direction = DirectionNamed(last);
+            if (direction >= 0) {
+                const auto run = std::find(words.begin(), words.end(), "run");
+                if (run == words.end()) return std::nullopt;
+                words.erase(run);
+            } else {
+                const auto at = last.rfind("run");
+                if (at == std::string::npos || (direction = DirectionNamed(std::string_view(last).substr(at + 3))) < 0) return std::nullopt;
+                if (at > 0) words.push_back(last.substr(0, at));
+            }
+            if (std::any_of(words.begin(), words.end(), IsOtherAction)) return std::nullopt;
+            std::string family;
+            for (const auto& word : words)
+                family += word;
+            return RunClip{direction, family};
+        }
+
+        struct RunFamily {
+            std::array<int, RunDirections> clips{-1, -1, -1, -1, -1, -1, -1, -1};
+            int count = 0;
+        };
+
+        // Several families mean several stances. These are the ones fights are mostly fought in.
+        bool IsUsualStance(std::string_view family) {
+            return Contains({"com", "enraged", "drawn", "smg", "rifle"}, family);
+        }
+
+        using RunFamilies = std::map<std::string, RunFamily>;
+        RunFamilies ReadRunFamilies(const std::vector<Words>& names) {
+            RunFamilies families;
+            for (std::size_t clip = 0; clip < names.size(); ++clip) {
+                if (names[clip].empty()) continue;
+                const auto run = ReadRunClip(names[clip]);
+                if (!run) continue;
+                auto& family = families[run->family];
+                if (family.clips[run->direction] < 0) ++family.count;
+                family.clips[run->direction] = static_cast<int>(clip);
+            }
+            return families;
+        }
+
+        const RunFamilies::value_type* UsualFamily(const RunFamilies& families) {
+            const RunFamilies::value_type* best = nullptr;
+            for (const auto& entry : families) {
+                const auto better = [&] {
+                    if (entry.second.count != best->second.count) return entry.second.count > best->second.count;
+                    return IsUsualStance(entry.first) && !IsUsualStance(best->first);
+                };
+                if (!best || better()) best = &entry;
+            }
+            return best;
+        }
+
+        // The stance a swap goes to: it has a run family and a swap clip of its own, and isn't the usual one.
+        const RunFamilies::value_type* SwappedFamily(const std::vector<Words>& names, const RunFamilies& families, const std::string& usual) {
+            for (const auto& words : names) {
+                if (words.size() < 2 || words.front() == usual || std::find(words.begin(), words.end(), "weaponswap") == words.end()) continue;
+                const auto family = families.find(words.front());
+                if (family != families.end()) return &*family;
+            }
+            return nullptr;
+        }
+
+        std::array<int, RunDirections> WithEveryDirection(std::array<int, RunDirections> clips) {
+            const auto filled = clips;
+            for (int direction = 0; direction < RunDirections; ++direction) {
+                for (int away = 1; clips[direction] < 0 && away <= RunDirections / 2; ++away) {
+                    const int right = filled[(direction + away) % RunDirections], left = filled[(direction - away + RunDirections) % RunDirections];
+                    clips[direction] = right >= 0 ? right : left;
+                }
+            }
+            return clips;
+        }
+
+        // How well a clip fits a move: 3 when it has the stance's name, 2 when it is plain, 1 when it names another of the
+        // ordinary stances (Sha Lin's hands hold both "jump_apex" and "drawn_jump_apex") and 0 as a last resort, with words
+        // nothing here knows about such as Yagorath's "planted_idle". -1 when it isn't the move.
+        int FitOf(const Words& name, std::string_view stance, std::initializer_list<std::string_view> move) {
+            Words rest = name;
+            for (const auto word : move) {
+                const auto found = std::find(rest.begin(), rest.end(), word);
+                if (found == rest.end()) return -1;
+                rest.erase(found);
+            }
+
+            bool own = false, otherStance = false;
+            int unknown = 0;
+            for (const auto& word : rest) {
+                if (!stance.empty() && word == stance) {
+                    own = true;
+                } else if (IsOtherAction(word)) {
+                    return -1;
+                } else if (!IsOrdinary(word)) {
+                    ++unknown;
+                } else if (word == "drawn" || word == "enraged") {
+                    otherStance = true;
+                }
+            }
+            constexpr int MostUnknownWords = 2;
+            if (unknown > MostUnknownWords) return -1;
+            return unknown ? 0 : own ? 3 : otherStance ? 1 : 2;
+        }
+
+        int FindMove(const std::vector<Words>& names, std::string_view stance, std::initializer_list<std::string_view> move) {
+            int best = -1, bestFit = -1;
+            for (std::size_t clip = 0; clip < names.size(); ++clip) {
+                const int fit = FitOf(names[clip], stance, move);
+                if (fit > bestFit) {
+                    best = static_cast<int>(clip);
+                    bestFit = fit;
+                }
+            }
+            return best;
+        }
+
+        int FindFirstMove(const std::vector<Words>& names, std::string_view stance, std::initializer_list<std::initializer_list<std::string_view>> moves) {
+            for (const auto move : moves)
+                if (const int clip = FindMove(names, stance, move); clip >= 0) return clip;
+            return -1;
+        }
+
+        void FindFire(Stance& found, const std::vector<Words>& names, std::string_view stance) {
+            // Some champions split a shot into top and bottom, and only the top suits the upper body.
+            if (const int top = FindMove(names, stance, {"fire", "top"}); top >= 0) {
+                found.fire[found.fires++] = top;
+                return;
+            }
+
+            int bestFit = 0;
+            for (const auto& name : names)
+                bestFit = (std::max)(bestFit, FitOf(name, stance, {"fire"}));
+            for (std::size_t clip = 0; clip < names.size() && found.fires < MostFireClips; ++clip) {
+                if (FitOf(names[clip], stance, {"fire"}) != bestFit) continue;
+                found.fire[found.fires++] = static_cast<int>(clip);
+                if (bestFit == 0) break;
+            }
+        }
+
+        void FindAim(Stance& found, const std::vector<Words>& names, std::string_view stance) {
+            for (const std::string_view word : {"aim", "aimarray"}) {
+                found.aimCentre = FindMove(names, stance, {word, "cc"});
+                if (found.aimCentre < 0) continue;
+                found.aimUp = FindMove(names, stance, {word, "cu"});
+                found.aimDown = FindMove(names, stance, {word, "cd"});
+                return;
+            }
+        }
+
+        Stance ReadStance(const std::vector<Words>& names, std::string_view stance, const std::array<int, RunDirections>& run) {
+            Stance found;
+            found.run = run;
+            found.idle = FindMove(names, stance, {"idle"});
+            found.jumpUp = FindFirstMove(names, stance, {{"jump", "upstate"}, {"jump", "uploop"}, {"jump", "up"}});
+            found.jumpDown = FindFirstMove(names, stance, {{"jump", "downstate"}, {"jump", "downloop"}, {"jump", "down"}});
+            found.land = FindMove(names, stance, {"jump", "land"});
+            FindFire(found, names, stance);
+            found.reload = FindFirstMove(names, stance, {{"reload", "start"}, {"reload"}});
+            found.death = FindMove(names, stance, {"death"});
+            FindAim(found, names, stance);
+            found.stunned = FindMove(names, stance, {"stunned"});
+            found.feared = FindMove(names, stance, {"feared"});
+            found.lifted = FindMove(names, stance, {"stasis"});
+            found.pulled = FindMove(names, stance, {"hookedpull"});
+            return found;
+        }
+
+        // The stance Koga's "ability_q_claws_weaponswap" or Strix's "trans_to_pistol" go to.
+        const RunFamilies::value_type* SwappedToInFirstPerson(const std::vector<Words>& names, const RunFamilies& families, const std::string& usual) {
+            for (const auto& words : names) {
+                const auto has = [&words](std::string_view word) { return std::find(words.begin(), words.end(), word) != words.end(); };
+                if (!has("weaponswap") && !has("trans")) continue;
+                for (const auto& word : words)
+                    if (word != usual)
+                        if (const auto family = families.find(word); family != families.end()) return &*family;
+            }
+            return nullptr;
+        }
+
+        // First-person sets name their lead poses "cc", or "lags_cc" and "claws_cc", and all of a set's alike.
+        void FindLeadPoses(Stance& found, const ChampionModel::Clips& clips, const std::vector<Words>& names, std::string_view stance) {
+            found.aimCentre = FindMove(names, stance, {"cc"});
+            if (found.aimCentre < 0) return;
+            const std::string& centre = clips.all[found.aimCentre].name;
+            const std::string prefix = centre.substr(0, centre.size() - 2);
+            found.aimLeft = clips.Find(prefix + "lc");
+            found.aimRight = clips.Find(prefix + "rc");
+            found.aimUp = clips.Find(prefix + "cu");
+            found.aimDown = clips.Find(prefix + "cd");
+        }
+
+        Stance ReadHandStance(const ChampionModel::Clips& clips, const std::vector<Words>& names, std::string_view stance, const std::array<int, RunDirections>& run) {
+            Stance found;
+            found.run = run;
+            found.idle = FindMove(names, stance, {"idle"});
+            found.jumpUp = FindMove(names, stance, {"jump"});
+            found.jumpDown = FindMove(names, stance, {"jump", "apex"});
+            found.land = FindMove(names, stance, {"land"});
+            FindFire(found, names, stance);
+            found.reload = FindFirstMove(names, stance, {{"reload", "start"}, {"reload"}});
+            found.stunned = FindFirstMove(names, stance, {{"stun", "loop"}, {"stunned"}});
+            FindLeadPoses(found, clips, names, stance);
+            return found;
+        }
+
+        // Whether names alone say this clip is the move, with no words nothing here knows.
+        bool NamedPlainly(const std::vector<Words>& names, std::string_view stance, int clip, std::initializer_list<std::string_view> move) {
+            return clip >= 0 && FitOf(names[clip], stance, move) >= 1;
+        }
+
+        // Viktor's tree starts its shots with "fire_start", which is over before a shot shows.
+        bool OnlyLeadsIn(const Words& name) {
+            return std::any_of(name.begin(), name.end(), [](const std::string& word) { return Contains({"start", "intro", "prefire", "initial", "notarget"}, word); });
+        }
+
+        // A chain's shots are "fire_01", "fire_02" and so on, wherever the tree's first one is among them.
+        void TakeShotsLike(Stance& found, const ChampionModel::Clips& clips, int first) {
+            const std::string_view name = clips.all[first].name;
+            const std::string_view stem = name.substr(0, name.find_last_not_of("0123456789") + 1);
+            found.fires = 0;
+            found.fire[found.fires++] = first;
+            if (stem.size() == name.size()) return;
+            for (std::size_t clip = 0; clip < clips.all.size() && found.fires < MostFireClips; ++clip) {
+                const std::string_view other = clips.all[clip].name;
+                if (static_cast<int>(clip) == first || !other.starts_with(stem)) continue;
+                const std::string_view rest = other.substr(stem.size());
+                if (!rest.empty() && std::all_of(rest.begin(), rest.end(), [](unsigned char c) { return std::isdigit(c); })) found.fire[found.fires++] = static_cast<int>(clip);
+            }
+        }
+
+        void TakeClimb(Stance& stance, Stance& swapped, const ChampionModel::Clips& clips, const TreeSlots& slots) {
+            stance.climb = slots.climb.empty() ? -1 : clips.Find(slots.climb);
+            const int swappedClimb = slots.swappedClimb.empty() ? -1 : clips.Find(slots.swappedClimb);
+            swapped.climb = swappedClimb >= 0 ? swappedClimb : stance.climb;
+        }
+
+        // A slot that holds the stance's idle plays nothing of its own.
+        AbilityClips ChainOf(const ChampionModel::Clips& clips, const SlotNames& names, int idle) {
+            const auto find = [&](const std::string& name) {
+                const int clip = name.empty() ? -1 : clips.Find(name);
+                return clip == idle ? -1 : clip;
+            };
+
+            AbilityClips chain;
+            chain.end = find(names.end);
+            chain.fire = find(names.fire);
+            chain.secondStance = find(names.secondStance);
+            chain.jumpUp = find(names.jumpUp);
+            chain.jumpDown = find(names.jumpDown);
+            chain.land = find(names.land);
+            chain.apex = {find(names.jumpApex), names.apexVelocity, names.apexBlend};
+            chain.airOnly = names.airOnly;
+            chain.caught = find(names.caught);
+            chain.caughtHold = find(names.caughtHold);
+            chain.missed = find(names.missed);
+            chain.pull = find(names.pull);
+            chain.missedEnd = find(names.missedEnd);
+            chain.invalid = find(names.invalid);
+            chain.invalidEnd = find(names.invalidEnd);
+            chain.drags = names.drags;
+            chain.endsOnGeneric1 = names.endsOnGeneric1;
+            for (std::size_t state = 0; state < (std::min)(names.states.size(), MostAnimStates); ++state)
+                chain.states[state] = {find(names.states[state].start), find(names.states[state].hold)};
+            chain.stateOnFire = names.stateOnFire;
+            chain.stateOnHit = names.stateOnHit;
+            chain.stateInAir = names.stateInAir;
+            chain.fireStateNeedsHit = names.fireStateNeedsHit;
+            chain.stateFlash = names.stateFlash;
+            if (!names.spinningUp.empty()) chain.spinUp = find(names.spinningUp.front());
+            if (names.spinningUp.size() > 1) chain.spinUpHold = find(names.spinningUp[1]);
+            chain.spunBlend = names.spunBlend;
+            chain.overJoint = names.overJoint.empty() ? -1 : clips.FindJoint(names.overJoint);
+            chain.startAlternate = find(names.startAlternate);
+            chain.holdAlternate = find(names.holdAlternate);
+            chain.endAlternate = find(names.endAlternate);
+            chain.alternateReset = names.alternateReset;
+            chain.startWhileUsed = find(names.startWhileUsed);
+            chain.holdWhileUsed = find(names.holdWhileUsed);
+            chain.endWhileUsed = find(names.endWhileUsed);
+            chain.usedAbility = names.usedAbility;
+            if (names.startLoops) {
+                chain.hold = find(names.start);
+                chain.holdAlternate = chain.startAlternate;
+                chain.startAlternate = -1;
+                chain.holdLoops = true;
+                return chain;
+            }
+            chain.start = find(names.start);
+            chain.hold = find(names.hold);
+            chain.holdLoops = names.holdLoops;
+            return chain;
+        }
+
+        AbilityChains ReadAbilities(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
+            AbilityChains chains;
+            for (std::size_t ability = 0; ability < AbilitySlots; ++ability)
+                chains[ability] = ChainOf(clips, slots.slots[static_cast<std::size_t>(TreeSlot::Alt) + ability], idle);
+            return chains;
+        }
+
+        std::vector<DeviceSlot> ReadDeviceSlots(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
+            std::vector<DeviceSlot> found;
+            for (const auto& each : slots.deviceSlots)
+                if (const auto chain = ChainOf(clips, each.names, idle); each.equip && chain.Any()) found.push_back({each.equip, chain, each.play, nullptr, each.child});
+            return found;
+        }
+
+        // Each of the tree's aim profiles on the clips' joints, in their order. A bone the clips don't have is left out.
+        std::vector<std::shared_ptr<const ChampionModel::AimProfile>> ReadAims(const ChampionModel::Clips& clips, const TreeSlots& slots) {
+            std::vector<std::shared_ptr<const ChampionModel::AimProfile>> aims;
+            for (const AimNames& names : slots.aims) {
+                auto profile = std::make_shared<ChampionModel::AimProfile>();
+                for (const AimBoneName& each : names) {
+                    ChampionModel::AimBone bone = each.offsets;
+                    bone.joint = clips.FindJoint(each.bone);
+                    if (bone.joint >= 0) profile->bones.push_back(bone);
+                }
+                std::sort(profile->bones.begin(), profile->bones.end(), [](const ChampionModel::AimBone& a, const ChampionModel::AimBone& b) { return a.joint < b.joint; });
+                aims.push_back(std::move(profile));
+            }
+            return aims;
+        }
+
+        std::vector<AbilityClips> ReadFireModes(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
+            std::vector<AbilityClips> modes;
+            for (const auto& names : slots.fireModes)
+                modes.push_back(ChainOf(clips, names, idle));
+            const bool any = std::any_of(modes.begin(), modes.end(), [](const AbilityClips& mode) { return mode.Any(); });
+            return any ? modes : std::vector<AbilityClips>{};
+        }
+
+        // Makoa's ultimate holds "ultimate_idle_01" and runs on "ult_run_f". Maeve's Prowl starts on a run of its own
+        // ("ability_prowl_runf"), which it runs on for as long as it lasts, standing as usual.
+        Stance PostureOf(const ChampionModel::Clips& clips, const AbilityClips& chain, int usualIdle) {
+            Stance posture;
+            if (chain.start >= 0 && chain.hold < 0) {
+                const std::string& start = clips.all[static_cast<std::size_t>(chain.start)].name;
+                if (start.ends_with("runf") || start.ends_with("run_f")) {
+                    const std::string prefix = start.substr(0, start.size() - 1);
+                    for (int direction = 0; direction < RunDirections; ++direction)
+                        posture.run[direction] = clips.Find(prefix + std::string(DirectionNames[direction]));
+                    posture.run = WithEveryDirection(posture.run);
+                    posture.idle = usualIdle;
+                    return posture;
+                }
+            }
+            if (chain.hold < 0 || !chain.holdLoops) return posture;
+            const std::string& held = clips.all[static_cast<std::size_t>(chain.hold)].name;
+            const auto idle = held.find("idle");
+            if (idle == std::string::npos || idle == 0) return posture;
+            std::string prefix = held.substr(0, idle);
+            if (clips.Find(prefix + "run_f") < 0 && prefix.starts_with("ultimate_")) prefix = "ult_" + prefix.substr(9);
+            // Terminus's Siphon runs on "ability_q_run_com_f", as his usual stance on "run_com_f".
+            std::string run = prefix + "run_";
+            if (clips.Find(run + "f") < 0) run = prefix + "run_com_";
+            if (clips.Find(run + "f") < 0) return posture;
+            for (int direction = 0; direction < RunDirections; ++direction)
+                posture.run[direction] = clips.Find(run + std::string(DirectionNames[direction]));
+            posture.run = WithEveryDirection(posture.run);
+            posture.idle = chain.hold;
+            posture.jumpUp = clips.Find(prefix + "jump_upstate");
+            posture.jumpDown = clips.Find(prefix + "jump_downstate");
+            posture.land = clips.Find(prefix + "jump_land");
+            return posture;
+        }
+
+        // A weapon fired by holding plays the tree's channel through a burst, as a fire mode's chain does, where names alone
+        // found a clip nothing plays (Raum's "fire_singletick"). A plain slot's clip is often a running one, which names beat.
+        // Some third-person trees' fire slots hold an ability's clips ("ability_rmb_..."), and the weapon's own aren't named so.
+        // A held channel is the weapon's own whatever its clips are called, as Yagorath's spray and Moji's are "ability_rmb_...".
+        // First person takes only a held channel (Fernando's lance, Grohk's staff, Moji's spray, whose clips are "rmb_..."):
+        // its other trees chain single shots that the stance's shots play better.
+        void TakeTreeFire(std::vector<AbilityClips>& fireModes, Stance& stance, const ChampionModel::Clips& clips, const std::vector<Words>& names, const TreeSlots& slots, bool firstPerson) {
+            const SlotNames& slot = slots[TreeSlot::Fire];
+            if (!fireModes.empty() || (firstPerson && !slot.channel)) return;
+            const AbilityClips chain = ChainOf(clips, slot, stance.idle);
+            const auto notShot = [&names](int clip) { return clip >= 0 && std::any_of(names[clip].begin(), names[clip].end(), [](const std::string& word) { return word != "fire" && IsOtherAction(word); }); };
+            if (!firstPerson && !slot.channel && (notShot(chain.start) || notShot(chain.hold) || notShot(chain.end))) return;
+            // A chain of single shots is the stance's shots in turn (TakeFireChain), and holds nothing.
+            if (!slot.startLoops && chain.hold >= 0 && slot.chain.empty()) {
+                fireModes = {chain};
+                // Bursts are told apart by the stance's shots.
+                if (!stance.fires) stance.fire[stance.fires++] = chain.hold;
+                return;
+            }
+            if (!stance.fires && chain.start >= 0 && !OnlyLeadsIn(names[chain.start])) TakeShotsLike(stance, clips, chain.start);
+        }
+
+        // The fire slot's chain of single shots as the stance's shots, played in the tree's order: Tiberius's and Maeve's
+        // throws go first, second, third in either view.
+        void TakeFireChain(Stance& stance, TreePlays& tree, const ChampionModel::Clips& clips, const SlotNames& slot) {
+            if (slot.chain.size() < 2 || slot.chain.size() > MostFireClips) return;
+            std::array<int, MostFireClips> found{};
+            found.fill(-1);
+            for (std::size_t link = 0; link < slot.chain.size(); ++link)
+                if ((found[link] = clips.Find(slot.chain[link])) < 0) return;
+            stance.fire = found;
+            stance.fires = static_cast<int>(slot.chain.size());
+            tree.fireInTurn = true;
+            tree.fireChainResets = slot.chainResets;
+        }
+
+        std::vector<PostureStance> ReadPostures(const ChampionModel::Clips& clips, const TreeSlots& slots) {
+            const auto find = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
+            std::vector<PostureStance> postures;
+            for (const auto& names : slots.postures) {
+                PostureStance posture{names.posture};
+                posture.stance.idle = find(names.idle);
+                for (int direction = 0; direction < RunDirections; ++direction)
+                    posture.stance.run[direction] = find(names.run[direction]);
+                posture.stance.run = WithEveryDirection(posture.stance.run);
+                posture.intro = find(names.intro);
+                posture.outro = find(names.outro);
+                posture.moving = find(names.moving);
+                posture.idleAlternate = find(names.idleAlternate);
+                posture.alternateReset = names.alternateReset;
+                posture.blend = names.blend;
+                posture.blendToDefault = names.blendToDefault;
+                if (posture.stance.idle >= 0 || posture.stance.run[0] >= 0) postures.push_back(posture);
+            }
+            return postures;
+        }
+
+        // A stance the tree names, as the toggles switch to, with the usual stance's clips where it names none of its own. Its
+        // aim poses are named after its idle, as "ability_04_idle" and "ability_04_aim_cc". A tree that layers an additive
+        // ("add_drawn_jump_apex") plays its whole clip here where the set has one, as the stance's own moves are whole.
+        Stance TreeStance(const ChampionModel::Clips& clips, const StanceNames& names, const Stance& usual) {
+            const auto find = [&clips](const std::string& name) {
+                if (name.empty()) return -1;
+                if (name.starts_with("add_"))
+                    if (const int whole = clips.Find(std::string_view(name).substr(4)); whole >= 0) return whole;
+                return clips.Find(name);
+            };
+
+            Stance stance = usual;
+            stance.idle = find(names.idle);
+            if (stance.idle < 0 || stance.idle == usual.idle) return Stance{};
+            if (find(names.run[0]) >= 0) {
+                for (int direction = 0; direction < RunDirections; ++direction)
+                    stance.run[direction] = find(names.run[direction]);
+                stance.run = WithEveryDirection(stance.run);
+            }
+            if (const int clip = find(names.jumpUp); clip >= 0) stance.jumpUp = clip;
+            if (const int clip = find(names.jumpDown); clip >= 0) stance.jumpDown = clip;
+            if (const int clip = find(names.land); clip >= 0) stance.land = clip;
+            if (const auto idle = names.idle.find("idle"); idle != std::string::npos && idle > 0) {
+                const std::string prefix = names.idle.substr(0, idle) + "aim_";
+                if (const int centre = clips.Find(prefix + "cc"); centre >= 0) {
+                    stance.aimCentre = centre;
+                    stance.aimUp = clips.Find(prefix + "cu");
+                    stance.aimDown = clips.Find(prefix + "cd");
+                }
+            }
+            return stance;
+        }
+
+        TreePlays ReadTreePlays(const ChampionModel::Clips& clips, const TreeSlots& slots, const Stance& usual) {
+            const auto find = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
+            TreePlays plays;
+            plays.read = slots.read;
+            plays.fire = slots.PlayOf(TreeSlot::Fire);
+            plays.reload = slots.PlayOf(TreeSlot::Reload);
+            plays.support = slots.PlayOf(TreeSlot::Support);
+            for (std::size_t ability = 0; ability < AbilitySlots; ++ability)
+                plays.abilities[ability] = slots.plays[static_cast<std::size_t>(TreeSlot::Alt) + ability];
+            plays.fireFit = slots[TreeSlot::Fire].fit;
+            plays.fireLoops = slots[TreeSlot::Fire].startLoops;
+            for (const auto& each : slots.reload.clips)
+                if (const int clip = find(each.name); clip >= 0) plays.reloads.clips.push_back({clip, each.when});
+            plays.reloads.fit = slots.reload.fit;
+            plays.stance.idle = find(slots.stance.idle);
+            for (int direction = 0; direction < RunDirections; ++direction)
+                plays.stance.run[direction] = find(slots.stance.run[direction]);
+            plays.stance.jumpUp = find(slots.stance.jumpUp);
+            plays.stance.jumpDown = find(slots.stance.jumpDown);
+            plays.stance.land = find(slots.stance.land);
+            for (const auto& [speed, name] : slots.stanceBySpeed)
+                if (const int clip = find(name); clip >= 0) plays.stanceBySpeed.emplace_back(speed, clip);
+            plays.introduction = find(slots.introduction);
+            plays.destroyed = find(slots.destroyed);
+            plays.pawnFire = find(slots.pawnFire);
+            plays.pawnFireRate = slots.pawnFireRate;
+            plays.flying.idle = find(slots.flying.idle);
+            for (int direction = 0; direction < RunDirections; ++direction)
+                plays.flying.run[direction] = find(slots.flying.run[direction]);
+            plays.flying.run = WithEveryDirection(plays.flying.run);
+            plays.flyingWindow = slots.flyingWindow;
+            plays.flyingBlend = slots.flyingBlend;
+            const ToggleNames& toggled = slots.toggled;
+            plays.toggled.withAltFire = toggled.withAltFire;
+            plays.toggled.stance = TreeStance(clips, toggled.stance, usual);
+            plays.toggled.intro = find(toggled.intro);
+            plays.toggled.outro = find(toggled.outro);
+            plays.toggled.additiveBlend = toggled.additiveBlend;
+            plays.toggled.stillsRun = toggled.stillsRun;
+            plays.toggled.stillsJump = toggled.stillsJump;
+            plays.toggled.jumpAfterIntro = toggled.jumpAfterIntro;
+            // A toggled fire that only loops, as Viktor's and Vivian's sights fire their "ads_fire" channel with no start.
+            const std::string& toggledFire = toggled.fire.start.empty() ? toggled.fire.hold : toggled.fire.start;
+            if (toggledFire != slots[TreeSlot::Fire].start) {
+                plays.toggled.fire = find(toggledFire);
+                plays.toggled.fireFit = toggled.fire.fit;
+                plays.toggled.fireLoops = toggled.fire.channel && toggled.fire.start.empty();
+            }
+            for (const auto& [share, name] : slots.fireByCharge)
+                if (const int clip = find(name); clip >= 0) plays.fireByCharge.emplace_back(share, clip);
+            for (const auto& [share, name] : slots.supportByCharge)
+                if (const int clip = find(name); clip >= 0) plays.supportByCharge.emplace_back(share, clip);
+            for (const std::string& name : slots.supportStances)
+                plays.supportStances.push_back(find(name));
+            if (std::find(plays.supportStances.begin(), plays.supportStances.end(), -1) != plays.supportStances.end()) plays.supportStances.clear();
+            plays.supportStanceReset = slots.supportStanceReset;
+            return plays;
+        }
+    } // namespace
+
+    float ScaleKeys::At(float seconds) const {
+        if (keys.empty()) return 1;
+        if (seconds <= keys.front().first) return keys.front().second;
+        for (std::size_t key = 1; key < keys.size(); ++key) {
+            if (seconds > keys[key].first) continue;
+            const auto& [fromTime, fromScale] = keys[key - 1];
+            const auto& [toTime, toScale] = keys[key];
+            return toTime > fromTime ? fromScale + (toScale - fromScale) * (seconds - fromTime) / (toTime - fromTime) : toScale;
+        }
+        return keys.back().second;
+    }
+
+    std::vector<ScaleKeys> FindScales(const ChampionModel::Clips& clips, const std::vector<ScaleNames>& names, const AbilityChains& abilities, std::span<const Stance> postures, std::span<const PostureStance> treePostures, const Stance& usual) {
+        std::vector<ScaleKeys> scales;
+        for (const auto& each : names) {
+            ScaleKeys found{each.clip.empty() ? -1 : clips.Find(each.clip), clips.FindJoint(each.joint), each.keys};
+            if ((found.clip < 0 && !each.clip.empty()) || found.joint < 0 || found.keys.empty()) continue;
+            std::stable_sort(found.keys.begin(), found.keys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            scales.push_back(std::move(found));
+        }
+
+        const auto isUsual = [&usual](int clip) { return clip == usual.idle || clip == usual.jumpUp || clip == usual.jumpDown || clip == usual.land || std::find(usual.run.begin(), usual.run.end(), clip) != usual.run.end(); };
+        const auto hasScale = [&scales](int clip, int joint) { return std::any_of(scales.begin(), scales.end(), [clip, joint](const ScaleKeys& each) { return each.clip == clip && each.joint == joint; }); };
+        const auto show = [&](int clip, int joint) {
+            if (clip >= 0 && !isUsual(clip) && !hasScale(clip, joint)) scales.push_back({clip, joint, {{0.0f, 1.0f}}});
+        };
+
+        const auto holdStance = [&](int joint, const Stance& stance) {
+            for (const int clip : {stance.idle, stance.jumpUp, stance.jumpDown, stance.land})
+                show(clip, joint);
+            for (const int clip : stance.run)
+                show(clip, joint);
+        };
+
+        const auto holdsJoint = [&scales](int start, int end, int joint) {
+            for (const auto& each : scales) {
+                if (each.joint != joint || each.keys.empty()) continue;
+                if (each.clip == start && each.keys.back().second >= 0.5f) return true;
+                if (each.clip == end && each.keys.front().second >= 0.5f) return true;
+            }
+            return false;
+        };
+
+        // A joint the tree holds hidden that an ability's intro brings out (or outro puts away) stays out through its hold and posture.
+        std::vector<int> hiddenJoints;
+        for (const auto& each : scales)
+            if (each.clip < 0 && std::find(hiddenJoints.begin(), hiddenJoints.end(), each.joint) == hiddenJoints.end()) hiddenJoints.push_back(each.joint);
+        for (const int joint : hiddenJoints) {
+            for (std::size_t slot = 0; slot < abilities.size(); ++slot) {
+                const AbilityClips& chain = abilities[slot];
+                if (!holdsJoint(chain.start, chain.end, joint)) continue;
+                show(chain.hold, joint);
+                if (slot < postures.size()) holdStance(joint, postures[slot]);
+            }
+            for (const PostureStance& posture : treePostures) {
+                if (!holdsJoint(posture.intro, posture.outro, joint)) continue;
+                holdStance(joint, posture.stance);
+                show(posture.moving, joint);
+                show(posture.idleAlternate, joint);
+            }
+        }
+        return scales;
+    }
+
+    Moves Find(const ChampionModel::Clips& clips, const TreeSlots& slots) {
+        std::vector<Words> names;
+        names.reserve(clips.all.size());
+        for (const auto& clip : clips.all)
+            names.push_back(Split(clip.name));
+
+        Moves moves;
+        const auto families = ReadRunFamilies(names);
+        const auto* usual = UsualFamily(families);
+        moves.facesMovement = usual && usual->second.count == 1;
+        // A single clip is a way of travelling and not a stance, so it says nothing about the other moves.
+        const std::string stance = usual && !moves.facesMovement ? usual->first : std::string();
+        moves.stance = ReadStance(names, stance, usual ? WithEveryDirection(usual->second.clips) : Stance{}.run);
+        if (const auto* swapped = usual ? SwappedFamily(names, families, usual->first) : nullptr) moves.swapped = ReadStance(names, swapped->first, WithEveryDirection(swapped->second.clips));
+        TakeClimb(moves.stance, moves.swapped, clips, slots);
+
+        moves.soar = {clips.Find("soar_intro"), clips.Find("soar_idle"), clips.Find("soar_run_f"), clips.Find("soar_outro"), clips.Find("soar_bank_cc"), clips.Find("soar_bank_lc"), clips.Find("soar_bank_rc"), clips.Find("soar_bank_cu"), clips.Find("soar_bank_cd")};
+        moves.upperBody = clips.FindJoint("spine");
+        moves.abilities = ReadAbilities(clips, slots, moves.stance.idle);
+        moves.support = ChainOf(clips, slots[TreeSlot::Support], moves.stance.idle);
+        moves.deviceSlots = ReadDeviceSlots(clips, slots, moves.stance.idle);
+        const auto aims = ReadAims(clips, slots);
+        const auto aimAt = [&aims](int index) { return index >= 0 && static_cast<std::size_t>(index) < aims.size() ? aims[static_cast<std::size_t>(index)] : nullptr; };
+        moves.aimsRead = !aims.empty();
+        for (std::size_t slot = 0; slot < moves.aims.size(); ++slot)
+            moves.aims[slot] = aimAt(slots.slotAims[slot]);
+        for (DeviceSlot& slot : moves.deviceSlots)
+            for (const auto& named : slots.deviceSlots)
+                if (named.equip == slot.equip) slot.aim = aimAt(named.aim);
+        for (std::size_t ability = 0; ability < AbilitySlots; ++ability) {
+            const StanceNames& legs = slots.slots[static_cast<std::size_t>(TreeSlot::Alt) + ability].legs;
+            moves.postures[ability] = legs.run[0].empty() ? PostureOf(clips, moves.abilities[ability], moves.stance.idle) : TreeStance(clips, legs, moves.stance);
+        }
+        moves.fireModes = ReadFireModes(clips, slots, moves.stance.idle);
+        TakeTreeFire(moves.fireModes, moves.stance, clips, names, slots, false);
+        moves.treePostures = ReadPostures(clips, slots);
+        moves.tree = ReadTreePlays(clips, slots, moves.stance);
+        if (moves.fireModes.empty()) TakeFireChain(moves.stance, moves.tree, clips, slots[TreeSlot::Fire]);
+        moves.fallBlends = slots.fallBlends;
+        moves.roll = {slots.roll.joint.empty() ? -1 : clips.FindJoint(slots.roll.joint), slots.roll.axis, slots.roll.degreesPerSecond};
+        for (const std::string& name : slots.roll.clips)
+            if (const int clip = clips.Find(name); clip >= 0) moves.roll.clips.push_back(clip);
+        for (const SpinnerNames& names : slots.spinners)
+            if (const int joint = clips.FindJoint(names.joint); joint >= 0 && (names.spinning || names.whileFiring)) moves.spinners.push_back({joint, names.axis, names.degreesPerSecond, names.whileFiring, names.spinUp, names.spinDown});
+        for (const auto& transition : slots.turn.transitions)
+            if (const int clip = clips.Find(transition.clip); clip >= 0) moves.turn.transitions.push_back({transition.degrees, clip});
+        if (moves.turn.Any()) {
+            moves.turn.threshold = slots.turn.threshold;
+            moves.turn.blend = slots.turn.blend;
+            moves.turn.switchShare = slots.turn.switchShare;
+        }
+        moves.emote = clips.Find("emote");
+        return moves;
+    }
+
+    Ride FindRide(const ChampionModel::Clips& clips) {
+        const auto find = [&clips](std::initializer_list<std::string_view> names) {
+            for (const auto name : names) {
+                if (const int clip = clips.Find("mount_" + std::string(name)); clip >= 0) return clip;
+                if (const int clip = clips.Find(name); clip >= 0) return clip;
+            }
+            return -1;
+        };
+
+        Ride ride;
+        ride.stance.idle = find({"idle"});
+        ride.stance.run[0] = find({"run_f"});
+        // Only a mount ridden on a socket has these, and no turning to where it goes.
+        if (const int back = find({"run_b"}); back >= 0) {
+            ride.stance.run[2] = find({"run_r"});
+            ride.stance.run[4] = back;
+            ride.stance.run[6] = find({"run_l"});
+        }
+
+        ride.stance.jumpUp = find({"jump_upstate"});
+        ride.stance.jumpDown = find({"jump_downstate"});
+        ride.stance.land = find({"jump_land"});
+        ride.leanCentre = find({"lean_c", "cc", "aims_c"});
+        ride.leanLeft = find({"lean_l", "lc", "aims_l"});
+        ride.leanRight = find({"lean_r", "rc", "aims_r"});
+        ride.summon = clips.Find("mountsummon") >= 0 ? clips.Find("mountsummon") : clips.Find("summon");
+        return ride;
+    }
+
+    HandMoves FindHands(const ChampionModel::Clips& clips, const TreeSlots& slots) {
+        std::vector<Words> names;
+        names.reserve(clips.all.size());
+        for (const auto& clip : clips.all)
+            names.push_back(Split(clip.name));
+        const auto slot = [&](TreeSlot which) { return clips.Find(slots[which].start); };
+
+        HandMoves moves;
+        const auto families = ReadRunFamilies(names);
+        // Sha Lin's plain clips hold the bow as idle does, and "drawn" is aiming with it. Seris's only
+        // runs are those of an ability, which would turn into it at every step.
+        const auto plain = families.find("");
+        const auto* usual = plain != families.end() ? &*plain : UsualFamily(families);
+        if (usual && !usual->first.empty() && !IsUsualStance(usual->first)) usual = nullptr;
+        const std::string stance = usual ? usual->first : std::string();
+        moves.stance = ReadHandStance(clips, names, stance, usual ? WithEveryDirection(usual->second.clips) : Stance{}.run);
+        // The tree names the additive ("add_sprint_f"), which the set keeps as bare differences: layered against the idle as
+        // a run is, it pulled every joint to the eye. The whole pose beside it ("sprint_f") layers as the usual runs do.
+        const auto wholePose = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name.starts_with("add_") ? name.substr(4) : name); };
+        if (moves.stance.run[0] >= 0 && wholePose(slots.runAdditives[0]) == moves.stance.run[0])
+            for (int direction = 1; direction < RunDirections; ++direction)
+                if (const int run = wholePose(slots.runAdditives[direction]); run >= 0) moves.stance.run[direction] = run;
+        const int treeIdle = slot(TreeSlot::Idle);
+        if (moves.stance.idle < 0 || NamedPlainly(names, stance, treeIdle, {"idle"})) moves.stance.idle = treeIdle;
+        const int idle = moves.stance.idle;
+        // The tree's slot is what firing really plays, as Grover's "axe_throw", while sets keep old "fire"
+        // clips nothing plays. Only a lead-in in that slot leaves it to the names.
+        const int fire = slot(TreeSlot::Fire);
+        const bool namedFire = moves.stance.fires && NamedPlainly(names, stance, moves.stance.fire[0], {"fire"});
+        if (fire >= 0 && fire != idle && !(namedFire && OnlyLeadsIn(names[fire]))) TakeShotsLike(moves.stance, clips, fire);
+        const int reload = slot(TreeSlot::Reload);
+        if (!NamedPlainly(names, stance, moves.stance.reload, {"reload"}) && reload >= 0 && reload != idle) moves.stance.reload = reload;
+        if (const auto* swapped = usual ? SwappedToInFirstPerson(names, families, usual->first) : nullptr) moves.swapped = ReadHandStance(clips, names, swapped->first, WithEveryDirection(swapped->second.clips));
+        TakeClimb(moves.stance, moves.swapped, clips, slots);
+        const auto treeLoops = [&](int clip) { return std::any_of(slots.postures.begin(), slots.postures.end(), [&](const PostureNames& posture) { return !posture.idle.empty() && clips.Find(posture.idle) == clip; }); };
+        for (Stance* each : {&moves.stance, &moves.swapped}) {
+            if (each->stunned < 0 || treeLoops(each->stunned)) continue;
+            const Words& words = names[static_cast<std::size_t>(each->stunned)];
+            each->stunnedOnce = std::find(words.begin(), words.end(), "loop") == words.end();
+        }
+        moves.abilities = ReadAbilities(clips, slots, idle);
+        moves.support = ChainOf(clips, slots[TreeSlot::Support], idle);
+        moves.deviceSlots = ReadDeviceSlots(clips, slots, idle);
+        moves.fireModes = ReadFireModes(clips, slots, idle);
+        TakeTreeFire(moves.fireModes, moves.stance, clips, names, slots, true);
+        moves.tree = ReadTreePlays(clips, slots, moves.stance);
+        TakeFireChain(moves.stance, moves.tree, clips, slots[TreeSlot::Fire]);
+        moves.treePostures = ReadPostures(clips, slots);
+        for (const auto& names : slots.abilityRuns) {
+            HandMoves::AbilityRun run{names.equip};
+            for (int direction = 0; direction < RunDirections; ++direction)
+                run.run[direction] = wholePose(names.run[direction]);
+            run.run = WithEveryDirection(run.run);
+            if (run.run[0] >= 0) moves.abilityRuns.push_back(run);
+        }
+
+        moves.runSpeeds = slots.runSpeeds;
+        moves.gates = slots.gates;
+        moves.fallBlends = slots.fallBlends;
+        moves.helplessBlend = slots.helplessBlend;
+        const auto clipNamed = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
+        for (const auto& names : slots.jumpSwaps)
+            moves.jumpSwaps.push_back({names.slots, clipNamed(names.up), clipNamed(names.upLoop), clipNamed(names.down), clipNamed(names.land), clipNamed(names.still)});
+        for (const auto& names : slots.drones) {
+            const Drone drone{names.left, clips.FindJoint(names.joint), clipNamed(names.inactive), clipNamed(names.spawned), clipNamed(names.idle), clipNamed(names.destroyed)};
+            if (drone.joint >= 0 && drone.inactive >= 0) moves.drones.push_back(drone);
+        }
+
+        // A drone's branch may hold another's (Vivian's left from drone_bn, the right from r_drone_bn below it): then its own
+        // joints are the branch's children that hold no other drone.
+        const auto holds = [&clips](int ancestor, int joint) {
+            for (; joint >= 0; joint = clips.parents[static_cast<std::size_t>(joint)])
+                if (joint == ancestor) return true;
+            return false;
+        };
+
+        for (auto& drone : moves.drones) {
+            const auto holdsOther = [&](int joint) { return std::any_of(moves.drones.begin(), moves.drones.end(), [&](const Drone& other) { return &other != &drone && holds(joint, other.joint); }); };
+            if (!holdsOther(drone.joint)) {
+                drone.own.push_back(drone.joint);
+                continue;
+            }
+            for (int joint = 0; joint < static_cast<int>(clips.parents.size()); ++joint)
+                if (clips.parents[static_cast<std::size_t>(joint)] == drone.joint && !holdsOther(joint)) drone.own.push_back(joint);
+        }
+        return moves;
+    }
+} // namespace MatchLedger::ChampionMoves

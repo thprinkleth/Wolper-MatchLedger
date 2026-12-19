@@ -1,0 +1,481 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+#include "FightView/MatchLedgerEffectLook.h"
+#include "Assets/MatchLedgerGameFiles.h"
+#include "Support/MatchLedgerImage.h"
+#include "FightView/MatchLedgerMapScene.h"
+#include "FightView/MatchLedgerShotFlight.h"
+#include "Product/MatchLedgerQuality.h"
+
+// The game's own particle effects (UE3 particle systems), read from the player's game files and played
+// back as a pure function of an effect's age: every particle's birth, place, size and colour come
+// from its emitter's baked curves and a random number made from the effect's seed and its own index,
+// so a picture at any moment is the same however that moment was reached. Engine units and seconds.
+namespace MatchLedger::Effects {
+    // A particle system by name, numbered for this process. 0 is none.
+    using SystemId = int;
+    // Any thread.
+    SystemId Intern(const std::string& name);
+    // The system with particle parameters set by name, as the game's script sets an area's radius on its effects
+    // (ParticleSystemComponent.SetFloatParameter): a distribution fed by one takes the value through its own input and
+    // output range, where it otherwise takes its constant.
+    struct Parameter {
+        std::string_view name;
+        float value = 0;
+    };
+
+    SystemId Intern(const std::string& name, std::span<const Parameter> parameters);
+    // The same system as `system` with these parameters set, 0 for none. Any thread.
+    SystemId WithParameters(SystemId system, std::span<const Parameter> parameters);
+    // A decal the game projects on the ground under an effect (a DATA_SET_SPECIAL_FX_DECALS row), as a system of its own:
+    // its material's picture lying flat, width by height engine units. One material for everyone, or one each for the
+    // owner, their team and their opponents (the row's material group); empty for none.
+    struct DecalMaterials {
+        std::string everyone, owner, friendly, enemy;
+    };
+
+    SystemId InternDecal(const DecalMaterials& materials, float width, float height);
+
+    // What a weapon's fire mode shows, by when it shows it, each system with its scale.
+    enum class Role : std::uint8_t {
+        Flight, // Around a projectile while it flies.
+        Impact, // Where a shot stops on the map.
+        Hit,    // Where a shot stops on a player.
+        Fizzle, // Where a shot runs out without hitting anything or going off.
+        InAir,  // Where a projectile that goes off at its range does so.
+        Bounce, // On a grenade each time it bounces off fast enough (TgProj_FreeGrenade's ProjectileBounce).
+        Fuse,   // On a grenade from when it lands until it goes off (ProjectileLandExplodeTimer).
+        Extra,  // Besides the hit or wall effect wherever a projectile goes off (a class's PlayAdditionalHitFX).
+        // A projectile's Generic1 wherever it goes off, where its owner's talent asks for it: Sand Trap's blast
+        // (TgProj_ImpalerArrow.PlayHitTargetFX while TgPawn_Longbow.r_bExplosiveImpalerArrow).
+        Blast,
+        // In place of its hit or wall effect where something else set it off (the server's special explosion): Fire Spit's
+        // burst as Drogoz's rocket meets it (TgProj_Loogie.HideProjectile's Loogie_Explosion).
+        Detonated,
+        // In place of its hit, wall and in-air effects where its owner's talent asks for it: Pyromania's
+        // (TgProj_Pyreball's ImaniPyromaniaExplosion while r_bIsDragonsFire).
+        TalentBurst,
+        Tracer, // An instant shot's beam from the muzzle to where it hit.
+        Muzzle, // At the muzzle as it fires.
+        Loop,   // On the weapon for as long as it keeps firing, as Fernando's flames.
+        Screen, // Over the owner's own screen while the weapon's loop runs (a camera system of the loop's row).
+        Count
+    };
+
+    struct Placed {
+        SystemId system = 0;
+        float scale = 1;
+        bool operator==(const Placed&) const = default;
+    };
+
+    struct ShotEffects {
+        std::array<std::vector<Placed>, static_cast<std::size_t>(Role::Count)> roles;
+        const std::vector<Placed>& Of(Role role) const {
+            return roles[static_cast<std::size_t>(role)];
+        }
+    };
+
+    // A baked distribution (FRawDistribution): entries over time, each a value or, for a random one, a low
+    // and a high value, or for an extreme one, either. Empty when the game sets it at run time.
+    struct Curve {
+        std::vector<float> values; // Without the table's leading low and high.
+        std::uint8_t width = 1;    // 1 or 3.
+        std::uint8_t op = 1;       // 1 plain, 2 random between, 3 one end or the other.
+        float start = 0, scale = 0;
+        bool Present() const {
+            return !values.empty();
+        }
+
+        // Writes `width` values. Random is in [0, 1).
+        void At(float time, float random, float* out) const;
+    };
+
+    enum class Kind : std::uint8_t {
+        Sprite,
+        Mesh,
+        Ribbon, // A strip through the particles in the order they were born.
+        Beam    // A strip from the emitter to a target.
+    };
+
+    enum class Channel : std::uint8_t {
+        Everyone = 0,
+        Owner = 1,
+        Friendly = 2,
+        Enemy = 4
+    };
+
+    enum class Blend : std::uint8_t {
+        Opaque,
+        Masked,
+        Translucent,
+        Additive
+    };
+
+    enum class Facing : std::uint8_t {
+        Camera,       // Square, facing the eye.
+        Rectangle,    // As Camera, with its own width and height.
+        Velocity,     // Stretched along where it moves.
+        LockedFacing, // Lying across an axis of the emitter, as rings on a wall.
+        LockedRoll    // Turning about an axis of the emitter to face the eye.
+    };
+
+    struct Burst {
+        int count = 0, countLow = -1;
+        float time = 0; // Share of the loop.
+    };
+
+    // A module that sets or scales size or colour, in the emitter's order.
+    struct Step {
+        enum class What : std::uint8_t {
+            SizeMultiplyLife,
+            SizeScale,
+            // Size times value times the particle's speed, each axis then held between lowest and highest where those
+            // are above zero (Paladins' ParticleModuleSizeMultiplyVelocity with CapMinSize and CapMaxSize).
+            SizeMultiplyVelocity,
+            ColorOverLife,
+            ColorScaleOverLife,
+        } what;
+        Curve value, alpha;
+        std::array<bool, 3> axes{true, true, true};
+        std::array<float, 3> lowest{}, highest{};
+    };
+
+    // A value the emitter hands its material for each particle (ParticleModuleParameterDynamic).
+    struct DynamicParameter {
+        enum class From : std::uint8_t {
+            Value,
+            VelocityX,
+            VelocityY,
+            VelocityZ,
+            Speed
+        } from = From::Value;
+        Curve value;
+        bool emitterTime = false, spawnOnly = false, scaleVelocity = false;
+    };
+
+    struct Emitter {
+        Kind kind = Kind::Sprite;
+        std::uint8_t channels = 0;         // Channel bits, 0 for everyone.
+        int material = -1;                 // In System::materials, -1 draws nothing.
+        int mesh = -1;                     // In System::meshes for a mesh emitter.
+        std::vector<int> sectionMaterials; // A mesh emitter's material for each section of its mesh, -1 for none.
+        EffectLook::Factory factory = EffectLook::Factory::Sprite;
+        bool dynamic = false; // It has dynamic parameters; without, the material sees ones.
+        std::array<DynamicParameter, 4> dynamicParameters;
+        bool blendFrames = false; // Sub-images blend into the next.
+        bool endless = false;     // A lifetime of zero: a particle lives until the effect stops.
+        bool localSpace = false, killOnDeactivate = false, delayFirstLoopOnly = false;
+        float duration = 1, delay = 0;
+        int loops = 0; // 0 for ever.
+        int framesX = 1, framesY = 1;
+        bool randomFrame = false;
+        Facing facing = Facing::Camera;
+        bool rectangle = false; // Sized by its X and Y; any other sprite is a square of its X.
+        int lockAxis = 0;       // 0 x, 1 y, 2 z of the emitter.
+        float lockSign = 1;     // Toward or away from the axis.
+        Curve rate, rateScale;  // Particles a second over the loop.
+        // Where the rate changes over the loop, as an explosion's fire that starts a moment in and dies away: the particles
+        // made by each of even steps through its first `madeUntil` seconds, and a second after that. Empty for a steady rate.
+        std::vector<float> made;
+        float madeUntil = 0;
+        float madeAfter = 0;
+        float perUnit = 0; // Particles per unit travelled, 0 for none.
+        // What its ParticleModuleSpawnPerUnit does to its own rate: none of it at all (bProcessSpawnRate off), or none while
+        // it moves faster than movingSpeed units a second (bIgnoreSpawnRateWhenMoving), as a mount's mane makes its own
+        // only standing still. Faster than jumpSpeed is a jump that spawns nothing by distance (MaxFrameDistance), 0 for none.
+        bool ownRate = true, ownRateOnlyStill = false;
+        float movingSpeed = 0, jumpSpeed = 0;
+        std::vector<Burst> bursts;
+        // Particles made where another emitter's are born, die or meet the map (ParticleModuleEventGenerator and
+        // ParticleModuleEventReceiverSpawn), as the glow and streaks on each of Koga's bullet holes and the bubbles where
+        // the drops falling over Yagorath's acid pool reach the ground: the events its own particles raise, and those of
+        // others it answers with `count` particles each. Events are numbered within the system.
+        enum class Moment : std::uint8_t {
+            Birth,
+            Death,
+            Contact
+        };
+
+        struct Raised {
+            int event = 0;
+            Moment moment = Moment::Birth;
+        };
+
+        struct Answered {
+            int event = 0;
+            Moment moment = Moment::Birth;
+            Curve count;
+        };
+
+        std::vector<Raised> raises;
+        std::vector<Answered> answers;
+        // Its particles stop where they meet the map (ParticleModuleCollision), checked `reach` times their size ahead of
+        // them from `delay` seconds into their life, while the effect is within `within` units of the eye: they die there,
+        // as Willo's exploding lines on the ground, or stay where they met it, as Fernando's flames on a wall. The bounces
+        // the game allows before that are not played.
+        struct Collision {
+            bool on = false, kills = false;
+            float reach = 3.5f, delay = 0, within = 1000;
+        } collision;
+        bool unseen = false; // Nothing of it can be drawn: it is kept for the events its particles raise.
+        Curve lifetime, startSize, startColor, startAlpha, startRotation, rotationRate, rotationRateLife;
+        Curve cameraOffset; // Engine units toward the eye, as ParticleModuleCameraOffset.
+        std::vector<Step> steps;
+        Curve startVelocity, radialVelocity, inheritVelocity, acceleration;
+        std::vector<Curve> startLocations; // One for each location module, added in turn: Fernando's shield lifts by 70 and lowers by 67.3.
+        // Where a particle is over its life in place of all the above (ParticleModuleLocationDirect), in the emitter's axes
+        // about where the emitter is now, and what is added to that as it stands: the four corners of Fernando's shield fly
+        // out from its middle this way.
+        Curve directLocation, directOffset;
+        bool velocityInWorld = false, accelerationInWorld = false;
+        // Velocity over life as a multiplier, with its integral over relative life sampled at even steps for where a particle has got to.
+        Curve velocityLife;
+        bool velocityLifeAbsolute = false;
+        std::vector<std::array<float, 3>> velocityLifeIntegral;
+        // Acceleration added over life (ParticleModuleAccelerationOverLifetime), with the speed and the distance it has given
+        // by each step of relative life, per second and per second squared of the particle's life: arrows a skin leaves
+        // stuck in a wall hang there for half their life, then drop.
+        Curve accelerationLife;
+        bool accelerationLifeInWorld = false;
+        std::vector<std::array<float, 3>> accelerationLifeSpeed, accelerationLifeReach;
+        struct Sphere {
+            Curve radius, velocityScale, startLocation;
+            std::array<bool, 3> positive{true, true, true}, negative{true, true, true};
+            bool surfaceOnly = false, velocity = false;
+        };
+
+        std::vector<Sphere> spheres;
+        struct Cylinder {
+            Curve radius, height, velocityScale, startLocation;
+            int axis = 2;
+            bool surfaceOnly = false, velocity = false;
+        };
+
+        std::vector<Cylinder> cylinders;
+        Curve orbitOffset, orbitRotation, orbitRotationRate;
+        Curve meshRotation, meshRotationRate;
+        // Rotation rates over life as multipliers (ParticleModuleRotationRateMultiplyLife and its mesh one), each with its
+        // integral as velocityLifeIntegral's, for how far a particle has turned: one whose turning slows to a stop stays turned.
+        Curve meshRotationRateLife;
+        std::vector<std::array<float, 3>> rotationLifeIntegral, meshRotationLifeIntegral;
+        Curve subImage;
+        // Sub-images played as a film at this many a second, round and round (ParticleModuleSubUVMovie), from the image
+        // movieStart, or from any when that is below zero: the wings of Lillith's bats.
+        Curve movieRate;
+        int movieStart = 0;
+        // Beams: how far one reaches with no target, and its width along its length when it tapers.
+        Curve beamDistance, taper;
+        bool tapers = false;
+        int beamCount = 1;  // The most beams alive at once: a spawn while that many live is dropped.
+        int beamPieces = 8; // Points along a beam.
+        int sheets = 1;     // Strips turned evenly about the beam's length, the first facing the eye.
+        // Beam noise: points across the beam's length pushed aside by `range` (along x, across y, up z, in the beam's own
+        // axes) times rangeScale, moving out from the straight line at `speed` units a second.
+        struct Noise {
+            int points = 0, fewest = 0;
+            Curve range;
+            float rangeScale = 1, speed = 0;
+        } noise;
+        float tileDistance = 0; // Ribbons and beams: units per repeat of the image along them, 0 for once.
+        float tiles = 1;        // A beam's repeats of its image along its length without tileDistance.
+        int trailLimit = 0;     // A ribbon's most particles, 0 for no limit of its own.
+        bool trailDiesWithSource = false;
+        bool meshFacesVelocity = false;
+        // Its colour curves go well below zero: the material reads them as numbers of its own, not as a colour, so it draws in white.
+        bool colorIsData = false;
+        // Distances from the eye its particles show between (ParticleModuleRequired's near and far culling): none nearer than
+        // nearCull, fading in until nearFade; fading out after farFade, none beyond farCull.
+        bool nearCulled = false, farCulled = false;
+        float nearCull = 0, nearFade = 0, farFade = 0, farCull = 0;
+    };
+
+    struct Material {
+        std::string name;
+        int look = -1;          // In System::look's materials, -1 without the game's shaders.
+        bool described = false; // The tool described it, so the plain drawing has its blend and image.
+        std::string blendName;  // As the tool read it, such as "blend_additive".
+        int image = -1;         // In System::images, -1 for a soft round shape.
+        Blend blend = Blend::Translucent;
+        // The image is a quarter of a round shape that the material mirrors into the whole, as the game's sphere packs.
+        bool mirrored = false;
+        std::array<float, 3> tint{1, 1, 1}; // The material's own colour, which the particle's multiplies.
+    };
+
+    // A mesh an emitter draws, in engine units about its own origin.
+    struct Mesh {
+        std::vector<MapScene::Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        int image = -1; // Its own colour, in System::images, when the emitter's material doesn't replace it.
+        float radius = 0;
+        struct Section {
+            std::uint32_t first = 0, count = 0; // In indices.
+            std::string material;               // Its own, lowercase.
+        };
+
+        std::vector<Section> sections;
+    };
+
+    // The game's images are 256 pixels square or less; every one is made that size for the GPU.
+    constexpr unsigned ImageSize = 256;
+    struct System {
+        std::vector<Emitter> emitters;
+        std::vector<Material> materials;
+        std::vector<Image> images; // ImageSize square with mips.
+        std::vector<Mesh> meshes;
+        float longest = 0; // Seconds a one-off of this system can last, capped.
+        // Seconds the game runs it ahead as it starts, so it shows as already going (ParticleSystem.WarmupTime): Barik's
+        // shot starts its smoke trail a second in, and a stun its flash, which the second of warm-up brings to the start.
+        float warmup = 0;
+        // Seconds each of its emitters waits more before a loop, somewhere between the two (DelayLow and Delay).
+        float delayLow = 0;
+        float delay = 0;
+        bool ground = false;                          // A decal: it lies on the floor below where it is placed.
+        bool collides = false;                        // An emitter's particles meet the map (Emitter::collision).
+        std::shared_ptr<const EffectLook::Look> look; // The game's shaders for its materials, null when none could be read.
+    };
+
+    // Reads each system not yet asked for: ahead of what the tool has waiting by default, as for a picture that shows it now,
+    // in turn when read ahead for later, or only once the tool is idle. Asking sooner for one still waiting brings it
+    // forward. Any thread.
+    void Request(const ShotEffects& effects, GameFiles::Priority priority = GameFiles::Priority::Urgent);
+    void Request(std::span<const Placed> systems, GameFiles::Priority priority = GameFiles::Priority::Urgent);
+    enum class Status {
+        Loading,
+        Missing, // Not in the game's files, or nothing in it can be drawn.
+        Ready
+    };
+
+    struct Loaded {
+        Status status = Status::Loading;
+        std::shared_ptr<const System> system;
+        // From the system's name and the same in every run, unlike its SystemId: for seeds that tell systems apart.
+        std::uint32_t seed = 0;
+    };
+
+    Loaded Read(SystemId id);
+
+    // What the player's graphics settings decide of the systems read from now on.
+    struct Limits {
+        Quality::TextureSizing textures{512};
+        // As the engine's ParticleLODBias: each emitter is read at this level of detail, or its last.
+        int particleLodBias = 0;
+        // Below the engine's DM_High each emitter spawns at its MediumDetailSpawnRateScale, and one at zero not at all.
+        int detailMode = 2;
+        bool dynamicDecals = true;
+        int materialQuality = 0; // PackageObjects::ReadMaterial's.
+
+        bool operator==(const Limits&) const = default;
+    };
+
+    void SetLimits(const Limits& limits);
+    // Forgets every system, and drops anything still being read when it arrives.
+    void Release();
+
+    // Who sees an effect, which picks among emitters made for the shooter, their team and their opponents.
+    enum class Relation : std::uint8_t {
+        Owner,
+        Friendly,
+        Enemy
+    };
+
+    struct Vec3 {
+        float x = 0, y = 0, z = 0;
+        bool operator==(const Vec3&) const = default;
+    };
+
+    // One effect at a moment: where its emitters are and how old it is.
+    struct Placement {
+        SystemId system = 0;
+        // Follows a projectile from its launch when set, else stays at `at` facing along `forward`.
+        std::shared_ptr<const ShotFlight::Flight> flight;
+        float flightFrom = 0; // Seconds into the flight it started.
+        // The way the body carrying it went, ending now, so that what it leaves in the world stays where it was left, as
+        // Evie's flight trail: an earlier moment of the effect is `at` moved as far as the path moved since then.
+        std::shared_ptr<const ShotFlight::Flight> carriedBy;
+        Vec3 at, forward{1, 0, 0};
+        Vec3 up{0, 0, 1}; // Where its z leans, square to forward: a camera system turned about the view.
+        Vec3 target;      // Where a beam ends.
+        // A beam's image runs from its source to its target instead of back, as Seris's heal beam slides its band out to
+        // the ally.
+        bool imageFromSource = false;
+        float age = 0;          // Seconds since it started.
+        float activeFor = 1e9f; // Seconds it spawns for: a projectile's until it stops.
+        float scale = 1;
+        float fade = 1; // Scales every particle's colour and opacity, as a shield does with its health.
+        std::uint32_t seed = 0;
+        Relation relation = Relation::Enemy;
+        // Drawn over the world, as the engine's foreground group draws a camera lens effect (TgEmitter_CameraEffect).
+        bool foreground = false;
+        // Engine units, for the emitters the game stops drawing far away and the collisions it checks only nearby. 0 draws
+        // them all and checks none.
+        float fromEye = 0;
+        // What plays on the first-person weapon the game draws through that mesh's own lens (TgSpecialFx.AdjustEffectFOV),
+        // narrower than the view's: seen from lensEye looking along lensAhead (a unit vector), its particles reach this many
+        // times as far across the view and are as many times their size. 1 for anything else.
+        float lens = 1;
+        Vec3 lensEye, lensAhead{1, 0, 0};
+        bool operator==(const Placement&) const = default;
+    };
+
+    // What a moment of effects draws, in engine units, for the GPU to face toward the eye. Colours are the particle's
+    // own, as the game's shaders take them; FallbackColor gives what the plain drawing paints.
+    struct Sprite {
+        Vec3 at;
+        Vec3 axis; // Along velocity, or the locked axis; zero for none.
+        float width = 0, height = 0, rotation = 0;
+        float towardEye = 0; // Engine units it is drawn nearer the eye than it stands, further when negative.
+        std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
+        std::uint16_t frame = 0, nextFrame = 0; // Of the image's framesX by framesY.
+        float frameBlend = 0;                   // How far toward nextFrame.
+        Facing facing = Facing::Camera;
+    };
+
+    struct StripPoint {
+        Vec3 at;
+        float width = 0, u = 0;
+        std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
+    };
+
+    struct MeshParticle {
+        float transform[3][4]{}; // Engine units, rows.
+        std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
+        float towardEye = 0; // As a sprite's: Ying's mirror ring sits just in front of the glass it is centred in.
+    };
+
+    std::array<float, 4> FallbackColor(const System& system, const Emitter& emitter, std::array<float, 4> color);
+    // Everything one emitter of one effect draws, which the GPU draws together.
+    struct Batch {
+        const System* system = nullptr;
+        int emitter = 0;
+        Vec3 origin;                        // For ordering batches by distance.
+        std::uint32_t first = 0, count = 0; // In sprites, strip points or meshes, by the emitter's kind.
+        float age = 0;                      // The effect's, which the game's materials take as their time.
+        std::array<float, 3> ambient{};     // The map's light where the effect is, which lit materials take; zero leaves them dark.
+    };
+
+    struct Frame {
+        std::vector<Batch> batches;
+        std::vector<Sprite> sprites;
+        std::vector<StripPoint> points;
+        std::vector<MeshParticle> meshes;
+        void Clear() {
+            batches.clear();
+            sprites.clear();
+            points.clear();
+            meshes.clear();
+        }
+    };
+
+    // Adds what the effect shows at its age. The system must stay alive while the frame is used.
+    void Simulate(const System& system, const Placement& placement, Frame& frame);
+    // Whether an effect of this system is over at this age, having stopped spawning after activeFor.
+    bool Over(const System& system, float age, float activeFor);
+    // The share of a particle that shows this far from the eye by its emitter's near and far culling: 1 without either.
+    float SeenAt(const Emitter& emitter, float distance);
+} // namespace MatchLedger::Effects

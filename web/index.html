@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay · Match Ledger</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<style>
+  @font-face { font-family: "Montserrat Variable"; font-weight: 100 900; font-display: swap;
+               src: url("/fonts/Montserrat-Variable.woff2") format("woff2-variations"); }
+  html, body { margin: 0; height: 100%; background: #11111b; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  #status { position: fixed; left: 20px; bottom: 14px; color: #a6adc8;
+            font: 13px "Montserrat Variable", "Montserrat", ui-sans-serif, system-ui, sans-serif; }
+  #drop { position: fixed; inset: 0; display: none; place-items: center; background: rgba(17, 17, 27, 0.85);
+          color: #cdd6f4; font: 600 19px "Montserrat Variable", "Montserrat", ui-sans-serif, system-ui, sans-serif;
+          border: 2px dashed #b4befe; }
+  #drop.shown { display: grid; }
+</style>
+<canvas id="canvas" tabindex="-1"></canvas>
+<div id="status" role="status"></div>
+<div id="drop">Drop the match to open it</div>
+<script src="game-folder-page.js"></script>
+<script>
+  // Match Ledger's page: the game folder first, then the viewer. A match comes from ?stats=&recording= links (the
+  // report site's files) or is dropped on the page: its save and recording, or the replay.zip the report site hands
+  // out. The viewer saves it in the page's storage and opens it, and History keeps it as the game's does. With
+  // ?live=, the match is followed while it is streamed instead (Match Ledger Live).
+  const status = document.getElementById('status');
+  const drop = document.getElementById('drop');
+  const say = (text) => { status.textContent = text || ''; };
+  const query = new URLSearchParams(location.search);
+  // `?warm`: the page loads its match only to have it kept, in a frame nobody sees. It asks its viewer nothing, and
+  // tells the page around it how the load went.
+  const warm = query.has('warm');
+  const tell = (state) => { if (parent !== self) parent.postMessage({wolperReplay: state}, location.origin); };
+  const giveUp = (state) => { if (warm) tell(state); };
+
+  // `?live=<a stream's API address>`: the match someone streams, followed as the server releases it. Only an address
+  // on this site: a link must not be able to point the viewer, signed in as its visitor, at someone else's server.
+  const live = (() => {
+    try {
+      const asked = new URL(query.get('live') || '', location.href);
+      return query.get('live') && asked.origin === location.origin ? asked.pathname.replace(/\/+$/, '') : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  window.Module = {
+    canvas: document.getElementById('canvas'),
+    // The stream's bytes as they arrive, which the viewer takes and grows the match from.
+    liveBytes: live ? [] : undefined,
+    print: (text) => console.log(text),
+    printErr: (text) => console.error(text),
+    matchImports: [],
+    onMatchImported: async (problem, unsaved) => {
+      const match = importing;
+      importing = null;
+      if (unsaved && match && !match.again) {
+        say('Making room in this browser’s storage');
+        if ((await WolperGameFolder.makeRoom()) > 0) return bringIn(match.save, match.recording, true);
+      }
+      if (unsaved) problem = 'This browser’s storage for the site is full. Clear the site’s data in the browser’s settings, then reload.';
+      say(problem);
+      if (problem) giveUp('failed');
+    },
+    // 'shown' with the first picture, 'loaded' with nothing left to load.
+    onLoadState: (state) => {
+      tell(state);
+      if (state === 'loaded') keepNext();
+    },
+    onGraphicsFailed: () => warm ? giveUp('failed') : WolperGameFolder.notice('The 3D view stopped',
+      'The browser lost the graphics card, as after a driver update or reset, or when the computer switches graphics cards. ' +
+      'Reload the page to go on.'),
+  };
+
+  // The replays the page was told come next (`?next=`, a JSON list of {stats, recording, watch}) are loaded one after
+  // another in a frame nobody sees, once this one has nothing left to load and while the page has the game folder:
+  // what they read and convert is kept, so each opens as a replay seen before does. A load takes a few gigabytes of
+  // memory and most of a few cores for half a minute, so not on a computer with under eight processors or 8 GB.
+  const MostKeptAhead = 3;
+  async function keepNext() {
+    // With the storage full, nothing they load would be kept, and each would cost a first visit's memory.
+    if (warm || !query.get('next') || !WolperGameFolder.hasFolder() || WolperGameFolder.storageFull) return;
+    if (navigator.hardwareConcurrency < 8 || navigator.deviceMemory < 8) return;
+    let next = [];
+    try {
+      next = JSON.parse(query.get('next'));
+    } catch {
+    }
+    for (const match of Array.isArray(next) ? next.slice(0, MostKeptAhead) : []) {
+      if (!match || !match.stats || !match.recording) continue;
+      const page = new URL(location.pathname, location.href);
+      page.search = new URLSearchParams({warm: '1', stats: match.stats, recording: match.recording, watch: match.watch || ''}).toString();
+      const frame = document.createElement('iframe');
+      // In the page and drawn, as the browser runs no frames for one that isn't, but behind everything.
+      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:64px;height:36px;border:0;opacity:0;pointer-events:none;z-index:-1';
+      frame.tabIndex = -1;
+      frame.setAttribute('aria-hidden', 'true');
+      frame.src = page.href;
+      document.body.appendChild(frame);
+      const state = await new Promise((resolve) => {
+        const done = (state) => {
+          removeEventListener('message', heard);
+          clearTimeout(late);
+          resolve(state);
+        };
+        const heard = (event) => {
+          const said = event.data && event.data.wolperReplay;
+          if (event.source === frame.contentWindow && event.origin === location.origin && ['loaded', 'failed', 'no-folder'].includes(said)) done(said);
+        };
+        addEventListener('message', heard);
+        const late = setTimeout(() => done('late'), 240000);
+      });
+      // What it read last is written a moment after.
+      if (state === 'loaded') await new Promise((resolve) => setTimeout(resolve, 5000));
+      frame.remove();
+      console.log(`Next replay kept ahead: ${state}`);
+      if (state !== 'loaded') break;
+    }
+  }
+
+  // The match being saved, kept until the viewer says how that went, to send again once room is made.
+  let importing = null;
+  function bringIn(save, recording, again = false) {
+    say('Opening the match');
+    importing = {save, recording, again};
+    Module.matchImports.push([save, recording]);
+  }
+
+  // The entries of a zip file, inflated with the browser's own decompressor.
+  async function unzip(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let end = bytes.length - 22;
+    while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0) return null;
+    const entries = new Map();
+    let at = view.getUint32(end + 16, true);
+    for (let count = view.getUint16(end + 10, true); count > 0; count--) {
+      const method = view.getUint16(at + 10, true);
+      const size = view.getUint32(at + 20, true);
+      const nameLength = view.getUint16(at + 28, true);
+      const extra = view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+      const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
+      const local = view.getUint32(at + 42, true);
+      const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+      const stored = bytes.subarray(start, start + size);
+      entries.set(name, method === 0 ? stored
+        : new Uint8Array(await new Response(new Blob([stored]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()));
+      at += 46 + nameLength + extra;
+    }
+    return entries;
+  }
+
+  async function bringInFiles(files) {
+    const byKind = (entries, kind) => [...entries].find(([name]) => name.toLowerCase().endsWith(kind))?.[1];
+    let entries = new Map();
+    for (const file of files) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (file.name.toLowerCase().endsWith('.zip')) entries = new Map([...entries, ...((await unzip(bytes)) || [])]);
+      else entries.set(file.name, bytes);
+    }
+    const save = byKind(entries, '.json'), recording = byKind(entries, '.wls');
+    if (save && recording) bringIn(save, recording);
+    else say('Drop a match’s save and recording together, or its replay.zip.');
+  }
+
+  async function bringInLinks() {
+    const stats = query.get('stats'), recording = query.get('recording');
+    if (!stats || !recording) return;
+    say('Downloading the match');
+    try {
+      const [save, frames] = await Promise.all([stats, recording].map(async (url) => {
+        const response = await fetch(url, {credentials: 'same-origin'});
+        if (!response.ok) throw new Error(response.status);
+        return new Uint8Array(await response.arrayBuffer());
+      }));
+      bringIn(save, frames);
+    } catch {
+      say('The match could not be downloaded. Reload the page to try again.');
+      giveUp('failed');
+    }
+  }
+
+  // The server holds each chunk of the recording for the stream's delay; each answer is every chunk released since the
+  // last, waited for up to 25 s. The viewer needs them all, in order, from the first.
+  async function followLive() {
+    let after = null;
+    let failures = 0;
+    while (true) {
+      let response = null;
+      try {
+        response = await fetch(`${live}/file?wait=25${after === null ? '' : `&after=${after}`}`, {credentials: 'same-origin', cache: 'no-store'});
+      } catch {
+      }
+      if (!response || response.status === 429 || response.status >= 500) {
+        failures++;
+        say('The stream’s server can’t be reached. Trying again.');
+        await new Promise((resolve) => setTimeout(resolve, Math.min(30, 2 ** failures) * 1000));
+        continue;
+      }
+      if (response.status === 401) return say('This match has a viewing password. Enter it on its page, then reload.');
+      if (!response.ok) return say('This match can’t be watched any more.');
+      failures = 0;
+      say('');
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length) Module.liveBytes.push(bytes);
+      after = response.headers.get('X-Live-Next') ?? after;
+      const state = response.headers.get('X-Live-State');
+      if (state === 'stopped') return say('The stream stopped before the match ended.');
+      if (state === 'finished') return;
+    }
+  }
+
+  let dragDepth = 0;
+  addEventListener('dragenter', (event) => { event.preventDefault(); dragDepth++; drop.classList.add('shown'); });
+  addEventListener('dragleave', () => { if (--dragDepth <= 0) drop.classList.remove('shown'); });
+  addEventListener('dragover', (event) => event.preventDefault());
+  addEventListener('drop', (event) => {
+    event.preventDefault();
+    dragDepth = 0;
+    drop.classList.remove('shown');
+    bringInFiles(event.dataTransfer.files);
+  });
+
+  // What stops this browser from showing the replay, as a title and what to do, or null.
+  async function problem() {
+    const agent = navigator.userAgent;
+    const platform = navigator.userAgentData?.platform || navigator.platform || '';
+    const linux = /linux|x11|cros/i.test(platform);
+    const firefox = /Firefox\//.test(agent);
+    const flags = /Edg\//.test(agent) ? 'edge://flags' : 'chrome://flags';
+    const turnOn = firefox
+      ? 'In Firefox, open about:config, set dom.webgpu.enabled to true (and, if this still shows, gfx.webgpu.ignore-blocklist too), then reload.'
+      : `Turn on ${flags}/#enable-unsafe-webgpu${linux ? ` and ${flags}/#enable-vulkan` : ''}, restart the browser and reload.`;
+    if (!navigator.gpu) return ['This browser doesn’t draw WebGPU yet', 'The replay is drawn with WebGPU. ' + turnOn];
+    const adapter = await navigator.gpu.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
+    if (!adapter) return ['WebGPU is turned off here', 'The browser has WebGPU but not for this graphics card or driver. ' + turnOn];
+    if (!adapter.features.has('texture-compression-bc'))
+      return ['This graphics card can’t show the game’s textures', 'The game’s textures need BC texture compression, which desktop and laptop graphics cards have but phones and tablets don’t.'];
+    if (typeof Atomics.waitAsync !== 'function')
+      return ['Update your browser', 'The replay needs Chrome or Edge 113, or Firefox 145, or newer.'];
+    if (!self.crossOriginIsolated)
+      return ['Reload the report', 'The page was opened before the site could show replays. Reloading it lets the replay start.'];
+    return null;
+  }
+
+  (async () => {
+    const stop = await problem();
+    if (stop) return warm ? giveUp('failed') : WolperGameFolder.notice(...stop);
+    WolperGameFolder.onNoFolder = () => giveUp('no-folder');
+    if (!(await WolperGameFolder.ready())) return giveUp('no-folder');
+    if (live) followLive();
+    else bringInLinks();
+    document.body.appendChild(document.createElement('script')).src = 'matchledger.js';
+  })();
+</script>
+</html>

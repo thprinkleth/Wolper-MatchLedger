@@ -1,0 +1,1088 @@
+#include "FightView/MatchLedgerFightPoseInternal.h"
+
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cmath>
+#include <numbers>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+namespace MatchLedger::FightPose {
+    namespace Detail {
+        namespace {
+            // The clip that holds the whole body in a posture: Ride poses a mounted player once their mount is read, and
+            // until then, and without one, they run.
+            int PostureClip(const Stance& stance, int posture) {
+                switch (static_cast<std::uint32_t>(posture)) {
+                    case TrackPostureStunned:
+                        return stance.stunned;
+                    case TrackPostureScared:
+                        return stance.feared;
+                    case TrackPosturePulled:
+                        return stance.pulled;
+                    case TrackPostureFearLift:
+                    case TrackPostureStasis:
+                        return stance.lifted;
+                    default:
+                        return -1;
+                }
+            }
+
+            int RecordedPosture(const TrackRecord& point) {
+                return static_cast<int>((point.flags >> TrackPostureShift) & TrackPostureMask);
+            }
+
+            // The point the posture a point is in began at, as far back as its points go on from one another.
+            int PostureFirst(std::span<const TrackRecord> points, int index) {
+                // Longer than any clip that holds a posture, so a stretch needn't be walked to its start.
+                constexpr int LongestWalk = 200;
+                const int posture = RecordedPosture(points[index]);
+                int first = index;
+                while (first > 0 && index - first < LongestWalk && RecordedPosture(points[first - 1]) == posture && points[first].at - points[first - 1].at <= LongestTrackGap)
+                    --first;
+                return first;
+            }
+        } // namespace
+
+        // A posture the tree plays a stance of its own in, as Grohk's ultimate, null for one it doesn't.
+        const ChampionMoves::PostureStance* TreePosture(std::span<const ChampionMoves::PostureStance> postures, const TrackRecord& point) {
+            const int posture = RecordedPosture(point);
+            const auto found = std::find_if(postures.begin(), postures.end(), [posture](const auto& each) { return each.posture == posture; });
+            return found == postures.end() ? nullptr : &*found;
+        }
+
+        // The tree's clip into such a posture as it begins, and back to the default one as it ends. With the stance, a
+        // posture that held the whole body in one of its clips blends back out of it as the node blends between its
+        // children, over the time of the child it blends to.
+        void AddPostureChange(Pose& pose, const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index, float clock, const Stance* stance) {
+            constexpr float FadeOut = 0.15f;
+            const int now = RecordedPosture(points[index]);
+            for (const auto& posture : postures) {
+                const bool into = posture.posture == now;
+                const int held = !stance || into || now != 0 || posture.outro >= 0 ? -1 : PostureClip(*stance, posture.posture);
+                const int clip = into ? posture.intro : held >= 0 ? held : posture.outro;
+                if (clip < 0 || (!into && now != 0)) continue;
+                const float length = held >= 0 ? posture.blendToDefault : SecondsOf(clips, clip);
+                int at = index;
+                while (at > 0 && clock - points[at].at < length && RecordedPosture(points[at - 1]) == now)
+                    --at;
+                const bool changed = at > 0 && points[at].at - points[at - 1].at <= LongestTrackGap && (into || RecordedPosture(points[at - 1]) == posture.posture);
+                const float since = clock - points[at].at;
+                if (!changed || since >= length) continue;
+                if (held >= 0)
+                    AddLooped(pose, clips, held, clock - points[PostureFirst(points, at - 1)].at, 1 - Blended(length, since));
+                else
+                    pose.Add({clip, since, 1 - Eased(length - FadeOut, length, since)});
+            }
+        }
+        namespace {
+            bool SoarDeviceFiring(const TrackRecord& point) {
+                return (point.flags & TrackActiveF) != 0;
+            }
+
+            struct Spot {
+                float x = 0, y = 0, z = 0, yaw = 0, at = 0, pitch = 0;
+            };
+
+            Spot SpotOf(const TrackRecord& point) {
+                return {point.x, point.y, point.z, static_cast<float>(point.yaw), point.at, static_cast<float>(point.pitch)};
+            }
+
+            Spot Between(const TrackRecord& a, const TrackRecord& b, float time) {
+                const float mix = (time - a.at) / (std::max)(0.001f, b.at - a.at);
+                return {a.x + (b.x - a.x) * mix, a.y + (b.y - a.y) * mix, a.z + (b.z - a.z) * mix, a.yaw + std::remainder(static_cast<float>(b.yaw - a.yaw), 360.0f) * mix, time, a.pitch + (b.pitch - a.pitch) * mix};
+            }
+
+            // Where a player was near one of their points, going no further than that stretch of points.
+            Spot SpotAt(std::span<const TrackRecord> points, int index, float time) {
+                const int count = static_cast<int>(points.size());
+                if (time >= points[index].at) {
+                    for (; index + 1 < count && points[index + 1].at - points[index].at <= LongestTrackGap; ++index)
+                        if (time <= points[index + 1].at) return Between(points[index], points[index + 1], time);
+                } else {
+                    for (; index > 0 && points[index].at - points[index - 1].at <= LongestTrackGap; --index)
+                        if (time >= points[index - 1].at) return Between(points[index - 1], points[index], time);
+                }
+                return SpotOf(points[index]);
+            }
+        } // namespace
+
+        // Read over a stretch of time either side of the moment: from one point to the next, a
+        // player's direction changes far too often to show, and a blend can follow this without jumps.
+        Motion MotionAt(std::span<const TrackRecord> points, int index, float clock, float yaw) {
+            constexpr float Window = 0.25f;
+            const Spot from = SpotAt(points, index, clock - Window), to = SpotAt(points, index, clock + Window);
+            const float seconds = to.at - from.at;
+            if (seconds <= 0) return {};
+            const float dx = to.x - from.x, dy = to.y - from.y;
+            const float heading = std::atan2(dy, dx) * 180 / std::numbers::pi_v<float>;
+            return {std::sqrt(dx * dx + dy * dy) / seconds, std::remainder(heading - yaw, 360.0f), (to.z - from.z) / seconds, std::remainder(to.yaw - from.yaw, 360.0f) / seconds};
+        }
+
+        float TravelledAt(const Track& track, int index, float clock) {
+            if (index + 1 == static_cast<int>(track.points.size())) return track.travelled[index];
+            const float at = track.points[index].at, span = track.points[index + 1].at - at;
+            return track.travelled[index] + (track.travelled[index + 1] - track.travelled[index]) * (std::min)(1.0f, (clock - at) / (std::max)(0.001f, span));
+        }
+
+        float RunShare(float speed) {
+            constexpr float RunningSpeed = 120;
+            return Eased(StillSpeed, RunningSpeed, speed);
+        }
+
+        // How far through its cycle a run is. Units a second at which a run plays at its own pace, about what
+        // most champions run at. Time comes from the ground covered, so feet slow with a slowed player and
+        // hold on pause, and clock times speed would jump to another part of the cycle at every change of speed.
+        float RunPhase(const Clips& clips, const Stance& stance, float travelled) {
+            constexpr float Pace = 375;
+            return Looped(1, travelled / (Pace * (std::max)(SecondsOf(clips, stance.run[0]), 0.01f)));
+        }
+        namespace {
+            // Share is how far the stance has taken over from what the pose holds already.
+            void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Motion& motion, float travelled, float idleTime, float share = 1) {
+                const bool canRun = stance.run[0] >= 0;
+                const float running = canRun ? RunShare(motion.speed) : 0;
+                // The idle goes in by what the run laid over it leaves of the share.
+                if (stance.idle >= 0 && running < 1) AddLooped(pose, clips, stance.idle, idleTime, share * (1 - running) / (1 - share * running));
+                if (!canRun || (running <= 0 && stance.idle >= 0)) return;
+                const float phase = RunPhase(clips, stance, travelled);
+                const auto [first, second, toSecond] = RunsToward(motion.direction);
+                const float runWeight = share * running;
+                pose.Add({stance.run[first], phase * SecondsOf(clips, stance.run[first]), runWeight});
+                if (toSecond > 0 && stance.run[second] != stance.run[first]) pose.Add({stance.run[second], phase * SecondsOf(clips, stance.run[second]), runWeight * toSecond});
+            }
+
+            // How far the tree's booster node has blended to its flying child. The node has that child up while the booster
+            // was on for at least half of the stretch it looks back over (m_fBoosterTriggerPercent, 0.5 in the class's
+            // defaults), on being from its device's start to its stop (TgDeviceForm_Booster tells the node of both), and it
+            // turns to the child or back at the blend's own pace: the share is how much of the blend's length before the
+            // moment the child was up. A recording without the device's events shows no booster.
+            float BoosterShare(const ChampionMoves::TreePlays& tree, const Doings& doings, float clock) {
+                constexpr std::size_t Steps = 4;
+                constexpr float TriggerShare = 0.5f;
+                // The booster's fuel is spent long before.
+                constexpr float LongestUse = 10;
+                if (tree.flying.idle < 0 || tree.flyingWindow <= 0 || tree.flyingEquip == 0 || doings.slot == NoStreamPlayer) return 0;
+                std::array<float, Steps> on{};
+                const auto count = [&](float from, float to) {
+                    for (std::size_t step = 0; step < Steps; ++step) {
+                        const float until = clock - tree.flyingBlend * static_cast<float>(step) / Steps;
+                        on[step] += (std::max)(0.0f, (std::min)(to, until) - (std::max)(from, until - tree.flyingWindow));
+                    }
+                };
+
+                std::optional<float> started;
+                for (const FlashRecord& event : Window(doings.flash, clock - tree.flyingBlend - tree.flyingWindow - LongestUse, clock)) {
+                    if (event.player != doings.slot || event.slot != tree.flyingEquip) continue;
+                    const auto code = static_cast<EventCode>(event.code);
+                    if (code == EventCode::Start && !started) {
+                        started = event.at;
+                    } else if ((code == EventCode::Stop || code == EventCode::Interrupt) && started) {
+                        count(*started, event.at);
+                        started.reset();
+                    }
+                }
+                if (started) count(*started, clock);
+                return static_cast<float>(std::ranges::count_if(on, [&](float seconds) { return seconds >= tree.flyingWindow * TriggerShare; })) / Steps;
+            }
+
+            // A stance of loops the tree picks by speed alone, each whole at its own (AnimNodeBlendBySpeed, which takes
+            // the pawn's whole velocity): Imani's dragon.
+            void AddBySpeed(Pose& pose, const Clips& clips, std::span<const std::pair<float, int>> bySpeed, const Motion& motion, float clock) {
+                const float speed = std::hypot(motion.speed, motion.climb);
+                std::size_t faster = 1;
+                while (faster + 1 < bySpeed.size() && speed >= bySpeed[faster].first)
+                    ++faster;
+                const auto& [slow, slowClip] = bySpeed[faster - 1];
+                const auto& [fast, fastClip] = bySpeed[faster];
+                const float share = fast > slow ? std::clamp((speed - slow) / (fast - slow), 0.0f, 1.0f) : 1.0f;
+                if (share < 1) AddLooped(pose, clips, slowClip, clock);
+                if (share > 0) AddLooped(pose, clips, fastClip, clock, share);
+            }
+
+        } // namespace
+
+        FallSpan FallAround(std::span<const TrackRecord> points, int index) {
+            int first = index, last = index;
+            const int count = static_cast<int>(points.size());
+            while (first > 0 && Falling(points[first - 1]) && points[first].at - points[first - 1].at <= LongestTrackGap)
+                --first;
+            while (last + 1 < count && Falling(points[last + 1]) && points[last + 1].at - points[last].at <= LongestTrackGap)
+                ++last;
+            return {points[first].at, last + 1 < count ? points[last + 1].at : FLT_MAX};
+        }
+
+        float ClimbStart(std::span<const TrackRecord> points, int index) {
+            int first = index;
+            while (first > 0 && Climbing(points[first - 1]) && points[first].at - points[first - 1].at <= LongestTrackGap)
+                --first;
+            return points[first].at;
+        }
+
+        namespace {
+            // When the climb, from point to point, first slowed below `velocity` in the fall that began at `start`: the fall
+            // node's switch to its pre-down. FLT_MAX where it never did.
+            float PreDownAt(std::span<const TrackRecord> points, int index, float start, float velocity) {
+                int at = index;
+                while (at > 0 && points[at].at > start && points[at].at - points[at - 1].at <= LongestTrackGap)
+                    --at;
+                bool rising = false;
+                float risingAt = 0, risingClimb = 0;
+                for (; at + 1 < static_cast<int>(points.size()) && points[at + 1].at - points[at].at <= LongestTrackGap; ++at) {
+                    const float span = points[at + 1].at - points[at].at;
+                    if (span <= 0) continue;
+                    const float middle = points[at].at + span / 2;
+                    const float climb = (points[at + 1].z - points[at].z) / span;
+                    if (climb < velocity) return rising ? risingAt + (risingClimb - velocity) / (risingClimb - climb) * (middle - risingAt) : middle;
+                    rising = true;
+                    risingAt = middle;
+                    risingClimb = climb;
+                    if (!Falling(points[at + 1])) break;
+                }
+                return FLT_MAX;
+            }
+
+            // A fall's two clips by how fast the player climbs: the rise, which a first-person one holds at its end, and the
+            // fall. A node with a pre-down plays it once from sincePreDown, blending in from the rise, and the fall from its end.
+            void AddAirClips(Pose& pose, const Clips& clips, const Stance& stance, const ChampionMoves::FallApex& apex, float sinceFallBegan, float sincePreDown, float climb, float weight, int standing) {
+                constexpr float ClearlyMoving = 200;
+                if (weight < FaintestLayer) return;
+                if (apex.clip >= 0) {
+                    const float apexSeconds = SecondsOf(clips, apex.clip);
+                    if (sincePreDown >= apexSeconds) {
+                        AddLooped(pose, clips, stance.jumpDown, sincePreDown - apexSeconds, weight, standing);
+                        return;
+                    }
+                    const float shown = sincePreDown >= 0 ? Blended(apex.blend, sincePreDown) : 0;
+                    if (shown < 1) AddLooped(pose, clips, stance.jumpUp, sinceFallBegan, weight, standing);
+                    if (shown > 0) pose.Add({apex.clip, sincePreDown, weight * shown, -1, standing});
+                    return;
+                }
+                const float down = Eased(ClearlyMoving, -ClearlyMoving, climb);
+                if (standing < 0) {
+                    if (down < 1) AddLooped(pose, clips, stance.jumpUp, sinceFallBegan, weight);
+                    if (down > 0) AddLooped(pose, clips, stance.jumpDown, sinceFallBegan, weight * down);
+                    return;
+                }
+                if (weight * (1 - down) >= FaintestLayer) pose.Add({stance.jumpUp, sinceFallBegan, weight * (1 - down), -1, standing});
+                if (weight * down >= FaintestLayer) AddLooped(pose, clips, stance.jumpDown, sinceFallBegan, weight * down, standing);
+            }
+
+            struct Landing {
+                float at = 0;
+                float fallBegan = 0;
+            };
+
+            // The newest landing from a fall long enough to show, no longer ago than `within`.
+            std::optional<Landing> LatestLanding(std::span<const TrackRecord> points, int index, float clock, float within) {
+                for (int back = index; back > 0 && clock - points[back].at < within; --back) {
+                    if (Falling(points[back]) || !Falling(points[back - 1]) || points[back].at - points[back - 1].at > LongestTrackGap) continue;
+                    if (const FallSpan fall = FallAround(points, back - 1); fall.Long()) return Landing{points[back].at, fall.start};
+                }
+                return std::nullopt;
+            }
+        } // namespace
+
+        void AddAir(Pose& pose, const Clips& clips, const Stance& stance, const ChampionMoves::FallBlends& blends, std::span<const TrackRecord> points, int index, float clock, float climb, int standing, float weight, const ChampionMoves::FallApex& apex) {
+            if (weight < FaintestLayer) return;
+            const bool hasAir = stance.jumpUp >= 0 && stance.jumpDown >= 0;
+            std::optional<FallSpan> falling;
+            if (Falling(points[index]))
+                if (const FallSpan fall = FallAround(points, index); fall.Long()) falling = fall;
+            const auto sincePreDown = [&](float fallBegan) { return apex.clip >= 0 ? clock - PreDownAt(points, index, fallBegan, apex.velocity) : 0.0f; };
+            const float inAir = falling ? Blended(blends.toAir, clock - falling->start) : 0;
+            const float landSeconds = stance.land >= 0 ? SecondsOf(clips, stance.land) : 0;
+            if (const auto landing = LatestLanding(points, index, clock, blends.toLand + landSeconds + blends.toStanding)) {
+                const float since = clock - landing->at;
+                const float landed = Blended(blends.toLand, since);
+                if (!falling && hasAir) AddAirClips(pose, clips, stance, apex, clock - landing->fallBegan, sincePreDown(landing->fallBegan), climb, weight * (1 - landed), standing);
+                const float shown = weight * landed * (1 - Blended(blends.toStanding, since - landSeconds)) * (1 - inAir);
+                if (stance.land >= 0 && shown >= FaintestLayer) pose.Add({stance.land, since, shown, -1, standing});
+            }
+            if (falling && hasAir) AddAirClips(pose, clips, stance, apex, clock - falling->start, sincePreDown(falling->start), climb, weight * inAir, standing);
+        }
+
+        namespace {
+            struct TurnShown {
+                float degrees = 0; // How far right of where the legs face the player looks.
+                float share = 0;   // The node's in the tree, which its speed node fades as the player starts and stops.
+                int clip = -1;
+                float time = 0, weight = 0;
+            };
+
+            // The legs' turn in place at the clock, as the tree's node ticks it (TgAnimTurnInPlace::TickAnim) over the time
+            // the player has stood: what they turn adds up, and past a transition's angle less the threshold that transition's
+            // clip plays while the turn winds down by its angle over the clip; a turn still growing early in the clip switches
+            // to a bigger transition. The speed node over it fades it out as the player runs or jumps, which drops the turn
+            // once it is out of the tree.
+            TurnShown TurnAt(const Clips& clips, const ChampionMoves::TurnInPlace& turn, std::span<const TrackRecord> points, int index, float clock) {
+                constexpr float Step = 1.0f / 30;
+                // Stood longer, the turn is taken from this long ago.
+                constexpr float LongestStand = 30;
+                constexpr float RunningSpeed = 120;
+                // TgAnimBlendBySpeed's BlendUpTime and BlendDownTime in nearly every tree.
+                constexpr float FadeIn = 0.2f, FadeOut = 0.4f;
+                const auto joined = [&](int at) { return at > 0 && points[at].at > points[at - 1].at && points[at].at - points[at - 1].at <= LongestTrackGap; };
+                // Over the stretch up to a point.
+                const auto standing = [&](int at) {
+                    if (Falling(points[at]) || Climbing(points[at])) return false;
+                    if (!joined(at)) return true;
+                    return std::hypot(points[at].x - points[at - 1].x, points[at].y - points[at - 1].y) < RunningSpeed * (points[at].at - points[at - 1].at);
+                };
+                // Back to where the node was out of the tree, or as far as is looked.
+                int first = index;
+                bool stood = false, faded = false;
+                for (float moving = 0; joined(first) && clock - points[first - 1].at < LongestStand; --first) {
+                    const bool still = standing(first);
+                    stood = stood || still;
+                    moving = still ? 0 : moving + points[first].at - points[first - 1].at;
+                    if ((faded = moving >= FadeOut)) break;
+                }
+                if (!stood && !standing(first)) return {};
+
+                // An angle of up to one and a half turns to within half a turn either way: std::remainder cost more than the
+                // rest of this together.
+                const auto wrapped = [](float degrees) { return degrees > 180 ? degrees - 360 : degrees < -180 ? degrees + 360 : degrees; };
+                // The look turns the short way between points, adding up past half a circle.
+                const int last = index + 1 < static_cast<int>(points.size()) && joined(index + 1) ? index + 1 : index;
+                int at = first;
+                float unwrapped = points[first].yaw;
+                const auto yawAt = [&](float time) {
+                    while (at < last && points[at + 1].at <= time) {
+                        unwrapped += wrapped(static_cast<float>(points[at + 1].yaw - points[at].yaw));
+                        ++at;
+                    }
+                    if (at == last) return unwrapped;
+                    const float share = std::clamp((time - points[at].at) / (points[at + 1].at - points[at].at), 0.0f, 1.0f);
+                    return unwrapped + wrapped(static_cast<float>(points[at + 1].yaw - points[at].yaw)) * share;
+                };
+                const auto lengthOf = [&](int transition) { return (std::max)(SecondsOf(clips, turn.transitions[static_cast<std::size_t>(transition)].clip), 0.01f); };
+                const auto angleOf = [&](int transition) { return turn.transitions[static_cast<std::size_t>(transition)].degrees; };
+                // A turn short of this starts no transition.
+                float least = FLT_MAX;
+                for (int each = 0; each < static_cast<int>(turn.transitions.size()); ++each)
+                    least = (std::min)(least, std::abs(angleOf(each)) - turn.threshold);
+
+                TurnShown shown;
+                shown.share = !faded && standing(first) ? 1.0f : 0.0f;
+                int current = -1;
+                bool playing = false;
+                float looked = yawAt(points[first].at);
+                for (float time = points[first].at; time < clock;) {
+                    const bool still = standing(at < last ? at + 1 : at);
+                    float step = (std::min)(Step, clock - time);
+                    // Standing with nothing playing, the turn goes straight to the next point, and a stretch whose ends are
+                    // both short of a transition is one step.
+                    if (still && !playing && shown.weight <= 0 && shown.share >= 1) {
+                        const float until = at < last ? (std::min)(points[at + 1].at, clock) : clock;
+                        if (until - time > step && (std::max)(std::abs(shown.degrees), std::abs(shown.degrees + yawAt(until) - looked)) <= least) step = until - time;
+                    }
+                    time += step;
+                    const float now = yawAt(time), turned = now - looked;
+                    looked = now;
+                    shown.share = std::clamp(shown.share + (still ? step / FadeIn : -step / FadeOut), 0.0f, 1.0f);
+                    if (shown.share <= 0) {
+                        shown = {};
+                        playing = false;
+                        continue;
+                    }
+                    shown.degrees = wrapped(shown.degrees + turned);
+                    bool maySwitch = false;
+                    if (playing) {
+                        const float length = lengthOf(current), played = (std::min)(step, length - shown.time);
+                        shown.degrees -= angleOf(current) / length * played;
+                        shown.time += played;
+                        playing = shown.time < length;
+                        maySwitch = playing && shown.time < turn.switchShare * length;
+                    }
+                    if (!playing || maySwitch) {
+                        // Where the turn will be once the clip playing ends, at the rate the player turns.
+                        const float ahead = shown.degrees + (playing ? (lengthOf(current) - shown.time) * turned / step : 0);
+                        int best = -1;
+                        for (int each = 0; each < static_cast<int>(turn.transitions.size()); ++each)
+                            if (shown.degrees * angleOf(each) >= 0 && std::abs(ahead) > std::abs(angleOf(each)) - turn.threshold && (best < 0 || std::abs(angleOf(each)) > std::abs(angleOf(best)))) best = each;
+                        if (best >= 0 && !playing) {
+                            playing = true;
+                            current = best;
+                            shown.time = 0;
+                        } else if (best >= 0 && best != current && angleOf(current) * angleOf(best) > 0) {
+                            const bool smaller = std::abs(angleOf(best)) < std::abs(angleOf(current));
+                            if (!smaller || std::abs(ahead) < std::abs(angleOf(best)) + turn.threshold) current = best;
+                        }
+                    }
+                    shown.weight = std::clamp(shown.weight + (playing ? step : -step) / (std::max)(turn.blend, 0.001f), 0.0f, 1.0f);
+                }
+                if (current >= 0 && shown.weight > 0) shown.clip = turn.transitions[static_cast<std::size_t>(current)].clip;
+                return shown;
+            }
+        } // namespace
+
+        namespace {
+            void AddUpperBody(Pose& pose, const Clips& clips, const Moves& moves, const Stance& stance, const ToggleState& toggle, const ChainClip& ability, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, const Motion& motion) {
+                // Without a spine a clip can only take over the whole body, which a moving player can't spare.
+                const bool spareUpper = moves.upperBody >= 0 || motion.speed < StillSpeed;
+                Action shown;
+                std::optional<ChainClip> byMode;
+                ReloadShown reload;
+                if (spareUpper) {
+                    shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, index, clock);
+                    if (shown.burst && shown.clip != moves.tree.toggled.fire) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
+                    reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, index, clock);
+                    // The weapon does one or the other, whichever began later.
+                    if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {
+                        shown = {};
+                        byMode = {};
+                    } else {
+                        reload = {};
+                    }
+                    if (shown.burst && ability.TakesShot(shown.burst->last)) {
+                        shown = {};
+                        byMode = {};
+                    }
+                }
+                const bool wholeBody = ability.ability >= MovementAbility || motion.speed < StillSpeed || moves.upperBody < 0;
+                const auto addAbility = [&] {
+                    if (ability.clip < 0 || !(wholeBody || spareUpper)) return;
+                    // A hold that is its slot's own fall node rises, falls and lands as the player does: Terminus's Shatterfall.
+                    const auto* chain = !ability.support && ability.ability >= 0 ? &moves.abilities[static_cast<std::size_t>(ability.ability)] : nullptr;
+                    if (chain && ability.clip == chain->hold && chain->jumpUp >= 0 && chain->jumpDown >= 0) {
+                        Stance air;
+                        air.jumpUp = chain->jumpUp;
+                        air.jumpDown = chain->jumpDown;
+                        air.land = chain->land;
+                        const int airFrom = pose.count;
+                        AddAir(pose, clips, air, moves.fallBlends, points, index, clock, motion.climb, -1, ability.weight, chain->apex);
+                        if (pose.count > airFrom || chain->airOnly) return;
+                    }
+                    const int from = chain && chain->overJoint >= 0 ? chain->overJoint : wholeBody ? -1 : moves.upperBody;
+                    if (ability.under >= 0 && ability.underWeight > 0) pose.Add({ability.under, ability.underTime, ability.underWeight, from});
+                    ability.AddTo(pose, from);
+                };
+
+                const bool abilityFirst = reload.clip >= 0 ? reload.began > ability.began : shown.burst && shown.burst->last > ability.began;
+                if (abilityFirst) addAbility();
+                if (reload.clip >= 0) {
+                    pose.Add({reload.clip, reload.time, reload.weight, moves.upperBody});
+                } else if (byMode) {
+                    if (byMode->clip >= 0) byMode->AddTo(pose, moves.upperBody);
+                } else {
+                    AddAction(pose, clips, shown, clock, moves.upperBody);
+                }
+                if (!abilityFirst) addAbility();
+            }
+
+            // When a drone of the ultimate lived: from the ultimate's Fire (TgPawn_Churchill.OnDeviceFormFire spawns them on the
+            // first-person model) until its deployable left the list, FLT_MAX while it is listed.
+            void AddToggleChange(Pose& pose, const Clips& clips, const Moves& moves, const ToggleState& toggle, float speed) {
+                constexpr float Blend = 0.1f;
+                const int clip = toggle.on ? moves.tree.toggled.intro : moves.tree.toggled.outro;
+                if (clip < 0 || toggle.since == FLT_MAX || (!toggle.on && toggle.snapped)) return;
+                const float length = SecondsOf(clips, clip);
+                if (toggle.since >= length) return;
+                const float weight = Blended(Blend, toggle.since) * (toggle.on ? 1 : Blended(Blend, length - toggle.since));
+                pose.Add({clip, toggle.since, weight, speed < StillSpeed || moves.upperBody < 0 ? -1 : moves.upperBody});
+            }
+
+            // The ability whose posture the body is in at the clock, -1 for none.
+            int PostureAt(const Moves& moves, const Doings& doings, std::span<const TrackRecord> points, int index, float clock) {
+                for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
+                    if (moves.postures[static_cast<std::size_t>(ability)].run[0] < 0) continue;
+                    const auto use = AbilityUse(doings, points, index, clock, ability);
+                    if (use && clock >= use->start && clock < use->end) return ability;
+                }
+                return -1;
+            }
+
+            // What the clips showing hide through the tree's controls, read at the share of each clip played.
+            // A joint the tree holds hidden shows while a clip showing keys it in, and the newest layer has the last word.
+        } // namespace
+
+        void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales) {
+            constexpr float Showing = 0.5f, Hidden = 0.5f;
+            std::array<std::pair<int, bool>, Pose::MaxHidden * 2> decided{};
+            int count = 0;
+            const auto decide = [&](int joint, bool hidden) {
+                const auto end = decided.begin() + count;
+                const auto found = std::find_if(decided.begin(), end, [joint](const auto& each) { return each.first == joint; });
+                if (found != end) {
+                    found->second = hidden;
+                } else if (count < static_cast<int>(decided.size())) {
+                    decided[static_cast<std::size_t>(count++)] = {joint, hidden};
+                }
+            };
+
+            for (const auto& scale : scales)
+                if (scale.clip < 0) decide(scale.joint, true);
+            for (int layer = 0; layer < pose.count; ++layer) {
+                const auto& each = pose.layers[static_cast<std::size_t>(layer)];
+                if (each.weight < Showing || each.additiveTo >= 0) continue;
+                for (const auto& scale : scales)
+                    if (scale.clip == each.clip) decide(scale.joint, scale.At(each.time) < Hidden);
+            }
+            for (int each = 0; each < count; ++each)
+                if (decided[static_cast<std::size_t>(each)].second) pose.Hide(decided[static_cast<std::size_t>(each)].first);
+        }
+        namespace {
+            // The aim offset of the tree's branch that plays, and of the standing one by as much as that one hasn't blended in
+            // yet: an ultimate's clip has none, and Imani's flame cannon leans her by a profile of its own. Where the
+            // tree's aim nodes weren't read, the stance's aim clips as differences from its centre one.
+            void AddAim(Pose& pose, const Moves& moves, const Stance& stance, const ChainClip& shown, float pitch) {
+                const float aimed = std::clamp(pitch / 90, -1.0f, 1.0f);
+                if (!moves.aimsRead) {
+                    const int aim = pitch >= 0 ? stance.aimUp : stance.aimDown;
+                    if (stance.aimCentre >= 0 && aim >= 0) pose.Add({aim, 0, std::abs(aimed), moves.upperBody, stance.aimCentre});
+                    return;
+                }
+
+                const auto& standing = moves.aims[static_cast<std::size_t>(ChampionMoves::TreeSlot::Idle)];
+                const bool branch = shown.clip >= 0 && shown.weight > 0;
+                if (!branch) {
+                    pose.aims[0] = {standing, aimed};
+                    return;
+                }
+
+                const auto slot = shown.support ? ChampionMoves::TreeSlot::Support : static_cast<ChampionMoves::TreeSlot>(static_cast<int>(ChampionMoves::TreeSlot::Alt) + shown.ability);
+                const bool named = shown.support || shown.ability >= 0;
+                const auto& playing = shown.deviceSlot >= 0 ? moves.deviceSlots[static_cast<std::size_t>(shown.deviceSlot)].aim : named ? moves.aims[static_cast<std::size_t>(slot)] : standing;
+                const float share = (std::min)(shown.weight, 1.0f);
+                if (playing == standing) {
+                    pose.aims[0] = {standing, aimed};
+                    return;
+                }
+
+                pose.aims[0] = {standing, aimed * (1 - share)};
+                pose.aims[1] = {playing, aimed * share};
+            }
+
+            // The engine's rotator of an angle about a control's axis (roll about its x, pitch about its y, yaw about its z) as
+            // a turn in the exported clips' axes, which swap the engine's y and z, `strength` of the way from none.
+            std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength) {
+                const float half = Looped(360, degrees) * std::numbers::pi_v<float> / 360;
+                const float sr = std::sin(half * axis[0]), cr = std::cos(half * axis[0]);
+                const float sp = std::sin(half * axis[1]), cp = std::cos(half * axis[1]);
+                const float sy = std::sin(half * axis[2]), cy = std::cos(half * axis[2]);
+                const float x = cr * sp * sy - sr * cp * cy, y = -cr * sp * cy - sr * cp * sy, z = cr * cp * sy - sr * sp * cy, w = cr * cp * cy + sr * sp * sy;
+                const float side = w < 0 ? -strength : strength;
+                const std::array<float, 4> turn{-x * side, -z * side, -y * side, 1 - strength + w * side};
+                const float length = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2] + turn[3] * turn[3]);
+                if (length <= 0) return {0, 0, 0, 1};
+                return {turn[0] / length, turn[1] / length, turn[2] / length, turn[3] / length};
+            }
+
+            // The tree's control that rolls a joint as the pawn travels, by as much as its clips show of the whole body.
+            void AddRoll(Pose& pose, const ChampionMoves::Roll& roll, float travelled) {
+                if (roll.joint < 0 || roll.degreesPerUnit <= 0) return;
+                float strength = 0, under = 1;
+                for (int layer = pose.count - 1; layer >= 0 && under > 0; --layer) {
+                    const auto& each = pose.layers[static_cast<std::size_t>(layer)];
+                    if (each.clip < 0 || each.additiveTo >= 0 || each.startJoint >= 0) continue;
+                    // The first layer is the pose the others go over.
+                    const float shows = layer == 0 ? under : under * std::clamp(each.weight, 0.0f, 1.0f);
+                    if (std::find(roll.clips.begin(), roll.clips.end(), each.clip) != roll.clips.end()) strength += shows;
+                    under -= shows;
+                }
+                if (strength > 0) pose.Turn(roll.joint, ControlTurn(roll.axis, roll.degreesPerUnit * travelled, strength));
+            }
+
+            // How far a spinner its weapon drives has turned since it last stood still: the game's spinner speeds up over its
+            // spin-up time from the weapon's Start and slows to rest over its spin-down time from its Stop. A spell of firing
+            // starts at rest after a gap long enough to have stopped it.
+            float FiringSpin(const ChampionMoves::Spinner& spinner, const Doings& doings, float clock) {
+                constexpr std::uint8_t WeaponSlot = 1;
+                // Longer than a burst and the slowest spin-down after it (Raum's 6 s).
+                constexpr float LookBack = 15;
+                // A Start with no Stop after it fires on this long at most, as in recordings that lack the Stop.
+                constexpr float LongestWithoutStop = 1;
+                constexpr int MostSpans = 64;
+                if (doings.slot == NoStreamPlayer) return 0;
+                std::array<std::pair<float, float>, MostSpans> spans{};
+                int count = 0;
+                std::optional<float> started;
+                float lastStart = 0;
+                for (const FlashRecord& event : Window(doings.flash, clock - LookBack, clock)) {
+                    if (event.player != doings.slot || event.slot != WeaponSlot) continue;
+                    const auto code = static_cast<EventCode>(event.code);
+                    if (code == EventCode::Start) {
+                        if (started && event.at - lastStart > LongestWithoutStop && count < MostSpans) {
+                            spans[static_cast<std::size_t>(count++)] = {*started, lastStart + LongestWithoutStop};
+                            started.reset();
+                        }
+                        if (!started) started = event.at;
+                        lastStart = event.at;
+                    } else if ((code == EventCode::Stop || code == EventCode::Interrupt) && started && count < MostSpans) {
+                        spans[static_cast<std::size_t>(count++)] = {*started, event.at};
+                        started.reset();
+                    }
+                }
+                if (started && count < MostSpans) spans[static_cast<std::size_t>(count++)] = {*started, (std::min)(clock, lastStart + LongestWithoutStop)};
+                if (!count) return 0;
+
+                // The newest spell: back from the newest span while each gap is too short to come to rest.
+                int first = count - 1;
+                while (first > 0 && spans[static_cast<std::size_t>(first)].first - spans[static_cast<std::size_t>(first) - 1].second < spinner.spinDown)
+                    --first;
+                // The turn made as the share of full speed climbs or falls linearly from `from` over `seconds`, at `rate`
+                // a second up to full or down to rest.
+                float share = 0;
+                float degrees = 0;
+                const auto run = [&](float seconds, float toward, float ramp) {
+                    if (seconds <= 0) return;
+                    const float rate = ramp > 0 ? 1 / ramp : 1e6f;
+                    const float reach = (std::max)(0.0f, (toward - share) * (toward > share ? 1 : -1)) / rate;
+                    const float ramping = (std::min)(seconds, reach);
+                    const float end = share + (toward > share ? rate : -rate) * ramping;
+                    degrees += (share + end) / 2 * ramping * spinner.degreesPerSecond + toward * (seconds - ramping) * spinner.degreesPerSecond;
+                    share = seconds >= reach ? toward : end;
+                };
+                for (int span = first; span < count; ++span) {
+                    const auto [from, to] = spans[static_cast<std::size_t>(span)];
+                    if (from >= clock) break;
+                    if (span > first) run(from - spans[static_cast<std::size_t>(span) - 1].second, 0, spinner.spinDown);
+                    run((std::min)(to, clock) - from, 1, spinner.spinUp);
+                }
+                if (const float stopped = spans[static_cast<std::size_t>(count) - 1].second; clock > stopped) run(clock - stopped, 0, spinner.spinDown);
+                return degrees;
+            }
+
+            void AddSpinners(Pose& pose, const std::vector<ChampionMoves::Spinner>& spinners, const Doings& doings, float clock) {
+                for (const auto& spinner : spinners) {
+                    const float degrees = spinner.whileFiring ? FiringSpin(spinner, doings, clock) : spinner.degreesPerSecond * clock;
+                    pose.Turn(spinner.joint, ControlTurn(spinner.axis, degrees, 1));
+                }
+            }
+
+            // Where a flight stands at the moment: going since `since` or over since `ended`, in seconds ago.
+            struct Flight {
+                bool on = false;
+                float since = 0, ended = FLT_MAX;
+            };
+
+            // The state bit says when the device fires. A save without state bits still has the ability's
+            // flag at the take-off and then a player who doesn't fall and keeps going fast.
+            Flight FlightAt(std::span<const TrackRecord> points, int index, float clock) {
+                constexpr float LongestFlight = 4, SlowestFlight = 450;
+                int at = index;
+                while (at > 0 && clock - points[at - 1].at < LongestFlight)
+                    --at;
+                Flight flight;
+                for (; at <= index; ++at) {
+                    const TrackRecord& point = points[at];
+                    if (!flight.on) {
+                        if (!SoarDeviceFiring(point) && (!(point.flags & TrackAbilityF) || Falling(point))) continue;
+                        flight.on = true;
+                        flight.since = clock - point.at;
+                        continue;
+                    }
+                    const TrackRecord& before = points[at - 1];
+                    const float seconds = point.at - before.at, dx = point.x - before.x, dy = point.y - before.y;
+                    const bool goesOn = SoarDeviceFiring(before) ? SoarDeviceFiring(point) : !Falling(point) && seconds <= LongestTrackGap && dx * dx + dy * dy >= SlowestFlight * SlowestFlight * seconds * seconds;
+                    if (goesOn) continue;
+                    flight.on = false;
+                    flight.ended = clock - point.at;
+                }
+                return flight;
+            }
+
+            void AddSoar(Pose& pose, const Clips& clips, const ChampionMoves::Soar& soar, const Flight& flight, const Motion& motion, float clock, float pitch, float share) {
+                const float going = soar.run >= 0 ? RunShare(motion.speed) : 0;
+                if (going < 1) AddLooped(pose, clips, soar.idle, clock, share);
+                if (going > 0) AddLooped(pose, clips, soar.run, clock, share * going);
+                if (soar.intro >= 0 && flight.since < SecondsOf(clips, soar.intro)) {
+                    const float length = SecondsOf(clips, soar.intro);
+                    pose.Add({soar.intro, flight.since, share * (1 - Eased(length - FadeSeconds, length, flight.since))});
+                }
+                if (soar.bankCentre < 0) return;
+                // From the game's node: m_fMaxYawRate is 16384 engine units a second. Its native code is unread.
+                constexpr float FullBankTurn = 90;
+                const int side = motion.turn >= 0 ? soar.bankRight : soar.bankLeft;
+                if (side >= 0) pose.Add({side, 0, (std::min)(std::abs(motion.turn) / FullBankTurn, 1.0f), -1, soar.bankCentre});
+                const int upDown = pitch >= 0 ? soar.bankUp : soar.bankDown;
+                if (upDown >= 0) pose.Add({upDown, 0, (std::min)(std::abs(pitch) / 90, 1.0f), -1, soar.bankCentre});
+            }
+
+            void AddSoarOutro(Pose& pose, const Clips& clips, int outro, float ended) {
+                const float length = SecondsOf(clips, outro);
+                constexpr float FadeOut = 0.15f;
+                if (ended < length) pose.Add({outro, ended, Eased(0, FadeOut, length - ended)});
+            }
+
+            Pose DancePose(const ChampionAssets::Emote& emote, float since, float speed) {
+                const Clips& clips = *emote.clips;
+                Pose pose;
+                const float lead = emote.start >= 0 ? SecondsOf(clips, emote.start) : 0;
+                const float loopFrom = emote.loop >= 0 ? lead - (std::min)(emote.loopFadesIn, lead) : lead;
+                if (emote.start >= 0 && (since < loopFrom || emote.loop < 0)) {
+                    pose.Add({emote.start, since});
+                } else {
+                    const int loop = emote.still >= 0 && RunShare(speed) < 0.5f ? emote.still : emote.loop;
+                    AddLooped(pose, clips, loop, since - loopFrom);
+                    // Blended into the loop, as the game's blend nodes do, since few start clips end on the loop's pose.
+                    constexpr float IntoLoopSeconds = 0.25f;
+                    if (emote.start >= 0 && loopFrom < lead) {
+                        if (since < lead) pose.Add({emote.start, since, 1 - Eased(loopFrom, lead, since)});
+                    } else if (emote.start >= 0 && since < lead + IntoLoopSeconds) {
+                        pose.Add({emote.start, lead, 1 - Eased(lead, lead + IntoLoopSeconds, since)});
+                    }
+                }
+                HideScaled(pose, clips, emote.scales);
+                return pose;
+            }
+
+            bool OnMount(const TrackRecord& point) {
+                return ((point.flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
+            }
+
+            float MountedFrom(std::span<const TrackRecord> points, int index) {
+                // Past any mount's arrival, a stretch is long enough without walking back further.
+                constexpr int LongestWalk = 200;
+                int first = index;
+                while (first > 0 && index - first < LongestWalk && OnMount(points[first - 1]) && points[first].at - points[first - 1].at <= LongestTrackGap)
+                    --first;
+                return points[first].at;
+            }
+
+            // How a mount moves at a moment, shared by the mount and its rider so that both keep in step, as the game's
+            // TgAnimNodeMountSync does. Shares are of a clip's length, which the two sets don't always agree on.
+            struct RideMotion {
+                float going = 0;     // From standing, 0, to running, 1.
+                float direction = 0; // Degrees clockwise from where the player looks.
+                float climb = 0, turn = 0, since = 0;
+                float runShare = 0, idleShare = 0;
+            };
+
+            void AddRideRuns(Pose& pose, const Clips& clips, const ChampionMoves::Ride& moves, const RideMotion& motion) {
+                const auto& run = moves.stance.run;
+                if (motion.going <= 0 || run[0] < 0) return;
+                const auto add = [&](int clip, float weight) { pose.Add({clip, motion.runShare * SecondsOf(clips, clip), weight}); };
+                if (moves.TurnsToMovement()) {
+                    add(run[0], motion.going);
+                    return;
+                }
+
+                // Forward, right, back and left, at every second place of the eight directions.
+                constexpr int Sides = 4;
+                const float turns = Looped(Sides, motion.direction / (360.0f / Sides));
+                const int first = static_cast<int>(turns) % Sides, second = (first + 1) % Sides;
+                const float toSecond = turns - std::floor(turns);
+                const int from = run[first * 2] >= 0 ? run[first * 2] : run[0], to = run[second * 2] >= 0 ? run[second * 2] : run[0];
+                add(from, motion.going);
+                if (toSecond > 0 && to != from) add(to, motion.going * toSecond);
+            }
+
+            Pose RidePose(const Clips& clips, const ChampionMoves::Ride& moves, const RideMotion& motion, std::span<const TrackRecord> points, int index, float clock, bool arriving) {
+                Pose pose;
+                const auto& stance = moves.stance;
+                if (motion.going < 1) pose.Add({stance.idle, motion.idleShare * SecondsOf(clips, stance.idle)});
+                AddRideRuns(pose, clips, moves, motion);
+                AddAir(pose, clips, stance, {}, points, index, clock, motion.climb);
+                // As Evie's bank: the lean profile's rate is native and unread.
+                constexpr float FullLean = 90;
+                const int side = motion.turn >= 0 ? moves.leanRight : moves.leanLeft;
+                if (moves.leanCentre >= 0 && side >= 0 && motion.turn != 0) pose.Add({side, 0, (std::min)(std::abs(motion.turn) / FullLean, 1.0f), -1, moves.leanCentre});
+                if (arriving && moves.summon >= 0) {
+                    constexpr float FadeOut = 0.2f;
+                    const float length = SecondsOf(clips, moves.summon);
+                    if (motion.since < length) pose.Add({moves.summon, motion.since, 1 - Eased(length - FadeOut, length, motion.since)});
+                }
+                return pose;
+            }
+        } // namespace
+
+    } // namespace Detail
+
+    namespace {
+        using namespace Detail;
+    } // namespace
+
+    Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote) {
+        const auto clock = static_cast<float>(time);
+        const TrackRecord* now = PointAt(track, time);
+        if (!now || Polymorphed(*now)) return {{}, yaw};
+        const auto& points = track.points;
+        const int index = static_cast<int>(now - points.data());
+        const Moves& moves = model.moves;
+        const Clips& clips = *model.clips;
+        const ToggleState toggle = ToggledAt(clips, moves.tree.toggled, doings, *now, clock);
+        const Stance& stance = InToggledStance(clips, moves.tree.toggled, toggle) ? moves.tree.toggled.stance : StanceAt(moves, *now);
+        Pose pose;
+        pose.swappedWeapon = &stance == &moves.swapped;
+        // A posture that holds the whole body in one clip plays it from its start, as its node's child becomes the one in
+        // use, and takes over from how they stood in the time the node blends to that child.
+        const int held = PostureClip(stance, RecordedPosture(*now));
+        const auto* heldInTree = held >= 0 ? TreePosture(moves.treePostures, *now) : nullptr;
+        const int heldFirst = held >= 0 ? PostureFirst(points, index) : index;
+        const float heldSince = clock - points[heldFirst].at;
+        // The node's own clip into a posture covers the change.
+        const float heldShare = held >= 0 ? Blended(heldInTree && heldInTree->intro < 0 ? heldInTree->blend : 0, heldSince) : 0;
+        if (heldShare >= 1) {
+            AddLooped(pose, clips, held, heldSince);
+            AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
+            return {pose, yaw};
+        }
+
+        // The node blends to the posture's child from the child of the posture left, which goes on showing under it.
+        const TrackRecord* left = held >= 0 && heldFirst > 0 && points[heldFirst].at - points[heldFirst - 1].at <= LongestTrackGap ? &points[heldFirst - 1] : nullptr;
+        if (const int leftHeld = left ? PostureClip(stance, RecordedPosture(*left)) : -1; leftHeld >= 0) {
+            AddLooped(pose, clips, leftHeld, clock - points[PostureFirst(points, heldFirst - 1)].at);
+            AddLooped(pose, clips, held, heldSince, heldShare);
+            return {pose, yaw};
+        }
+
+        const auto intoPosture = [&](Stand stand) {
+            if (held >= 0) AddLooped(stand.pose, clips, held, heldSince, heldShare);
+            return stand;
+        };
+
+        const Motion motion = MotionAt(points, index, clock, yaw);
+        if (model.ultimateForm && model.ultimateForm->clips) {
+            // The champion turns into the form at the Start; the build-up before it plays on their own body.
+            constexpr int UltimateAbility = 3;
+            const auto use = RecordedUse(doings, points, index, clock, UltimateAbility);
+            if (use && clock >= use->start && clock < use->end) {
+                const auto& ult = *model.ultimateForm;
+                const float into = clock - use->start;
+                const float introSeconds = ult.intro >= 0 ? SecondsOf(*ult.clips, ult.intro) : 0;
+                Pose ultPose;
+                if (ult.intro >= 0 && into < introSeconds)
+                    ultPose.Add({ult.intro, into});
+                else
+                    AddLooped(ultPose, *ult.clips, ult.loop, into - introSeconds);
+                return {ultPose, yaw + motion.direction * RunShare(motion.speed), false, true};
+            }
+        }
+
+        const auto dance = EmoteAt(doings, clock);
+        if (dance && emote) return {DancePose(*emote, clock - dance->start, motion.speed), yaw, true};
+        const Flight flight = moves.soar.idle >= 0 ? FlightAt(points, index, clock) : Flight{};
+        const float flying = flight.on ? Eased(0, FadeSeconds, flight.since) : 0;
+        const int posture = PostureAt(moves, doings, points, index, clock);
+        TurnShown turned;
+        if (flying < 1) {
+            constexpr int DifferentIds = 97;
+            constexpr float IdleOffsetPerId = 0.37f;
+            const auto* inTree = held < 0 ? TreePosture(moves.treePostures, *now) : left ? TreePosture(moves.treePostures, *left) : nullptr;
+            const Stance& moving = posture >= 0 ? moves.postures[static_cast<std::size_t>(posture)] : inTree ? inTree->stance : stance;
+            if (Climbing(*now) && stance.climb >= 0) {
+                AddLooped(pose, clips, stance.climb, clock - ClimbStart(points, index));
+            } else {
+                const float travelled = TravelledAt(track, index, clock);
+                const float idleTime = clock + (player % DifferentIds) * IdleOffsetPerId;
+                // The booster's clips stand in for the usual stance's alone, under the same fall node.
+                const float boosting = &moving == &stance ? BoosterShare(moves.tree, doings, clock) : 0;
+                if (moving.idle < 0 && moving.run[0] < 0 && moves.tree.stanceBySpeed.size() > 1)
+                    AddBySpeed(pose, clips, moves.tree.stanceBySpeed, motion, clock);
+                else if (boosting < 1)
+                    AddLocomotion(pose, clips, moving, motion, travelled, idleTime);
+                if (boosting > 0) AddLocomotion(pose, clips, moves.tree.flying, motion, travelled, idleTime, boosting);
+                AddAir(pose, clips, moving, moves.fallBlends, points, index, clock, motion.climb);
+                // The turn in place is the tree's standing in its usual posture. Its clip steps the legs round under the
+                // stance's own upper body.
+                if (moves.turn.Any() && moves.upperBody >= 0 && held < 0 && &moving == &stance && boosting <= 0 && !dance) turned = TurnAt(clips, moves.turn, points, index, clock);
+                if (const float share = turned.clip >= 0 ? turned.weight * turned.share : 0; share > 0) {
+                    pose.Add({turned.clip, turned.time, share});
+                    if (moving.idle >= 0) pose.Add({moving.idle, Looped(SecondsOf(clips, moving.idle), idleTime), share, moves.upperBody});
+                }
+            }
+            if (held < 0) AddPostureChange(pose, clips, moves.treePostures, points, index, clock, &stance);
+            AddToggleChange(pose, clips, moves, toggle, motion.speed);
+        }
+        if (flight.on) {
+            AddSoar(pose, clips, moves.soar, flight, motion, clock, pitch, flying);
+            return intoPosture({pose, yaw});
+        }
+        if (moves.soar.outro >= 0) AddSoarOutro(pose, clips, moves.soar.outro, flight.ended);
+        if (moves.emote >= 0 && dance) {
+            AddLooped(pose, clips, moves.emote, clock - dance->start);
+            return intoPosture({pose, yaw});
+        }
+
+        // Evie's soar has its own clips above, as a posture of the whole body has.
+        const bool wholePosture = posture >= 0 && moves.abilities[static_cast<std::size_t>(posture)].overJoint < 0;
+        const unsigned skipped = (moves.soar.idle >= 0 ? 1u << MovementAbility : 0u) | (wholePosture ? 1u << posture : 0u);
+        const ChainClip ability = AbilityShown(clips, moves.abilities, moves.support, moves.deviceSlots, moves.tree, doings, points, index, clock, skipped);
+        AddUpperBody(pose, clips, moves, stance, toggle, ability, doings, points, index, clock, motion);
+        AddAim(pose, moves, stance, ability, pitch);
+        AddRoll(pose, moves.roll, TravelledAt(track, index, clock));
+        AddSpinners(pose, moves.spinners, doings, clock);
+        HideScaled(pose, clips, moves.scales);
+        // A dash faces where the pawn does, as anything else: the trees' TgSkelCon_RotateToVelocity is on only in a moving
+        // emote, so a player who turns round in the air charges backwards.
+        if (moves.facesMovement) return intoPosture({pose, yaw + motion.direction * RunShare(motion.speed)});
+        // Turned in place, the legs lag behind the look and the upper body turns back to it (the tree's rotator turns the
+        // root by the node's share of the tree, and its aim offsets aim from there).
+        const float lag = turned.degrees * turned.share;
+        if (lag == 0) return intoPosture({pose, yaw});
+        pose.twistJoint = moves.upperBody;
+        pose.twistDegrees = lag;
+        return intoPosture({pose, yaw - lag});
+    }
+
+    std::optional<Polymorph> PolymorphAt(const Track& track, double time) {
+        // EPolymorphType by number, with the assemblies TgPawn's constants name for each.
+        constexpr std::array<int, 3> Assemblies = {0, 5599, 8998};
+        // Longer than any polymorph lasts, so a stretch needn't be walked to its start.
+        constexpr int LongestWalk = 200;
+        const TrackRecord* now = PointAt(track, time);
+        const std::uint32_t kind = now ? (now->flags >> TrackPolymorphShift) & TrackPolymorphMask : 0;
+        if (kind == 0 || kind >= Assemblies.size()) return std::nullopt;
+        const TrackRecord* first = now;
+        while (first > track.points.data() && now - first < LongestWalk && ((first[-1].flags >> TrackPolymorphShift) & TrackPolymorphMask) == kind && first->at - first[-1].at <= LongestTrackGap)
+            --first;
+        return Polymorph{Assemblies[kind], first->at};
+    }
+
+    Stand ChoosePolymorphed(const ChampionAssets::Model& shape, const Track& track, int player, double time, float yaw) {
+        constexpr int DifferentIds = 97;
+        constexpr float IdleOffsetPerId = 0.37f;
+        const auto clock = static_cast<float>(time);
+        const auto polymorph = PolymorphAt(track, time);
+        if (!polymorph || !shape.clips) return {{}, yaw};
+        const auto& points = track.points;
+        const int index = static_cast<int>(PointAt(track, time) - points.data());
+        const Clips& clips = *shape.clips;
+        const Stance& stance = shape.moves.stance;
+        const Motion motion = MotionAt(points, index, clock, yaw);
+        Pose pose;
+        AddLocomotion(pose, clips, stance, motion, TravelledAt(track, index, clock), clock + (player % DifferentIds) * IdleOffsetPerId);
+        AddAir(pose, clips, stance, shape.moves.fallBlends, points, index, clock, motion.climb);
+        const int arrival = shape.moves.tree.introduction;
+        if (const float into = clock - polymorph->began; arrival >= 0 && into < SecondsOf(clips, arrival)) pose.Add({arrival, into});
+        return {pose, yaw};
+    }
+
+    Stand ChooseArrived(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float since, float yaw, float pitch) {
+        // TgPawn_ImaniAvatar's tick readies the introduction as the pawn arrives (ScriptPrepareIntroAnim sets
+        // c_fIntroPreparationTime), holding its first frame, and plays it once that time is up.
+        constexpr float Readied = 1;
+        Stand stand = Choose(model, track, doings, player, time, yaw, pitch);
+        const int introduction = model.moves.tree.introduction;
+        if (introduction >= 0 && since < Readied + SecondsOf(*model.clips, introduction)) stand.pose.Add({introduction, (std::max)(since - Readied, 0.0f)});
+        return stand;
+    }
+
+    Pose HeldIn(const ChampionAssets::Model& model, std::size_t ability, float since) {
+        const auto& chain = model.moves.abilities[ability];
+        const Clips& clips = *model.clips;
+        Pose pose;
+        const float lead = chain.start >= 0 ? SecondsOf(clips, chain.start) : 0;
+        if (chain.start >= 0 && (since < lead || chain.hold < 0))
+            pose.Add({chain.start, std::clamp(since, 0.0f, lead)});
+        else if (chain.hold >= 0)
+            AddLooped(pose, clips, chain.hold, since - lead);
+        HideScaled(pose, clips, model.moves.scales);
+        return pose;
+    }
+
+    std::optional<Riding> Ride(const ChampionAssets::Mount& mount, const Track& track, int player, double time, float yaw) {
+        const auto clock = static_cast<float>(time);
+        const TrackRecord* now = PointAt(track, time);
+        if (!now || !OnMount(*now) || Polymorphed(*now)) return std::nullopt;
+        const auto& points = track.points;
+        const int index = static_cast<int>(now - points.data());
+        const Clips& clips = *mount.clips;
+        const auto& moves = mount.moves;
+        // The horse tree's TgAnimBlendBySpeed goes from standing to running between these speeds. A run plays at its own
+        // pace at about what a mount goes, 780 units a second in recorded matches.
+        constexpr float StandingBelow = 10, RunningAbove = 350, Pace = 780;
+        const Motion motion = MotionAt(points, index, clock, yaw);
+        RideMotion ride;
+        ride.going = Eased(StandingBelow, RunningAbove, motion.speed);
+        ride.direction = motion.direction;
+        ride.climb = motion.climb;
+        ride.since = clock - MountedFrom(points, index);
+        constexpr int DifferentIds = 97;
+        constexpr float IdleOffsetPerId = 0.37f;
+        const float idleSeconds = (std::max)(SecondsOf(clips, moves.stance.idle), 0.01f);
+        ride.idleShare = Looped(1, (clock + (player % DifferentIds) * IdleOffsetPerId) / idleSeconds);
+        if (moves.stance.run[0] >= 0) ride.runShare = Looped(1, TravelledAt(track, index, clock) / (Pace * (std::max)(SecondsOf(clips, moves.stance.run[0]), 0.01f)));
+        // A mount with one run turns to where it goes, as TgSkelCon_RotateToVelocity does, and leans into the turns it makes.
+        const bool turns = moves.TurnsToMovement();
+        if (turns) {
+            constexpr float Around = 0.15f;
+            const Motion before = MotionAt(points, index, clock - Around, 0), after = MotionAt(points, index, clock + Around, 0);
+            ride.turn = (std::min)(before.speed, after.speed) > RunningAbove ? std::remainder(after.direction - before.direction, 360.0f) / (2 * Around) : 0;
+        } else {
+            ride.turn = motion.turn;
+        }
+
+        Riding riding;
+        riding.mount = RidePose(clips, moves, ride, points, index, clock, true);
+        riding.rider = RidePose(*mount.riderClips, mount.riderMoves, ride, points, index, clock, false);
+        riding.yaw = turns ? yaw + motion.direction * ride.going : yaw;
+        return riding;
+    }
+
+    std::vector<ClipPlay> MountPlays(const ChampionAssets::Mount& mount, const Track& track, int player, double time) {
+        std::vector<ClipPlay> plays;
+        const auto clock = static_cast<float>(time);
+        const TrackRecord* now = PointAt(track, time);
+        if (!now || !OnMount(*now) || Polymorphed(*now)) return plays;
+        const auto& points = track.points;
+        const int index = static_cast<int>(now - points.data());
+        const Clips& clips = *mount.clips;
+        const auto& stance = mount.moves.stance;
+        // As Ride.
+        constexpr float StandingBelow = 10, RunningAbove = 350, Pace = 780;
+        constexpr int DifferentIds = 97;
+        constexpr float IdleOffsetPerId = 0.37f;
+        const Motion motion = MotionAt(points, index, clock, 0);
+        const float speed = motion.speed;
+        // A loop's play from the start of the pass before this one, so that a place further on than this pass has reached is
+        // found in that one.
+        const auto loop = [&](int clip, float into, float rate) {
+            const float seconds = (std::max)(SecondsOf(clips, clip), 0.01f) / rate;
+            plays.push_back({clip, clock - into / rate - seconds, rate, FLT_MAX, seconds, true, FLT_MAX});
+        };
+
+        if (stance.idle >= 0 && speed < RunningAbove) {
+            const float length = (std::max)(SecondsOf(clips, stance.idle), 0.01f);
+            loop(stance.idle, Looped(1, (clock + (player % DifferentIds) * IdleOffsetPerId) / length) * length, 1);
+        }
+        if (stance.run[0] >= 0 && speed > StandingBelow) {
+            const float length = (std::max)(SecondsOf(clips, stance.run[0]), 0.01f);
+            loop(stance.run[0], Looped(1, TravelledAt(track, index, clock) / (Pace * length)) * length, speed / Pace);
+        }
+
+        // As AddAir: up or down, whichever shows more, from the start of a long fall, then the landing.
+        if (Falling(points[index])) {
+            constexpr float ClearlyMoving = 200;
+            const FallSpan fall = FallAround(points, index);
+            const int air = Eased(ClearlyMoving, -ClearlyMoving, motion.climb) < 0.5f ? stance.jumpUp : stance.jumpDown;
+            if (fall.Long() && air >= 0) plays.push_back({air, fall.start, 1, FLT_MAX, (std::max)(SecondsOf(clips, air), 0.01f), true, FLT_MAX});
+        } else if (stance.land >= 0) {
+            const float length = SecondsOf(clips, stance.land);
+            for (int back = index; back > 0 && clock - points[back].at < length; --back) {
+                if (!Falling(points[back - 1])) continue;
+                if (FallAround(points, back - 1).Long()) plays.push_back({stance.land, points[back].at, 1, points[back].at + length, length, false, points[back].at + length});
+                break;
+            }
+        }
+        if (mount.moves.summon >= 0) {
+            const float from = MountedFrom(points, index), length = SecondsOf(clips, mount.moves.summon);
+            plays.push_back({mount.moves.summon, from, 1, from + length, length, false, from + length});
+        }
+        return plays;
+    }
+
+    std::optional<float> MountedSince(const Track& track, double time) {
+        const TrackRecord* now = PointAt(track, time);
+        if (!now || !OnMount(*now)) return std::nullopt;
+        return MountedFrom(track.points, static_cast<int>(now - track.points.data()));
+    }
+
+    Pose Dying(const ChampionAssets::Model& model, const Track& track, double clock, double killedAt) {
+        const TrackRecord* last = PointAt(track, killedAt);
+        const Stance& stance = last ? StanceAt(model.moves, *last) : model.moves.stance;
+        Pose pose;
+        pose.swappedWeapon = &stance == &model.moves.swapped;
+        pose.dying = true;
+        if (stance.death < 0 || clock < killedAt) return pose;
+        const auto since = static_cast<float>(clock - killedAt);
+        if (since < SecondsOf(*model.clips, stance.death)) pose.Add({stance.death, since});
+        return pose;
+    }
+
+} // namespace MatchLedger::FightPose

@@ -1,0 +1,225 @@
+#include "FightView/MatchLedgerEffectsInternal.h"
+
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "Support/MatchLedgerText.h"
+
+namespace MatchLedger::Effects {
+    namespace {
+        using Detail::BuildDecal;
+        using Detail::DecalFiles;
+        using Detail::DecalPrefix;
+        using Detail::Files;
+        using Detail::MaterialNamesIn;
+        using Detail::Parse;
+        using Detail::ReadDecal;
+        using Detail::ReadFiles;
+        using GameFiles::Call;
+        using Text::Lower;
+
+        // FNV-1a.
+        std::uint32_t NameSeed(std::string_view name) {
+            std::uint32_t hash = 2166136261u;
+            for (const char each : name)
+                hash = (hash ^ static_cast<unsigned char>(each)) * 16777619u;
+            return hash;
+        }
+
+        class Service {
+        public:
+            SystemId Intern(const std::string& name) {
+                std::scoped_lock lock(mutex_);
+                const auto [entry, added] = ids_.try_emplace(Lower(name), static_cast<SystemId>(names_.size() + 1));
+                if (added) names_.push_back(entry->first);
+                return entry->second;
+            }
+
+            std::optional<std::string> NameOf(SystemId id) {
+                std::scoped_lock lock(mutex_);
+                if (id <= 0 || static_cast<std::size_t>(id) > names_.size()) return std::nullopt;
+                return names_[id - 1];
+            }
+
+            void Request(SystemId id, GameFiles::Priority priority) {
+                std::scoped_lock lock(mutex_);
+                if (id <= 0 || static_cast<std::size_t>(id) > names_.size()) return;
+                const std::string key = "effect " + std::to_string(generation_) + " " + std::to_string(id);
+                if (!entries_.try_emplace(id).second) {
+                    // Priorities count up from the most pressing.
+                    if (const auto waiting = waiting_.find(id); waiting != waiting_.end() && priority < waiting->second) {
+                        waiting->second = priority;
+                        GameFiles::Promote(key, priority);
+                    }
+                    return;
+                }
+                waiting_[id] = priority;
+                GameFiles::Run([this, id, name = names_[id - 1], generation = generation_, limits = limits_](const Call& call) { Load(call, id, name, generation, limits); }, priority, "Loading effects", key);
+            }
+
+            void SetLimits(const Limits& limits) {
+                std::scoped_lock lock(mutex_);
+                limits_ = limits;
+            }
+
+            Loaded Read(SystemId id) {
+                std::scoped_lock lock(mutex_);
+                const auto found = entries_.find(id);
+                return found == entries_.end() ? Loaded{} : found->second;
+            }
+
+            void Release() {
+                struct Retired {
+                    decltype(entries_) entries;
+                    decltype(waiting_) waiting;
+                };
+                auto retired = std::make_shared<Retired>();
+                {
+                    std::scoped_lock lock(mutex_);
+                    ++generation_;
+                    retired->entries.swap(entries_);
+                    retired->waiting.swap(waiting_);
+                }
+                GameFiles::FreeInBackground(std::move(retired));
+            }
+
+        private:
+            bool Current(unsigned generation) {
+                std::scoped_lock lock(mutex_);
+                return generation == generation_;
+            }
+
+            // A job that has started can no longer be brought forward. The priority it started at, none once released.
+            std::optional<GameFiles::Priority> Start(SystemId id, unsigned generation) {
+                std::scoped_lock lock(mutex_);
+                if (generation != generation_) return std::nullopt;
+                const auto waiting = waiting_.find(id);
+                if (waiting == waiting_.end()) return GameFiles::Priority::Normal;
+                const GameFiles::Priority priority = waiting->second;
+                waiting_.erase(waiting);
+                return priority;
+            }
+
+            void Publish(SystemId id, unsigned generation, std::shared_ptr<const System> system) {
+                std::scoped_lock lock(mutex_);
+                if (generation == generation_) entries_[id] = {system ? Status::Ready : Status::Missing, std::move(system), NameSeed(names_[id - 1])};
+            }
+
+            void Load(const Call& call, SystemId id, const std::string& name, unsigned generation, const Limits& limits) {
+                const auto priority = Start(id, generation);
+                if (!priority) return;
+                // A system a picture shows now is built ahead of the work waiting aside: tens of milliseconds against a
+                // champion's bake of hundreds.
+                const auto aside = *priority == GameFiles::Priority::Urgent ? &GameFiles::RunAsideFirst : &GameFiles::RunAside;
+                if (name.starts_with(DecalPrefix)) {
+                    // The game's decals left by play are its dynamic decals.
+                    if (!limits.dynamicDecals) return Publish(id, generation, nullptr);
+                    std::optional<DecalFiles> decal;
+                    try {
+                        decal = ReadDecal(call, name);
+                    } catch (const std::exception&) {
+                    }
+                    if (!decal) return Publish(id, generation, nullptr);
+                    aside([this, id, generation, decal = std::make_shared<DecalFiles>(std::move(*decal))] {
+                        if (!Current(generation)) return;
+                        std::shared_ptr<const System> system;
+                        try {
+                            system = BuildDecal(*decal);
+                        } catch (const std::exception&) {
+                        }
+                        Publish(id, generation, std::move(system));
+                    });
+                    return;
+                }
+                std::optional<Files> files;
+                try {
+                    files = ReadFiles(call, name, limits.particleLodBias);
+                } catch (const std::exception&) {
+                    // Missing: the shot keeps its plain shape.
+                }
+                if (!files) return Publish(id, generation, nullptr);
+                std::shared_ptr<const EffectLook::Fetched> startup;
+                try {
+                    startup = EffectLook::Prefetch(call, files->package, MaterialNamesIn(*files), limits.materialQuality);
+                } catch (const std::exception&) {
+                }
+                aside([this, id, generation, files = std::make_shared<Files>(std::move(*files)), startup, limits] {
+                    if (!Current(generation)) return;
+                    std::shared_ptr<const System> system;
+                    try {
+                        system = Parse(*files, startup, limits);
+                    } catch (const std::exception&) {
+                    }
+                    Publish(id, generation, std::move(system));
+                });
+            }
+
+            std::mutex mutex_;
+            std::unordered_map<std::string, SystemId> ids_;
+            std::vector<std::string> names_;
+            std::map<SystemId, Loaded> entries_;
+            std::map<SystemId, GameFiles::Priority> waiting_; // Not started yet, at the priority it waits at.
+            unsigned generation_ = 0;
+            Limits limits_;
+        };
+
+        // Never destroyed: waiting jobs point at it.
+        Service& Instance() {
+            static Service* service = new Service;
+            return *service;
+        }
+
+    } // namespace
+
+    SystemId Intern(const std::string& name) {
+        return Instance().Intern(name);
+    }
+
+    SystemId Intern(const std::string& name, std::span<const Parameter> parameters) {
+        std::string asked = name;
+        for (const Parameter& parameter : parameters)
+            asked += (asked.size() == name.size() ? '?' : '&') + std::string(parameter.name) + '=' + std::to_string(parameter.value);
+        return Instance().Intern(asked);
+    }
+
+    SystemId WithParameters(SystemId system, std::span<const Parameter> parameters) {
+        const auto name = Instance().NameOf(system);
+        return name ? Intern(*name, parameters) : 0;
+    }
+
+    SystemId InternDecal(const DecalMaterials& materials, float width, float height) {
+        return Instance().Intern(std::string(DecalPrefix) + std::to_string(width) + '|' + std::to_string(height) + '|' + materials.everyone + '|' + materials.owner + '|' + materials.friendly + '|' + materials.enemy);
+    }
+
+    void Request(const ShotEffects& effects, GameFiles::Priority priority) {
+        for (const auto& role : effects.roles)
+            for (const auto& placed : role)
+                Instance().Request(placed.system, priority);
+    }
+
+    void Request(std::span<const Placed> systems, GameFiles::Priority priority) {
+        for (const auto& placed : systems)
+            Instance().Request(placed.system, priority);
+    }
+
+    Loaded Read(SystemId id) {
+        return Instance().Read(id);
+    }
+
+    void SetLimits(const Limits& limits) {
+        Instance().SetLimits(limits);
+    }
+
+    void Release() {
+        Instance().Release();
+        EffectLook::Forget();
+    }
+
+} // namespace MatchLedger::Effects

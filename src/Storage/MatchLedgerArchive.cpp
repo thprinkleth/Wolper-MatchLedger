@@ -1,0 +1,607 @@
+#include "Storage/MatchLedgerArchive.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "Storage/MatchLedgerStorage.h"
+#include "Storage/MatchLedgerStreamFile.h"
+#include "Support/MatchLedgerAtomicShared.h"
+#include "Support/MatchLedgerText.h"
+#include "Support/MatchLedgerWorker.h"
+
+namespace MatchLedger::Archive {
+    namespace {
+        namespace fs = std::filesystem;
+
+        // Where the player killed, died and walked comes from this many of the newest matches, whose summaries
+        // stay in memory for it. Everything else covers every saved match.
+        constexpr std::size_t SpotsMatches = 200;
+        constexpr std::size_t TrendMatches = 25;
+        // While a long history is read for the first time, what is read so far shows after every this many files.
+        constexpr std::size_t PublishEvery = 64;
+        constexpr auto CompactRetry = std::chrono::seconds(1);
+        constexpr int MaximumCompactTries = 30;
+
+        struct MetInMatch {
+            int id = 0;
+            std::string name;
+            std::string champion;
+            bool together = false;
+            std::uint64_t killsOn = 0;
+            std::uint64_t deathsTo = 0;
+            bool flagged = false;
+        };
+
+        // What the summary takes from one match, so that its file is read once however long the history gets.
+        struct Digest {
+            MatchRow row;
+            bool hasLocal = false;
+            std::int64_t healing = 0;
+            std::int64_t shielding = 0;
+            std::uint64_t hits = 0;
+            std::uint64_t shots = 0;
+            std::array<double, EquipSlots> damageByAbility{};
+            std::vector<MetInMatch> met;
+        };
+
+        struct CachedMatch {
+            fs::file_time_type written;
+            // Null for a file that can't be read.
+            std::shared_ptr<const Digest> digest;
+            // Kept for the newest matches only.
+            std::shared_ptr<const Snapshot> snapshot;
+        };
+
+        const Player* LocalPlayer(const Snapshot& s) {
+            return s.LocalPlayer();
+        }
+
+        bool Flagged(const Player& p) {
+            return p.combat.detection == Detection::Suspicious || p.combat.detection == Detection::Cheater;
+        }
+
+        std::shared_ptr<const Digest> MakeDigest(const fs::path& path, const Snapshot& s) {
+            auto digest = std::make_shared<Digest>();
+            MatchRow& row = digest->row;
+            row.path = path;
+            row.streamsFile = s.streamsFile;
+            row.matchId = s.matchId;
+            row.map = s.map;
+            row.finishedAt = s.finishedAt;
+            row.seconds = s.seconds;
+            row.result = MatchResult(s);
+            if (const auto points = Points(s)) {
+                row.points = points->first;
+                row.otherPoints = points->second;
+            }
+
+            const Player* local = LocalPlayer(s);
+            const int ownTeam = local ? local->team : s.players.empty() ? -1 : s.players.begin()->second.team;
+            for (const auto& [id, p] : s.players) {
+                // Bots and players without an account have a negative ID, new in each match.
+                if (!p.local && (!p.name.empty() || !p.champion.empty())) row.players.push_back({id, p.name, Text::Lower(p.name) + (id > 0 ? " " + std::to_string(id) : std::string{}), p.champion, p.team == ownTeam, Flagged(p) ? p.combat.detection : Detection::Unavailable});
+                if (!Flagged(p)) continue;
+                ++row.flagged;
+                row.worstFlag = (std::max)(row.worstFlag, p.combat.detection);
+            }
+
+            if (!local) return digest;
+
+            digest->hasLocal = true;
+            row.champion = local->champion;
+            row.localId = local->id;
+            row.items = local->shop;
+            row.kills = local->scores.kills;
+            row.deaths = local->scores.deaths;
+            row.assists = local->scores.assists;
+            row.damage = local->scores.damage;
+            digest->healing = local->scores.healing;
+            digest->shielding = local->scores.shielding;
+            if (local->primaryHits <= local->primaryShots) {
+                digest->hits = local->primaryHits;
+                digest->shots = local->primaryShots;
+            }
+            digest->damageByAbility = local->damageByAbility;
+
+            for (const auto& [id, p] : s.players) {
+                if (id <= 0 || p.local) continue;
+
+                MetInMatch met;
+                met.id = id;
+                met.name = p.name;
+                met.champion = p.champion;
+                met.together = p.team == local->team;
+                if (const auto it = s.pairs.find({local->id, id}); it != s.pairs.end()) met.killsOn = it->second.kills;
+                if (const auto it = s.pairs.find({id, local->id}); it != s.pairs.end()) met.deathsTo = it->second.kills;
+                met.flagged = Flagged(p);
+                digest->met.push_back(std::move(met));
+            }
+            return digest;
+        }
+
+        void AddResult(WinRecord& record, Result result) {
+            record.wins += result == Result::Win;
+            record.losses += result == Result::Loss;
+        }
+
+        std::vector<WinRecord> ByGames(std::map<std::string, WinRecord>& records, std::size_t limit) {
+            std::vector<WinRecord> sorted;
+            sorted.reserve(records.size());
+            for (auto& [key, record] : records)
+                sorted.push_back(std::move(record));
+
+            std::stable_sort(sorted.begin(), sorted.end(), [](const WinRecord& a, const WinRecord& b) { return a.wins + a.losses > b.wins + b.losses; });
+            if (sorted.size() > limit) sorted.resize(limit);
+            return sorted;
+        }
+
+        void RecordChampion(std::map<std::string, ChampionRecord>& champions, const Digest& match) {
+            const MatchRow& row = match.row;
+            if (row.champion.empty()) return;
+
+            auto& record = champions[row.champion];
+            record.champion = row.champion;
+            ++record.games;
+            record.wins += row.result == Result::Win;
+            record.losses += row.result == Result::Loss;
+            record.kills += row.kills;
+            record.deaths += row.deaths;
+            record.assists += row.assists;
+            record.damage += row.damage;
+            record.healing += match.healing;
+            record.shielding += match.shielding;
+            record.seconds += row.seconds;
+            record.hits += match.hits;
+            record.shots += match.shots;
+            if (row.seconds > 0) record.bestDamagePerMinute = (std::max)(record.bestDamagePerMinute, row.damage * 60.0 / row.seconds);
+            for (std::size_t slot = 0; slot < record.damageByAbility.size(); ++slot)
+                record.damageByAbility[slot] += match.damageByAbility[slot];
+        }
+
+        void RecordMetPlayers(std::map<int, MetPlayer>& met, const Digest& match) {
+            const bool won = match.row.result == Result::Win;
+            for (const MetInMatch& other : match.met) {
+                auto& person = met[other.id];
+                person.id = other.id;
+                if (!other.name.empty()) person.name = other.name;
+                if (!other.champion.empty()) person.champion = other.champion;
+                ++person.games;
+                (other.together ? (won ? person.winsWith : person.lossesWith) : (won ? person.winsAgainst : person.lossesAgainst))++;
+                person.killsOn += other.killsOn;
+                person.deathsTo += other.deathsTo;
+                person.flagged += other.flagged;
+            }
+        }
+
+        // Matches newest first, as the storage lists them: what was taken from each, and the newest whole.
+        std::shared_ptr<const Summary> Summarize(const std::vector<std::shared_ptr<const Digest>>& matches, const std::vector<std::shared_ptr<const Snapshot>>& newest, std::size_t unreadable, bool complete) {
+            auto summary = std::make_shared<Summary>();
+            summary->loaded = true;
+            summary->complete = complete;
+            summary->unreadable = unreadable;
+            summary->matches.reserve(matches.size());
+            for (const auto& match : matches)
+                summary->matches.push_back(match->row);
+
+            std::map<std::string, ChampionRecord> champions;
+            std::map<std::string, WinRecord> maps;
+            std::array<WinRecord, 3> after{WinRecord{"After a win"}, WinRecord{"After one loss"}, WinRecord{"After two or more losses"}};
+            std::map<std::string, std::set<WalkedCell>> walked;
+            int lossStreak = -1; // Unknown until the first result, oldest match first.
+
+            for (const auto& match : newest) {
+                const Snapshot& s = *match;
+                auto& spots = summary->spots[s.map];
+                for (const auto& cell : s.walked)
+                    walked[s.map].insert(cell);
+
+                const Player* local = LocalPlayer(s);
+                if (!local) continue;
+
+                for (const auto& kill : s.killLog) {
+                    if (kill.victim == local->id) spots.deaths.push_back(kill.where);
+                    if (kill.killer == local->id) spots.kills.push_back(kill.where);
+                }
+            }
+
+            for (auto match = matches.rbegin(); match != matches.rend(); ++match) {
+                const Digest& digest = **match;
+                const MatchRow& row = digest.row;
+                if (row.result == Result::Unknown) continue;
+
+                summary->wins += row.result == Result::Win;
+                summary->losses += row.result == Result::Loss;
+                if (lossStreak >= 0) AddResult(after[(std::min)(lossStreak, 2)], row.result);
+                lossStreak = row.result == Result::Win ? 0 : (std::max)(lossStreak, 0) + 1;
+
+                if (!digest.hasLocal) continue;
+
+                if (row.seconds > 0) summary->trend.push_back({row.damage * 60.0 / row.seconds, row.result == Result::Win});
+                maps[row.map].name = row.map;
+                AddResult(maps[row.map], row.result);
+                RecordChampion(champions, digest);
+                RecordMetPlayers(summary->met, digest);
+            }
+
+            if (summary->trend.size() > TrendMatches) summary->trend.erase(summary->trend.begin(), summary->trend.end() - TrendMatches);
+
+            summary->champions.reserve(champions.size());
+            for (auto& [name, record] : champions)
+                summary->champions.push_back(std::move(record));
+            std::stable_sort(summary->champions.begin(), summary->champions.end(), [](const ChampionRecord& a, const ChampionRecord& b) { return a.games > b.games; });
+
+            for (const auto& [id, person] : summary->met)
+                summary->metRepeatedly += person.games > 1;
+
+            summary->maps = ByGames(maps, 40);
+            summary->afterResults.assign(after.begin(), after.end());
+            for (auto& [map, cells] : walked)
+                summary->spots[map].walked.assign(cells.begin(), cells.end());
+
+            return summary;
+        }
+
+        // Saves and compactions go through atomic renames, so an abrupt process exit leaves whole files.
+        class Service {
+        public:
+            // Never destroyed: its worker thread can outlast static destructors.
+            static Service& Instance() {
+                static Service& service = *new Service;
+                return service;
+            }
+
+            void Refresh() {
+                {
+                    std::scoped_lock lock(mutex_);
+                    dirty_ = true;
+                    LaunchPinnedWorker(running_, [this] { Run(); });
+                }
+                wake_.notify_all();
+            }
+
+            void Save(std::shared_ptr<const Snapshot> snapshot) {
+                {
+                    std::scoped_lock lock(mutex_);
+                    toSave_.push_back(std::move(snapshot));
+                }
+                Refresh();
+            }
+
+            std::shared_ptr<const Summary> Read() const {
+                return summary_.load(std::memory_order_acquire);
+            }
+
+            void Open(fs::path path) {
+                {
+                    std::scoped_lock lock(mutex_);
+                    toOpen_ = std::move(path);
+                    wakeUp_ = true;
+                    LaunchPinnedWorker(running_, [this] { Run(); });
+                }
+                wake_.notify_all();
+            }
+
+            std::shared_ptr<const Opened> TakeOpened() {
+                if (!opened_.load(std::memory_order_relaxed)) return nullptr;
+                return opened_.exchange(nullptr, std::memory_order_acq_rel);
+            }
+
+        private:
+            struct Compaction {
+                fs::path path;
+                int tries = 0;
+            };
+
+            // Gives up the thread once nothing is left to do, so the next request starts a new one.
+            void Run() {
+                while (true) {
+                    std::vector<std::shared_ptr<const Snapshot>> toSave;
+                    fs::path toOpen;
+                    bool refresh = false;
+                    {
+                        std::unique_lock lock(mutex_);
+                        const auto woken = [this] { return dirty_ || wakeUp_; };
+                        if (!toCompact_.empty()) wake_.wait_for(lock, CompactRetry, woken);
+                        if (!woken() && toCompact_.empty() && recovered_) {
+                            running_ = false;
+                            return;
+                        }
+                        refresh = std::exchange(dirty_, false);
+                        wakeUp_ = false;
+                        toSave.swap(toSave_);
+                        toOpen.swap(toOpen_);
+                    }
+
+                    if (!toOpen.empty()) {
+                        auto opened = std::make_shared<Opened>();
+                        opened->path = toOpen;
+                        auto snapshot = std::make_shared<Snapshot>();
+                        if (Storage::Load(toOpen, *snapshot)) opened->snapshot = std::move(snapshot);
+                        opened_.store(std::move(opened), std::memory_order_release);
+                    }
+
+                    for (const auto& snapshot : toSave) {
+                        Storage::Save(*snapshot, Storage::Directory());
+                        // A later save of the same match finds this done, and it costs one header.
+                        if (!snapshot->streamsFile.empty()) QueueCompaction(Storage::Directory() / snapshot->streamsFile);
+                    }
+
+                    if (!std::exchange(recovered_, true)) {
+                        RecoverLeftovers();
+                        refresh = true;
+                    }
+
+                    if (refresh) RefreshSummary();
+                    CompactQueued();
+                }
+            }
+
+            void QueueCompaction(const fs::path& path) {
+                if (std::none_of(toCompact_.begin(), toCompact_.end(), [&path](const Compaction& queued) { return queued.path == path; })) toCompact_.push_back({path});
+            }
+
+            // Whatever a crash left: the temporary file of a compaction, and any file still in its
+            // live form that nothing is writing. A file that can't show anything has nothing to keep.
+            void RecoverLeftovers() {
+                for (const auto& path : Storage::ListStreamFiles(Storage::Directory())) {
+                    std::error_code error;
+                    if (path.extension() != L".wls") {
+                        fs::remove(path, error);
+                        continue;
+                    }
+
+                    const auto state = StreamFile::Peek(path);
+                    if (state == StreamFile::FileState::Unreadable) {
+                        fs::remove(path, error);
+                    } else if (state == StreamFile::FileState::Live) {
+                        const auto recovery = Storage::RecoverMatch(path);
+                        if (recovery == Storage::Recovery::NothingToShow) fs::remove(path, error);
+                        if (recovery != Storage::Recovery::Recovered) continue;
+                        QueueCompaction(path);
+                    }
+                }
+            }
+
+            // Lowered further, disk included, so that a match starting meanwhile doesn't notice it.
+            void CompactQueued() {
+                if (toCompact_.empty()) return;
+
+#ifdef _WIN32
+                SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+#endif
+                std::erase_if(toCompact_, [](Compaction& queued) {
+                    const auto state = StreamFile::Compact(queued.path);
+                    // The recorder may still be closing the file, or still about to make it. Nothing is
+                    // lost by giving up: a file left in its live form is picked up at the next start.
+                    if (state == StreamFile::FileState::Busy || state == StreamFile::FileState::Missing) return ++queued.tries >= MaximumCompactTries;
+                    return true;
+                });
+#ifdef _WIN32
+                SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+#endif
+            }
+
+            // Every saved match, newest first. A file is read once and again only after it is rewritten.
+            void RefreshSummary() {
+                std::vector<std::shared_ptr<const Digest>> matches;
+                std::vector<std::shared_ptr<const Snapshot>> newest;
+                std::map<fs::path, CachedMatch> kept;
+                std::size_t unreadable = 0;
+                std::size_t read = 0;
+                bool background = false;
+
+                const auto paths = Storage::List(Storage::Directory());
+                for (std::size_t index = 0; index < paths.size(); ++index) {
+                    const fs::path& path = paths[index];
+                    const bool keepsSnapshot = index < SpotsMatches;
+                    std::error_code error;
+                    const auto written = fs::last_write_time(path, error);
+                    if (error) continue;
+
+                    CachedMatch entry;
+                    const auto cached = cache_.find(path);
+                    if (cached != cache_.end() && cached->second.written == written && (!cached->second.digest || !keepsSnapshot || cached->second.snapshot)) {
+                        entry = cached->second;
+                    } else {
+                        // Older matches are read behind everything else, disk included, so a match starting meanwhile
+                        // doesn't notice a long history's first read.
+#ifdef _WIN32
+                        if (!keepsSnapshot && !std::exchange(background, true)) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+#endif
+                        entry.written = written;
+                        auto snapshot = std::make_shared<Snapshot>();
+                        if (Storage::Load(path, *snapshot, Storage::Contents::Summary)) {
+                            entry.digest = MakeDigest(path, *snapshot);
+                            entry.snapshot = std::move(snapshot);
+                        }
+                        if (++read % PublishEvery == 0) summary_.store(Summarize(matches, newest, unreadable, false), std::memory_order_release);
+                    }
+
+                    if (!keepsSnapshot) entry.snapshot.reset();
+                    if (entry.digest)
+                        matches.push_back(entry.digest);
+                    else
+                        ++unreadable;
+                    if (entry.snapshot) newest.push_back(entry.snapshot);
+                    kept.emplace(path, std::move(entry));
+                }
+
+#ifdef _WIN32
+                if (background) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+#endif
+                cache_ = std::move(kept);
+                summary_.store(Summarize(matches, newest, unreadable, true), std::memory_order_release);
+            }
+
+            std::mutex mutex_;
+            std::condition_variable wake_;
+            bool dirty_ = false;
+            bool wakeUp_ = false;
+            bool running_ = false;
+            std::vector<std::shared_ptr<const Snapshot>> toSave_;
+            fs::path toOpen_;
+            AtomicShared<const Summary> summary_{std::make_shared<const Summary>()};
+            AtomicShared<const Opened> opened_;
+
+            // Worker only. Recovery runs once for the process, on whichever thread comes first.
+            std::map<fs::path, CachedMatch> cache_;
+            std::vector<Compaction> toCompact_;
+            bool recovered_ = false;
+        };
+
+        ShopSlots ReadShop(const fs::path& streams, int player) {
+            StreamFile::Contents contents;
+            if (player == 0 || !StreamFile::Read(streams, contents)) return {};
+
+            const StreamFile::Piece* newest = nullptr;
+            for (const auto& piece : contents.pieces) {
+                const auto& entry = piece.entry;
+                if (entry.kind != static_cast<std::uint8_t>(StreamKind::Loadout) || entry.player != player || entry.count == 0 || entry.recordBytes == 0) continue;
+                if (!newest || entry.first + entry.count > newest->entry.first + newest->entry.count) newest = &piece;
+            }
+            if (!newest) return {};
+
+            // A build with a longer or shorter record: its fields come first, the rest stay zero.
+            LoadoutRecord last{};
+            const auto& entry = newest->entry;
+            std::memcpy(&last, newest->records + std::size_t{entry.count - 1} * entry.recordBytes, (std::min<std::size_t>)(entry.recordBytes, sizeof last));
+            return ShopSlots::Of(last);
+        }
+
+        // A recording is read whole for its items, so only for the rows asked for, one at a time and behind everything else.
+        class ReplayShops {
+        public:
+            // Never destroyed: its worker thread can outlast static destructors.
+            static ReplayShops& Instance() {
+                static ReplayShops& shops = *new ReplayShops;
+                return shops;
+            }
+
+            std::shared_ptr<const ShopSlots> Get(const MatchRow& row, int batch) {
+                std::scoped_lock lock(mutex_);
+                const auto [read, added] = read_.try_emplace(row.path);
+                if (!added) return read->second;
+                asked_.push_back({Storage::Directory() / row.streamsFile, row.path, row.localId, batch});
+                LaunchPinnedWorker(running_, [this] { Run(); });
+                return nullptr;
+            }
+
+        private:
+            struct Ask {
+                fs::path streams;
+                fs::path match;
+                int player = 0;
+                int batch = 0;
+            };
+
+            void Run() {
+                while (true) {
+                    Ask ask;
+                    {
+                        std::scoped_lock lock(mutex_);
+                        if (asked_.empty()) {
+                            running_ = false;
+                            return;
+                        }
+                        // The first asked of the latest batch.
+                        auto next = asked_.begin();
+                        for (auto each = asked_.begin(); each != asked_.end(); ++each)
+                            if (each->batch > next->batch) next = each;
+                        ask = std::move(*next);
+                        asked_.erase(next);
+                    }
+                    auto shop = std::make_shared<const ShopSlots>(ReadShop(ask.streams, ask.player));
+                    std::scoped_lock lock(mutex_);
+                    read_[ask.match] = std::move(shop);
+                }
+            }
+
+            std::mutex mutex_;
+            std::vector<Ask> asked_;
+            // Null while asked for and not yet read.
+            std::map<fs::path, std::shared_ptr<const ShopSlots>> read_;
+            bool running_ = false;
+        };
+    } // namespace
+
+    Result MatchResult(const Snapshot& s) {
+        const Player* local = LocalPlayer(s);
+        if (!local || local->team < 0) return Result::Unknown;
+
+        int winner = s.winningTeam;
+        if (winner < 0 && s.completed && s.teamScores.size() == 2) {
+            const auto first = s.teamScores.begin();
+            const auto second = std::next(first);
+            if (first->second != second->second) winner = first->second < second->second ? first->first : second->first;
+        }
+
+        if (winner < 0) return Result::Unknown;
+        return winner == local->team ? Result::Win : Result::Loss;
+    }
+
+    std::optional<std::pair<int, int>> Points(const Snapshot& s) {
+        const Player* local = LocalPlayer(s);
+        if (!local || s.teamScores.size() != 2 || !s.teamScores.contains(local->team)) return std::nullopt;
+
+        // The game counts the points each team still needs, down from the mode's goal.
+        int goal = s.map.starts_with("td_") ? 40 : s.map.starts_with("on_") ? 1 : 4;
+        int theirs = 0;
+        for (const auto& [team, remaining] : s.teamScores) {
+            goal = (std::max)(goal, remaining);
+            if (team != local->team) theirs = remaining;
+        }
+        const std::pair points{goal - s.teamScores.at(local->team), goal - theirs};
+        // Some saved scores have the winners on 0; a score that disagrees with the result is left out.
+        if (s.winningTeam >= 0 && (s.winningTeam == local->team ? points.first <= points.second : points.first >= points.second)) return std::nullopt;
+        return points;
+    }
+
+    void Refresh() {
+        Service::Instance().Refresh();
+    }
+
+    void Save(std::shared_ptr<const Snapshot> snapshot) {
+        Service::Instance().Save(std::move(snapshot));
+    }
+
+    std::shared_ptr<const Summary> Read() {
+        return Service::Instance().Read();
+    }
+
+    void Open(std::filesystem::path path) {
+        Service::Instance().Open(std::move(path));
+    }
+
+    std::shared_ptr<const Opened> TakeOpened() {
+        return Service::Instance().TakeOpened();
+    }
+
+    std::shared_ptr<const ShopSlots> ItemsFromReplay(const MatchRow& row, int batch) {
+        static const std::shared_ptr<const ShopSlots> none = std::make_shared<const ShopSlots>();
+        if (row.streamsFile.empty() || row.localId == 0) return none;
+        return ReplayShops::Instance().Get(row, batch);
+    }
+} // namespace MatchLedger::Archive

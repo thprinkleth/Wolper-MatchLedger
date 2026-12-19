@@ -1,0 +1,657 @@
+#include "Assets/MatchLedgerChampionAssetsInternal.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Anticheat/DeviceCatalogue.h"
+#include "Anticheat/FireModeMetadata.h"
+#include "Product/MatchLedgerRuntime.h"
+
+namespace MatchLedger::ChampionAssets::Detail {
+
+    bool OfClass(const ClassValues& values, std::string_view name) {
+        const auto chain = values.find(ClassChainKey);
+        return chain != values.end() && std::any_of(chain->second.begin(), chain->second.end(), [name](const Json& each) { return each.is_string() && each.get<std::string>() == name; });
+    }
+
+    const ClassValues& ProjectileClass(const Call& call, int classResource, ClassCache& classes) {
+        if (const auto known = classes.find(classResource); known != classes.end()) return known->second;
+        ClassValues values;
+        std::vector<std::string> chain;
+        try {
+            values = ReadClassDefaults(call, classResource,
+                                       {"physics",
+                                        "bbounce",
+                                        "m_fgravityscale",
+                                        "m_busegravityzoverride",
+                                        "m_fgravityzoverride",
+                                        "m_ftossz",
+                                        "m_bexplodeontouch",
+                                        "m_bexplodeongeometry",
+                                        "m_bsticktowalls",
+                                        "m_nbouncestoexplode",
+                                        "m_fbouncedamping",
+                                        "m_fpostlandduration",
+                                        "m_bexplodeatmaxrange",
+                                        "m_beventloadpropsfromfiremode",
+                                        "m_busebilinearinterpolationforbouncedamping",
+                                        "m_fbouncedampingvertmin",
+                                        "m_fbouncedampingvertmax",
+                                        "m_fbouncedampinghorizmin",
+                                        "m_fbouncedampinghorizmax",
+                                        "m_fmaxundampenedzbounce",
+                                        "m_collisionsettings",
+                                        "m_bchecklosforhit",
+                                        "m_fmaxstepupangle",
+                                        "m_fscaleincreaseperfoot",
+                                        "m_fprojectileelementfanangle",
+                                        "m_fspeedtoactivatebouncefx",
+                                        "speed",
+                                        "bcollideworld"},
+                                       &chain);
+        } catch (const std::exception&) {
+            // A class that can't be read flies straight.
+        }
+
+        values.emplace(ClassChainKey, Json(chain));
+        return classes.emplace(classResource, std::move(values)).first->second;
+    }
+
+    float NumberIn(const ClassValues& values, const char* name, float otherwise) {
+        const auto found = values.find(name);
+        return found != values.end() && found->second.is_number() ? found->second.get<float>() : otherwise;
+    }
+
+    bool FlagIn(const ClassValues& values, const char* name, bool otherwise) {
+        const auto found = values.find(name);
+        return found != values.end() && found->second.is_boolean() ? found->second.get<bool>() : otherwise;
+    }
+
+    // A bool member of a struct default, which the tool gives as the struct's own list of properties.
+    bool StructFlagIn(const ClassValues& values, const char* name, std::string_view member) {
+        const auto found = values.find(name);
+        if (found == values.end() || !found->second.is_array()) return false;
+        for (const auto& each : found->second) {
+            if (!each.is_object() || Lower(each.value("name", std::string())) != member) continue;
+            const Json value = each.value("value", Json());
+            return value.is_object() && value.contains("v") && value.at("v").is_boolean() && value.at("v").get<bool>();
+        }
+        return false;
+    }
+
+    // A projectile's flight as its class plays it out on the client. Properties are the mode's, by ID, in the table's units.
+    ShotFlight::Ballistics BallisticsOf(const Json& projectile, const ClassValues& values, const std::map<int, float>& properties, float speed) {
+        // WorldInfo.DefaultGravityZ, which the maps leave as it is.
+        constexpr float WorldGravity = -750, UnitsPerTableUnit = 16, FreeGrenadeDamping = 0.25f;
+        constexpr int RangeProperty = 5, RadiusProperty = 6, CustomValue5 = 1596;
+        const auto property = [&properties](int id) {
+            const auto found = properties.find(id);
+            return found == properties.end() ? 0.0f : found->second;
+        };
+
+        ShotFlight::Ballistics flight;
+        flight.speed = speed;
+        flight.range = property(RangeProperty) * UnitsPerTableUnit;
+        // Below one table unit, a radius is no explosion.
+        if (property(RadiusProperty) > 1) flight.radius = property(RadiusProperty) * UnitsPerTableUnit;
+        // Hit-and-pass-through projectiles, as Evie's storm, Corvus's daggers and Saati's ultimate, go on through players.
+        flight.stopsAtPlayers = FlagIn(values, "m_bexplodeontouch", true) && !StructFlagIn(values, "m_collisionsettings", "bhitandpassthrough");
+        flight.explodesAtRange = FlagIn(values, "m_bexplodeatmaxrange", false);
+        // Declared by TgProj_IceStorm alone, whose ExplodeOnTarget stops the storm at a wall for the rest of its range's time.
+        flight.staysAtWalls = FlagIn(values, "m_bchecklosforhit", false);
+        flight.hitsWorld = FlagIn(values, "bcollideworld", true);
+        flight.hugsGround = NumberIn(values, "m_fmaxstepupangle", 0) > 0;
+        flight.growth = NumberIn(values, "m_fscaleincreaseperfoot", 0) / UnitsPerTableUnit;
+        if (flight.hugsGround) {
+            constexpr int ShotsPerFire = 287, MostElements = 9;
+            flight.elements = std::clamp(static_cast<int>(std::lround(property(ShotsPerFire))), 1, MostElements);
+            flight.fanDegrees = NumberIn(values, "m_fprojectileelementfanangle", 0);
+        }
+
+        const auto physics = values.find("physics");
+        const bool falling = physics != values.end() && physics->second.is_string() && Lower(physics->second.get<std::string>()).find("falling") != std::string::npos;
+        if (!falling) return flight;
+        const float overridden = NumberIn(values, "m_fgravityzoverride", 0);
+        flight.gravity = FlagIn(values, "m_busegravityzoverride", false) && overridden != 0 ? overridden : WorldGravity * NumberIn(values, "m_fgravityscale", 1);
+        const int tableToss = IntOf(projectile, "TOSS_Z");
+        flight.tossZ = tableToss ? static_cast<float>(tableToss) : NumberIn(values, "m_ftossz", 0);
+        const bool sticks = FlagIn(values, "m_bsticktowalls", false) || TextOf(projectile, "STICK_TO_WALL_FLAG") == "y";
+        // Dredge's and Betty's shells take these from the mode, as their classes' LoadFiremodeProp does.
+        const bool fromMode = FlagIn(values, "m_beventloadpropsfromfiremode", false);
+        const auto setting = [&](int id, const char* name, float otherwise) { return fromMode && properties.contains(id) ? property(id) : NumberIn(values, name, otherwise); };
+        if (FlagIn(values, "bbounce", false) && !FlagIn(values, "m_bexplodeongeometry", false) && !sticks) {
+            constexpr int WallLeast = 1049, WallMost = 1050, FloorLeast = 1594, FloorMost = 1595, UpLimit = 1057;
+            const int tableBounces = IntOf(projectile, "MAX_NBR_OF_BOUNCES"), classBounces = static_cast<int>(NumberIn(values, "m_nbouncestoexplode", 0));
+            flight.bounces = tableBounces > 0 ? tableBounces : classBounces > 0 ? classBounces : -1;
+            flight.bounceDamping = NumberIn(values, "m_fbouncedamping", FreeGrenadeDamping);
+            // Grenades that set their own damping by angle do it in ApplyBounce, whatever the default flag says.
+            flight.wallDamping = {setting(WallLeast, "m_fbouncedampingvertmin", 0), setting(WallMost, "m_fbouncedampingvertmax", 0)};
+            flight.floorDamping = {setting(FloorLeast, "m_fbouncedampinghorizmin", 0), setting(FloorMost, "m_fbouncedampinghorizmax", 0)};
+            flight.bounceUpLimit = setting(UpLimit, "m_fmaxundampenedzbounce", 0);
+        }
+
+        flight.restSeconds = setting(CustomValue5, "m_fpostlandduration", 0);
+        // Viktor's grenade times itself from its spawn (TgProj_FragGrenade.SetCookedInfo): custom value 2 for a throw
+        // that wasn't cooked, shorter toward custom value 3 the longer it was, which isn't recorded.
+        constexpr int CustomValue2 = 1050;
+        if (OfClass(values, "tgproj_fraggrenade")) flight.fuseSeconds = property(CustomValue2);
+        return flight;
+    }
+
+    // The particle systems an assembly shows, by role, from its effect rows' display groups. Of several rows for one
+    // role, the first with a system, as the game's FxGet takes one for a tracer or an impact. The groups it turns on
+    // whole (FxActivateGroup: Fire, FireLoop, WhileFiring, AlwaysOn) show every row of the fire mode at once.
+    // scriptTracer names a group the device's form script draws itself for each shot, whatever slot its rows name: it is
+    // the tracer then.
+
+    AssemblyEffects EffectsOfAssembly(const Call& call, int assembly, float scale, std::map<int, std::string>& groupNames, const std::map<int, int>& swaps, int slotValue, std::string_view scriptTracer) {
+        static const std::map<std::string, Effects::Role, std::less<>> Roles = {{"alwayson", Effects::Role::Flight},
+                                                                                {"projectileexplosionhitwall", Effects::Role::Impact},
+                                                                                {"projectileexplosionhittarget", Effects::Role::Hit},
+                                                                                {"projectilefizzle", Effects::Role::Fizzle},
+                                                                                {"projectileexplosioninair", Effects::Role::InAir},
+                                                                                // TgProj_HammerSlam's slam where it goes off at its range: Azaan's Reckoning.
+                                                                                {"azaan_rmb_rectangle", Effects::Role::InAir},
+                                                                                {"projectilebounce", Effects::Role::Bounce},
+                                                                                {"projectilelandexplodetimer", Effects::Role::Fuse},
+                                                                                {"grumpybombland", Effects::Role::Fuse},
+                                                                                {"loogie_impact", Effects::Role::Extra},
+                                                                                {"loogie_explosion", Effects::Role::Detonated},
+                                                                                {"imanipyromaniaexplosion", Effects::Role::TalentBurst},
+                                                                                {"tracerbeam", Effects::Role::Tracer},
+                                                                                {"tracer", Effects::Role::Tracer},
+                                                                                {"fire", Effects::Role::Muzzle},
+                                                                                {"fireloop", Effects::Role::Loop},
+                                                                                {"whilefiring", Effects::Role::Loop}};
+        static const std::map<std::string, Effects::Role, std::less<>> PlainImpactRoles = {{"projectileexplosionhitwall_b", Effects::Role::Impact}, {"projectileexplosionhittarget_b", Effects::Role::Hit}};
+        constexpr std::string_view Lettered = "tracerbeam", Numbered = "firemode";
+        AssemblyEffects found;
+        const Json row = assembly ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly) : Json();
+        if (!row.is_object()) return found;
+        const auto nameOf = [&](int resource) -> const std::string& {
+            auto known = groupNames.find(resource);
+            if (known == groupNames.end()) {
+                const Json named = resource ? RowOf(call, "DATA_SET_RESOURCES", "RES_ID", resource) : Json();
+                known = groupNames.emplace(resource, named.is_object() ? Lower(TextOf(named, "NAME")) : std::string()).first;
+            }
+            return known->second;
+        };
+
+        const Json listed = row.value("DATA_SET_ASM_MESH_FXS", Json::array());
+        std::vector<Json> rows(listed.begin(), listed.end());
+        // An ability's own rows come before the ones of no slot, as Presence's impact before the rifle's.
+        if (slotValue != WeaponSlotValue) std::stable_partition(rows.begin(), rows.end(), [slotValue](const Json& effect) { return IntOf(effect, "SLOT_VALUE_ID") == slotValue; });
+        for (const auto& effect : rows) {
+            const std::string& name = nameOf(IntOf(effect, "DISPLAY_GROUP_RES_ID"));
+            const bool scripted = !scriptTracer.empty() && name == scriptTracer;
+            const auto role = Roles.find(scripted ? std::string_view("tracer") : std::string_view(name));
+            const auto plainRole = PlainImpactRoles.find(name);
+            const char side = name == "muzzleflash" ? 'c' : name == "muzzleflashleft" ? 'l' : name == "muzzleflashright" ? 'r' : 0;
+            const bool lettered = role == Roles.end() && name.size() == Lettered.size() + 1 && name.starts_with(Lettered) && std::isalpha(static_cast<unsigned char>(name.back()));
+            const auto numberedAt = [&](std::string_view text) { return text.size() > Numbered.size() + 1 && text.substr(0, text.size() - 1).ends_with(Numbered) && std::isdigit(static_cast<unsigned char>(text.back())); };
+            const bool numbered = role == Roles.end() && numberedAt(name);
+            const bool ultimateNumbered = role == Roles.end() && name.ends_with("_b") && numberedAt(std::string_view(name).substr(0, name.size() - 2));
+            const char number = ultimateNumbered ? name[name.size() - 3] : name.back();
+            if (const int slot = IntOf(effect, "SLOT_VALUE_ID"); slot && slot != slotValue) continue;
+            const bool generic = name == "generic1";
+            const bool known = role != Roles.end() || lettered || numbered || ultimateNumbered || plainRole != PlainImpactRoles.end() || side || generic;
+            const bool whole = role != Roles.end() && (role->second == Effects::Role::Muzzle || role->second == Effects::Role::Loop || role->second == Effects::Role::Flight);
+            const bool taken = (role != Roles.end() && !whole && found.roles.contains(role->second)) || (plainRole != PlainImpactRoles.end() && found.plainImpacts.contains(plainRole->second)) || (side && found.formFlashes.contains(side)) || (lettered && found.modeTracers.contains(name.back())) || (numbered && found.modeFlashes.contains(number)) ||
+                               (ultimateNumbered && found.ultimateFlashes.contains(number)) || (generic && found.generic1);
+            if (!known || taken || !IntOf(effect, "FX_ID")) continue;
+            const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")));
+            AssemblyEffects::Row read;
+            const bool loops = role != Roles.end() && role->second == Effects::Role::Loop;
+            for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
+                const Json resource = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(system, "PSC_TEMPLATE_RES_ID"));
+                const std::string systemName = resource.is_object() ? TextOf(resource, "NAME") : std::string();
+                if (systemName.empty() || Lower(systemName) == "none") continue;
+                const bool camera = Lower(nameOf(IntOf(system, "FX_DISPLAY_GROUP_RES_ID"))).find("camera") != std::string::npos || Lower(systemName).find("_cam") != std::string::npos;
+                (loops && camera ? read.screen : read.systems).push_back({Effects::Intern(systemName), FloatOf(system, "SCALE", 1) * scale});
+            }
+            if (read.systems.empty() && read.screen.empty()) continue;
+            read.socket = nameOf(IntOf(effect, "SOCKET_RES_ID"));
+            if (const auto mode = effect.find("DISPLAY_MODE"); mode != effect.end() && mode->is_number()) read.mode = mode->get<int>();
+            read.slotted = scripted || IntOf(effect, "SLOT_VALUE_ID") == slotValue;
+            read.flies = !scripted && name == "tracer";
+            if (whole) {
+                found.whole[role->second].push_back(read);
+                found.roles.try_emplace(role->second, std::move(read));
+            } else if (lettered)
+                found.modeTracers.emplace(name.back(), std::move(read));
+            else if (numbered)
+                found.modeFlashes.emplace(number, std::move(read));
+            else if (ultimateNumbered)
+                found.ultimateFlashes.emplace(number, std::move(read));
+            else if (plainRole != PlainImpactRoles.end())
+                found.plainImpacts.emplace(plainRole->second, std::move(read));
+            else if (side)
+                found.formFlashes.emplace(side, std::move(read));
+            else if (generic)
+                found.generic1 = std::move(read);
+            else
+                found.roles.emplace(role->second, std::move(read));
+        }
+
+        // Where an ability names rows of its own, the borrowed weapon's rows of no slot stay the weapon's.
+        if (slotValue != WeaponSlotValue)
+            for (auto& [role, rows] : found.whole)
+                if (std::any_of(rows.begin(), rows.end(), [](const AssemblyEffects::Row& row) { return row.slotted; })) std::erase_if(rows, [](const AssemblyEffects::Row& row) { return !row.slotted; });
+        return found;
+    }
+
+    // What a mode shows: a projectile's own effects around it and where it stops, and the weapon's at its muzzle, or for an
+    // instant mode the weapon's tracer, muzzle and impacts. Without a plain tracer, the mode at this index in the device's
+    // order takes the tracer of that letter (the first mode A), else the first lettered one, as Kinessa's script picks them.
+    // Her script also names the first-person model's muzzle flash by the mode's number, and leaves the third-person
+    // one's as the plain group, so numbered flashes count for the first-person model alone.
+    struct ModeLook {
+        std::shared_ptr<const Effects::ShotEffects> effects;
+        ShotSockets sockets;
+        std::vector<SocketRow> moreRows;
+        bool tracerFlies = false; // Its tracer is the Tracer group's (AssemblyEffects::Row::flies).
+    };
+
+    // What a projectile's class changes about the rows it shows: its _B hit and wall rows in place of the others, and
+    // Generic1 as it flies.
+    struct ProjectileRows {
+        bool plainImpacts = false, genericFlies = false;
+    };
+
+    // With `ultimate`, as Kinessa's form picks while her ultimate is in use: the tracer two letters on (C, D), the numbered
+    // flash's _B and the _B impacts.
+    ModeLook LookOfMode(const AssemblyEffects& weapon, const AssemblyEffects& projectile, bool flies, std::size_t modeIndex, bool firstPerson, ProjectileRows classRows = {}, bool ultimate = false) {
+        ModeLook look;
+        auto effects = std::make_shared<Effects::ShotEffects>();
+        const auto take = [&](const AssemblyEffects& from, Effects::Role role) -> const AssemblyEffects::Row* {
+            const bool impact = role == Effects::Role::Impact || role == Effects::Role::Hit;
+            const bool plain = impact && ((classRows.plainImpacts && &from == &projectile) || (ultimate && &from == &weapon && from.plainImpacts.contains(role)));
+            const auto& rows = plain ? from.plainImpacts : from.roles;
+            const auto found = rows.find(role);
+            if (found == rows.end()) return nullptr;
+            effects->roles[static_cast<std::size_t>(role)] = found->second.systems;
+            return &found->second;
+        };
+
+        // Every row the game turns on with the role's group for the mode: the first gives the role its socket, the rest
+        // play there too, or on their own sockets of the held model. A projectile shows its own with mode 0.
+        const auto takeWhole = [&](const AssemblyEffects& from, Effects::Role role, int mode) -> const AssemblyEffects::Row* {
+            const auto found = from.whole.find(role);
+            if (found == from.whole.end()) return nullptr;
+            const AssemblyEffects::Row* first = nullptr;
+            auto& systems = effects->roles[static_cast<std::size_t>(role)];
+            auto& screen = effects->roles[static_cast<std::size_t>(Effects::Role::Screen)];
+            for (const auto& row : found->second) {
+                if (row.mode >= 0 && row.mode != mode) continue;
+                if (!first) first = &row;
+                screen.insert(screen.end(), row.screen.begin(), row.screen.end());
+                if (row.socket == first->socket || role == Effects::Role::Flight)
+                    systems.insert(systems.end(), row.systems.begin(), row.systems.end());
+                else if (!row.systems.empty())
+                    look.moreRows.push_back({role, row.systems, row.socket});
+            }
+            return first;
+        };
+
+        const int mode = static_cast<int>(modeIndex);
+        const AssemblyEffects::Row* muzzle = takeWhole(weapon, Effects::Role::Muzzle, mode);
+        const auto place = static_cast<char>((std::min)(modeIndex, std::size_t{8}));
+        const auto& numberedFlashes = ultimate ? weapon.ultimateFlashes : weapon.modeFlashes;
+        if (const auto numbered = numberedFlashes.find(static_cast<char>('1' + place)); !muzzle && firstPerson && numbered != numberedFlashes.end()) {
+            muzzle = &numbered->second;
+            effects->roles[static_cast<std::size_t>(Effects::Role::Muzzle)] = muzzle->systems;
+        }
+
+        // A form that flashes its own group on every shot; two guns flash a side a shot, as their sockets take turns.
+        if (!muzzle && !weapon.formFlashes.empty()) {
+            muzzle = &weapon.formFlashes.begin()->second;
+            effects->roles[static_cast<std::size_t>(Effects::Role::Muzzle)] = muzzle->systems;
+        }
+
+        const AssemblyEffects::Row* tracer = nullptr;
+        for (const auto role : {Effects::Role::Flight, Effects::Role::Impact, Effects::Role::Hit, Effects::Role::Fizzle, Effects::Role::InAir, Effects::Role::Bounce, Effects::Role::Fuse, Effects::Role::Extra, Effects::Role::Detonated, Effects::Role::TalentBurst, Effects::Role::Tracer}) {
+            const bool projectileOnly = role == Effects::Role::Flight || role == Effects::Role::InAir || role == Effects::Role::Bounce || role == Effects::Role::Fuse || role == Effects::Role::Extra || role == Effects::Role::Detonated || role == Effects::Role::TalentBurst;
+            if (projectileOnly && !flies) continue;
+            if (role == Effects::Role::Tracer && flies) continue;
+            const auto* taken = role == Effects::Role::Flight ? takeWhole(projectile, role, 0) : take(flies ? projectile : weapon, role);
+            if (role == Effects::Role::Tracer) tracer = taken;
+            if (role == Effects::Role::Flight && !taken && classRows.genericFlies && projectile.generic1) effects->roles[static_cast<std::size_t>(role)] = projectile.generic1->systems;
+        }
+        if (flies && !classRows.genericFlies && projectile.generic1) effects->roles[static_cast<std::size_t>(Effects::Role::Blast)] = projectile.generic1->systems;
+        if (!flies && !tracer && !weapon.modeTracers.empty()) {
+            const auto letter = weapon.modeTracers.find(static_cast<char>((ultimate ? 'c' : 'a') + (std::min)(modeIndex, std::size_t{23})));
+            tracer = letter != weapon.modeTracers.end() ? &letter->second : &weapon.modeTracers.begin()->second;
+            effects->roles[static_cast<std::size_t>(Effects::Role::Tracer)] = tracer->systems;
+        }
+        if (const AssemblyEffects::Row* loop = takeWhole(weapon, Effects::Role::Loop, mode)) look.sockets.loop = loop->socket;
+        if (muzzle) look.sockets.muzzle = muzzle->socket;
+        if (tracer) look.sockets.tracer = tracer->socket;
+        look.tracerFlies = tracer && tracer->flies;
+        // A weapon with only one of the two rows starts both at that one's socket.
+        if (look.sockets.tracer.empty()) look.sockets.tracer = look.sockets.muzzle;
+        if (look.sockets.muzzle.empty()) look.sockets.muzzle = look.sockets.tracer;
+        for (const auto& role : effects->roles)
+            if (!role.empty()) {
+                look.effects = std::move(effects);
+                break;
+            }
+        return look;
+    }
+
+    // What a device form class's defaults say of its shots, kept with the projectile classes' values: the chain it
+    // stretches and the socket that runs from, and the sockets a two-handed weapon fires from in turn.
+    const ClassValues& FormValues(const Call& call, int formClass, ClassCache& classes) {
+        auto known = classes.find(formClass);
+        if (known == classes.end()) {
+            ClassValues values;
+            try {
+                if (formClass) values = ReadClassDefaults(call, formClass, {"m_nchainmeshid", "m_chainsocket", "c_nmsocketleft", "c_nmsocketright"});
+            } catch (const std::exception&) {
+                // Drawn without a chain, from the weapon's one socket.
+            }
+            known = classes.emplace(formClass, std::move(values)).first;
+        }
+        return known->second;
+    }
+
+    std::string NameIn(const ClassValues& values, const char* name) {
+        const auto found = values.find(name);
+        const std::string text = found != values.end() && found->second.is_string() ? Lower(found->second.get<std::string>()) : std::string();
+        return text == "none" ? std::string() : text;
+    }
+
+    // A vector default, which the tool gives as its members by name.
+    std::optional<std::array<float, 3>> VectorIn(const ClassValues& values, const char* name) {
+        const auto found = values.find(name);
+        if (found == values.end() || !found->second.is_array()) return std::nullopt;
+        std::array<float, 3> vector{};
+        int read = 0;
+        for (const auto& member : found->second) {
+            if (!member.is_object()) continue;
+            const std::string axis = Lower(member.value("name", std::string()));
+            const Json elements = member.value("elems", Json::array());
+            const Json* value = !elements.empty() && elements[0].is_object() && elements[0].contains("v") ? &elements[0].at("v") : nullptr;
+            if (axis.size() != 1 || axis[0] < 'x' || axis[0] > 'z' || !value || !value->is_number()) continue;
+            vector[static_cast<std::size_t>(axis[0] - 'x')] = value->get<float>();
+            ++read;
+        }
+        return read == 3 ? std::optional(vector) : std::nullopt;
+    }
+
+    // What a device's own class says of where its shots start: TgDevice.m_vProjectileSpawnOffset, the second hand's
+    // for a class that fires each in turn (TgDevice_DualWield.FireAmmunition), and whether its weapon actor draws a
+    // tracer from every socket at once (m_nNumTracersPerShot, Koga's two guns).
+    struct DeviceStart {
+        std::optional<std::array<float, 3>> launch, otherLaunch;
+        bool bothAtOnce = false;
+    };
+
+    DeviceStart ReadDeviceStart(const Call& call, int deviceClass) {
+        DeviceStart start;
+        std::vector<std::string> chain;
+        const ClassValues values = ReadClassDefaults(call, deviceClass, {"m_vprojectilespawnoffset", "m_vprojectilespawnoffset2", "m_weaponmeshactorclass"}, &chain);
+        start.launch = VectorIn(values, "m_vprojectilespawnoffset");
+        // TgDevice sets none, so a class whose chain sets none fires from the eyes.
+        if (!start.launch && std::find(chain.begin(), chain.end(), "tgdevice") != chain.end()) start.launch = std::array<float, 3>{};
+        if (std::find(chain.begin(), chain.end(), "tgdevice_dualwield") != chain.end()) start.otherLaunch = VectorIn(values, "m_vprojectilespawnoffset2");
+        const auto actor = values.find("m_weaponmeshactorclass");
+        const std::string path = actor != values.end() && actor->second.is_object() ? actor->second.value("path", std::string()) : std::string();
+        if (path.empty() || Lower(path) == "none") return start;
+        try {
+            const ClassValues ofActor = ReadDefaultsOfClass(call, path.substr(path.rfind('.') + 1), {"m_nnumtracerspershot"});
+            start.bothAtOnce = NumberIn(ofActor, "m_nnumtracerspershot", 1) > 1;
+        } catch (const std::exception&) {
+            // One tracer a shot, as every other weapon.
+        }
+        return start;
+    }
+
+    // A device whose burst one flash of its fire stands for, fanned about the vertical: TgDevice_Kunai's
+    // m_fBurstSpreadHalfAngleDeg with its burst modifier's shot count, where that plays the fire on the first shot only.
+    // One projectile otherwise.
+    ShotFlight::Burst ReadFannedBurst(const Call& call, int deviceClass) {
+        constexpr int MostInBurst = 16;
+        const float degrees = NumberIn(ReadClassDefaults(call, deviceClass, {"m_fburstspreadhalfangledeg"}), "m_fburstspreadhalfangledeg", 0);
+        if (!(degrees > 0)) return {};
+        const ClassValues burst = ReadSubobjectDefaults(call, deviceClass, "m_burstmod", {"m_nbursttotalshots", "m_bplayfireonfirstshotonly"});
+        if (!FlagIn(burst, "m_bplayfireonfirstshotonly", false)) return {};
+        return {std::clamp(static_cast<int>(NumberIn(burst, "m_nbursttotalshots", 1)), 1, MostInBurst), degrees, 0};
+    }
+
+    std::filesystem::path GameExecutable() {
+        return Runtime::CookedFolder().parent_path().parent_path() / L"Binaries" / L"Win64" / L"Paladins.exe";
+    }
+
+    // A champion's held weapon, and the slot value its list gives a device of theirs.
+
+    bool AssemblyNamesSlot(const Call& call, int assembly, int slotValue) {
+        const Json row = assembly ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly) : Json();
+        if (!row.is_object()) return false;
+        const Json rows = row.value("DATA_SET_ASM_MESH_FXS", Json::array());
+        return std::any_of(rows.begin(), rows.end(), [slotValue](const Json& effect) { return IntOf(effect, "SLOT_VALUE_ID") == slotValue; });
+    }
+
+    // One style for each of a weapon's fire modes, in the order fire events count them. Nothing
+    // here knows a champion, so that a weapon nobody has looked at works the same. The shooter's skins swap effects and
+    // the models of projectiles.
+    std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf, int projectileOverride) {
+        constexpr int RangeProperty = 5, AccuracyProperty = 10, SpeedProperty = 46, ShotsPerFire = 287, ClipProperty = 426, ProjectileType = 1;
+        // Custom Value 1, which Vatu's Kunai row notes is the time between the shots of its burst.
+        constexpr int BurstShotsApart = 1049;
+        constexpr float UnitsPerTableUnit = 16;
+        // In the table's units. Every melee mode reaches this far at most, and the shortest ranged one, Grohk's, 120.
+        constexpr float LongestMelee = 100;
+        OpenTables(call);
+        const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
+        if (!device.is_object()) return {};
+        Json modes = device.value("DATA_SET_DEVICE_MODES", Json::array());
+        std::stable_sort(modes.begin(), modes.end(), [](const Json& a, const Json& b) { return IntOf(a, "FIRE_MODE_SEQUENCE") < IntOf(b, "FIRE_MODE_SEQUENCE"); });
+        // A device with no model of its own shows on its owner's weapon: by the rows named for its slot, or for a
+        // support device the weapon names none for, by the weapon's own, as the game draws Lian's Grace shot.
+        const Owner owner = !IntOf(device, ThirdPersonModel) && !IntOf(device, FirstPersonModel) && ownerOf ? ownerOf() : Owner{};
+        const bool borrows = owner.weapon.is_object();
+        const Json& shownOn = borrows ? owner.weapon : device;
+        int slotValue = WeaponSlotValue;
+        if (borrows) {
+            const bool ability = std::find(AbilitySlotValues.begin(), AbilitySlotValues.end(), owner.slotValue) != AbilitySlotValues.end();
+            const bool named = AssemblyNamesSlot(call, IntOf(shownOn, ThirdPersonModel), owner.slotValue) || AssemblyNamesSlot(call, IntOf(shownOn, FirstPersonModel), owner.slotValue);
+            if (ability || named) slotValue = owner.slotValue;
+        }
+
+        // TgDeviceForm.Fire draws an instant shot's tracer and impacts for the weapon's slot alone, unless the form asks for them
+        // (m_bUseImpactFXOverride), and then only from rows named for the shot's slot: an ability's shot shows none of the weapon's.
+        bool slottedHitsOnly = slotValue != WeaponSlotValue;
+        try {
+            if (slottedHitsOnly) slottedHitsOnly = !FlagIn(ReadClassDefaults(call, IntOf(device, "DEVICE_FORM_CLASS_RES_ID"), {"m_buseimpactfxoverride"}), "m_buseimpactfxoverride", false);
+        } catch (const std::exception&) {
+            slottedHitsOnly = false;
+        }
+        const auto withSlottedHits = [](AssemblyEffects effects) {
+            for (const auto role : {Effects::Role::Tracer, Effects::Role::Impact, Effects::Role::Hit, Effects::Role::Fizzle})
+                if (const auto row = effects.roles.find(role); row != effects.roles.end() && !row->second.slotted) effects.roles.erase(row);
+            std::erase_if(effects.modeTracers, [](const auto& each) { return !each.second.slotted; });
+            std::erase_if(effects.plainImpacts, [](const auto& each) { return !each.second.slotted; });
+            return effects;
+        };
+
+        std::map<int, std::string> groupNames;
+        std::map<int, AssemblyEffects> projectileEffects;
+        std::optional<AssemblyEffects> weaponEffects, ownWeaponEffects;
+        const auto swaps = SkinEffectSwaps(call, skins);
+        const auto wornProjectile = [&](const Json& projectile) { return WornAssembly(call, WornAssembly(call, IntOf(projectile, "ASM_ID"), skins.weaponSkin), skins.skin); };
+        const Json formRow = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(device, "DEVICE_FORM_CLASS_RES_ID"));
+        const std::string formName = formRow.is_object() ? Lower(TextOf(formRow, "NAME")) : std::string();
+        const bool ultimateSwaps = formName.ends_with("tgdeviceform_kinessainhand");
+        // Io's healing arrows: TgDeviceForm_DruidRMB.Fire draws this group of her bow's from the ally a shot heals back to
+        // the bow's firing socket, until the heal lands.
+        const bool healingArrows = formName.ends_with("tgdeviceform_druidrmb");
+        const std::string_view scriptTracer = healingArrows ? "druid healing arrows" : "";
+        const bool restoreSoul = formName.ends_with("tgdeviceform_restoresoul");
+        constexpr std::string_view FiringSocket = "wso_emit_01";
+        // The speed of the projectile a flying tracer rides (TgProj_Tracer's own), read the first time one is met.
+        std::optional<float> tracerProjectileSpeed;
+        const auto tracerSpeed = [&] {
+            if (tracerProjectileSpeed) return *tracerProjectileSpeed;
+            tracerProjectileSpeed = 0.0f;
+            try {
+                tracerProjectileSpeed = NumberIn(ReadDefaultsOfClass(call, "TgProj_Tracer", {"speed"}), "speed", 0);
+            } catch (const std::exception&) {
+                // Drawn at once, as a beam is.
+            }
+            return *tracerProjectileSpeed;
+        };
+
+        const auto lookOf = [&](ShotStyle& style, bool flies, const Json& projectile, std::size_t modeIndex, ProjectileRows classRows = {}) {
+            try {
+                if (!weaponEffects) weaponEffects = EffectsOfAssembly(call, IntOf(shownOn, ThirdPersonModel), 1, groupNames, swaps, slotValue, scriptTracer);
+                if (!ownWeaponEffects) ownWeaponEffects = EffectsOfAssembly(call, IntOf(shownOn, FirstPersonModel), 1, groupNames, swaps, slotValue, scriptTracer);
+                const int assembly = flies && projectile.is_object() ? wornProjectile(projectile) : 0;
+                if (assembly && !projectileEffects.contains(assembly)) projectileEffects[assembly] = EffectsOfAssembly(call, assembly, FloatOf(projectile, "DRAW_SCALE", 1), groupNames, swaps);
+                const AssemblyEffects& ofProjectile = assembly ? projectileEffects[assembly] : AssemblyEffects{};
+                const bool slotted = slottedHitsOnly && !flies;
+                const AssemblyEffects weaponShown = slotted ? withSlottedHits(*weaponEffects) : *weaponEffects;
+                ModeLook look = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows);
+                style.effects = std::move(look.effects);
+                style.sockets = std::move(look.sockets);
+                style.moreRows = std::move(look.moreRows);
+                style.tracerSpeed = look.tracerFlies ? tracerSpeed() : 0;
+                // What the first-person model lacks, the shooter sees as everyone does.
+                AssemblyEffects own = slotted ? withSlottedHits(*ownWeaponEffects) : *ownWeaponEffects;
+                const bool hasOwn = !own.roles.empty() || !own.modeTracers.empty() || !own.modeFlashes.empty();
+                for (const auto& [role, row] : weaponShown.roles)
+                    if ((role != Effects::Role::Tracer || own.modeTracers.empty()) && (role != Effects::Role::Muzzle || own.modeFlashes.empty()) && own.roles.try_emplace(role, row).second)
+                        if (const auto rows = weaponShown.whole.find(role); rows != weaponShown.whole.end()) own.whole[role] = rows->second;
+                if (!own.roles.contains(Effects::Role::Tracer))
+                    for (const auto& [letter, row] : weaponShown.modeTracers)
+                        own.modeTracers.try_emplace(letter, row);
+                look = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows);
+                if (hasOwn) style.ownEffects = std::move(look.effects);
+                style.ownTracerSpeed = look.tracerFlies ? tracerSpeed() : 0;
+                style.ownSockets = std::move(look.sockets);
+                style.ownMoreRows = std::move(look.moreRows);
+                if (ultimateSwaps) {
+                    style.ultimateEffects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, true).effects;
+                    if (hasOwn) style.ownUltimateEffects = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, true).effects;
+                }
+                if (healingArrows && !flies) {
+                    style.tracerFromHealed = true;
+                    style.sockets.tracer = style.ownSockets.tracer = FiringSocket;
+                }
+                style.loopFadesWithDistance = style.loopImageFromSource = restoreSoul;
+            } catch (const std::exception&) {
+                // The mode shows no effects.
+            }
+        };
+
+        DeviceStart start;
+        try {
+            start = ReadDeviceStart(call, IntOf(device, "FORM_CLASS_RES_ID"));
+        } catch (const std::exception&) {
+            // Its projectiles start where a weapon is about held.
+        }
+
+        ShotFlight::Burst burst;
+        try {
+            burst = ReadFannedBurst(call, IntOf(device, "FORM_CLASS_RES_ID"));
+        } catch (const std::exception&) {
+            // One projectile a shot.
+        }
+
+        const int formClass = IntOf(device, "DEVICE_FORM_CLASS_RES_ID");
+        const ClassValues& form = FormValues(call, formClass, classes);
+        std::vector<std::string> turnSockets;
+        for (const char* hand : {"c_nmsocketright", "c_nmsocketleft"})
+            if (const std::string socket = NameIn(form, hand); !socket.empty()) turnSockets.push_back(socket);
+        if (turnSockets.size() < 2) turnSockets.clear();
+        std::vector<ShotStyle> styles;
+        for (const auto& mode : modes) {
+            std::map<int, float> properties;
+            for (const auto& property : mode.value("DATA_SET_DEVICE_MODE_PROPERTIES", Json::array())) {
+                const auto value = property.find("BASE_VALUE");
+                if (value != property.end() && value->is_number()) properties[IntOf(property, "PROP_ID")] = value->get<float>();
+            }
+            const float range = properties.contains(RangeProperty) ? properties[RangeProperty] : 0, speed = properties.contains(SpeedProperty) ? properties[SpeedProperty] * UnitsPerTableUnit : 0;
+            const auto fire = LocalAnticheat::Capture::DecodeClientFireMode(IntOf(mode, "ATTACK_TYPE_VALUE_ID"), false, 0, 0);
+            ShotStyle style{ShotKind::None};
+            int projectileId = fire.valid && fire.type == ProjectileType ? IntOf(mode, "DEVICE_PROJECTILE_ID") : 0;
+            Json projectile = projectileId ? RowOf(call, "DATA_SET_PROJECTILES", "DEVICE_PROJECTILE_ID", projectileId) : Json();
+            if (projectileId && projectileOverride && projectileOverride != projectileId)
+                if (Json overriding = RowOf(call, "DATA_SET_PROJECTILES", "DEVICE_PROJECTILE_ID", projectileOverride); overriding.is_object()) {
+                    projectileId = projectileOverride;
+                    projectile = std::move(overriding);
+                }
+            const int classResource = projectile.is_object() ? IntOf(projectile, "CLASS_RES_ID") : 0;
+            const ClassValues unread;
+            const ClassValues& projectileClass = classResource ? ProjectileClass(call, classResource, classes) : unread;
+            // A mode without a speed of its own flies at its class's (Projectile.Speed, 2000 unless the class sets one): Azaan's
+            // Reckoning, recorded at 2000 a second.
+            constexpr float ProjectileSpeed = 2000;
+            const float classSpeed = classResource && !properties.contains(SpeedProperty) ? NumberIn(projectileClass, "speed", ProjectileSpeed) : speed;
+            ShotFlight::Ballistics ballistics = BallisticsOf(projectile.is_object() ? projectile : Json::object(), projectileClass, properties, speed);
+            if (!ballistics.hugsGround) ballistics.speed = classSpeed;
+            if (fire.valid && fire.type == ProjectileType && (ballistics.speed > 0 || ballistics.hugsGround)) {
+                style.kind = ShotKind::Flying;
+                style.projectile = projectileId;
+                if (const int worn = wornProjectile(projectile); worn != IntOf(projectile, "ASM_ID")) style.projectileAssembly = worn;
+                style.ballistics = ballistics;
+                // The game sets a ground runner's speed natively; this is Raum's stomp's, measured from where and when it hit.
+                constexpr float GroundRunnerSpeed = 2300;
+                if (!(style.ballistics.speed > 0)) style.ballistics.speed = GroundRunnerSpeed;
+                // Ash's and Willo's shots without a damage radius take their _B impacts and don't go off at their range.
+                ProjectileRows classRows;
+                classRows.plainImpacts = (OfClass(projectileClass, "tgproj_flakrocket") || OfClass(projectileClass, "tgproj_willoinhand")) && !(style.ballistics.radius > 0);
+                if (classRows.plainImpacts) style.ballistics.explodesAtRange = false;
+                classRows.genericFlies = OfClass(projectileClass, "tgproj_furiaq");
+                // Pyre Strike starts on the ground where the shot is recorded and runs level the way Furia faces
+                // (TgDevice_FuriaQ's native targeting aim); flown from her eyes it went straight down and lay flat.
+                if (classRows.genericFlies) style.ballistics.hugsGround = true;
+                style.grenade = OfClass(projectileClass, "tgproj_freegrenade");
+                style.bounceEffectSpeed = NumberIn(projectileClass, "m_fspeedtoactivatebouncefx", style.bounceEffectSpeed);
+                style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb");
+                style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
+                style.ballistics.straightToAim = OfClass(projectileClass, "tgproj_loogie");
+                lookOf(style, true, projectile, styles.size(), classRows);
+                style.chain = static_cast<int>(NumberIn(form, "m_nchainmeshid", 0));
+                if (style.chain) style.chainSocket = NameIn(form, "m_chainsocket");
+                style.burst = burst;
+                if (const auto apart = properties.find(BurstShotsApart); burst.count > 1 && apart != properties.end()) style.burst.secondsApart = (std::max)(apart->second, 0.0f);
+            } else if (fire.valid && fire.type != ProjectileType) {
+                if (range > LongestMelee) style.kind = ShotKind::Line;
+                style.ballistics.range = range * UnitsPerTableUnit;
+                style.ballistics.speed = speed;
+                lookOf(style, false, Json(), styles.size());
+                if (const auto shots = properties.find(ShotsPerFire); shots != properties.end() && shots->second > 1) {
+                    style.pellets = std::clamp(static_cast<int>(std::lround(shots->second)), 1, static_cast<int>(MostPellets));
+                    if (const auto accuracy = properties.find(AccuracyProperty); accuracy != properties.end()) style.spread.accuracy = accuracy->second;
+                    style.spread.tendency = ReadCurveSet(call, IntOf(mode, "GAMEPLAY_CURVE_RES_ID"), "tggameplaycurvesset_spreadtendency");
+                    Pellets::ReadRandoms(GameExecutable());
+                }
+            }
+            if (style.kind != ShotKind::None) {
+                style.launch = start.launch;
+                style.otherLaunch = start.otherLaunch;
+                style.turnSockets = turnSockets;
+                style.bothAtOnce = start.bothAtOnce && !turnSockets.empty();
+            }
+            if (const auto clip = properties.find(ClipProperty); clip != properties.end()) style.clip = static_cast<int>(std::lround(clip->second));
+            styles.push_back(style);
+        }
+        return styles;
+    }
+
+    // Of an effect's particle systems, the first emitter that draws a mesh in a solid material: the projectile's
+    // body. Generic shapes come last, as they are mostly glows around the body, but Betty's bomb is one.
+
+} // namespace MatchLedger::ChampionAssets::Detail
