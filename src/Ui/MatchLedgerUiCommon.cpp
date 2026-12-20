@@ -21,6 +21,7 @@
 #include "src/Overlay/ChampionPortraits.h"
 #include "src/Overlay/UiFeedback.h"
 #include "src/State/OverlayState.h"
+#include "src/State/StreamerMode.h"
 
 namespace MatchLedger::Ui::Detail {
 
@@ -171,7 +172,7 @@ namespace MatchLedger::Ui::Detail {
     }
 
     std::string PlayerName(const Player& p) {
-        return p.name.empty() ? "Player " + std::to_string(p.id) : p.name;
+        return StreamerMode::PlayerName(p.name.empty() ? "Player " + std::to_string(p.id) : p.name, p.local);
     }
 
     std::string DisplayMapName(std::string internal) {
@@ -666,7 +667,8 @@ namespace MatchLedger::Ui::Detail {
     void WhoCell(const Player& p, ImVec2 at, float width, float height, float scale) {
         const float line = ImGui::GetTextLineHeight();
         const float top = at.y + (height - line * scale) * 0.5f;
-        if (!p.local) {
+        // Streamer mode already names the local player "You".
+        if (!p.local || StreamerMode::Enabled()) {
             NameWithFlag(p, {at.x, top}, width, scale);
             return;
         }

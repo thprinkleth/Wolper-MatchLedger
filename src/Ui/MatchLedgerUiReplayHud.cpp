@@ -16,6 +16,7 @@
 #include "Anticheat/DeviceCatalogue.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "src/Overlay/ChampionPortraits.h"
+#include "src/State/StreamerMode.h"
 
 namespace MatchLedger::Ui::Detail {
 
@@ -615,7 +616,7 @@ namespace MatchLedger::Ui::Detail {
             }
             const auto line = [&](float left, float lineTop, float em, const std::string& text, ImU32 color) { HudTextOn(stage.Left(left), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * stage.scale, text, color); };
             line(22.95f, 837.2f, 18, blueTeam ? "Blue Team" : "Red Team", blueTeam ? IM_COL32(0x80, 0xbf, 0xff, 0xff) : IM_COL32(0xfa, 0x5f, 0x5f, 0xff));
-            line(27.95f, 854.2f, 22, player.name, IM_COL32_WHITE);
+            line(27.95f, 854.2f, 22, StreamerMode::PlayerName(player.name, player.local), IM_COL32_WHITE);
         }
 
         void SceneLayer(const SceneStage& stage, const HudArt::MovieLayer& layer, float dx = 0, float dy = 0) {
@@ -1748,7 +1749,7 @@ namespace MatchLedger::Ui::Detail {
         constexpr ImU32 NoticeWhite = IM_COL32(0xec, 0xe6, 0xda, 0xff), NoticeOwn = IM_COL32(0xe6, 0xc4, 0x6a, 0xff);
 
         std::string HudName(const Player& player) {
-            std::string name = player.name;
+            std::string name = StreamerMode::PlayerName(player.name, player.local);
             for (char& letter : name)
                 if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
             return name;

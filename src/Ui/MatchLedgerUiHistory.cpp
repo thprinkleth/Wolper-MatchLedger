@@ -28,6 +28,7 @@
 #include "Storage/MatchLedgerStorage.h"
 #include "Support/MatchLedgerText.h"
 #include "src/Game/LoadoutCatalogue.h"
+#include "src/State/StreamerMode.h"
 
 namespace MatchLedger::Ui::Detail {
 
@@ -142,7 +143,7 @@ namespace MatchLedger::Ui::Detail {
                 case FilterKind::Map:
                     return "On " + matchFilter.name;
                 case FilterKind::Player:
-                    return "With " + matchFilter.name;
+                    return "With " + StreamerMode::PlayerName(matchFilter.name);
                 case FilterKind::None:
                     break;
             }
@@ -595,7 +596,7 @@ namespace MatchLedger::Ui::Detail {
         void PlayerRow(const Archive::MetPlayer& person, ImVec2 at, const std::vector<float>& lefts, float gap, float rowHeight) {
             const float textY = at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
             const auto right = [&](std::size_t column) { return at.x + lefts[column + 1] - gap; };
-            ChampionCell(person.champion, person.name, at, lefts[1] - gap, rowHeight);
+            ChampionCell(person.champion, StreamerMode::PlayerName(person.name), at, lefts[1] - gap, rowHeight);
             RightText(right(1), textY, std::to_string(person.games), Palette::Text);
             // The share first, then the wins and losses it comes from.
             const auto record = [&](std::size_t column, int wins, int losses) {
@@ -763,7 +764,7 @@ namespace MatchLedger::Ui::Detail {
                     if (other.together != together) continue;
                     const bool flagged = IsFlagged(other.flag);
                     const ImU32 ring = index == found ? Palette::Accent : flagged ? DetectionColor(other.flag) : 0;
-                    portrait(other.champion, other.name, together ? AllyColor : EnemyColor, ring, flagged);
+                    portrait(other.champion, StreamerMode::PlayerName(other.name), together ? AllyColor : EnemyColor, ring, flagged);
                 }
             };
             if (!row.champion.empty()) portrait(row.champion, "You", AllyColor, 0, false);
@@ -978,7 +979,7 @@ namespace MatchLedger::Ui::Detail {
                             TextAt({at.x + textX, firstY}, mapRight - textX, DisplayMapName(row.map), Palette::Text, true, 1.12f);
                             std::string when = ClockTime(row.finishedAt) + "  /  " + Duration(row.seconds);
                             if (!showLineup && row.flagged) when += "  /  " + std::to_string(row.flagged) + " flagged";
-                            if (!showLineup && item->player != NoRow) when += "  /  " + row.players[item->player].name;
+                            if (!showLineup && item->player != NoRow) when += "  /  " + StreamerMode::PlayerName(row.players[item->player].name);
                             TextAt({at.x + textX, secondY}, mapRight - textX, when, Palette::TextMuted, false, 0.85f);
                             if (isViewing) ViewingTag({at.x + textX + TextWidth(when, false, 0.85f) + Px(10), secondY}, at.x + mapRight);
 

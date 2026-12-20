@@ -16,6 +16,7 @@
 #include "Storage/MatchLedgerLiveUpload.h"
 #include "Storage/MatchLedgerLiveWatch.h"
 #include "src/Overlay/SetupSheet.h"
+#include "src/State/StreamerMode.h"
 #endif
 
 namespace MatchLedger::Ui {
@@ -357,8 +358,9 @@ namespace MatchLedger::Ui {
                 std::string detail = match.needsPassword ? "Needs a password" : match.map.empty() ? std::string() : DisplayMapName(match.map);
                 if (match.viewers > 0) detail += (detail.empty() ? "" : "  \xC2\xB7  ") + std::to_string(match.viewers) + " watching";
 
+                const std::string title = match.title.empty() ? "Match" : StreamerMode::PlayerName(match.title);
                 ImGui::PushID(match.id.c_str());
-                UiWidgets::BeginRow(match.title.empty() ? "Match" : match.title.c_str(), nullptr, buttonWidth, 0.0f, 0, detail.empty() ? nullptr : detail.c_str());
+                UiWidgets::BeginRow(title.c_str(), nullptr, buttonWidth, 0.0f, 0, detail.empty() ? nullptr : detail.c_str());
                 if (UiWidgets::Button(following ? "Stop" : asking ? "Cancel" : "Watch", {buttonWidth, ImGui::GetFrameHeight()})) {
                     if (following || asking)
                         StopFollowing();

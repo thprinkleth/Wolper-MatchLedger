@@ -28,6 +28,7 @@
 #include "src/Game/ChampionNames.h"
 #include "src/Overlay/ChampionPortraits.h"
 #include "src/State/OverlayState.h"
+#include "src/State/StreamerMode.h"
 
 namespace MatchLedger::Ui::Detail {
 
@@ -1753,8 +1754,9 @@ namespace MatchLedger::Ui::Detail {
             // POTGPlayerNameGroup: the name over its own copy in the field's teal, just up and to the right of it.
             constexpr float NameEm = 76;
             const float nameX = PotgTrack(-650, {{0, 0.25f, 1295}, {0.25f, 0.125f, 1200}, {0.375f, 0.041f, 1205}}, t), nameShown = PotgTrack(0, {{0, 0.416f, 1}}, t);
-            field(nameX - 728.95f, 86.55f, NameEm, HudFace::SemiBold, player.name, IM_COL32(0x3c, 0xfb, 0xd1, 0xff), nameShown);
-            field(nameX - 727.1f, 85.15f, NameEm, HudFace::SemiBold, player.name, IM_COL32(210, 254, 245, 255), nameShown);
+            const std::string name = StreamerMode::PlayerName(player.name, player.local);
+            field(nameX - 728.95f, 86.55f, NameEm, HudFace::SemiBold, name, IM_COL32(0x3c, 0xfb, 0xd1, 0xff), nameShown);
+            field(nameX - 727.1f, 85.15f, NameEm, HudFace::SemiBold, name, IM_COL32(210, 254, 245, 255), nameShown);
             // POTGText.
             field(474.85f, 22.05f, 44, HudFace::SemiBold, heading, IM_COL32(0x19, 0x73, 0xc4, 0xff), PotgTrack(0, {{0.208f, 0.416f, 0.82f}, {0.625f, 0.333f, 0.63f}}, t));
             // POTGChampionNameGroup: "-AS-" and the champion.
