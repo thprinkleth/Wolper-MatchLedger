@@ -90,23 +90,6 @@ namespace MatchLedger::Ui::Detail {
         UiFeedback::Play(UiFeedback::Sound::Click);
     }
 
-    void DetectionHelp(const CombatStats& combat) {
-        if (!ImGui::IsItemHovered()) return;
-        ImGui::BeginTooltip();
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26);
-        if (combat.detection > Detection::NoUnusualActivity) {
-            for (const auto& finding : combat.findings) {
-                const std::string row = std::string(DetectionLabel(finding.level)) + "  /  " + CheatLabel(finding.kind);
-                ImGui::TextUnformatted(row.c_str());
-            }
-            ImGui::Spacing();
-        }
-
-        ImGui::TextUnformatted("Checks ability use and aim.");
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
-    }
-
     std::string Duration(double seconds) {
         const auto total = static_cast<unsigned>(std::clamp(seconds, 0.0, 864000.0));
         char buffer[32];
@@ -645,21 +628,6 @@ namespace MatchLedger::Ui::Detail {
         if (block) TextAt({textX, center + 1}, textWidth, ChampionName(p), Palette::TextMuted, false, 0.85f);
     }
 
-    void NameWithFlag(const Player& p, ImVec2 at, float width, float scale) {
-        const std::string name = PlayerName(p);
-        if (!Flagged(p)) {
-            TextAt(at, width, name, NameColor(p), true, scale);
-            return;
-        }
-        const char* const flag = DetectionLabel(p.combat.detection);
-        const float flagWidth = TextWidth(flag, true, scale * 0.86f) + 2;
-        const float gap = std::round(ImGui::GetFontSize() * 0.5f);
-        const float nameWidth = (std::min)(TextWidth(name, true, scale) + 2, (std::max)(0.0f, width - flagWidth - gap));
-        TextAt(at, nameWidth, name, NameColor(p), true, scale);
-        const float lift = ImGui::GetTextLineHeight() * scale * 0.07f;
-        TextAt({at.x + nameWidth + gap, at.y + lift}, flagWidth, flag, DetectionColor(p.combat.detection), true, scale * 0.86f);
-    }
-
     float Px(float pixels) {
         return std::round(pixels * ImGui::GetFontSize() / 13.5f);
     }
@@ -668,8 +636,8 @@ namespace MatchLedger::Ui::Detail {
         const float line = ImGui::GetTextLineHeight();
         const float top = at.y + (height - line * scale) * 0.5f;
         // Streamer mode already names the local player "You".
-        if (!p.local || StreamerMode::Enabled()) {
-            NameWithFlag(p, {at.x, top}, width, scale);
+        if (!p.local || StreamerMode::Hides(p.name, true)) {
+            TextAt({at.x, top}, width, PlayerName(p), NameColor(p), true, scale);
             return;
         }
         const std::string name = PlayerName(p);

@@ -126,7 +126,6 @@ namespace MatchLedger::Ui::Detail {
             ImGui::PushID(p.id);
             if (ImGui::InvisibleButton("##open", {foundX - at.x - layout.gap, layout.rowHeight})) OpenPlayer(p.id);
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            DetectionHelp(p.combat);
             ImGui::PopID();
             const float frame = ImGui::GetFrameHeight();
             ReportButton(p, right, at.y + (layout.rowHeight - frame) * 0.5f, frame, layout.report);

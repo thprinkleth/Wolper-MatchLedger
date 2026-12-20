@@ -189,7 +189,6 @@ namespace MatchLedger::Ui::Detail {
     const char* CheatKindLabel(const CombatStats& combat, bool shortForm = false);
     // The Players view, showing everything about this player.
     void OpenPlayer(int playerId);
-    void DetectionHelp(const CombatStats& combat);
     std::string Duration(double seconds);
     std::string Date(std::int64_t unix);
     std::string Units(double units);
@@ -237,11 +236,9 @@ namespace MatchLedger::Ui::Detail {
     float BlockIcon();
     float BlockRowHeight();
     void PlayerCell(const Snapshot& s, const Player& p, ImVec2 at, float width, float rowHeight);
-    // The name, with Cheater or Suspicious after it for a flagged player.
-    void NameWithFlag(const Player& p, ImVec2 at, float width, float scale = 1.0f);
     // The match pages' sizes, as pixels at a 13.5 px font.
     float Px(float pixels);
-    // The name with "you" or a flag after it, centred in `height`. The portrait beside it names the champion.
+    // The name with "you" after it, centred in `height`. The portrait beside it names the champion.
     void WhoCell(const Player& p, ImVec2 at, float width, float height, float scale = 1.0f);
     // Kills strong, deaths and assists after them, ending at `right`.
     void KdaText(const Player& p, float right, float y);

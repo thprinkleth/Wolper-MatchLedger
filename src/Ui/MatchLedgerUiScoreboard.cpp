@@ -51,7 +51,6 @@ namespace MatchLedger::Ui::Detail {
             for (const auto& [id, p] : s.players) {
                 float width = TextWidth(PlayerName(p), true);
                 if (p.local) width += TextWidth("you", false, 0.92f) + Px(8);
-                if (Flagged(p)) width += TextWidth(DetectionLabel(p.combat.detection), true, 0.86f) + Px(8);
                 widest = (std::max)(widest, width);
             }
             return std::clamp(widest + Px(10), Px(110), Px(220));
