@@ -88,7 +88,6 @@ namespace MatchLedger::Ui::Detail {
 
     struct Category {
         const char* title;
-        const char* note;
         const char* group;
         double (*value)(const Player&);
         bool (*eligible)(const Player&) = nullptr;

@@ -874,12 +874,8 @@ namespace MatchLedger::Ui::Detail {
             const ImVec2 points[] = {{cx - reach, cy - rise}, {cx, cy + rise}, {cx + reach, cy - rise}};
             ImGui::GetWindowDrawList()->AddPolyline(points, 3, UiColor::ScaleAlpha(Palette::Text, ImGui::GetStyle().Alpha), ImDrawFlags_None, 1.5f);
         }
-        if (hovered) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            std::string tip = title;
-            if (help) tip += std::string("\n") + help;
-            UiWidgets::Tooltip(tip.c_str());
-        }
+        if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        if (hovered && help) UiWidgets::Tooltip((title + "\n" + help).c_str());
         if (pressed) UiFeedback::Play(UiFeedback::Sound::Click);
         return pressed;
     }
@@ -996,33 +992,33 @@ namespace MatchLedger::Ui::Detail {
         std::pair<int, int> FightOpener(const Player& p);
 
         const Category categories[] = {
-            {"Damage", nullptr, "Fighting", [](const Player& p) { return static_cast<double>(p.scores.damage); }, nullptr, false, nullptr, false, true},
-            {"Damage on shields", nullptr, "Fighting", [](const Player& p) { return p.damageToShields; }, [](const Player& p) { return p.damageToShields > 0; }, false, nullptr, false, true},
-            {"Kills", nullptr, "Fighting", [](const Player& p) { return static_cast<double>(p.scores.kills); }, nullptr, true, nullptr, false, true},
-            {"Kill share", "Of team kills", "Fighting", KillShare, nullptr, false, [](const Player& p) { return Percent(KillShare(p)); }},
-            {"Damage per death", nullptr, "Fighting", [](const Player& p) { return static_cast<double>(p.scores.damage) / (std::max)(1, p.scores.deaths); }, nullptr, true},
-            {"Dealt per taken", nullptr, "Fighting", [](const Player& p) { return static_cast<double>(p.scores.damage) / static_cast<double>((std::max)(std::int64_t{1}, p.scores.EstimatedDamageTaken())); }, [](const Player& p) { return p.scores.EstimatedDamageTaken() > 0; }, false,
+            {"Damage", "Fighting", [](const Player& p) { return static_cast<double>(p.scores.damage); }, nullptr, false, nullptr, false, true},
+            {"Damage on shields", "Fighting", [](const Player& p) { return p.damageToShields; }, [](const Player& p) { return p.damageToShields > 0; }, false, nullptr, false, true},
+            {"Kills", "Fighting", [](const Player& p) { return static_cast<double>(p.scores.kills); }, nullptr, true, nullptr, false, true},
+            {"Kill share", "Fighting", KillShare, nullptr, false, [](const Player& p) { return Percent(KillShare(p)); }},
+            {"Damage per death", "Fighting", [](const Player& p) { return static_cast<double>(p.scores.damage) / (std::max)(1, p.scores.deaths); }, nullptr, true},
+            {"Dealt per taken", "Fighting", [](const Player& p) { return static_cast<double>(p.scores.damage) / static_cast<double>((std::max)(std::int64_t{1}, p.scores.EstimatedDamageTaken())); }, [](const Player& p) { return p.scores.EstimatedDamageTaken() > 0; }, false,
              [](const Player& p) {
                  char buffer[32];
                  std::snprintf(buffer, sizeof(buffer), "%.2f", static_cast<double>(p.scores.damage) / static_cast<double>((std::max)(std::int64_t{1}, p.scores.EstimatedDamageTaken())));
                  return std::string(buffer);
              }},
-            {"Assists", nullptr, "Fighting", [](const Player& p) { return static_cast<double>(p.scores.assists); }, nullptr, true, nullptr, false, true},
-            {"Solo kills", nullptr, "Fighting", [](const Player& p) { return static_cast<double>(p.scores.soloKills); }, nullptr, true, nullptr, false, true},
-            {"Best streak", "In one life", "Fighting", [](const Player& p) { return static_cast<double>(BestStreak(p)); }, [](const Player& p) { return !p.lives.empty(); }, true},
-            {"First kills", "Who opened each fight", "Fighting", [](const Player& p) { return static_cast<double>(FightOpener(p).first); }, HasFights, true, nullptr, false, true},
-            {"Healing", "Supports only", "Helping", [](const Player& p) { return static_cast<double>(p.scores.healing); }, Healer, false, nullptr, false, true},
-            {"Shielding", nullptr, "Helping", [](const Player& p) { return static_cast<double>(p.scores.shielding); }, [](const Player& p) { return p.scores.shielding > 0; }, false, nullptr, false, true},
-            {"Self healing", nullptr, "Helping", [](const Player& p) { return p.selfHealing; }, nullptr, false, nullptr, false, true},
-            {"Objective", nullptr, "Helping", [](const Player& p) { return static_cast<double>(p.scores.objective); }, nullptr, true, nullptr, false, true},
-            {"Least overheal", "Wasted healing", "Helping", [](const Player& p) { return 100.0 * p.overhealing / (p.overhealing + p.healingDone - p.selfHealing); }, [](const Player& p) { return Healer(p) && p.overhealing > 0 && p.healingDone > p.selfHealing; }, false, [](const Player& p) { return Percent(100.0 * p.overhealing / (p.overhealing + p.healingDone - p.selfHealing)); }, true},
-            {"Average life", nullptr, "Staying alive", [](const Player& p) { return p.aliveSeconds / (p.scores.deaths + 1); }, [](const Player& p) { return p.aliveSeconds > 0; }, false, [](const Player& p) { return Duration(p.aliveSeconds / (p.scores.deaths + 1)); }},
-            {"Time alive", nullptr, "Staying alive", [](const Player& p) { return p.observedSeconds > 0 ? 100.0 * p.aliveSeconds / p.observedSeconds : 0.0; }, [](const Player& p) { return p.observedSeconds > 0; }, false, [](const Player& p) { return Percent(100.0 * p.aliveSeconds / p.observedSeconds); }},
-            {"Fewest deaths", nullptr, "Staying alive", [](const Player& p) { return static_cast<double>(p.scores.deaths); }, nullptr, true, nullptr, true, true},
-            {"First deaths", "Who died first in each fight", "Staying alive", [](const Player& p) { return static_cast<double>(FightOpener(p).second); }, HasFights, true, nullptr, true, true},
-            {"Damage taken", nullptr, "Staying alive", [](const Player& p) { return static_cast<double>(p.scores.EstimatedDamageTaken()); }, nullptr, false, nullptr, false, true},
+            {"Assists", "Fighting", [](const Player& p) { return static_cast<double>(p.scores.assists); }, nullptr, true, nullptr, false, true},
+            {"Solo kills", "Fighting", [](const Player& p) { return static_cast<double>(p.scores.soloKills); }, nullptr, true, nullptr, false, true},
+            {"Best streak", "Fighting", [](const Player& p) { return static_cast<double>(BestStreak(p)); }, [](const Player& p) { return !p.lives.empty(); }, true},
+            {"First kills", "Fighting", [](const Player& p) { return static_cast<double>(FightOpener(p).first); }, HasFights, true, nullptr, false, true},
+            {"Healing", "Helping", [](const Player& p) { return static_cast<double>(p.scores.healing); }, Healer, false, nullptr, false, true},
+            {"Shielding", "Helping", [](const Player& p) { return static_cast<double>(p.scores.shielding); }, [](const Player& p) { return p.scores.shielding > 0; }, false, nullptr, false, true},
+            {"Self healing", "Helping", [](const Player& p) { return p.selfHealing; }, nullptr, false, nullptr, false, true},
+            {"Objective", "Helping", [](const Player& p) { return static_cast<double>(p.scores.objective); }, nullptr, true, nullptr, false, true},
+            {"Least overheal", "Helping", [](const Player& p) { return 100.0 * p.overhealing / (p.overhealing + p.healingDone - p.selfHealing); }, [](const Player& p) { return Healer(p) && p.overhealing > 0 && p.healingDone > p.selfHealing; }, false, [](const Player& p) { return Percent(100.0 * p.overhealing / (p.overhealing + p.healingDone - p.selfHealing)); }, true},
+            {"Average life", "Staying alive", [](const Player& p) { return p.aliveSeconds / (p.scores.deaths + 1); }, [](const Player& p) { return p.aliveSeconds > 0; }, false, [](const Player& p) { return Duration(p.aliveSeconds / (p.scores.deaths + 1)); }},
+            {"Time alive", "Staying alive", [](const Player& p) { return p.observedSeconds > 0 ? 100.0 * p.aliveSeconds / p.observedSeconds : 0.0; }, [](const Player& p) { return p.observedSeconds > 0; }, false, [](const Player& p) { return Percent(100.0 * p.aliveSeconds / p.observedSeconds); }},
+            {"Fewest deaths", "Staying alive", [](const Player& p) { return static_cast<double>(p.scores.deaths); }, nullptr, true, nullptr, true, true},
+            {"First deaths", "Staying alive", [](const Player& p) { return static_cast<double>(FightOpener(p).second); }, HasFights, true, nullptr, true, true},
+            {"Damage taken", "Staying alive", [](const Player& p) { return static_cast<double>(p.scores.EstimatedDamageTaken()); }, nullptr, false, nullptr, false, true},
             // Rates need enough shots that a lucky few cannot top them.
-            {"Hit rate", "20+ shots", "Aim and activity",
+            {"Hit rate", "Aim and activity",
              [](const Player& p) {
                  const auto [hits, shots] = HitCounts(p);
                  return shots ? static_cast<double>(hits) / static_cast<double>(shots) : 0.0;
@@ -1032,9 +1028,9 @@ namespace MatchLedger::Ui::Detail {
                  const auto [hits, shots] = HitCounts(p);
                  return Rate(hits, shots);
              }},
-            {"Headshot rate", "10+ hits", "Aim and activity", [](const Player& p) { return p.aim.hits ? static_cast<double>(p.aim.headshots) / static_cast<double>(p.aim.hits) : 0.0; }, ShowsHeadshotRate, false, [](const Player& p) { return Rate(p.aim.headshots, p.aim.hits); }},
-            {"Abilities used", nullptr, "Aim and activity", [](const Player& p) { return static_cast<double>(p.abilities); }, nullptr, true, nullptr, false, true},
-            {"Distance", nullptr, "Aim and activity", [](const Player& p) { return p.distance; }, nullptr, false, [](const Player& p) { return Distance(p); }},
+            {"Headshot rate", "Aim and activity", [](const Player& p) { return p.aim.hits ? static_cast<double>(p.aim.headshots) / static_cast<double>(p.aim.hits) : 0.0; }, ShowsHeadshotRate, false, [](const Player& p) { return Rate(p.aim.headshots, p.aim.hits); }},
+            {"Abilities used", "Aim and activity", [](const Player& p) { return static_cast<double>(p.abilities); }, nullptr, true, nullptr, false, true},
+            {"Distance", "Aim and activity", [](const Player& p) { return p.distance; }, nullptr, false, [](const Player& p) { return Distance(p); }},
         };
 
     } // namespace

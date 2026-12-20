@@ -90,8 +90,7 @@ namespace MatchLedger::Ui::Detail {
                 // Centred over the column's cells.
                 const float titleWidth = (std::min)(TextWidth(c.title, true, 0.89f) + 2 + (sorted ? Px(10) : 0.0f), layout.cell - Px(8));
                 ImGui::PushID(column.index);
-                const std::string help = std::string(c.note ? std::string(c.note) + "\n" : std::string()) + (sorted ? "Click to sort by team order." : "Click to sort by this.");
-                if (SortHeader("##sort", {left + (layout.cell - titleWidth) * 0.5f, at.y}, {titleWidth, layout.headerHeight}, c.title, sorted, c.lowerIsBetter, false, help.c_str())) statsSort = sorted ? -1 : column.index;
+                if (SortHeader("##sort", {left + (layout.cell - titleWidth) * 0.5f, at.y}, {titleWidth, layout.headerHeight}, c.title, sorted, c.lowerIsBetter, false)) statsSort = sorted ? -1 : column.index;
                 ImGui::PopID();
             }
             Hairline({at.x, at.y + layout.headerHeight}, width);
@@ -150,7 +149,6 @@ namespace MatchLedger::Ui::Detail {
                 const float strength = 0.15f + 0.17f * std::abs(standing * 2 - 1);
                 draw->AddRectFilled({left + inset, at.y + inset}, {left + layout.cell - inset, at.y + layout.rowHeight - inset}, UiColor::ScaleAlpha(shade, alpha * strength), Metrics::ControlRounding);
                 CenterText(left, layout.cell, textY, CategoryText(c, p, false), Palette::Text, best);
-                HoverTooltip({left, at.y}, {layout.cell, layout.rowHeight}, PlayerName(p) + "\n" + c.title + ": " + CategoryText(c, p, true));
             }
 
             ImGui::SetCursorScreenPos(at);

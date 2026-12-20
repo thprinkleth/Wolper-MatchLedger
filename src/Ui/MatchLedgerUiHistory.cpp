@@ -914,10 +914,10 @@ namespace MatchLedger::Ui::Detail {
                     UiWidgets::Notice(UiWidgets::Tone::Neutral, "No match found", "No saved match has that map, date, champion, result, player or ID.");
                 } else {
                     // Columns from the left: your champion, the map and when, the result, both teams and your items, your
-                    // numbers, then the buttons. A narrow list leaves out the teams and the items.
-                    // The buttons stand as far in from the row's end as from its top and foot.
+                    // numbers, then delete. A narrow list leaves out the teams and the items.
+                    // Delete stands as far in from the row's end as from its top and foot.
                     const float actionInset = std::round((rowHeight - frame) * 0.5f);
-                    const float replayWidth = UiWidgets::ButtonWidth("Replay"), actionGap = font * 0.4f, actionWidth = replayWidth + actionGap + frame + actionInset;
+                    const float actionWidth = frame + actionInset;
                     const float icon = std::round(rowHeight * 0.72f), textX = 8 + icon + font * 0.9f;
                     const float statsRight = tableWidth - actionWidth - font * 1.5f, statsWidth = font * 6;
                     const float mapWidth = font * 11.5f, resultX = textX + mapWidth + font, resultWidth = font * 4;
@@ -931,7 +931,7 @@ namespace MatchLedger::Ui::Detail {
                     const float lineupX = groupLeft + std::round((groupRoom - groupWidth(tileSize)) * 0.5f);
                     const float shopX = lineupX + LineupWidth(tileSize) + shopGap;
                     std::optional<std::size_t> toDelete;
-                    std::optional<std::pair<std::size_t, Page>> toOpen;
+                    std::optional<std::size_t> toOpen;
                     if (BeginScrollList("rows")) {
                         auto* listDraw = ImGui::GetWindowDrawList();
                         const bool listHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
@@ -1003,14 +1003,15 @@ namespace MatchLedger::Ui::Detail {
                             }
                             const float actionX = at.x + tableWidth - actionWidth, buttonY = at.y + (rowHeight - frame) * 0.5f;
                             ImGui::PushID(static_cast<int>(item->row));
-                            // The whole row opens the match; the buttons beside it go straight to its replay or remove it.
+                            // The whole row opens the match. Delete shows only on the row under the pointer, so the
+                            // list at rest ends in your numbers.
                             ImGui::SetCursorScreenPos(at);
-                            if (ImGui::InvisibleButton("##openRow", {(std::max)(0.0f, actionX - at.x - 6), rowHeight})) toOpen = {item->row, Scoreboard};
+                            if (ImGui::InvisibleButton("##openRow", {(std::max)(0.0f, actionX - at.x - 6), rowHeight})) toOpen = item->row;
                             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                            ImGui::SetCursorScreenPos({actionX, buttonY});
-                            if (UiWidgets::Button("Replay", {replayWidth, frame})) toOpen = {item->row, Replay};
-                            ImGui::SetCursorScreenPos({actionX + replayWidth + actionGap, buttonY});
-                            if (UiWidgets::HoldButton("##delete", UiWidgets::Icon::Close, DeleteHoldSeconds, "Hold to delete this match")) toDelete = item->row;
+                            if (rowHovered) {
+                                ImGui::SetCursorScreenPos({actionX, buttonY});
+                                if (UiWidgets::HoldButton("##delete", UiWidgets::Icon::Close, DeleteHoldSeconds, "Hold to delete this match")) toDelete = item->row;
+                            }
                             ImGui::PopID();
                         }
                         ImGui::SetCursorScreenPos(origin);
@@ -1020,7 +1021,7 @@ namespace MatchLedger::Ui::Detail {
                     EndScrollList(true);
                     RequestWantedItemArt();
                     // After the list, since both replace the matches it was reading.
-                    if (toOpen) OpenSaved(rows[toOpen->first], toOpen->second);
+                    if (toOpen) OpenSaved(rows[*toOpen], Scoreboard);
                     if (toDelete) DeleteMatch(rows[*toDelete]);
                 }
             }

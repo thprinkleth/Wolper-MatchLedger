@@ -1,8 +1,8 @@
 #include "Ui/MatchLedgerUiCommon.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -80,15 +80,6 @@ namespace MatchLedger::Ui::Detail {
                 if (const Player* victim = PlayerById(s, kill.victim)) victims.push_back(victim);
             }
             return victims;
-        }
-
-        std::vector<const KillEvent*> LocalDeaths(const Snapshot& s) {
-            std::vector<const KillEvent*> deaths;
-            const Player* local = LocalPlayer(s);
-            if (!local) return deaths;
-            for (const auto& kill : s.killLog)
-                if (kill.victim == local->id) deaths.push_back(&kill);
-            return deaths;
         }
 
         // Plays shows again once what starts here has run to its end.
@@ -174,39 +165,156 @@ namespace MatchLedger::Ui::Detail {
             ImGui::Dummy({width, 0});
         }
 
-        // A play standing over the timeline.
-        struct Marker {
-            const Play* play = nullptr;
-            bool ofMatch = false;
-            std::string title;
-            float x = 0; // Where its time is on the line.
-            float size = 0;
-            int level = 0;    // Raised a row when an earlier marker sits too close.
-            float shownX = 0; // Where its portrait stands, stepped aside when the top row is crowded.
+        constexpr float PinTitleScale = 0.93f;
+        constexpr float PinDetailScale = 0.82f;
+        constexpr std::size_t PinVictims = 4;
+
+        struct PinLayout {
+            float height = Px(48); // A row.
+            float pad = Px(6);
+            float portrait = Px(36);
+            float textGap = Px(10);
+            float victim = Px(24);
+            float stemGap = Px(18); // Between the line and the nearest lane, room for the kill ticks.
+            float laneGap = Px(10);
         };
 
-        constexpr int MarkerLevels = 2;
+        // A listed play on the timeline: a chip over the line for your side (or the first team), under it for the
+        // other, joined by a stem to where it started.
+        struct Pin {
+            const Play* play = nullptr;
+            const Player* player = nullptr;
+            bool ofMatch = false;
+            int round = 0;
+            std::string name;
+            std::string time;
+            std::string caption;
+            std::vector<const Player*> victims;
+            bool above = true;
+            float timeX = 0;
+            std::array<float, 4> anchors{}; // Where it may stand, most liked first.
+            float x = 0;
+            float textWidth = 0;
+            float timeSlot = 0;
+            float width = 0;
+            int lane = 0; // 0 is next to the line.
+        };
 
-        // Each marker takes the lowest row where it clears those already placed, the play of the game first. The top
-        // row has nowhere higher to go, so a marker there steps right of its neighbours and its stem leans back.
-        void StackMarkers(std::vector<Marker>& markers) {
-            std::sort(markers.begin(), markers.end(), [](const Marker& a, const Marker& b) { return a.ofMatch != b.ofMatch ? a.ofMatch : a.x < b.x; });
-            for (std::size_t index = 0; index < markers.size(); ++index) {
-                Marker& marker = markers[index];
-                marker.shownX = marker.x;
-                const std::span<const Marker> placed(markers.data(), index);
-                const auto apart = [&marker](const Marker& other) { return (other.size + marker.size) * 0.5f + Px(3); };
-                for (marker.level = 0; marker.level < MarkerLevels - 1; ++marker.level) {
-                    const bool crowded = std::any_of(placed.begin(), placed.end(), [&](const Marker& other) { return other.level == marker.level && std::abs(other.shownX - marker.shownX) < apart(other); });
-                    if (!crowded) break;
+        Pin MakePin(const Snapshot& s, const Play& play, bool ofMatch, int round, const PinLayout& layout) {
+            Pin pin;
+            pin.play = &play;
+            pin.player = &KnownPlayer(s, play.player);
+            pin.ofMatch = ofMatch;
+            pin.round = round;
+            pin.name = PlayerName(*pin.player);
+            pin.time = Duration(play.start);
+            pin.caption = ofMatch ? "Play of the game" : round ? "Best of round " + std::to_string(round) : std::string();
+            pin.victims = Victims(s, play);
+            pin.above = TeamColor(s, *pin.player) != EnemyColor;
+            pin.timeSlot = (std::max)(TextWidth(pin.time, false, PinDetailScale), TextWidth("Watch", true, PinDetailScale)) + 2;
+            const float title = TextWidth(PlayName(play), true, PinTitleScale) + 2 + Px(6) + pin.timeSlot;
+            float detail = TextWidth(pin.name, true, PinDetailScale) + 2;
+            if (!pin.caption.empty()) detail += Px(6) + TextWidth(pin.caption, false, PinDetailScale) + 2;
+            pin.textWidth = (std::max)(title, detail);
+            const float victims = VictimRowWidth((std::min)(pin.victims.size(), PinVictims), layout.victim);
+            pin.width = std::ceil(layout.pad + layout.portrait + layout.textGap + pin.textWidth + (victims > 0 ? Px(14) + victims : 0.0f) + Px(12));
+            return pin;
+        }
+
+        bool Covers(const Pin& pin, float x) {
+            const float margin = Px(4);
+            return x >= pin.x - margin && x <= pin.x + pin.width + margin;
+        }
+
+        constexpr int MaxLanes = 3;
+
+        // Whether `pin` keeps clear of `placed`: it overlaps none in its lane, its stem passes none nearer the line,
+        // and it hides no stem of one farther out. `stemClear` false lets its own stem run behind nearer pins.
+        bool Clear(const Pin& pin, std::span<Pin* const> placed, bool stemClear = true) {
+            const float gap = Px(8);
+            return std::none_of(placed.begin(), placed.end(), [&](const Pin* other) {
+                if (other->lane == pin.lane) return other->x < pin.x + pin.width + gap && pin.x < other->x + other->width + gap;
+                if (other->lane > pin.lane) return Covers(pin, other->timeX);
+                return stemClear && Covers(*other, pin.timeX);
+            });
+        }
+
+        // Depth first over each pin's lanes and anchors, nearest lane first, until every stem is clear or the
+        // budget runs out.
+        bool StackClear(std::span<Pin* const> side, std::size_t index, int& budget) {
+            if (index == side.size()) return true;
+            Pin& pin = *side[index];
+            for (pin.lane = 0; pin.lane < MaxLanes; ++pin.lane) {
+                for (const float x : pin.anchors) {
+                    if (--budget < 0) return false;
+                    pin.x = x;
+                    if (Clear(pin, side.first(index)) && StackClear(side, index + 1, budget)) return true;
                 }
-                for (const Marker& other : placed)
-                    if (other.level == marker.level && std::abs(other.shownX - marker.shownX) < apart(other)) marker.shownX = other.shownX + apart(other);
+            }
+            return false;
+        }
+
+        // Pins in time order. Where no layout keeps every stem clear, each takes the nearest lane it fits and its stem
+        // runs behind what is in the way.
+        void StackPins(std::span<Pin* const> side) {
+            int budget = 4000;
+            if (StackClear(side, 0, budget)) return;
+            for (std::size_t index = 0; index < side.size(); ++index) {
+                Pin& pin = *side[index];
+                pin.x = pin.anchors[0];
+                pin.lane = 0;
+                while (!Clear(pin, side.first(index), false))
+                    ++pin.lane;
             }
         }
 
-        // The match from start to end with its rounds, every listed play standing over the line at its time and
-        // your deaths under it, each one click from watching.
+        int LaneCount(const std::vector<Pin>& pins, bool above) {
+            int count = 0;
+            for (const Pin& pin : pins)
+                if (pin.above == above) count = (std::max)(count, pin.lane + 1);
+            return count;
+        }
+
+        void DrawPin(const Snapshot& s, const Pin& pin, float top, bool hovered, const PinLayout& layout) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const float line = ImGui::GetTextLineHeight();
+            const ImVec2 at(pin.x, top);
+            const ImVec2 end(pin.x + pin.width, top + layout.height);
+            draw->AddRectFilled(at, end, UiColor::ScaleAlpha(hovered ? Palette::Fill : Palette::BoxHover, alpha), Metrics::ControlRounding);
+            if (pin.ofMatch) {
+                const float ring = Px(1.5f);
+                draw->AddRect({at.x + ring * 0.5f, at.y + ring * 0.5f}, {end.x - ring * 0.5f, end.y - ring * 0.5f}, UiColor::ScaleAlpha(PotgGold, alpha), Metrics::ControlRounding, 0, ring);
+            }
+            TeamPortrait(s, *pin.player, {at.x + layout.pad, top + (layout.height - layout.portrait) * 0.5f}, layout.portrait);
+
+            const float textX = at.x + layout.pad + layout.portrait + layout.textGap;
+            const float titleY = std::round(top + (layout.height - line * (PinTitleScale + PinDetailScale) - Px(3)) * 0.5f);
+            const std::string title = PlayName(*pin.play);
+            const float titleWidth = TextWidth(title, true, PinTitleScale) + 2;
+            TextAt({textX, titleY}, titleWidth, title, Palette::Text, true, PinTitleScale);
+            const float timeY = titleY + line * (PinTitleScale - PinDetailScale) * 0.6f;
+            TextAt({textX + titleWidth + Px(6), timeY}, pin.timeSlot + 1, hovered ? "Watch" : pin.time, hovered ? Palette::Accent : Palette::TextMuted, hovered, PinDetailScale);
+
+            const float detailY = titleY + line * PinTitleScale + Px(3);
+            const float nameWidth = TextWidth(pin.name, true, PinDetailScale) + 2;
+            TextAt({textX, detailY}, nameWidth, pin.name, TeamColor(s, *pin.player), true, PinDetailScale);
+            if (!pin.caption.empty()) TextAt({textX + nameWidth + Px(6), detailY}, pin.textWidth - nameWidth - Px(6), pin.caption, pin.ofMatch ? PotgGold : Palette::TextFaint, false, PinDetailScale);
+
+            if (pin.victims.empty()) return;
+            const float victims = VictimRowWidth((std::min)(pin.victims.size(), PinVictims), layout.victim);
+            VictimRow(s, pin.victims, {end.x - Px(12) - victims, top + (layout.height - layout.victim) * 0.5f}, layout.victim, victims);
+        }
+
+        // Minute marks far enough apart to read.
+        double ScaleStep(double seconds, float width) {
+            for (const double step : {30.0, 60.0, 120.0, 300.0, 600.0})
+                if (width * static_cast<float>(step / seconds) >= Px(80)) return step;
+            return 1200.0;
+        }
+
+        // The match from start to end: its rounds, every kill as a tick on the line (your side's above, the other's
+        // under it), and each listed play as a chip at its time, one click from watching.
         void Timeline(const Snapshot& s, const PlayOfTheGame::Plays& plays, const ListedPlays& listed, float width) {
             if (s.seconds <= 0) return;
             const auto at = ImGui::GetCursorScreenPos();
@@ -214,183 +322,115 @@ namespace MatchLedger::Ui::Detail {
             const float alpha = ImGui::GetStyle().Alpha;
             const float pad = PanelPadding();
             const float line = ImGui::GetTextLineHeight();
-            const float marker = Px(30);
-            const float potgMarker = Px(36);
-            const float killer = Px(22);
-            const float levelStep = potgMarker + Px(4);
-            const float labelHeight = line * 0.82f;
-            const float axisY = std::round(at.y + pad + labelHeight + Px(8) + levelStep * (MarkerLevels - 1) + potgMarker + Px(6));
-            const float height = axisY - at.y + Px(8) + killer + pad;
-            PanelBox(at, {width, height});
-
-            const float left = at.x + pad + potgMarker * 0.5f;
-            const float right = at.x + width - pad - potgMarker * 0.5f;
+            const PinLayout layout;
+            const float left = at.x + pad;
+            const float right = at.x + width - pad;
             const auto xOf = [&](double seconds) { return std::round(left + (right - left) * static_cast<float>(std::clamp(seconds / s.seconds, 0.0, 1.0))); };
 
-            if (plays.spans.size() >= 2) {
-                for (std::size_t round = 0; round < plays.spans.size(); ++round) {
-                    const float from = xOf(plays.spans[round].start);
-                    const float to = xOf(plays.spans[round].end);
-                    if (round % 2 == 0) draw->AddRectFilled({from, at.y + pad - Px(4)}, {to, at.y + height - pad + Px(4)}, UiColor::ScaleAlpha(Palette::Fill, alpha * 0.28f), Px(6));
-                    TextAt({from + Px(6), at.y + pad}, to - from - Px(8), "Round " + std::to_string(round + 1), Palette::TextFaint, true, 0.82f);
-                }
-            }
-            draw->AddLine({left, axisY}, {right, axisY}, UiColor::ScaleAlpha(Palette::Divider, alpha), Px(2));
-            RightText(at.x + width - pad, at.y + pad, Duration(s.seconds), Palette::TextFaint, false, 0.82f);
-
-            std::vector<Marker> markers;
-            if (listed.ofMatch) markers.push_back({listed.ofMatch, true, "Play of the game", xOf(listed.ofMatch->start), potgMarker});
+            std::vector<Pin> pins;
+            const auto add = [&](const Play& play, bool ofMatch, int round) {
+                Pin pin = MakePin(s, play, ofMatch, round, layout);
+                pin.timeX = xOf(play.start);
+                // Its portrait over the stem, then the stem near either end of it.
+                const auto standing = [&](float x) { return std::round(std::clamp(x, left, (std::max)(left, right - pin.width))); };
+                const float centre = layout.pad + layout.portrait * 0.5f;
+                const float edge = Px(10);
+                pin.anchors = {standing(pin.timeX - centre), standing(pin.timeX - edge), standing(pin.timeX + centre - pin.width), standing(pin.timeX + edge - pin.width)};
+                pins.push_back(std::move(pin));
+            };
+            if (listed.ofMatch) add(*listed.ofMatch, true, 0);
             for (const ListedPlay& entry : listed.plays)
-                markers.push_back({entry.play, false, entry.round ? "Play of round " + std::to_string(entry.round) : PlayName(*entry.play), xOf(entry.play->start), marker});
-            StackMarkers(markers);
-            // The stems first, so a raised marker's never crosses a portrait below it.
-            const float axisGap = Px(6);
-            const auto portraitTop = [&](const Marker& m) { return axisY - axisGap - m.size - levelStep * static_cast<float>(m.level); };
-            for (const Marker& m : markers)
-                draw->AddLine({m.shownX, portraitTop(m) + m.size}, {m.x, axisY}, UiColor::ScaleAlpha(m.ofMatch ? PotgGold : Palette::TextFaint, alpha), Px(2));
-            for (std::size_t index = 0; index < markers.size(); ++index) {
-                const Marker& m = markers[index];
-                const Player& player = KnownPlayer(s, m.play->player);
-                const ImVec2 portraitAt(std::round(m.shownX - m.size * 0.5f), portraitTop(m));
-                TeamPortrait(s, player, portraitAt, m.size);
-                ImGui::SetCursorScreenPos(portraitAt);
-                ImGui::PushID(static_cast<int>(index));
-                if (ImGui::InvisibleButton("##marker", {m.size, m.size})) WatchListed(s, *m.play, m.title, m.ofMatch);
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    const std::string tooltip = (m.ofMatch ? "Play of the game: " : std::string()) + PlayName(*m.play) + ", " + PlayerName(player) + " at " + Duration(m.play->start);
-                    UiWidgets::Tooltip(tooltip.c_str());
-                }
-                ImGui::PopID();
+                add(*entry.play, false, entry.round);
+            std::sort(pins.begin(), pins.end(), [](const Pin& a, const Pin& b) { return a.timeX < b.timeX; });
+            for (const bool above : {true, false}) {
+                std::vector<Pin*> side;
+                for (Pin& pin : pins)
+                    if (pin.above == above) side.push_back(&pin);
+                StackPins(side);
             }
 
-            const auto deaths = LocalDeaths(s);
-            for (std::size_t index = 0; index < deaths.size(); ++index) {
-                const KillEvent& kill = *deaths[index];
+            const bool rounds = plays.spans.size() >= 2;
+            const float roundsHeight = rounds ? std::round(line * 0.82f + Px(12)) : 0.0f;
+            // With no plays, one lane above the line holds the note that says so.
+            const int lanesAbove = pins.empty() ? 1 : LaneCount(pins, true);
+            const int lanesBelow = LaneCount(pins, false);
+            const auto extent = [&](int lanes) { return lanes ? static_cast<float>(lanes) * (layout.height + layout.laneGap) - layout.laneGap + layout.stemGap : Px(14); };
+            const float lanesTop = at.y + pad + roundsHeight;
+            const float axisY = std::round(lanesTop + extent(lanesAbove));
+            const float lanesBottom = axisY + extent(lanesBelow);
+            const float scaleY = lanesBottom + Px(10);
+            const float height = scaleY + line * 0.78f + pad - at.y;
+            PanelBox(at, {width, height});
+
+            const double step = ScaleStep(s.seconds, right - left);
+            for (double t = step; t < s.seconds - step * 0.4; t += step) {
+                const float x = xOf(t);
+                draw->AddLine({x, scaleY - Px(6)}, {x, scaleY - Px(2)}, UiColor::ScaleAlpha(Palette::BorderStrong, alpha), 1.0f);
+                CenterText(x - Px(30), Px(60), scaleY, Duration(t), Palette::TextFaint, false, 0.78f);
+            }
+            TextAt({left, scaleY}, Px(60), "0:00", Palette::TextFaint, false, 0.78f);
+            RightText(right, scaleY, Duration(s.seconds), Palette::TextFaint, false, 0.78f);
+
+            draw->AddLine({left, axisY}, {right, axisY}, UiColor::ScaleAlpha(Palette::Divider, alpha), Px(2));
+            for (std::size_t round = 0; round < plays.spans.size(); ++round) {
+                const float from = xOf(plays.spans[round].start);
+                const float to = xOf(plays.spans[round].end);
+                draw->AddLine({from, axisY}, {to, axisY}, UiColor::ScaleAlpha(Palette::BorderStrong, alpha), Px(2));
+                if (!rounds) continue;
+                draw->AddLine({from, at.y + pad}, {from, lanesBottom}, UiColor::ScaleAlpha(Palette::Border, alpha), 1.0f);
+                TextAt({from + Px(8), at.y + pad}, to - from - Px(10), "Round " + std::to_string(round + 1), Palette::TextMuted, true, 0.82f);
+            }
+
+            for (const auto& kill : s.killLog) {
+                const Player* killer = PlayerById(s, kill.killer);
+                if (!killer) continue;
+                const ImU32 color = TeamColor(s, *killer);
                 const float x = xOf(kill.at);
-                draw->AddLine({x, axisY - Px(5)}, {x, axisY + Px(6)}, UiColor::ScaleAlpha(Palette::Danger, alpha), Px(2));
-                const Player* by = PlayerById(s, kill.killer);
-                const ImVec2 portraitAt(std::round(x - killer * 0.5f), axisY + Px(8));
-                if (by)
-                    TeamPortrait(s, *by, portraitAt, killer);
-                else
-                    draw->AddRectFilled(portraitAt, {portraitAt.x + killer, portraitAt.y + killer}, UiColor::ScaleAlpha(Palette::Danger, alpha * 0.35f), Px(4));
-                ImGui::SetCursorScreenPos({portraitAt.x, axisY - Px(5)});
-                ImGui::PushID(static_cast<int>(index) + 1000);
-                if (ImGui::InvisibleButton("##death", {killer, killer + Px(13)})) WatchDeath(s, kill.at, kill.killer);
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    const std::string tooltip = "Your death " + std::to_string(index + 1) + (by ? ", by " + PlayerName(*by) : std::string(", by the map")) + " at " + Duration(kill.at) + "\nClick for the killcam.";
-                    UiWidgets::Tooltip(tooltip.c_str());
-                }
+                const float side = color == EnemyColor ? 1.0f : -1.0f;
+                draw->AddLine({x, axisY + side * Px(4)}, {x, axisY + side * Px(11)}, UiColor::ScaleAlpha(color, alpha * 0.55f), Px(2));
+            }
+
+            if (pins.empty()) {
+                const char* note = s.active ? "Plays show as each round ends." : "No plays in this match.";
+                CenterText(left, right - left, lanesTop + (layout.height - line * 0.93f) * 0.5f, note, Palette::TextMuted, false, 0.93f);
+            }
+
+            const auto laneTop = [&](const Pin& pin) {
+                const float offset = static_cast<float>(pin.lane) * (layout.height + layout.laneGap);
+                return pin.above ? axisY - layout.stemGap - layout.height - offset : axisY + layout.stemGap + offset;
+            };
+            const bool windowHovered = ImGui::IsWindowHovered();
+            const auto isHovered = [&](const Pin& pin) {
+                const float top = laneTop(pin);
+                return windowHovered && ImGui::IsMouseHoveringRect({pin.x, top}, {pin.x + pin.width, top + layout.height});
+            };
+
+            // Stems and dots first, so a stem that can't stay clear runs behind the chips.
+            for (const Pin& pin : pins) {
+                const bool hovered = isHovered(pin);
+                const ImU32 color = pin.ofMatch ? PotgGold : TeamColor(s, *pin.player);
+                const float edge = pin.above ? laneTop(pin) + layout.height : laneTop(pin);
+                draw->AddLine({pin.timeX, edge}, {pin.timeX, axisY}, UiColor::ScaleAlpha(color, alpha * (hovered ? 1.0f : 0.5f)), Px(1.5f));
+                if (hovered) draw->AddLine({pin.timeX, axisY}, {(std::max)(pin.timeX + Px(4), xOf(pin.play->end)), axisY}, UiColor::ScaleAlpha(color, alpha), Px(4));
+            }
+            for (const Pin& pin : pins) {
+                const ImU32 color = pin.ofMatch ? PotgGold : TeamColor(s, *pin.player);
+                draw->AddCircleFilled({pin.timeX, axisY}, Px(6.5f), UiColor::ScaleAlpha(Palette::BoxBg, alpha));
+                draw->AddCircleFilled({pin.timeX, axisY}, Px(4.5f), UiColor::ScaleAlpha(color, alpha));
+            }
+
+            for (std::size_t index = 0; index < pins.size(); ++index) {
+                const Pin& pin = pins[index];
+                const float top = laneTop(pin);
+                DrawPin(s, pin, top, isHovered(pin), layout);
+                ImGui::SetCursorScreenPos({pin.x, top});
+                ImGui::PushID(static_cast<int>(index));
+                if (ImGui::InvisibleButton("##pin", {pin.width, layout.height})) WatchListed(s, *pin.play, pin.ofMatch ? "Play of the game" : pin.round ? "Play of round " + std::to_string(pin.round) : PlayName(*pin.play), pin.ofMatch);
+                if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 ImGui::PopID();
             }
             ImGui::SetCursorScreenPos({at.x, at.y + height});
             ImGui::Dummy({width, 0});
-        }
-
-        void SectionTitle(const char* title, std::size_t count, float width) {
-            const auto at = ImGui::GetCursorScreenPos();
-            const float titleWidth = TextWidth(title, true) + 2;
-            TextAt(at, titleWidth, title, Palette::Text, true);
-            if (count) TextAt({at.x + titleWidth + Px(8), at.y}, width, std::to_string(count), Palette::TextFaint, true);
-            ImGui::Dummy({width, ImGui::GetTextLineHeight() + Px(2)});
-        }
-
-        // Cards of `height` in as many columns of at least `minimum` as fit, drawn by `draw(index, at, size)`.
-        template<typename Draw>
-        void CardGrid(const char* id, std::size_t count, float minimum, float height, float width, Draw&& draw) {
-            const float gap = Px(10);
-            const int columns = (std::max)(1, static_cast<int>((width + gap) / (minimum + gap)));
-            const float cell = std::floor((width - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns));
-            const auto at = ImGui::GetCursorScreenPos();
-            ImGui::PushID(id);
-            for (std::size_t index = 0; index < count; ++index) {
-                const auto column = static_cast<float>(index % static_cast<std::size_t>(columns));
-                const auto row = static_cast<float>(index / static_cast<std::size_t>(columns));
-                ImGui::PushID(static_cast<int>(index));
-                draw(index, ImVec2(at.x + column * (cell + gap), at.y + row * (height + gap)), ImVec2(cell, height));
-                ImGui::PopID();
-            }
-            ImGui::PopID();
-            const auto rows = static_cast<float>((count + static_cast<std::size_t>(columns) - 1) / static_cast<std::size_t>(columns));
-            ImGui::SetCursorScreenPos({at.x, at.y + rows * (height + gap) - gap});
-            ImGui::Dummy({width, 0});
-        }
-
-        // A whole card that lights up under the pointer and shows `action` at its foot. Returns whether it was clicked.
-        bool CardButton(ImVec2 at, ImVec2 size, const char* action, float actionY) {
-            const ImVec2 end(at.x + size.x, at.y + size.y);
-            PanelBox(at, size);
-            ImGui::SetCursorScreenPos(at);
-            const bool pressed = ImGui::InvisibleButton("##card", size);
-            if (!ImGui::IsItemHovered()) return pressed;
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::GetWindowDrawList()->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::BoxHover, ImGui::GetStyle().Alpha), Metrics::CardRounding);
-            RightText(end.x - Px(12), actionY, action, Palette::Accent, true, 0.89f);
-            return pressed;
-        }
-
-        constexpr float PlayCardHeight = 104;
-
-        void PlayCard(const Snapshot& s, const ListedPlay& entry, ImVec2 at, ImVec2 size) {
-            const Play& play = *entry.play;
-            const Player& player = KnownPlayer(s, play.player);
-            const float pad = Px(12);
-            const float line = ImGui::GetTextLineHeight();
-            const float victim = Px(30);
-            const float victimsY = at.y + size.y - pad - victim;
-            const float actionY = victimsY + (victim - line * 0.89f) * 0.5f;
-            if (CardButton(at, size, "Watch", actionY)) WatchListed(s, play, entry.round ? "Play of round " + std::to_string(entry.round) : PlayName(play), false);
-
-            const float portrait = Px(40);
-            TeamPortrait(s, player, {at.x + pad, at.y + pad}, portrait);
-            const float textX = at.x + pad + portrait + Px(10);
-            const std::string when = Duration(play.start);
-            const float whenWidth = TextWidth(when, false, 0.85f) + Px(4);
-            const float room = at.x + size.x - pad - textX;
-            const float nameY = at.y + pad + (portrait - line * 1.1f - Px(2) - line * 0.89f) * 0.5f;
-            TextAt({textX, nameY}, room - whenWidth - Px(6), PlayName(play), Palette::Text, true, 1.1f);
-            RightText(at.x + size.x - pad, nameY + Px(2), when, Palette::TextMuted, false, 0.85f);
-            const float byY = nameY + line * 1.1f + Px(2);
-            const std::string name = PlayerName(player);
-            const float nameWidth = (std::min)(room, TextWidth(name, true, 0.89f) + 2);
-            TextAt({textX, byY}, nameWidth, name, TeamColor(s, player), true, 0.89f);
-            if (entry.round) TextAt({textX + nameWidth + Px(8), byY}, room - nameWidth - Px(8), "Best of round " + std::to_string(entry.round), Palette::TextFaint, false, 0.89f);
-
-            const float watchWidth = TextWidth("Watch", true, 0.89f) + Px(12);
-            VictimRow(s, Victims(s, play), {at.x + pad, victimsY}, victim, size.x - pad * 2 - watchWidth);
-        }
-
-        constexpr float DeathCardHeight = 60;
-
-        void DeathCard(const Snapshot& s, std::size_t number, const KillEvent& kill, ImVec2 at, ImVec2 size) {
-            const float pad = Px(12);
-            const float line = ImGui::GetTextLineHeight();
-            const float middle = at.y + size.y * 0.5f;
-            if (CardButton(at, size, "Killcam", middle - line * 0.89f * 0.5f)) WatchDeath(s, kill.at, kill.killer);
-            const bool hovered = ImGui::IsItemHovered();
-
-            const Player* by = PlayerById(s, kill.killer);
-            const float portrait = Px(36);
-            const ImVec2 portraitAt(at.x + pad, middle - portrait * 0.5f);
-            if (by)
-                TeamPortrait(s, *by, portraitAt, portrait);
-            else
-                ImGui::GetWindowDrawList()->AddRectFilled(portraitAt, {portraitAt.x + portrait, portraitAt.y + portrait}, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha), Px(5));
-            const float textX = portraitAt.x + portrait + Px(10);
-            const std::string when = Duration(kill.at);
-            const float whenWidth = hovered ? TextWidth("Killcam", true, 0.89f) : TextWidth(when, false, 0.85f);
-            const float room = at.x + size.x - pad - whenWidth - Px(8) - textX;
-            const float top = middle - (line + Px(2) + line * 0.89f) * 0.5f;
-            TextAt({textX, top}, room, "Death " + std::to_string(number), Palette::Text, true);
-            TextAt({textX, top + line + Px(2)}, room, by ? PlayerName(*by) : "By the map", by ? TeamColor(s, *by) : Palette::TextMuted, by != nullptr, 0.89f);
-            if (!hovered) RightText(at.x + size.x - pad, middle - line * 0.85f * 0.5f, when, Palette::TextMuted, false, 0.85f);
-        }
-
-        void EmptyLine(float width, const char* text) {
-            TextAt(ImGui::GetCursorScreenPos(), width, text, Palette::TextMuted, false, 0.93f);
-            ImGui::Dummy({width, ImGui::GetTextLineHeight() + Px(4)});
         }
 
     } // namespace
@@ -412,21 +452,6 @@ namespace MatchLedger::Ui::Detail {
             MatchPlay(s, listed.ofMatch, width);
             ImGui::Dummy({width, Px(2)});
             Timeline(s, *plays, listed, width);
-            ImGui::Dummy({width, Px(10)});
-
-            SectionTitle("Top plays", listed.plays.size(), width);
-            if (listed.plays.empty())
-                EmptyLine(width, s.active ? "Plays show as each round ends." : "No other plays in this match.");
-            else
-                CardGrid("plays", listed.plays.size(), Px(250), Px(PlayCardHeight), width, [&](std::size_t index, ImVec2 at, ImVec2 size) { PlayCard(s, listed.plays[index], at, size); });
-            ImGui::Dummy({width, Px(10)});
-
-            const auto deaths = LocalDeaths(s);
-            SectionTitle("Your deaths", deaths.size(), width);
-            if (deaths.empty())
-                EmptyLine(width, LocalPlayer(s) ? "You didn't die." : "No player of yours in this match.");
-            else
-                CardGrid("deaths", deaths.size(), Px(210), Px(DeathCardHeight), width, [&](std::size_t index, ImVec2 at, ImVec2 size) { DeathCard(s, index + 1, *deaths[index], at, size); });
         }
         EndPageScroll();
     }
