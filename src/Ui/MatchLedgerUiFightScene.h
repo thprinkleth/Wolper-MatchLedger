@@ -97,6 +97,7 @@ namespace MatchLedger::Ui::Detail {
         float trail = 0;
         float shown = 0;           // An opponent's fades with whether they can be seen.
         bool throughWalls = false; // Shown wherever they are, as teammates and, by the setting, opponents are.
+        Playback::StreakShown streak;
     };
 
     struct BarPlace {
@@ -126,6 +127,7 @@ namespace MatchLedger::Ui::Detail {
         std::optional<VitalsRecord> vitals;
         float trail = 0;
         std::optional<PlayerStateRecord> state;
+        Playback::PanelStreak streak;
         std::optional<LoadoutRecord> loadout;
         // Alternate fire, ultimate, Q and F.
         std::array<Playback::AbilityState, 4> abilities{};
@@ -189,6 +191,7 @@ namespace MatchLedger::Ui::Detail {
         bool hidden = false, dead = false;
         std::optional<VitalsRecord> vitals;
         float ult = -1, respawnIn = -1;
+        Playback::StreakShown streak;
     };
 
     struct TopBar {

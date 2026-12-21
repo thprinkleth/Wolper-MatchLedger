@@ -64,6 +64,9 @@ namespace MatchLedger::Ui {
     // Whether the 3D view outlines opponents behind walls, or only where they can be seen. Teammates always show.
     bool EnemiesThroughWalls();
     void SetEnemiesThroughWalls(bool on);
+    // Whether team cards and health bars in the 3D view mark kill streaks.
+    bool ShowStreaks();
+    void SetShowStreaks(bool show);
     // Experimental: through another player's eyes, the 3D view shows everyone else where that player's game had them.
     bool AsTheySawIt();
     void SetAsTheySawIt(bool on);

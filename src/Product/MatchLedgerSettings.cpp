@@ -81,6 +81,7 @@ namespace {
         MatchLedger::Ui::SetPlayCamera(0);
         MatchLedger::Ui::SetPlayIntro(1);
         MatchLedger::Ui::SetEnemiesThroughWalls(true);
+        MatchLedger::Ui::SetShowStreaks(true);
         MatchLedger::Ui::SetAsTheySawIt(false);
         MatchLedger::Ui::SetLoadReplaysAhead(true);
         MatchLedger::Ui::SetSetupDone(false);
@@ -110,6 +111,7 @@ namespace {
             if (features.contains("matchLedgerRewindIntro") && features.at("matchLedgerRewindIntro").is_boolean()) MatchLedger::Ui::SetPlayIntro(features.at("matchLedgerRewindIntro").get<bool>() ? 1 : 0);
             if (features.contains("matchLedgerPlayIntro") && features.at("matchLedgerPlayIntro").is_number_integer()) MatchLedger::Ui::SetPlayIntro(features.at("matchLedgerPlayIntro").get<int>());
             if (features.contains("matchLedgerEnemiesThroughWalls")) MatchLedger::Ui::SetEnemiesThroughWalls(features.at("matchLedgerEnemiesThroughWalls").get<bool>());
+            if (features.contains("matchLedgerKillStreaks")) MatchLedger::Ui::SetShowStreaks(features.at("matchLedgerKillStreaks").get<bool>());
             if (features.contains("matchLedgerAsTheySawIt")) MatchLedger::Ui::SetAsTheySawIt(features.at("matchLedgerAsTheySawIt").get<bool>());
             if (features.contains("matchLedgerLoadReplaysAhead")) MatchLedger::Ui::SetLoadReplaysAhead(features.at("matchLedgerLoadReplaysAhead").get<bool>());
             if (features.contains("matchLedgerSetupDone")) MatchLedger::Ui::SetSetupDone(features.at("matchLedgerSetupDone").get<bool>());
@@ -135,6 +137,7 @@ namespace {
         features["matchLedgerPlayCamera"] = MatchLedger::Ui::PlayCamera();
         features["matchLedgerPlayIntro"] = MatchLedger::Ui::PlayIntro();
         features["matchLedgerEnemiesThroughWalls"] = MatchLedger::Ui::EnemiesThroughWalls();
+        features["matchLedgerKillStreaks"] = MatchLedger::Ui::ShowStreaks();
         features["matchLedgerAsTheySawIt"] = MatchLedger::Ui::AsTheySawIt();
         features["matchLedgerLoadReplaysAhead"] = MatchLedger::Ui::LoadReplaysAhead();
         features["matchLedgerSetupDone"] = MatchLedger::Ui::SetupDone();

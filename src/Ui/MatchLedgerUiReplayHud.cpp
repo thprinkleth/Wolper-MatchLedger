@@ -126,6 +126,8 @@ namespace MatchLedger::Ui::Detail {
             draw->PopClipRect();
         }
 
+        void BarStreak(const BarPlace& place, const Playback::StreakShown& streak, float alpha);
+
         void DrawFightBar(const FightBar& bar, const Player& p, ImU32 team, const BarPlace& place) {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = bar.shown * Playback::DistanceOpacity(bar.distance), quadAlpha = alpha * ImGui::GetStyle().Alpha;
@@ -168,6 +170,7 @@ namespace MatchLedger::Ui::Detail {
             const float scale = place.namePixels / ImGui::GetFontSize(), widest = (std::max)(place.width * 1.5f, place.namePixels * 8), left = place.left + place.width * 0.5f - widest * 0.5f;
             CenterText(left + 1, widest, place.nameTop + 1, name, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 255), alpha * 0.45f), true, scale);
             CenterText(left, widest, place.nameTop, name, UiColor::ScaleAlpha(team, alpha), true, scale);
+            if (bar.streak.kills) BarStreak(place, bar.streak, alpha);
         }
 
     } // namespace
@@ -408,7 +411,8 @@ namespace MatchLedger::Ui::Detail {
             float em = 44;
             ImU32 color = 0, shadow = IM_COL32(0x11, 0x11, 0x11, 63);
             int markFrame = -1;
-            bool hasText = true, glows = false;
+            bool hasText = true;
+            ImU32 glow = 0; // Around the text in place of the shadow.
         };
 
         NumberStyle StyleOf(NumberLook look) {
@@ -426,7 +430,7 @@ namespace MatchLedger::Ui::Detail {
                 case NumberLook::Healing:
                     return {-98, -26.8f, 196, true, 44, IM_COL32(0x33, 0xcc, 0x33, 255)};
                 case NumberLook::CritText:
-                    return {-148, -36.5f, 296, true, 60, IM_COL32(0xff, 0xdf, 0x00, 255), 0, -1, true, true};
+                    return {-148, -36.5f, 296, true, 60, IM_COL32(0xff, 0xdf, 0x00, 255), 0, -1, true, IM_COL32(0xff, 0x99, 0x33, 255)};
                 default:
                     return {-98, -26.8f, 196, true, 44, IM_COL32(0xf7, 0x33, 0x33, 255)};
             }
@@ -439,11 +443,11 @@ namespace MatchLedger::Ui::Detail {
             const float top = baseline - hud.font->GetFontBaked(hud.size)->Ascent;
             auto* draw = ImGui::GetWindowDrawList();
             const auto copy = [&](float dx, float dy, ImU32 color, float strength) { draw->AddText(hud.font, hud.size, {x + dx, top + dy}, UiColor::ScaleAlpha(color, shown * strength), text.c_str()); };
-            if (style.glows) {
+            if (style.glow) {
                 constexpr int Around = 8;
                 for (int step = 0; step < Around; ++step) {
                     const float angle = 6.2831853f * static_cast<float>(step) / Around, reach = 2.5f * unit;
-                    copy(std::cos(angle) * reach, std::sin(angle) * reach, IM_COL32(0xff, 0x99, 0x33, 255), 0.3f);
+                    copy(std::cos(angle) * reach, std::sin(angle) * reach, style.glow, 0.3f);
                 }
             } else {
                 const float shadowAlpha = static_cast<float>((style.shadow >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;
@@ -591,6 +595,69 @@ namespace MatchLedger::Ui::Detail {
 
         void HudTextRight(float rightX, float middleY, float em, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold) {
             HudTextOn(rightX - HudTextWidth(em, text, face), middleY + 0.28f * em, em, text, color, alpha, face);
+        }
+
+        constexpr ImU32 FlameYellow = IM_COL32(0xff, 0xe4, 0x10, 0xff), FlameHollow = IM_COL32(0x29, 0x1d, 0x19, 0xff);
+
+        // Around the middle of the flame's disc, where the game shows it: the movies' own text places are up to 2 off it.
+        void FlameCount(ImVec2 middle, float scale, float em, int kills, const NumberStyle& style, float alpha) {
+            constexpr float HalfDigit = 0.35f; // In ems.
+            // ImGui drops a text's part pixels, so half a pixel more rounds it to the nearest.
+            constexpr float ToNearest = 0.5f;
+            const std::string count = std::to_string(kills);
+            NumberText(middle.x - HudTextWidth(em, count) * 0.5f + ToNearest, middle.y + HalfDigit * em + ToNearest, scale, em, count, style, alpha);
+        }
+
+        // UIWorldOverlay's Streak clip, at the bar's right end: the flame pulses and the count over it doesn't.
+        void BarStreak(const BarPlace& place, const Playback::StreakShown& streak, float alpha) {
+            constexpr float Side = 32, Above = 16, DiscX = 14.5f, DiscY = 20.5f, DiscRadius = 9.3f, CountEm = 18;
+            const float k = place.scale, lit = alpha * streak.pulse;
+            const ImVec2 from(place.left + place.width, place.top - Above * k), disc(from.x + DiscX * k, from.y + DiscY * k);
+            if (const auto flame = HudArt::Get(HudArt::Piece::BarFlame))
+                HudPicture(flame, from, {from.x + Side * k, from.y + Side * k}, lit);
+            else
+                ImGui::GetWindowDrawList()->AddCircleFilled(disc, DiscRadius * k, UiColor::ScaleAlpha(FlameYellow, lit * ImGui::GetStyle().Alpha));
+            FlameCount(disc, k, CountEm * k, streak.kills, {.color = HudWhite, .shadow = IM_COL32(0x4b, 0x00, 0x74, 0xff)}, alpha);
+        }
+
+        // UIHudTeam's KillStreak clip: a flame, two glows that flicker over it, and the count in its hollow.
+        void StreakBadge(ImVec2 middle, float scale, const TeamTile& tile, double clock) {
+            constexpr float HalfWidth = 24.5f, HalfHeight = 27.5f, HollowY = 8.5f, CountEm = 16, SmallestCount = 9;
+            // Any smaller and a readable count of two digits no longer fits the hollow.
+            constexpr float SmallestScale = 0.5f;
+            scale = (std::max)(scale, SmallestScale);
+            const ImVec2 hollow(middle.x, middle.y + HollowY * scale);
+            auto* draw = ImGui::GetWindowDrawList();
+            if (const auto flame = HudArt::Get(HudArt::Piece::StreakFlame)) {
+                const auto over = [&](const HudArt::Picture& picture, const Playback::StreakGlow& look) {
+                    const ImVec2 half(HalfWidth * look.width * scale, HalfHeight * look.height * scale);
+                    HudPicture(picture, {middle.x - half.x, middle.y - half.y}, {middle.x + half.x, middle.y + half.y}, look.alpha);
+                };
+
+                over(flame, {});
+                draw->AddCallback(HudArt::AddBlend, nullptr);
+                for (const auto& glow : Playback::StreakGlowsAt(static_cast<std::uint64_t>(tile.player), tile.streak.kills, static_cast<float>(clock)))
+                    over(HudArt::Get(HudArt::Piece::StreakGlow), glow);
+                draw->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+            } else {
+                const float alpha = ImGui::GetStyle().Alpha;
+                draw->AddCircleFilled(hollow, 16 * scale, UiColor::ScaleAlpha(FlameYellow, alpha));
+                draw->AddCircleFilled(hollow, 11 * scale, UiColor::ScaleAlpha(FlameHollow, alpha));
+            }
+
+            const float em = (std::max)(SmallestCount, CountEm * scale) * tile.streak.countScale;
+            FlameCount(hollow, scale, em, tile.streak.kills, {.color = HudWhite, .glow = IM_COL32(0, 0, 0, 0xff)}, 1);
+        }
+
+        // UIHudPlayer's Streak clip, over the right end of the health bar: the count, a faint larger one behind it, and a glow.
+        void PanelStreakOver(const HudStage& stage, const Playback::PanelStreak& streak) {
+            if (streak.alpha <= 0) return;
+            HudPicture(HudArt::Get(HudArt::Piece::PanelStreakGlow), {stage.Left(351.25f), stage.Bottom(838.4f)}, {stage.Left(515.25f), stage.Bottom(1007.4f)}, 0.5f * streak.alpha);
+            const auto line = [&](float lineTop, float em, const std::string& text, float alpha) { HudFieldText(stage.Left(355), stage.Left(519), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * stage.scale, HudAlign::Center, text, HealthWhite, alpha * streak.alpha); };
+            const std::string count = std::to_string(streak.kills);
+            line(861.85f, 90, count, 0.05f);
+            line(888.85f, 54, count, 1);
+            line(946.65f, 14, "STREAK", 1);
         }
 
         std::string CooldownText(float left) {
@@ -767,7 +834,7 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        bool PlayerPanelArt(const HudStage& stage, const Player& player, const VitalsRecord& vitals, float trail, bool ally, bool blueTeam) {
+        bool PlayerPanelArt(const HudStage& stage, const Player& player, const VitalsRecord& vitals, float trail, const Playback::PanelStreak& streak, bool ally, bool blueTeam) {
             using HudArt::Piece;
             constexpr float LowHealth = 0.33f;
             const bool low = vitals.maxHealth > 0 && static_cast<float>(vitals.health) < LowHealth * static_cast<float>(vitals.maxHealth);
@@ -778,6 +845,7 @@ namespace MatchLedger::Ui::Detail {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
             const int leanFrom = HudVertexCount();
+            PanelStreakOver(stage, streak);
             HudPicture(HudArt::Get(Piece::PlayerPlate), at(55, 1021.6f), at(482, 1061.6f), 0.85f);
             if (const ImTextureID portrait = ChampionPortraits::Get(player.champion)) draw->AddImage(portrait, at(55, 921.6f), at(155, 1021.6f), {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
             HudPicture(frame, at(45, 919.6f), at(164, 1047.6f));
@@ -1116,7 +1184,7 @@ namespace MatchLedger::Ui::Detail {
     void HealthPanelOver(const Snapshot& s, const Player& player, const FightHud& hud, const HudStage& stage) {
         // The game's own panel, which its player sees in their team's colours.
         const bool blueTeam = player.team == Sides(s).first;
-        if (!hud.vitals || PlayerPanelArt(stage, player, *hud.vitals, hud.trail, true, blueTeam)) return;
+        if (!hud.vitals || PlayerPanelArt(stage, player, *hud.vitals, hud.trail, hud.streak, true, blueTeam)) return;
         const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
         auto* draw = ImGui::GetWindowDrawList();
         const VitalsRecord& vitals = *hud.vitals;
@@ -1149,6 +1217,7 @@ namespace MatchLedger::Ui::Detail {
         HudText({stage.Left(124), stage.Bottom(930)}, nowEm, now, low ? Palette::Danger : Palette::Text);
         HudText({stage.Left(124) + HudTextWidth(nowEm, now) + 4 * k, stage.Bottom(941)}, mostEm, most, Palette::TextMuted);
         if (vitals.shield > 0) HudText({stage.Left(124), stage.Bottom(900)}, mostEm, "+" + std::to_string(vitals.shield), IM_COL32(0xff, 0xcc, 0x33, 255));
+        PanelStreakOver(stage, hud.streak);
         SpectatorName(stage, player, blueTeam);
     }
 
@@ -1486,6 +1555,7 @@ namespace MatchLedger::Ui::Detail {
                 draw->AddRectFilled(icon, {icon.x + keySize, icon.y + keySize}, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.85f), PortraitRounding(p) * 0.6f, ImDrawFlags_RoundCornersTopLeft | ImDrawFlags_RoundCornersBottomRight);
                 CenterText(icon.x, keySize, icon.y + 1, key, Palette::TextMuted, true, keyScale);
             }
+            if (tile.streak.kills) StreakBadge({icon.x + p * 0.875f, icon.y + p * 0.16f}, p / 80, tile, picture.clock);
             if (!sizes.details || tile.hidden) continue;
             const float barTop = iconEnd.y + 3;
             if (tile.vitals) {
@@ -1653,6 +1723,7 @@ namespace MatchLedger::Ui::Detail {
                 const float em = (std::max)(9.0f, 15.8f * k);
                 HudTextOn(at(18, 0).x, stage.Top(81.8f) + 0.28f * em, em, std::to_string(static_cast<int>(std::floor(tile.ult * 100))) + "%", ready ? UltReadyGold : HudWhite);
             }
+            if (tile.streak.kills) StreakBadge(at(70, 20), 0.7f * k, tile, picture.clock);
         }
     }
 

@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 #include "Capture/MatchLedgerGameReads.h"
+#include "Hud/MatchLedgerHudArt.h"
 #include "src/Game/GameContext.h"
 #include "src/Hooks/DetourTransaction.h"
 #include "src/Runtime/ProductExtension.h"
@@ -209,6 +210,7 @@ float4 ListPS(ListOut i) : SV_Target {
                 ImVec4 clip;
                 ComPtr<ID3D11ShaderResourceView> texture;
                 unsigned count = 0, indexOffset = 0, vertexOffset = 0;
+                bool adds = false; // Under HudArt::AddBlend.
             };
 
             ComPtr<ID3D11ShaderResourceView> picture;
@@ -301,12 +303,17 @@ float4 ListPS(ListOut i) : SV_Target {
                 if (over) {
                     next.vertices.assign(over->VtxBuffer.begin(), over->VtxBuffer.end());
                     next.indices.assign(over->IdxBuffer.begin(), over->IdxBuffer.end());
+                    bool adds = false;
                     for (const ImDrawCmd& command : over->CmdBuffer) {
+                        if (command.UserCallback) {
+                            adds = command.UserCallback == HudArt::AddBlend;
+                            continue;
+                        }
                         // An atlas page made this frame has no texture until the overlay's renderer uploads it, and
                         // ImDrawCmd::GetTexID asserts on that.
                         auto* texture = reinterpret_cast<ID3D11ShaderResourceView*>(command.TexRef.GetTexID());
-                        if (command.UserCallback || command.ElemCount == 0 || !texture) continue;
-                        next.commands.push_back({command.ClipRect, texture, command.ElemCount, command.IdxOffset, command.VtxOffset});
+                        if (command.ElemCount == 0 || !texture) continue;
+                        next.commands.push_back({command.ClipRect, texture, command.ElemCount, command.IdxOffset, command.VtxOffset, adds});
                     }
                 }
                 hidePending_ = false;
@@ -382,6 +389,7 @@ float4 ListPS(ListOut i) : SV_Target {
                 vertexCapacity_ = indexCapacity_ = 0;
                 sampler_.Reset();
                 blend_.Reset();
+                addBlend_.Reset();
                 raster_.Reset();
                 depth_.Reset();
             }
@@ -433,6 +441,8 @@ float4 ListPS(ListOut i) : SV_Target {
                 over.DestBlendAlpha = D3D11_BLEND_ONE;
                 over.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
                 if (FAILED(device_->CreateBlendState(&blend, &blend_))) return false;
+                over.DestBlend = D3D11_BLEND_ONE;
+                if (FAILED(device_->CreateBlendState(&blend, &addBlend_))) return false;
                 D3D11_RASTERIZER_DESC raster{};
                 raster.FillMode = D3D11_FILL_SOLID;
                 raster.CullMode = D3D11_CULL_NONE;
@@ -540,7 +550,12 @@ float4 ListPS(ListOut i) : SV_Target {
                 context->PSSetShader(listPs_.Get(), nullptr, 0);
                 const ImVec2 display = shown_.display;
                 const float scaleX = display.x > 0 ? static_cast<float>(width_) / display.x : 1, scaleY = display.y > 0 ? static_cast<float>(height_) / display.y : 1;
+                bool adding = false;
                 for (const Shown::Command& command : shown_.commands) {
+                    if (command.adds != adding) {
+                        adding = command.adds;
+                        context->OMSetBlendState(adding ? addBlend_.Get() : blend_.Get(), nullptr, 0xffffffff);
+                    }
                     const D3D11_RECT clip{static_cast<LONG>((std::max)(0.0f, command.clip.x * scaleX)), static_cast<LONG>((std::max)(0.0f, command.clip.y * scaleY)), static_cast<LONG>((std::min)(static_cast<float>(width_), command.clip.z * scaleX)), static_cast<LONG>((std::min)(static_cast<float>(height_), command.clip.w * scaleY))};
                     if (clip.right <= clip.left || clip.bottom <= clip.top) continue;
                     context->RSSetScissorRects(1, &clip);
@@ -573,6 +588,7 @@ float4 ListPS(ListOut i) : SV_Target {
             int vertexCapacity_ = 0, indexCapacity_ = 0;
             ComPtr<ID3D11SamplerState> sampler_;
             ComPtr<ID3D11BlendState> blend_;
+            ComPtr<ID3D11BlendState> addBlend_;
             ComPtr<ID3D11RasterizerState> raster_;
             ComPtr<ID3D11DepthStencilState> depth_;
         };

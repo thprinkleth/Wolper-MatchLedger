@@ -142,6 +142,7 @@ namespace MatchLedger::Ui::Detail {
     inline std::atomic<bool> showPotg{true};
     inline std::atomic<bool> showPotr{true};
     inline std::atomic<bool> enemiesThroughWalls{false};
+    inline std::atomic<bool> showStreaks{true};
     // Experimental: through another player's eyes, everyone else where that player's game had them.
     inline std::atomic<bool> asTheySawIt{false};
     inline std::atomic<bool> loadReplaysAhead{true};

@@ -1704,6 +1704,7 @@ namespace MatchLedger::Ui::Detail {
             }
             const auto clock = static_cast<float>(picture.clock);
             const Position eye = FightView::EyeOf(picture.camera);
+            const bool streaksShow = showStreaks.load(std::memory_order_relaxed);
             for (const auto& [id, walker] : picture.walkers) {
                 const Player& player = KnownPlayer(s, id);
                 const bool ally = viewersTeam >= 0 && player.team == viewersTeam;
@@ -1727,7 +1728,8 @@ namespace MatchLedger::Ui::Detail {
                 }
                 const auto distance = static_cast<float>(std::hypot(walker.at.x - eye.x, walker.at.y - eye.y));
                 const bool throughWalls = viewersTeam < 0 || ally || enemiesShow;
-                picture.bars.push_back({id, {walker.at.x, walker.at.y, walker.at.z + AnchorHeight}, distance, *vitals, Playback::TrailAt(streams->vitals.View(), clock), shown, throughWalls});
+                const auto streak = streaksShow ? Playback::StreakAt(streams->state.View(), clock) : Playback::StreakShown{};
+                picture.bars.push_back({id, {walker.at.x, walker.at.y, walker.at.z + AnchorHeight}, distance, *vitals, Playback::TrailAt(streams->vitals.View(), clock), shown, throughWalls, streak});
             }
 
             std::sort(picture.bars.begin(), picture.bars.end(), [](const FightBar& a, const FightBar& b) { return a.distance > b.distance; });
@@ -2003,6 +2005,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto upTo = states.first(static_cast<std::size_t>(state - states.data()) + 1);
                 hud.ammoRecorded = std::any_of(upTo.rbegin(), upTo.rend(), [](const PlayerStateRecord& record) { return record.ammo != 0; });
             }
+            if (showStreaks.load(std::memory_order_relaxed)) hud.streak = Playback::PanelStreakAt(states, clock);
             hud.weapon = WeaponAt(streams->shots.View(), acting);
             if (hud.weapon) hud.clip = ChampionAssets::ReadShotStyle(hud.weapon, 0)->clip;
             // Shots and reloads say the rounds as they happen, where the recorded count comes about once a second, if at all.

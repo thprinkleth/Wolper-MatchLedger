@@ -39,11 +39,49 @@ namespace MatchLedger::HudArt {
             float height;
         };
 
-        // Texture names and 1920x1080 stage dimensions from hud.hud.
+        // Texture names and 1920x1080 stage dimensions from hud.hud and worldoverlay.
         constexpr std::array<PieceSource, static_cast<std::size_t>(Piece::Count)> Pieces{{
-            {"hud.hud_i410", 73, 73},  {"hud.hud_i257", 87, 86},  {"hud.hud_i3de", 114, 131}, {"hud.hud_i3f0", 138, 159}, {"hud.hud_i549", 119, 128}, {"hud.hud_i532", 427, 40}, {"hud.hud_i558", 29, 29},   {"hud.hud_i551", 18, 29},  {"hud.hud_ida", 26, 59},   {"hud.hud_idc", 26, 59},   {"hud.hud_ie2", 26, 59},   {"hud.hud_ie4", 26, 59},  {"hud.hud_i197", 108, 71},
-            {"hud.hud_i183", 36, 13},  {"hud.hud_i185", 36, 13},  {"hud.hud_i6f7", 108, 9},   {"hud.hud_i1cc", 4, 11},    {"hud.hud_i1a9", 4, 11},    {"hud.hud_i1a4", 69, 68},  {"hud.hud_i328", 385, 63},  {"hud.hud_i325", 128, 32}, {"hud.hud_i33b", 188, 38}, {"hud.hud_i33e", 181, 34}, {"hud.hud_i349", 181, 34}, {"hud.hud_i32d", 50, 50}, {"hud.hud_i27d", 332, 19},
-            {"hud.hud_i280", 324, 13}, {"hud.hud_i2a2", 324, 13}, {"hud.hud_i282", 18, 21},   {"hud.hud_i564", 314, 66},  {"hud.hud_i566", 314, 66},  {"hud.hud_i573", 60, 88},  {"hud.hud_i579", 102, 102}, {"hud.hud_i28", 118, 118}, {"hud.hud_i2b", 53, 53},   {"hud.hud_ibc", 171, 503}, {"hud.hud_i33", 58, 256},
+            {"hud.hud_i410", 73, 73},
+            {"hud.hud_i257", 87, 86},
+            {"hud.hud_i3de", 114, 131},
+            {"hud.hud_i3f0", 138, 159},
+            {"hud.hud_i549", 119, 128},
+            {"hud.hud_i532", 427, 40},
+            {"hud.hud_i558", 29, 29},
+            {"hud.hud_i551", 18, 29},
+            {"hud.hud_ida", 26, 59},
+            {"hud.hud_idc", 26, 59},
+            {"hud.hud_ie2", 26, 59},
+            {"hud.hud_ie4", 26, 59},
+            {"hud.hud_i197", 108, 71},
+            {"hud.hud_i183", 36, 13},
+            {"hud.hud_i185", 36, 13},
+            {"hud.hud_i6f7", 108, 9},
+            {"hud.hud_i1cc", 4, 11},
+            {"hud.hud_i1a9", 4, 11},
+            {"hud.hud_i1a4", 69, 68},
+            {"hud.hud_i328", 385, 63},
+            {"hud.hud_i325", 128, 32},
+            {"hud.hud_i33b", 188, 38},
+            {"hud.hud_i33e", 181, 34},
+            {"hud.hud_i349", 181, 34},
+            {"hud.hud_i32d", 50, 50},
+            {"hud.hud_i27d", 332, 19},
+            {"hud.hud_i280", 324, 13},
+            {"hud.hud_i2a2", 324, 13},
+            {"hud.hud_i282", 18, 21},
+            {"hud.hud_i564", 314, 66},
+            {"hud.hud_i566", 314, 66},
+            {"hud.hud_i573", 60, 88},
+            {"hud.hud_i579", 102, 102},
+            {"hud.hud_i28", 118, 118},
+            {"hud.hud_i2b", 53, 53},
+            {"hud.hud_ibc", 171, 503},
+            {"hud.hud_i33", 58, 256},
+            {"hud.hud_i1be", 49, 55},
+            {"hud.hud_i1c1", 49, 55},
+            {"hud.hud_i526", 164, 169},
+            {"worldoverlay.worldoverlay_i6", 32, 32},
         }};
 
         constexpr const char* HudPackage = "GameUI_SF.upk";
@@ -211,6 +249,7 @@ namespace MatchLedger::HudArt {
             unsigned resets = 0;
             std::map<Key, Uploaded> uploaded;
             std::array<std::optional<std::vector<MovieLayer>>, ArtCount> uploadedArt;
+            ComPtr<ID3D11BlendState> addBlend;
         };
 
         // Intentionally leaked: background worker jobs may outlive static destructors.
@@ -571,6 +610,7 @@ namespace MatchLedger::HudArt {
                 if (state.device) {
                     state.uploaded.clear();
                     state.uploadedArt = {};
+                    state.addBlend.Reset();
                     state.piecesAsked = false;
                     state.artAsked = {};
                     state.art = {};
@@ -710,6 +750,19 @@ namespace MatchLedger::HudArt {
 
     Picture MapPicture(int picture) {
         return picture >= 0 ? Find({Kind::Map, picture}) : Picture{};
+    }
+
+    void AddBlend(const ImDrawList*, const ImDrawCmd*) {
+#ifdef _WIN32
+        ID3D11Device* device = CurrentDevice();
+        if (!device) return;
+
+        State& state = Shared();
+        if (!state.addBlend && !D3D11Util::CreateColorBlendState(device, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ONE, state.addBlend)) return;
+        ComPtr<ID3D11DeviceContext> context;
+        device->GetImmediateContext(&context);
+        context->OMSetBlendState(state.addBlend.Get(), nullptr, 0xffffffff);
+#endif
     }
 
     void RequestMovieArt(MovieArt::Art art) {

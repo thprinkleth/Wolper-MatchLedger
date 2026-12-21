@@ -736,6 +736,7 @@ namespace MatchLedger::Ui::Detail {
         TopBar top;
         const auto clock = static_cast<float>(moment);
         const auto rows = TeamRows(s);
+        const bool streaksShow = showStreaks.load(std::memory_order_relaxed);
         for (std::size_t side = 0; side < rows.size(); ++side) {
             if (!rows[side].empty()) top.teams[side] = rows[side].front()->team;
             for (const Player* p : rows[side]) {
@@ -750,6 +751,7 @@ namespace MatchLedger::Ui::Detail {
                         tile.dead = Playback::DeadAt(states, clock);
                         tile.ult = Playback::UltShareAt(states, clock);
                         tile.respawnIn = Playback::RespawnInAt(states, clock);
+                        if (streaksShow) tile.streak = Playback::StreakAt(states, clock);
                     } else {
                         tile.dead = DeadByLives(*p, moment);
                         const Life* next = tile.dead ? NextLife(*p, moment) : nullptr;

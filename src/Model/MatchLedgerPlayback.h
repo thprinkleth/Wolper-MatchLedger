@@ -237,6 +237,87 @@ namespace MatchLedger::Playback {
         return state && (state->flags & StateDead) && state->respawnAt > clock ? state->respawnAt - clock : -1;
     }
 
+    // How the HUD's own animations slow to a stop (UIScene.Animate's eQuad).
+    inline float EaseOut(float share) {
+        return share * (2 - share);
+    }
+
+    // A kill streak as the HUD marks it (UIHudTeam, UIWorldOverlay): from five kills in one life.
+    constexpr int StreakShownFrom = 5;
+
+    struct StreakShown {
+        int kills = 0;        // 0 for none to mark.
+        float countScale = 1; // A team card's count lands large each time it changes.
+        float pulse = 0;      // Opacity of the flame beside a health bar.
+    };
+
+    inline StreakShown StreakAt(std::span<const PlayerStateRecord> states, float clock) {
+        constexpr float Landing = 1.5f, LandingFor = 0.33f;
+        constexpr float PulseFrames = 47, Brightest = 23, Dim = 0.4f, Bright = 0.8f, FramesPerSecond = 30;
+        const auto* state = LastAt(states, clock);
+        if (!state || state->streak < StreakShownFrom) return {};
+        const int kills = state->streak;
+        while (state != states.data() && state[-1].streak == kills && clock - state->at < LandingFor)
+            --state;
+        const float landed = (std::min)((clock - state->at) / LandingFor, 1.0f);
+        const float frame = std::fmod(clock * FramesPerSecond, PulseFrames);
+        const float lit = frame < Brightest ? frame / Brightest : (PulseFrames - frame) / (PulseFrames - Brightest);
+        return {kills, Landing + (1 - Landing) * EaseOut(landed), Dim + (Bright - Dim) * lit};
+    }
+
+    // The count over the watched player's health bar (UIHudPlayer), from the first kill. It goes with what it last said.
+    struct PanelStreak {
+        int kills = 0;
+        float alpha = 0;
+    };
+
+    inline PanelStreak PanelStreakAt(std::span<const PlayerStateRecord> states, float clock) {
+        constexpr float FadeIn = 1, FadeOut = 0.5f;
+        const auto* state = LastAt(states, clock);
+        if (!state) return {};
+        const int kills = state->streak;
+        const float fade = kills > 0 ? FadeIn : FadeOut;
+        while (state != states.data() && (state[-1].streak > 0) == (kills > 0) && clock - state->at < fade)
+            --state;
+        const float faded = (std::min)((clock - state->at) / fade, 1.0f);
+        if (kills > 0) return {kills, faded};
+        return state == states.data() ? PanelStreak{} : PanelStreak{state[-1].streak, 1 - faded};
+    }
+
+    // A value sent to one random target after another, each over a random time. The game starts the next as the last ends;
+    // here every target has its own place in time, so a moment needs nothing before it.
+    inline float FlickerAt(std::uint64_t seed, float clock, float least, float most, float shortest, float longest) {
+        const float apart = (shortest + longest) * 0.5f, slack = (longest - shortest) * 0.5f;
+        struct Target {
+            float at = 0, value = 0;
+        };
+
+        const auto target = [&](std::int64_t index) {
+            Random random(seed ^ static_cast<std::uint64_t>(index));
+            const float at = static_cast<float>(index) * apart + random.Unit() * slack;
+            return Target{at, least + (most - least) * random.Unit()};
+        };
+
+        auto index = static_cast<std::int64_t>(std::floor(clock / apart));
+        if (clock < target(index).at) --index;
+        const Target from = target(index), to = target(index + 1);
+        return from.value + (to.value - from.value) * EaseOut((clock - from.at) / (to.at - from.at));
+    }
+
+    // One of the two glows flickering over a team card's flame, its size in shares of the flame's.
+    struct StreakGlow {
+        float width = 1, height = 1, alpha = 1;
+    };
+
+    // They grow with the streak until it reaches twenty.
+    inline std::array<StreakGlow, 2> StreakGlowsAt(std::uint64_t seed, int kills, float clock) {
+        constexpr float LargestAt = 20, MostGrown = 0.175f;
+        const float grown = std::clamp(static_cast<float>(kills - StreakShownFrom) / (LargestAt - StreakShownFrom), 0.0f, 1.0f) * MostGrown;
+        const auto flicker = [&](std::uint64_t which, float least, float most, float longest) { return FlickerAt((seed * 6 + which) << 32, clock, least, most, 0.05f, longest); };
+        const auto glow = [&](std::uint64_t first, float size, float across, float up) { return StreakGlow{flicker(first, size - across, size + across, 0.2f), flicker(first + 1, size - up, size + up, 0.2f), flicker(first + 2, 0.1f, 1, 0.3f)}; };
+        return {glow(0, 1 + grown * 0.5f, 0.05f, 0.1f), glow(3, 1 + grown, 0.1f, 0.2f)};
+    }
+
     // The timer the game shows at a moment, 0 for none: a running one counts down to its end, a stopped one holds what it
     // showed. Modes without a round timer keep the main clock at the match's 4-hour default; Siege's push and team
     // deathmatch count down on the second clock instead.

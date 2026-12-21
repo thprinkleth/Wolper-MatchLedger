@@ -25,7 +25,7 @@ namespace MatchLedger::HudArt {
         }
     };
 
-    // Pieces from GameUI_SF's hud.hud movie.
+    // Pieces from GameUI_SF's hud.hud movie, and BarFlame from its worldoverlay.
     enum class Piece : std::uint8_t {
         SkillTile,
         SkillFrame,
@@ -64,6 +64,10 @@ namespace MatchLedger::HudArt {
         TargetPlus,
         KasumiBracket,
         JenosBracket,
+        StreakFlame,
+        StreakGlow,
+        PanelStreakGlow,
+        BarFlame,
         Count
     };
 
@@ -104,6 +108,11 @@ namespace MatchLedger::HudArt {
     Picture LoadoutArt(int device);
     // A band across the middle of the picture, without the team colours its sides fade into.
     Picture MapPicture(int picture);
+
+    // A draw callback: what is drawn after it adds its light to what is under it, the movies' "add" blend, until
+    // ImDrawCallback_ResetRenderState. KillcamLayer runs no callbacks and knows it by its address. The browser's renderer
+    // can't, and blends as usual.
+    void AddBlend(const ImDrawList* list, const ImDrawCmd* command);
 
     // Any thread. Queues rendering a MovieArt asset once.
     void RequestMovieArt(MovieArt::Art art);
