@@ -681,7 +681,8 @@ namespace MatchLedger::FightView::Detail {
         std::vector<PosedActor> posed_;
         std::vector<ModelInstance> modelInstances_, weaponInstances_;
         Camera lastCamera_;
-        double clock_ = 0; // Seconds on the replay's clock of the picture drawn last, which moving materials show.
+        bool outlines_ = true; // Camera::outlines of the picture being drawn.
+        double clock_ = 0;     // Seconds on the replay's clock of the picture drawn last, which moving materials show.
         std::string requestedMap_, uploadedMap_;
         ImU32 lastBackground_ = 0;
         std::size_t mapVerticesDone_ = 0, mapIndicesDone_ = 0;

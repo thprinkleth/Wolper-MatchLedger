@@ -411,8 +411,12 @@ namespace MatchLedger::Ui::Detail {
         void FlyCamera(bool steer) {
             FightProbe::Timed fightProbeFly(FightProbe::Current().fly);
             const auto& io = ImGui::GetIO();
-            const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false), menuOpen = overlayState.menuOpen.load(std::memory_order_acquire);
-            if (escape || !Runtime::GameWindowFocused() || !menuOpen) {
+            const bool menuOpen = overlayState.menuOpen.load(std::memory_order_acquire);
+            bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            // Out of photo mode it goes back to the fullscreen view first.
+            if (escape && photoMode) escape = photoMode = false;
+            // A screenshot tool may take the focus, which has to leave the picture as it is.
+            if (escape || (!photoMode && !Runtime::GameWindowFocused()) || !menuOpen) {
                 fightResumeFlying = !escape && !menuOpen;
                 fightLeftFlyingAt = Platform::TickMs();
                 flyDrag = {};
@@ -431,9 +435,12 @@ namespace MatchLedger::Ui::Detail {
             ImVec2 dragDelta;
             if (StepLockedDrag(flyDrag, draggingCanvas, dragButton, dragDelta)) FightView::Look(fightCamera, dragDelta.x, dragDelta.y);
             const auto axis = [](ImGuiKey more, ImGuiKey less) { return (ImGui::IsKeyDown(more) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(less) ? 1.0f : 0.0f); };
-            constexpr float SlowestSpeed = 50, FastestSpeed = 8000, SpeedPerWheelStep = 1.2f, LongestStep = 0.05f;
+            constexpr float SlowestSpeed = 50, FastestSpeed = 8000, SpeedPerWheelStep = 1.2f, ZoomPerWheelStep = 0.93f, LongestStep = 0.05f;
             if (!floatingOverTimeline && io.MouseWheel != 0) {
-                fightFlySpeed = std::clamp(fightFlySpeed * std::pow(SpeedPerWheelStep, io.MouseWheel), SlowestSpeed, FastestSpeed);
+                if (photoMode)
+                    photoFieldOfView = std::clamp(photoFieldOfView * std::pow(ZoomPerWheelStep, io.MouseWheel), NarrowestPhotoFieldOfView, WidestFreeFieldOfView);
+                else
+                    fightFlySpeed = std::clamp(fightFlySpeed * std::pow(SpeedPerWheelStep, io.MouseWheel), SlowestSpeed, FastestSpeed);
             }
             const float boost = ImGui::IsKeyDown(ImGuiKey_LeftShift) ? 3.0f : ImGui::IsKeyDown(ImGuiKey_LeftCtrl) ? 0.25f : 1.0f;
             FightView::Fly(fightCamera, axis(ImGuiKey_W, ImGuiKey_S), axis(ImGuiKey_D, ImGuiKey_A), axis(ImGuiKey_E, ImGuiKey_Q), fightFlySpeed * boost * (std::min)(io.DeltaTime, LongestStep));
@@ -456,8 +463,18 @@ namespace MatchLedger::Ui::Detail {
     void LeaveFullscreen() {
         previewDrag = {};
         flyDrag = {};
-        fightResumeFlying = false;
+        fightResumeFlying = photoMode = false;
         fightFlying.store(false, std::memory_order_relaxed);
+    }
+
+    void EnterPhotoMode() {
+        // Long enough to read what the keys do.
+        constexpr double FirstShownSeconds = 5;
+        TakeMouse();
+        photoMode = true;
+        photoFieldOfView = FreeFieldOfView();
+        photoControlsUntil = ImGui::GetTime() + FirstShownSeconds;
+        fightPlaying = false;
     }
 
     void StopWatching() {
@@ -478,9 +495,15 @@ namespace MatchLedger::Ui::Detail {
         const auto& io = ImGui::GetIO();
         if (ResumesFlying() && overlayState.menuOpen.load(std::memory_order_acquire)) {
             fightResumeFlying = false;
-            if (pictureShows) TakeMouse();
+            if (pictureShows)
+                TakeMouse();
+            else
+                photoMode = false;
         }
-        if (fightFlying.load(std::memory_order_relaxed) && !Flying()) fightFlying.store(false, std::memory_order_relaxed);
+        if (fightFlying.load(std::memory_order_relaxed) && !Flying()) {
+            fightFlying.store(false, std::memory_order_relaxed);
+            photoMode = false;
+        }
         if (Flying()) {
             previewDrag = {};
             previewCapturingKeys.store(false, std::memory_order_relaxed);
@@ -3242,6 +3265,7 @@ namespace MatchLedger::Ui::Detail {
         TakeHud(s, fight, tracks, picture);
         picture.top = TakeTop(s, fight, clock);
         picture.notices = TakeKillNotices(s, fight, picture, viewersTeam);
+        picture.camera.rings = showRings.load(std::memory_order_relaxed);
         if (mayLoad) RequestHudArt(s, clock);
         // After the map, which has to be up first. Walkers already leave out anyone hidden while
         // a fight runs, so no opponent's model is asked for before it can be drawn. A weapon says
@@ -3254,7 +3278,9 @@ namespace MatchLedger::Ui::Detail {
     }
 
     void TakeFightPicture(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events) {
+        fightCamera.fieldOfView = photoMode ? photoFieldOfView : FreeFieldOfView();
         if (!TakeDirectedPicture(s, fight, events)) fightPicture = TakePicture(s, fight, events, fightBarFades, fightCamera, fightClock, fightWatching, fightPictureShows);
+        if (photoMode) fightPicture.camera.outlines = fightPicture.camera.rings = false;
         // Eyes with nothing recorded near the moment go back to the free camera, still flying.
         if (fightWatching && !fightPicture.watching && !fightPicture.heardThrough) fightWatching = 0;
     }

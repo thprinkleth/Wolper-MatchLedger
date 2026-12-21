@@ -1239,6 +1239,7 @@ namespace MatchLedger::FightView {
                               std::span<const MoverState> movers) {
             FightProbe::Timed fightProbeCpu(FightProbe::Current().renderCpu);
             FightProbe::NoteRedraw();
+            outlines_ = camera.outlines;
             ComPtr<ID3DDeviceContextState> saved;
             context_->SwapDeviceContextState(state_.Get(), &saved);
             if constexpr (FightProbe::Enabled) fightProbeGpu_.Begin(device_.Get(), context_.Get());
@@ -1296,7 +1297,7 @@ namespace MatchLedger::FightView {
             // Shadows fall on the map, the models and the pieces, and on none of what marks them out.
             DrawShadows();
             StageProbe::Mark(context_.Get(), "rings");
-            DrawRings();
+            if (camera.rings) DrawRings();
             StageProbe::Mark(context_.Get(), "halos");
             DrawHalos(false);
             StageProbe::Mark(context_.Get(), "shots");
@@ -1640,21 +1641,22 @@ namespace MatchLedger::FightView {
             for (const auto& piece : pieces) {
                 const GpuPiece* body = GpuOf(piece.body);
                 const GpuPiece* barrier = GpuOf(piece.barrier);
+                const bool throughWalls = piece.throughWalls && outlines_;
                 if (body) {
-                    solidPieces_.push_back({body, static_cast<UINT>(pieceScratch_.size()), piece.throughWalls, piece.where});
+                    solidPieces_.push_back({body, static_cast<UINT>(pieceScratch_.size()), throughWalls, piece.where});
                     pieceScratch_.push_back(PieceInstance(piece.where, piece.yaw, piece.pitch, piece.roll, piece.scale, piece.color, piece.tall));
-                } else if (!piece.body && !piece.barrier) {
+                } else if (outlines_ && !piece.body && !piece.barrier) {
                     // A faint marker keeps to its size, whatever the deployable's scale.
-                    seeThrough_.push_back({&marker_, static_cast<UINT>(pieceScratch_.size()), piece.throughWalls});
+                    seeThrough_.push_back({&marker_, static_cast<UINT>(pieceScratch_.size()), throughWalls});
                     pieceScratch_.push_back(PieceInstance(piece.where, piece.yaw, 0, 0, 1, withAlpha(piece.color, MarkerAlpha)));
                 }
                 if (barrier) {
-                    seeThrough_.push_back({barrier, static_cast<UINT>(pieceScratch_.size()), piece.throughWalls});
+                    seeThrough_.push_back({barrier, static_cast<UINT>(pieceScratch_.size()), throughWalls});
                     pieceScratch_.push_back(PieceInstance(piece.where, piece.yaw, piece.pitch, piece.roll, piece.scale, withAlpha(piece.color, SeeThroughLeast + (SeeThroughMost - SeeThroughLeast) * piece.strength)));
                 }
             }
             for (const auto& bubble : bubbles) {
-                seeThrough_.push_back({&sphere_, static_cast<UINT>(pieceScratch_.size()), bubble.throughWalls});
+                seeThrough_.push_back({&sphere_, static_cast<UINT>(pieceScratch_.size()), bubble.throughWalls && outlines_});
                 pieceScratch_.push_back(PieceInstance(bubble.center, 0, 0, 0, bubble.radius * MetresPerUnit, withAlpha(bubble.color, BubbleLeast + (BubbleMost - BubbleLeast) * bubble.strength)));
             }
             if (pieceScratch_.empty()) return;

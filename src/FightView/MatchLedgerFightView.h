@@ -15,9 +15,9 @@
 // Fights on the real map: the map's geometry, each player's champion, or a capsule for one whose
 // model isn't ready, and their shots and where those stopped, drawn into a texture the page shows. Positions are in engine units.
 namespace MatchLedger::FightView {
-    // The widest field of view the game's settings allow, which every camera here uses. Like the game's
-    // (LocalPlayer's AspectRatio_MaintainXFOV), it is the angle from the view's left edge to its right in degrees,
-    // whatever the view's shape.
+    // The widest field of view the game's settings allow, which every camera here uses but a free one set narrower. Like
+    // the game's (LocalPlayer's AspectRatio_MaintainXFOV), it is the angle from the view's left edge to its right in
+    // degrees, whatever the view's shape.
     constexpr float GameFieldOfView = 120;
     struct Camera {
         Position target;
@@ -25,7 +25,7 @@ namespace MatchLedger::FightView {
         float distance = 3000;
         // Made by ThroughEyes: the eye is at target and looks along yaw and pitch.
         bool firstPerson = false;
-        // Degrees from the view's left edge to its right, narrower only while a scope narrows it.
+        // Degrees from the view's left edge to its right.
         float fieldOfView = GameFieldOfView;
         float roll = 0; // Radians about the view, as a camera shake tilts it. Through eyes only.
         // How far every pixel goes towards its own grey, 0 to 1, as TgPlayerController.SetDesaturation does while dead.
@@ -38,6 +38,10 @@ namespace MatchLedger::FightView {
         float aperture = 1;
         // Also hands back the finished picture with only the models showing (Frame::models), to lay over what is drawn on it.
         bool modelsApart = false;
+        // What marks things out besides their own look: the outlines, whatever shows through walls and the plain marker of a
+        // deployable with nothing of its own to show.
+        bool outlines = true;
+        bool rings = true; // At the feet of each outlined player.
         bool operator==(const Camera&) const = default;
     };
 

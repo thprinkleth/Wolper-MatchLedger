@@ -300,8 +300,8 @@ namespace MatchLedger::FightView::Detail {
                 posed.firstRow = rows;
                 palettesChanged = true;
             }
-            posed.throughWalls = actor.throughWalls && actor.outlined;
-            posed.outlined = actor.outlined;
+            posed.outlined = actor.outlined && outlines_;
+            posed.throughWalls = actor.throughWalls && posed.outlined;
             posed.stealth = actor.stealth;
             posed.overlay = actor.overlay;
             posed.hitPulse = actor.hitPulse;
@@ -426,7 +426,7 @@ namespace MatchLedger::FightView::Detail {
     }
 
     void Renderer::DrawHalos(bool seeThrough) {
-        if (!stencilReadView_) return;
+        if (!outlines_ || !stencilReadView_) return;
         haloTable_ = {};
         bool any = false;
         const auto outline = [this, &any](UINT stencil, ImU32 color, bool throughWalls, float hitPulse = 0, float strength = 1) {
@@ -938,7 +938,7 @@ namespace MatchLedger::FightView::Detail {
         context_->OMSetDepthStencilState(depthBehind_.Get(), 0);
         context_->OMSetBlendState(blend_.Get(), nullptr, 0xffffffff);
         context_->PSSetShader(hiddenActorPs_.Get(), nullptr, 0);
-        DrawCapsules(true);
+        if (outlines_) DrawCapsules(true);
         DrawFaintModels();
         StageProbe::Mark(context_.Get(), "models");
         context_->OMSetDepthStencilState(depthWrite_.Get(), 0);

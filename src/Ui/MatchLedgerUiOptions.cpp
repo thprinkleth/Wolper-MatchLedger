@@ -484,9 +484,12 @@ namespace MatchLedger::Ui {
                 };
 
                 if (UiWidgets::SliderRow("soundVolume", "Sound", &volume, 0, 100, volumeText, "Plays in place of the game's sound. Off keeps the game's sound.")) SoundPlayer::SetVolume(std::round(volume) / 100);
+                float fieldOfView = FreeFieldOfView();
+                if (UiWidgets::SliderRow("freeFieldOfView", "Free camera FOV", &fieldOfView, NarrowestFreeFieldOfView, WidestFreeFieldOfView, "%.0f\xC2\xB0", "Through a player's eyes it stays at 120\xC2\xB0.")) SetFreeFieldOfView(std::round(fieldOfView));
                 const char* const outlines[] = {"In sight", "Through walls"};
                 int enemies = enemiesThroughWalls.load(std::memory_order_relaxed) ? 1 : 0;
                 if (UiWidgets::SegmentedRow("enemyOutlines", "Enemy outlines", outlines, 2, &enemies, "Teammates always show through walls.")) enemiesThroughWalls.store(enemies == 1, std::memory_order_relaxed);
+                AtomicSwitch("Circles under players", showRings);
                 AtomicSwitch("Kill streaks", showStreaks, "On the portraits at the top and on health bars, as in the game.");
                 AtomicSwitch("Load ahead", loadReplaysAhead, "A past match's replay loads while you look at its other pages, so it's ready to play.");
                 AtomicSwitch("Adjust for lag in replay", asTheySawIt, "Experimental!");
@@ -770,6 +773,22 @@ namespace MatchLedger::Ui {
 
     void SetEnemiesThroughWalls(bool on) {
         enemiesThroughWalls.store(on, std::memory_order_relaxed);
+    }
+
+    bool ShowRings() {
+        return showRings.load(std::memory_order_relaxed);
+    }
+
+    void SetShowRings(bool show) {
+        showRings.store(show, std::memory_order_relaxed);
+    }
+
+    float FreeFieldOfView() {
+        return freeFieldOfView.load(std::memory_order_relaxed);
+    }
+
+    void SetFreeFieldOfView(float degrees) {
+        freeFieldOfView.store(std::clamp(degrees, NarrowestFreeFieldOfView, WidestFreeFieldOfView), std::memory_order_relaxed);
     }
 
     bool ShowStreaks() {

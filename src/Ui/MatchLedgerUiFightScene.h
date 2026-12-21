@@ -390,6 +390,8 @@ namespace MatchLedger::Ui::Detail {
     void TakeMouse();
     // Back to the small view, through the same eyes.
     void LeaveFullscreen();
+    // Pauses on the moment, through the same eyes or from the same place.
+    void EnterPhotoMode();
     void StopWatching();
     void WatchPlayer(const Snapshot& s, const Fight& fight, int id);
     void MoveFightCamera(const Snapshot& s, const Fight& fight, ImVec2 at, ImVec2 pixels, bool pictureShows);

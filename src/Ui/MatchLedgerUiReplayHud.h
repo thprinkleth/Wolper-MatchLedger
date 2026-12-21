@@ -136,6 +136,10 @@ namespace MatchLedger::Ui::Detail {
     ImRect FloatingRect(const ImRect& menu);
     void ImmersiveRim(const ImRect& area);
     float UpdateFloating();
+    // Keeps photo mode's controls up a little longer.
+    void KeepPhotoControls();
+    // How far they show this frame, 0 to 1: while the pointer moves without turning the camera, and shortly after.
+    float UpdatePhotoControls();
     void FightCrosshair(ImVec2 middle);
     float FontPixels(float pixels);
     float MovieAscent(HudFace face);
@@ -156,6 +160,8 @@ namespace MatchLedger::Ui::Detail {
     std::vector<ImRect> NumberKeepOut(const FightPicture& picture, ImVec2 at, ImVec2 size, float foot, bool topBar);
     std::pair<ImVec2, ImVec2> PictureCrop(ImVec2 rendered, ImVec2 size);
     std::optional<ImVec2> OnPicture(const FightView::Camera& camera, ImVec2 rendered, ImVec2 at, ImVec2 size, const Position& where);
+    // The picture with nothing over it.
+    void PlainPicture(ImTextureID texture, ImVec2 rendered, ImVec2 at, ImVec2 size, float rounding);
     void ShowFightPicture(const Snapshot& s, std::span<const FightEvent> events, ImTextureID texture, ImVec2 rendered, ImVec2 at, ImVec2 size, float rounding, bool tooltips, float hudFoot = 0, bool marked = false);
     float EasedLoaded(float loaded);
     void LoadingWithNoPicture(ImVec2 at, ImVec2 size, const FightView::Frame& frame);

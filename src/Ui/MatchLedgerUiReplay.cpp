@@ -67,6 +67,13 @@ namespace MatchLedger::Ui {
                 fightClock = std::clamp(fightClock, from, to);
             }
 
+            void TogglePhotoMode() {
+                if (photoMode)
+                    photoMode = false;
+                else
+                    EnterPhotoMode();
+            }
+
             void ScrubTo(const Fight& fight, float share) {
                 const auto [from, to] = FightWindow(fight);
                 fightClock = from + (to - from) * std::clamp(share, 0.0f, 1.0f);
@@ -81,7 +88,8 @@ namespace MatchLedger::Ui {
                 Prev,
                 Play,
                 Pause,
-                Next
+                Next,
+                Photo
             };
 
             bool TransportButton(const char* id, TransportIcon icon, ImVec2 at, ImVec2 size, bool enabled, bool primary, const char* tooltip) {
@@ -123,6 +131,19 @@ namespace MatchLedger::Ui {
                         const float left = c.x - r * 0.9f, right = c.x + r * 0.9f;
                         draw->AddTriangleFilled({left, c.y - r}, {right - barW - 1.0f, c.y}, {left, c.y + r}, ink);
                         draw->AddRectFilled({right - barW, c.y - r}, {right, c.y + r}, ink);
+                        break;
+                    }
+                    case TransportIcon::Photo: {
+                        // A stills camera from the front: a solid body with its viewfinder hump and shutter button, and a big lens.
+                        const ImU32 cut = UiColor::ScaleAlpha(bg, alpha);
+                        const float half = std::round(r * 1.5f), top = c.y - std::round(r * 0.7f), bottom = c.y + std::round(r * 1.15f);
+                        const float hump = std::round(r * 0.45f), lens = (bottom - top) * 0.38f;
+                        const ImVec2 middle(c.x, (top + bottom) * 0.5f);
+                        draw->AddQuadFilled({c.x - r * 0.45f, top - hump}, {c.x + r * 0.45f, top - hump}, {c.x + r * 0.8f, top + 1}, {c.x - r * 0.8f, top + 1}, ink);
+                        draw->AddRectFilled({c.x - half + r * 0.3f, top - (std::max)(1.0f, std::round(r * 0.2f))}, {c.x - half + r * 0.75f, top + 1}, ink);
+                        draw->AddRectFilled({c.x - half, top}, {c.x + half, bottom}, ink, r * 0.3f);
+                        draw->AddCircleFilled(middle, lens, cut, 24);
+                        draw->AddCircleFilled(middle, lens * 0.55f, ink, 24);
                         break;
                     }
                 }
@@ -317,6 +338,10 @@ namespace MatchLedger::Ui {
 
                 float right = at.x + width - pad;
 
+                right -= stepWidth;
+                if (TransportButton("##photo", TransportIcon::Photo, {right, buttonY}, {stepWidth, buttonHeight}, !PlayIntroRuns(), photoMode, photoMode ? "Leave photo mode (P)" : "Photo mode (P)")) TogglePhotoMode();
+                right -= gap;
+
                 const std::string speed = SpeedText(fightSpeed);
                 const float speedWidth = TextWidth("0.25x", true, TextScale) + 4.0f;
                 right -= speedWidth;
@@ -335,8 +360,8 @@ namespace MatchLedger::Ui {
                 if (trackWidth >= font * 4) MarkedTrack(s, fight, events, moments, picture, trackLeft, trackWidth, at.y, height);
             }
 
-#ifndef _WIN32
-            void VolumeSlider(const char* id, ImVec2 at, float width, float height) {
+            // A slider over a picture, for a share from 0 to 1, as one item. True while it is dragged.
+            bool ShareSlider(const char* id, ImVec2 at, float width, float height, float& share) {
                 auto* draw = ImGui::GetWindowDrawList();
                 const float alpha = ImGui::GetStyle().Alpha;
                 const float padX = 5.0f;
@@ -346,18 +371,25 @@ namespace MatchLedger::Ui {
                 ImGui::InvisibleButton(id, {width, height});
                 const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
                 if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                const auto& io = ImGui::GetIO();
-                if (active) SoundPlayer::SetVolume((io.MousePos.x - left) / (right - left));
-                if (hovered && io.MouseWheel != 0.0f) SoundPlayer::SetVolume(SoundPlayer::Volume() + io.MouseWheel * 0.05f);
-                if (hovered || active) UiWidgets::Tooltip(("Volume " + std::to_string(static_cast<int>(std::lround(SoundPlayer::Volume() * 100))) + "%").c_str());
+                if (active) share = std::clamp((ImGui::GetMousePos().x - left) / (right - left), 0.0f, 1.0f);
 
-                const float thumbX = std::round(left + (right - left) * SoundPlayer::Volume());
+                const float thumbX = std::round(left + (right - left) * share);
                 const float trackHalfH = (hovered || active) ? 2.6f : 1.8f;
                 draw->AddRectFilled({left, cy - trackHalfH}, {right, cy + trackHalfH}, UiColor::ScaleAlpha(Palette::Fill, alpha), trackHalfH);
                 draw->AddRectFilled({left, cy - trackHalfH}, {thumbX, cy + trackHalfH}, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), trackHalfH);
                 const float thumbR = active ? 6.0f : hovered ? 5.2f : 4.2f;
                 draw->AddCircleFilled({thumbX, cy}, thumbR + 1.0f, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.9f), 16);
                 draw->AddCircleFilled({thumbX, cy}, thumbR, UiColor::ScaleAlpha(Palette::Text, alpha), 16);
+                return active;
+            }
+
+#ifndef _WIN32
+            void VolumeSlider(const char* id, ImVec2 at, float width, float height) {
+                float volume = SoundPlayer::Volume();
+                if (ShareSlider(id, at, width, height, volume)) SoundPlayer::SetVolume(volume);
+                const float wheel = ImGui::GetIO().MouseWheel;
+                if (ImGui::IsItemHovered() && wheel != 0.0f) SoundPlayer::SetVolume(SoundPlayer::Volume() + wheel * 0.05f);
+                if (ImGui::IsItemHovered() || ImGui::IsItemActive()) UiWidgets::Tooltip(("Volume " + std::to_string(static_cast<int>(std::lround(SoundPlayer::Volume() * 100))) + "%").c_str());
             }
 
             void SpeakerGlyph(ImVec2 center, float size, bool muted) {
@@ -424,14 +456,57 @@ namespace MatchLedger::Ui {
             }
 #endif
 
-            void KeysOver(const ImRect& area) {
+            // Left out where it would run past `left`.
+            void KeysOver(const ImRect& area, const char* keys, float left) {
                 constexpr float TextScale = 0.78f;
-                const char* const keys = "Hold Left or Right click + drag to look  /  WASD, Q/E to fly  /  Shift boost  /  Click a player for POV  /  Esc to close";
                 const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale, pad = std::round(font * 0.5f), inset = std::round(font * 0.5f);
                 const float width = TextWidth(keys, false, TextScale) + 2, height = std::round(line + font * 0.4f);
                 const ImVec2 at(std::round(area.Max.x - inset - width - pad * 2), std::round(area.Max.y - TimelineFoot() - font * 0.3f - height));
+                if (at.x < left) return;
                 PictureLabel(at, {width + pad * 2, height});
                 TextAt({at.x + pad, std::round(at.y + (height - line) * 0.5f)}, width, keys, Palette::TextMuted, false, TextScale);
+            }
+
+            // Photo mode's field of view, over the timeline's left end. Returns its right edge.
+            float LensOver(const ImRect& area) {
+                constexpr float TextScale = 0.82f, Range = WidestFreeFieldOfView - NarrowestPhotoFieldOfView;
+                const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale, pad = std::round(font * 0.6f), gap = std::round(font * 0.4f), inset = std::round(font * 0.5f);
+                const float labelWidth = TextWidth("FOV", false, TextScale) + 2, sliderWidth = std::round(font * 9), valueWidth = TextWidth("120\xC2\xB0", true, TextScale) + 2;
+                const ImVec2 size(pad * 2 + labelWidth + sliderWidth + valueWidth + gap * 2, std::round(font * 1.7f));
+                const ImVec2 at(area.Min.x + inset, std::round(area.Max.y - TimelineFoot() - font * 0.3f - size.y));
+                const float textY = std::round(at.y + (size.y - line) * 0.5f);
+                PictureLabel(at, size);
+                const bool free = !fightWatching;
+                ImGui::BeginDisabled(!free);
+                float x = at.x + pad;
+                TextAt({x, textY}, labelWidth, "FOV", Palette::TextMuted, false, TextScale);
+                x += labelWidth + gap;
+                const float degrees = free ? photoFieldOfView : fightPicture.camera.fieldOfView;
+                float share = std::clamp((degrees - NarrowestPhotoFieldOfView) / Range, 0.0f, 1.0f);
+                if (ShareSlider("##photoFov", {x, at.y + 2}, sliderWidth, size.y - 4, share)) photoFieldOfView = std::round(NarrowestPhotoFieldOfView + share * Range);
+                if (!free && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip("Press F to leave their eyes.");
+                x += sliderWidth + gap;
+                CenterText(x, valueWidth, textY, std::to_string(std::lround(degrees)) + "\xC2\xB0", Palette::Text, true, TextScale);
+                ImGui::EndDisabled();
+                if (ImGui::IsItemActive() || ImRect(at, {at.x + size.x, at.y + size.y}).Contains(ImGui::GetMousePos())) KeepPhotoControls();
+                return at.x + size.x;
+            }
+
+            // The picture alone. The controls and the pointer go once left alone, so a screenshot has neither.
+            void PhotoOver(const Snapshot& s, const Fight& fight, const std::vector<Fight>& fights, std::span<const FightEvent> events, const FightView::Frame& frame, ImVec2 rendered, const ImRect& area) {
+                PlainPicture(frame.texture, rendered, area.Min, area.GetSize(), 0);
+                const float controls = UpdatePhotoControls();
+                if (controls <= 0) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+                    return;
+                }
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * controls);
+                TimelineOver(s, fight, fights, events, FightMoments(s, fight), fightPicture, area);
+                if (floatingOverTimeline) KeepPhotoControls();
+                const float lensRight = LensOver(area);
+                if (!fightPicture.watching) KeysOver(area, "Drag to look  /  WASD, Q/E to fly  /  Shift faster, Ctrl slower  /  Scroll to zoom  /  P or Esc to leave", lensRight);
+                LoadingOverPicture(area.Min, area.GetSize(), frame);
+                ImGui::PopStyleVar();
             }
 
             bool CanWatch(const Snapshot& s, const Fight& fight, const Player& player) {
@@ -497,12 +572,19 @@ namespace MatchLedger::Ui {
                     if ((ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) && !area.Contains(mouse)) {
                         LeaveFullscreen();
                     }
-                    // The player page fills the whole page, square to its edges.
-                    const float rounding = playerOnly ? 0.0f : Metrics::WindowRounding;
+                    // The player page and photo mode fill the whole screen, square to its edges.
+                    const bool rimmed = !playerOnly && !photoMode;
+                    const float rounding = rimmed ? Metrics::WindowRounding : 0.0f;
                     if (frame.status != FightView::Status::Ready) {
                         ImGui::GetWindowDrawList()->AddRectFilled(area.Min, area.Max, UiColor::ScaleAlpha(Palette::WindowBg, ImGui::GetStyle().Alpha), rounding);
-                        if (!playerOnly) ImmersiveRim(area);
+                        if (rimmed) ImmersiveRim(area);
                         LoadingWithNoPicture(area.Min, area.GetSize(), frame);
+                        ImGui::End();
+                        ImGui::PopStyleVar(3);
+                        return;
+                    }
+                    if (photoMode) {
+                        PhotoOver(s, fight, fights, allEvents, frame, rendered, area);
                         ImGui::End();
                         ImGui::PopStyleVar(3);
                         return;
@@ -510,7 +592,7 @@ namespace MatchLedger::Ui {
                     const bool overView = area.Contains(mouse) && mouse.y < area.Max.y - TimelineFoot();
                     MarkBodies(s, fight, rendered, area);
                     ShowFightPicture(s, events, frame.texture, rendered, area.Min, area.GetSize(), rounding, false, TimelineFoot(), true);
-                    if (!playerOnly) ImmersiveRim(area);
+                    if (rimmed) ImmersiveRim(area);
                     const bool intro = PlayIntroShows();
                     if (intro) PlayIntroOver(s, area, frame.models, rendered);
                     const float topFoot = intro ? area.Min.y : TopOver(s, fightPicture, area, true).second;
@@ -520,7 +602,7 @@ namespace MatchLedger::Ui {
 #endif
                     if (!playerOnly) TimelineOver(s, fight, fights, allEvents, FightMoments(s, fight), fightPicture, area);
                     // Fading out, the keys no longer do anything.
-                    if (!playerOnly && Flying() && !fightPicture.watching && !fightPicture.heardThrough && !intro) KeysOver(area);
+                    if (!playerOnly && Flying() && !fightPicture.watching && !fightPicture.heardThrough && !intro) KeysOver(area, "Hold Left or Right click + drag to look  /  WASD, Q/E to fly  /  Shift boost  /  Click a player for POV  /  P for photo mode  /  Esc to close", area.Min.x);
                     LoadingOverPicture({area.Min.x, teamsFoot}, {area.GetWidth(), area.Max.y - teamsFoot}, frame);
                     FrameRateLabel({area.Min.x, topFoot});
                     const bool pointing = overView && !floatingOverTimeline;
@@ -618,7 +700,7 @@ namespace MatchLedger::Ui {
                 // One picture serves both rectangles, at the floating size from the first frame of the
                 // fade in to the last of the fade out, so its targets change once each way.
                 const float floating = UpdateFloating();
-                const ImRect floatingArea = FloatingRect(ImGui::GetCurrentWindow()->RootWindow->Rect());
+                const ImRect floatingArea = photoMode ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : FloatingRect(ImGui::GetCurrentWindow()->RootWindow->Rect());
                 const ImVec2 pixels = floating > 0 ? floatingArea.GetSize() : cardPixels;
                 FightProbe::NoteFloating(floating > 0);
                 // Starting or stopping watching doesn't wait, so the view and the player's own capsule,
@@ -818,6 +900,7 @@ namespace MatchLedger::Ui {
                     if (pressed(Digits[index]) && index % KeysPerSide < row.size()) watch(*row[index % KeysPerSide]);
                 }
                 if (leaving()) LeaveEyes();
+                if (!playerOnly && !PlayIntroRuns() && pressed(ImGuiKey_P)) TogglePhotoMode();
             }
 
             std::optional<Fight> ResolveFight(const Snapshot& s) {
@@ -1092,6 +1175,7 @@ namespace MatchLedger::Ui {
                 };
 
                 if (show3D && barButton("Fullscreen", "Open fullscreen replay view (cursor stays visible, Esc or click outside to close).")) TakeMouse();
+                if (show3D && barButton("Photo mode", "The picture alone over the whole screen, to take screenshots of.")) EnterPhotoMode();
                 const auto& plays = PlayRows(s);
                 const auto matchPlay = std::find_if(plays.begin(), plays.end(), [](const PlayRow& row) { return row.ofMatch; });
                 if (show3D && matchPlay != plays.end() && PlayListed(s, *matchPlay) && barButton("Play of the game", "Watch the match's best play again.")) {

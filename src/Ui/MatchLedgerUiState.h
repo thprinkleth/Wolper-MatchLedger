@@ -132,6 +132,12 @@ namespace MatchLedger::Ui::Detail {
     // How far the floating view has faded in, and the last frame it was worked out.
     inline float fightFloating = 0;
     inline int fightFloatingFrame = -2;
+    // The fullscreen view over the whole screen with nothing marked and no HUD, for taking pictures. Its controls show
+    // until a moment, in ImGui's time, that moving the pointer puts off.
+    inline bool photoMode = false;
+    inline float photoFieldOfView = 0;
+    inline float photoControlsShown = 0;
+    inline double photoControlsUntil = 0;
 
     // Overlay & play settings
     inline std::atomic<bool> showDeathRecap{true};
@@ -142,6 +148,10 @@ namespace MatchLedger::Ui::Detail {
     inline std::atomic<bool> showPotg{true};
     inline std::atomic<bool> showPotr{true};
     inline std::atomic<bool> enemiesThroughWalls{false};
+    inline std::atomic<bool> showRings{false};
+    // Degrees across the free camera's view. Photo mode starts at it and zooms in further on its own.
+    inline constexpr float WidestFreeFieldOfView = 120, NarrowestFreeFieldOfView = 60, NarrowestPhotoFieldOfView = 15;
+    inline std::atomic<float> freeFieldOfView{WidestFreeFieldOfView};
     inline std::atomic<bool> showStreaks{true};
     // Experimental: through another player's eyes, everyone else where that player's game had them.
     inline std::atomic<bool> asTheySawIt{false};
@@ -165,7 +175,7 @@ namespace MatchLedger::Ui::Detail {
     }
 
     inline bool ResumesFlying() {
-        if (fightResumeFlying && Platform::TickMs() - fightLeftFlyingAt > ResumeFlyingMs) fightResumeFlying = false;
+        if (fightResumeFlying && Platform::TickMs() - fightLeftFlyingAt > ResumeFlyingMs) fightResumeFlying = photoMode = false;
         return fightResumeFlying;
     }
 

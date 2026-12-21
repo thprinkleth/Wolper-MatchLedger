@@ -319,6 +319,21 @@ namespace MatchLedger::Ui::Detail {
         return fightFloating;
     }
 
+    void KeepPhotoControls() {
+        constexpr double LingerSeconds = 1.5;
+        photoControlsUntil = (std::max)(photoControlsUntil, ImGui::GetTime() + LingerSeconds);
+    }
+
+    float UpdatePhotoControls() {
+        const ImVec2 moved = ImGui::GetIO().MouseDelta;
+        if (flyDrag.holding)
+            photoControlsUntil = 0;
+        else if (moved.x != 0 || moved.y != 0)
+            KeepPhotoControls();
+        photoControlsShown = FadedToward(photoControlsShown, ImGui::GetTime() < photoControlsUntil ? 1.0f : 0.0f);
+        return photoControlsShown;
+    }
+
     float HudPartShown(float shown, int order) {
         constexpr float Stagger = 0.14f;
         const float share = std::clamp((shown - Stagger * static_cast<float>(order)) / (1 - Stagger * HudLastPart), 0.0f, 1.0f);
@@ -1427,9 +1442,13 @@ namespace MatchLedger::Ui::Detail {
         return ImVec2(at.x + (spot->x / rendered.x - start.x) / shown.x * size.x, at.y + (spot->y / rendered.y - start.y) / shown.y * size.y);
     }
 
-    void ShowFightPicture(const Snapshot& s, std::span<const FightEvent> events, ImTextureID texture, ImVec2 rendered, ImVec2 at, ImVec2 size, float rounding, bool tooltips, float hudFoot, bool marked) {
+    void PlainPicture(ImTextureID texture, ImVec2 rendered, ImVec2 at, ImVec2 size, float rounding) {
         const auto [start, shown] = PictureCrop(rendered, size);
         ImGui::GetWindowDrawList()->AddImageRounded(texture, at, {at.x + size.x, at.y + size.y}, start, {start.x + shown.x, start.y + shown.y}, UiColor::ScaleAlpha(IM_COL32_WHITE, ImGui::GetStyle().Alpha), rounding);
+    }
+
+    void ShowFightPicture(const Snapshot& s, std::span<const FightEvent> events, ImTextureID texture, ImVec2 rendered, ImVec2 at, ImVec2 size, float rounding, bool tooltips, float hudFoot, bool marked) {
+        PlainPicture(texture, rendered, at, size, rounding);
         constexpr double HeadHeight = 75;
         const auto screen = [&](const Position& where) { return OnPicture(fightPicture.camera, rendered, at, size, where); };
         const float hud = fightPicture.hudShown;

@@ -369,11 +369,12 @@ namespace MatchLedger::FightView {
     }
 
     void Look(Camera& camera, float deltaX, float deltaY) {
-        constexpr float RadiansPerPixel = 0.0032f;
+        // Slower through a narrower view, so the picture moves as far under the pointer at any.
+        const float radiansPerPixel = 0.0032f * AcrossScale(GameFieldOfView) / AcrossScale(camera.fieldOfView);
         const auto eyeOffset = [&camera] { return Position{camera.distance * std::cos(camera.pitch) * std::cos(camera.yaw), camera.distance * std::cos(camera.pitch) * std::sin(camera.yaw), camera.distance * std::sin(camera.pitch)}; };
         const Position before = eyeOffset();
-        camera.yaw += deltaX * RadiansPerPixel;
-        camera.pitch = std::clamp(camera.pitch + deltaY * RadiansPerPixel, -PitchLimit, PitchLimit);
+        camera.yaw += deltaX * radiansPerPixel;
+        camera.pitch = std::clamp(camera.pitch + deltaY * radiansPerPixel, -PitchLimit, PitchLimit);
         const Position after = eyeOffset();
         camera.target.x += before.x - after.x;
         camera.target.y += before.y - after.y;
