@@ -7,6 +7,7 @@
 #include <numeric>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -14,6 +15,8 @@
 #include "Hud/MatchLedgerHudArt.h"
 #include "Model/MatchLedgerCombat.h"
 #include "Product/MatchLedgerRuntime.h"
+#include "Support/MatchLedgerMath.h"
+#include "src/Overlay/UiFeedback.h"
 
 namespace MatchLedger::Ui::Detail {
 
@@ -651,90 +654,186 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        // The hover over a row's bars: both champions with their total's bar split by ability, then a line per ability
-        // slot with both sides' icons in the middle, theirs on you to the left and yours on them to the right. Every bar
-        // grows out from its icon on one scale, with its damage and share at the tip. A slot that dealt nothing stays,
-        // dimmed.
-        void AbilityCard(const Player& p, const Matchup& row, const AbilityParts& dealt, const AbilityParts& taken) {
-            UiWidgets::BeginTooltip();
+        constexpr float AbilityHeaderHeight = 22;
+        constexpr float AbilityLineHeight = 26;
+
+        float AbilityLinesHeight(const AbilityParts& dealt, const AbilityParts& taken) {
+            float height = Px(AbilityHeaderHeight);
+            for (std::size_t index = 0; index < dealt.size(); ++index)
+                if (dealt[index].damage > 0 || taken[index].damage > 0) height += Px(AbilityLineHeight);
+            return height;
+        }
+
+        // Where a row draws its bars, which an opening row's ability bars morph out of.
+        struct RowBars {
+            float middle = 0;
+            float gap = 0;
+            float y = 0;
+            float height = 0;
+            float taken = 0;
+            float dealt = 0;
+            float tipIcon = 0;
+            float tipGap = 0;
+        };
+
+        using PartSpans = std::array<ImVec2, std::tuple_size_v<AbilityParts>>;
+
+        // Where each part of a side's bar starts and ends, as distances from the middle, laid out as SplitBar draws them.
+        PartSpans SpansOf(const AbilityParts& parts, float length) {
+            PartSpans spans{};
+            const double total = TotalOf(parts);
+            float from = 0;
+            for (std::size_t index = 0; index < parts.size(); ++index) {
+                const float to = total > 0 ? from + length * static_cast<float>(parts[index].damage / total) : from;
+                spans[index] = {from, to};
+                from = to;
+            }
+            return spans;
+        }
+
+        // An open row's abilities, mirrored about the panel's middle as the row's bars are: theirs on you to the left
+        // and yours on them to the right, a line per slot either side hit with. Both icons stand by the middle, the bars
+        // run outward on one scale, and the totals and damage line up at the outer edges. As `progress` goes from 0 to
+        // 1, everything comes down out of the row: each part of the row's bars slides and stretches into its line's
+        // bar, every icon grows out of the one at its side's bar tip into its line with its damage alongside, and the
+        // header follows.
+        void AbilityLines(float axis, float top, float side, const RowBars& bars, const Matchup& row, const AbilityParts& dealt, const AbilityParts& taken, float progress) {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
             const float line = ImGui::GetTextLineHeight();
-            const float icon = Px(24);
-            const float rowHeight = Px(30);
-            const float gap = Px(6);
-            const float labelWidth = Px(84);
-            const float barWidth = Px(130);
-            const float barHeight = Px(8);
-            const float side = labelWidth + gap + barWidth + gap + icon;
-            const float width = side * 2 + gap;
-            const double takenTotal = TotalOf(taken);
-            const double dealtTotal = TotalOf(dealt);
-            const double largest = (std::max)(takenTotal, dealtTotal);
+            const float icon = Px(20);
+            const float headerHeight = Px(AbilityHeaderHeight);
+            const float rowHeight = Px(AbilityLineHeight);
+            const float gap = Px(8);
+            const float inner = Px(12);
+            const float barHeight = Px(6);
+            const float textScale = 0.93f;
+            const float captionScale = 0.86f;
+            double largest = 0;
+            float amountWidth = (std::max)(TextWidth(Number(row.dealt.damage), true, textScale), TextWidth(Number(row.taken.damage), true, textScale));
+            for (std::size_t index = 0; index < dealt.size(); ++index) {
+                largest = (std::max)({largest, dealt[index].damage, taken[index].damage});
+                amountWidth = (std::max)({amountWidth, TextWidth(Number(dealt[index].damage), false, textScale), TextWidth(Number(taken[index].damage), false, textScale)});
+            }
+            const float barWidth = (std::max)(0.0f, side - inner - icon - gap - gap - amountWidth);
+            const float takenRight = axis - side + amountWidth;
+            const float dealtRight = axis + side;
+            const float barsCentre = bars.y + bars.height * 0.5f;
+            // Words and numbers come once the bars are most of the way there.
+            const float late = UiColor::Clamp01((progress - 0.55f) / 0.45f);
+            // A moving bar or icon shows only once it has come clear of the row's bars and tip icons, which it would
+            // otherwise double.
+            const float rowReach = (std::max)(bars.height, bars.tipIcon) * 0.5f;
+            const auto clear = [&](float y, float size) { return Math::Smoothstep((y - size * 0.5f - rowReach - barsCentre) / Px(10)); };
 
-            const ImVec2 top = ImGui::GetCursorScreenPos();
-            const float theirsX = top.x + side - icon;
-            const float yoursX = top.x + side + gap;
-            const float totalScale = 1.08f;
-            const float totalY = top.y + (icon - line * totalScale) * 0.5f;
-            const float totalBar = Px(10);
-            const float totalBarY = top.y + (icon - totalBar) * 0.5f;
-            const float takenLength = barWidth * static_cast<float>(takenTotal / largest);
-            const float dealtLength = barWidth * static_cast<float>(dealtTotal / largest);
-            Portrait(row.opponent->champion, {theirsX, top.y}, icon);
-            SplitBar(taken, theirsX - gap, totalBarY, takenLength, totalBar, Px(2), true);
-            RightText(theirsX - gap - takenLength - (takenLength > 0 ? gap : 0.0f), totalY, Number(row.taken.damage), Palette::Text, true, totalScale);
-            Portrait(p.champion, {yoursX, top.y}, icon);
-            SplitBar(dealt, yoursX + icon + gap, totalBarY, dealtLength, totalBar, Px(2), false);
-            TextAt({yoursX + icon + gap + dealtLength + (dealtLength > 0 ? gap : 0.0f), totalY}, labelWidth, Number(row.dealt.damage), Palette::Text, true, totalScale);
-            ImGui::Dummy({width, icon + Px(10)});
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha * late);
+            const float headerCentre = ImLerp(barsCentre, top + headerHeight * 0.5f, progress);
+            const float captionY = headerCentre - line * captionScale * 0.5f;
+            const float totalY = headerCentre - line * textScale * 0.5f;
+            RightText(axis - inner, captionY, "Taken", Palette::TextMuted, false, captionScale);
+            TextAt({axis + inner, captionY}, side, "Dealt", Palette::TextMuted, false, captionScale);
+            RightText(takenRight, totalY, Number(row.taken.damage), row.taken.damage > 0 ? Palette::Text : Palette::TextFaint, true, textScale);
+            RightText(dealtRight, totalY, Number(row.dealt.damage), row.dealt.damage > 0 ? Palette::Text : Palette::TextFaint, true, textScale);
+            ImGui::PopStyleVar();
 
-            const auto half = [&](const AbilityPart& part, double total, float iconX, float centre, bool toLeft) {
-                const bool used = part.damage > 0;
-                const float length = used ? (std::max)(Px(2), barWidth * static_cast<float>(part.damage / largest)) : 0.0f;
-                const float barFrom = toLeft ? iconX - gap - length : iconX + icon + gap;
-                if (used) {
-                    const float barY = centre - barHeight * 0.5f;
-                    draw->AddRectFilled({barFrom, barY}, {barFrom + length, barY + barHeight}, UiColor::ScaleAlpha(part.color, alpha * 0.9f), Px(2), toLeft ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersRight);
+            const auto half = [&](const AbilityParts& parts, std::size_t index, const PartSpans& spans, bool toLeft, float centre) {
+                const AbilityPart& part = parts[index];
+                const float sign = toLeft ? -1.0f : 1.0f;
+                const float rowStart = toLeft ? bars.middle : bars.middle + bars.gap;
+                const float iconX = toLeft ? axis - inner - icon : axis + inner;
+                const float barStart = toLeft ? iconX - gap : iconX + icon + gap;
+                if (part.damage > 0) {
+                    const float length = (std::min)(barWidth, (std::max)(barHeight, barWidth * static_cast<float>(part.damage / largest)));
+                    const float innerEnd = ImLerp(rowStart + sign * spans[index].x, barStart, progress);
+                    const float outerEnd = ImLerp(rowStart + sign * spans[index].y, barStart + sign * length, progress);
+                    const float height = ImLerp(bars.height, barHeight, progress);
+                    const float barCentre = ImLerp(barsCentre, centre, progress);
+                    const float y = barCentre - height * 0.5f;
+                    if (outerEnd != innerEnd) draw->AddRectFilled({(std::min)(innerEnd, outerEnd), y}, {(std::max)(innerEnd, outerEnd), y + height}, UiColor::ScaleAlpha(part.color, alpha * clear(barCentre, height)), (std::min)(3.0f, height * 0.5f));
                 }
-                const std::string amount = used ? Number(part.damage) : "0";
-                const float amountY = centre - line * 0.96f * 0.5f;
-                const float shareY = centre - line * 0.89f * 0.5f;
-                const float amountWidth = TextWidth(amount, used, 0.96f);
-                const ImU32 amountColor = used ? Palette::Text : Palette::TextFaint;
-                if (toLeft) {
-                    const float right = barFrom - (used ? gap : 0.0f);
-                    RightText(right, amountY, amount, amountColor, used, 0.96f);
-                    if (used) RightText(right - amountWidth - gap, shareY, Percent(100.0 * part.damage / total), Palette::TextFaint, false, 0.89f);
-                } else {
-                    const float left = barFrom + length + (used ? gap : 0.0f);
-                    TextAt({left, amountY}, labelWidth, amount, amountColor, used, 0.96f);
-                    if (used) TextAt({left + amountWidth + gap, shareY}, labelWidth, Percent(100.0 * part.damage / total), Palette::TextFaint, false, 0.89f);
-                }
-            };
-            const auto slotIcon = [&](const AbilityPart& part, float x, float centre) {
-                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, part.damage > 0 ? alpha : alpha * 0.35f);
-                AbilityIcon(part.device, part.color, {x, centre - icon * 0.5f}, icon);
+
+                // Every icon grows out of its side's tip icon, the top ability's. It grows no faster than the lines
+                // spread apart, so no two overlap on the way.
+                const bool hasTip = bars.tipIcon > 0 && TotalOf(parts) > 0;
+                const float sideLength = toLeft ? bars.taken : bars.dealt;
+                const ImVec2 from(rowStart + sign * (hasTip ? sideLength + bars.tipGap + bars.tipIcon * 0.5f : 0.0f), barsCentre);
+                const ImVec2 at = ImLerp(from, ImVec2(iconX + icon * 0.5f, centre), progress);
+                const float size = icon * progress;
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha * clear(at.y, size) * (part.damage > 0 ? 1.0f : 0.3f));
+                AbilityIcon(part.device, part.color, {at.x - size * 0.5f, at.y - size * 0.5f}, size);
+                ImGui::PopStyleVar();
+
+                if (part.damage <= 0) return;
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha * late);
+                RightText(toLeft ? takenRight : dealtRight, at.y - line * textScale * 0.5f, Number(part.damage), Palette::Text, false, textScale);
                 ImGui::PopStyleVar();
             };
-
+            const PartSpans takenSpans = SpansOf(taken, bars.taken);
+            const PartSpans dealtSpans = SpansOf(dealt, bars.dealt);
+            float y = top + headerHeight;
             for (std::size_t index = 0; index < dealt.size(); ++index) {
-                const bool other = index == DamageSourceSlots.size();
-                if (other && taken[index].damage <= 0 && dealt[index].damage <= 0) continue;
-                const ImVec2 at = ImGui::GetCursorScreenPos();
-                const float centre = at.y + rowHeight * 0.5f;
-                if (other) {
-                    const float nameWidth = TextWidth("Other", false, 0.89f);
-                    TextAt({at.x + side + (gap - nameWidth) * 0.5f, centre - line * 0.89f * 0.5f}, nameWidth, "Other", Palette::TextFaint, false, 0.89f);
-                } else {
-                    slotIcon(taken[index], theirsX, centre);
-                    slotIcon(dealt[index], yoursX, centre);
-                }
-                half(taken[index], takenTotal, theirsX, centre, true);
-                half(dealt[index], dealtTotal, yoursX, centre, false);
-                ImGui::Dummy({width, rowHeight});
+                if (dealt[index].damage <= 0 && taken[index].damage <= 0) continue;
+                const float centre = y + rowHeight * 0.5f;
+                half(taken, index, takenSpans, true, centre);
+                half(dealt, index, dealtSpans, false, centre);
+                y += rowHeight;
             }
-            UiWidgets::EndTooltip();
+        }
+
+        // A CSS cubic-bezier timing curve: how far along it is once `x` of the time has gone.
+        float CubicBezier(float x1, float y1, float x2, float y2, float x) {
+            const auto along = [](float a, float b, float t) {
+                const float u = 1.0f - t;
+                return 3.0f * u * u * t * a + 3.0f * u * t * t * b + t * t * t;
+            };
+            float low = 0.0f;
+            float high = 1.0f;
+            for (int step = 0; step < 20; ++step) {
+                const float t = (low + high) * 0.5f;
+                (along(x1, x2, t) < x ? low : high) = t;
+            }
+            return along(y1, y2, (low + high) * 0.5f);
+        }
+
+        struct Morph {
+            float from = 0;
+            float to = 0;
+            double start = 0;
+        };
+
+        // Both ways it leaves at once and lands softly; closing takes less time.
+        float MorphValue(const Morph& morph, double now) {
+            // Turning back part of the way covers less ground, so it takes less time.
+            const float seconds = (morph.to > morph.from ? 0.5f : 0.3f) * (0.4f + 0.6f * std::fabs(morph.to - morph.from));
+            const float t = UiColor::Clamp01(static_cast<float>((now - morph.start) / seconds));
+            if (t >= 1.0f) return morph.to;
+            return morph.from + (morph.to - morph.from) * CubicBezier(0.05f, 0.7f, 0.1f, 1.0f, t);
+        }
+
+        // The opponent whose row is open onto its abilities, and each row opening or closing.
+        int openOpponent = -1;
+        std::unordered_map<int, Morph> morphs;
+
+        // How far open a row is, from 0 to 1, on its way toward open or shut.
+        float OpenProgress(int opponent) {
+            const bool open = opponent == openOpponent;
+            const float target = open ? 1.0f : 0.0f;
+            const double now = ImGui::GetTime();
+            // Started a frame back, so the frame of the click already moves.
+            const double start = now - OverlayMenuTheme::FrameDelta();
+            auto found = morphs.find(opponent);
+            if (found == morphs.end()) {
+                if (!open) return 0.0f;
+                found = morphs.emplace(opponent, Morph{0.0f, 1.0f, start}).first;
+            }
+            Morph& morph = found->second;
+            if (morph.to != target) morph = {MorphValue(morph, now), target, start};
+            const float progress = OverlayMenuTheme::ReduceMotion() ? target : MorphValue(morph, now);
+            if (!open && progress <= 0.0f) {
+                morphs.erase(found);
+                return 0.0f;
+            }
+            return progress;
         }
 
         void OpponentsBody(const Snapshot& s, const Player& p, float width) {
@@ -744,12 +843,14 @@ namespace MatchLedger::Ui::Detail {
             const float icon = Px(22);
             const float nameWidth = Px(120);
             const float killsWidth = Px(44);
-            const float hitWidth = Px(52);
+            const float hitWidth = Px(44);
+            const float chevronWidth = Px(12);
             const float gap = Px(10);
             const float barsLeft = icon + gap + nameWidth + gap;
-            const float barsWidth = width - barsLeft - gap - killsWidth - gap - hitWidth;
+            const float hitRight = width - chevronWidth - gap;
+            const float killsRight = hitRight - hitWidth - gap;
+            const float barsWidth = killsRight - killsWidth - gap - barsLeft;
             const float half = (std::max)(0.0f, (barsWidth - gap) * 0.5f);
-            const float killsRight = width - hitWidth - gap;
 
             const PlayerLoadout& own = LoadoutOf(s, p);
             std::vector<std::pair<AbilityParts, AbilityParts>> parts;
@@ -768,7 +869,7 @@ namespace MatchLedger::Ui::Detail {
             RightText(header.x + barsLeft + half, header.y, "Taken", Palette::TextFaint, false, 0.89f);
             TextAt({header.x + barsLeft + half + gap, header.y}, half, "Dealt", Palette::TextFaint, false, 0.89f);
             RightText(header.x + killsRight, header.y, "Kills", Palette::TextFaint, false, 0.89f);
-            RightText(header.x + width, header.y, "Hit", Palette::TextFaint, false, 0.89f);
+            RightText(header.x + hitRight, header.y, "Hit", Palette::TextFaint, false, 0.89f);
             ImGui::Dummy({width, line + Px(2)});
             if (rows.empty()) {
                 TextAt(ImGui::GetCursorScreenPos(), width, "No opponents recorded yet.", Palette::TextMuted, false, 0.93f);
@@ -782,10 +883,34 @@ namespace MatchLedger::Ui::Detail {
             const float alpha = ImGui::GetStyle().Alpha;
             const float barHeight = Px(8);
             const float rowHeight = byAbility ? Px(34) : Px(30);
+            const float spacing = ImGui::GetStyle().ItemSpacing.y;
             for (std::size_t index = 0; index < rows.size(); ++index) {
                 const Matchup& row = rows[index];
                 const auto at = ImGui::GetCursorScreenPos();
                 const Player& other = *row.opponent;
+                const auto& [dealtParts, takenParts] = parts[index];
+                const bool split = TotalOf(dealtParts) > 0 || TotalOf(takenParts) > 0;
+                // The click is taken before the row is drawn, so the row starts to open in the frame it was clicked.
+                bool hovered = false;
+                if (split) {
+                    ImGui::PushID(other.id);
+                    if (ImGui::InvisibleButton("##abilities", {width, rowHeight})) {
+                        openOpponent = openOpponent == other.id ? -1 : other.id;
+                        UiFeedback::Play(UiFeedback::Sound::Click);
+                    }
+                    hovered = ImGui::IsItemHovered();
+                    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::PopID();
+                } else {
+                    ImGui::Dummy({width, rowHeight});
+                }
+                const float progress = split ? OpenProgress(other.id) : 0.0f;
+                const float openHeight = progress > 0 ? AbilityLinesHeight(dealtParts, takenParts) + Px(10) : 0.0f;
+                // The row's box grows with the morph and pushes the rows below along with it.
+                const ImVec2 boxMin(at.x - Px(8), at.y);
+                const ImVec2 boxMax(at.x + width + Px(8), at.y + rowHeight + (spacing + openHeight) * progress);
+                const float boxAlpha = (std::max)(hovered ? 1.0f : 0.0f, progress);
+                if (boxAlpha > 0) draw->AddRectFilled(boxMin, boxMax, UiColor::ScaleAlpha(Palette::BoxHover, alpha * boxAlpha), Px(7));
                 const float centre = at.y + rowHeight * 0.5f;
                 const float barY = centre - barHeight * 0.5f;
                 const float textY = centre - line * 0.5f;
@@ -794,7 +919,6 @@ namespace MatchLedger::Ui::Detail {
                 const float middle = at.x + barsLeft + half;
                 const float taken = span * static_cast<float>(row.taken.damage / largest);
                 const float dealt = span * static_cast<float>(row.dealt.damage / largest);
-                const auto& [dealtParts, takenParts] = parts[index];
                 // Without a split, as for a save with no recording, each side in its team's colour.
                 if (TotalOf(takenParts) > 0) {
                     SplitBar(takenParts, middle, barY, taken, barHeight, barHeight * 0.5f, true);
@@ -811,12 +935,29 @@ namespace MatchLedger::Ui::Detail {
                 RightText(at.x + killsRight, textY, std::to_string(row.dealt.kills) + " : " + std::to_string(row.taken.kills), Palette::Text, false, 0.96f);
                 // A projectile hit rate only exists in total, not per opponent.
                 const bool hasRate = !p.ProjectileWeapon() && row.dealt.aim.shots >= 10;
-                RightText(at.x + width, textY, hasRate ? Rate(row.dealt.aim.hits, row.dealt.aim.shots) : "-", hasRate ? Palette::Text : Palette::TextFaint, false, 0.96f);
-                const ImVec2 barsFrom(middle - taken - abilityGap - abilityIcon, at.y);
-                const ImVec2 barsTo(middle + gap + dealt + abilityGap + abilityIcon, at.y + rowHeight);
-                const bool split = TotalOf(dealtParts) > 0 || TotalOf(takenParts) > 0;
-                if (split && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(barsFrom, barsTo)) AbilityCard(p, row, dealtParts, takenParts);
-                ImGui::Dummy({width, rowHeight});
+                RightText(at.x + hitRight, textY, hasRate ? Rate(row.dealt.aim.hits, row.dealt.aim.shots) : "-", hasRate ? Palette::Text : Palette::TextFaint, false, 0.96f);
+                if (split) {
+                    // Points down while the row is shut and turns over to point up as it opens.
+                    const ImVec2 mark(at.x + width - chevronWidth * 0.5f, centre);
+                    const float cosine = std::cos(progress * IM_PI);
+                    const float sine = std::sin(progress * IM_PI);
+                    ImVec2 points[] = {{-Px(4.5f), -Px(2.5f)}, {0.0f, Px(2.5f)}, {Px(4.5f), -Px(2.5f)}};
+                    for (ImVec2& point : points)
+                        point = {mark.x + point.x * cosine - point.y * sine, mark.y + point.x * sine + point.y * cosine};
+                    draw->AddPolyline(points, 3, UiColor::ScaleAlpha(hovered || progress > 0 ? Palette::Text : Palette::TextMuted, alpha), ImDrawFlags_None, 1.6f);
+                }
+                if (progress > 0) {
+                    const RowBars bars{middle, gap, barY, barHeight, taken, dealt, abilityIcon, abilityGap};
+                    // Centred in the panel, so the open part keeps even margins though the row's bars sit right of it.
+                    const float axis = at.x + width * 0.5f;
+                    draw->PushClipRect(boxMin, boxMax, true);
+                    AbilityLines(axis, ImGui::GetCursorScreenPos().y, (std::min)(Px(240), width * 0.5f - Px(8)), bars, row, dealtParts, takenParts, progress);
+                    draw->PopClipRect();
+                    // No spacing after it, so at 0 the rows below stand where they do with the row shut.
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 0.0f});
+                    ImGui::Dummy({width, (openHeight + spacing) * progress});
+                    ImGui::PopStyleVar();
+                }
             }
         }
 
