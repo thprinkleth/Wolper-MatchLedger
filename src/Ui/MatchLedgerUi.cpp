@@ -158,7 +158,7 @@ namespace MatchLedger::Ui {
                     const float returnWidth = TextWidth(returnLabel, true) + font * 1.6f;
                     actionsX -= returnWidth;
                     ImGui::SetCursorScreenPos({actionsX, buttonY});
-                    if (UiWidgets::Button(returnLabel, {returnWidth, frame}, UiWidgets::ButtonKind::Primary)) {
+                    if (UiWidgets::Button(returnLabel, {returnWidth, frame})) {
                         ShowLive(liveMatch);
                         // Back to a match's own page, or to the saved ones where there is no other match to show.
                         if (!hasLive)

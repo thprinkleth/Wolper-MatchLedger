@@ -313,6 +313,89 @@ namespace MatchLedger::Ui::Detail {
             return 1200.0;
         }
 
+        struct AxisPiece {
+            double from = 0.0;
+            double to = 0.0;
+            float x = 0.0f;
+            float width = 0.0f;
+            bool cut = false;
+        };
+
+        // The match along the line from `left` to `right`, with the time in spawn before each round cut to a short
+        // break, so the rounds get the room.
+        struct TimeAxis {
+            std::vector<AxisPiece> pieces;
+            double liveSeconds = 0.0;
+            float liveWidth = 0.0f;
+
+            TimeAxis(const PlayOfTheGame::Plays& plays, double seconds, float left, float right) {
+                const float width = right - left;
+                const float cutWidth = (std::min)(Px(34), width * 0.05f);
+                double at = 0.0;
+                const auto add = [&](double to, bool inSpawn) {
+                    to = std::clamp(to, at, seconds);
+                    if (to <= at) return;
+                    // Cut only where the break is much shorter than the time would be.
+                    const bool cut = inSpawn && static_cast<float>((to - at) / seconds) * width > cutWidth * 1.5f;
+                    pieces.push_back({at, to, 0.0f, 0.0f, cut});
+                    at = to;
+                };
+                for (const PlayOfTheGame::Span& span : plays.spans) {
+                    add(span.start, true);
+                    add(span.end, false);
+                }
+                add(seconds, false);
+
+                std::size_t cuts = 0;
+                for (const AxisPiece& piece : pieces) {
+                    if (piece.cut)
+                        ++cuts;
+                    else
+                        liveSeconds += piece.to - piece.from;
+                }
+                liveWidth = width - cutWidth * static_cast<float>(cuts);
+                float x = left;
+                for (AxisPiece& piece : pieces) {
+                    piece.x = x;
+                    piece.width = piece.cut ? cutWidth : liveSeconds > 0.0 ? liveWidth * static_cast<float>((piece.to - piece.from) / liveSeconds) : 0.0f;
+                    x += piece.width;
+                }
+                if (!pieces.empty()) pieces.back().width = right - pieces.back().x;
+            }
+
+            float X(double seconds) const {
+                if (pieces.empty()) return 0.0f;
+                for (const AxisPiece& piece : pieces) {
+                    if (seconds > piece.to) continue;
+                    const double along = (std::max)(0.0, seconds - piece.from) / (piece.to - piece.from);
+                    return std::round(piece.x + piece.width * static_cast<float>(along));
+                }
+                return std::round(pieces.back().x + pieces.back().width);
+            }
+
+            bool InCut(double seconds) const {
+                return std::any_of(pieces.begin(), pieces.end(), [seconds](const AxisPiece& piece) { return piece.cut && seconds >= piece.from && seconds <= piece.to; });
+            }
+        };
+
+        // A break in the line: it zig-zags across the time it leaves out.
+        void AxisBreak(ImDrawList* draw, const AxisPiece& piece, float y, ImU32 color) {
+            const float from = piece.x + Px(4);
+            const float to = piece.x + piece.width - Px(4);
+            const float step = Px(4);
+            const float height = Px(4);
+            ImVec2 points[32];
+            int count = 0;
+            points[count++] = {from, y};
+            float side = -1.0f;
+            for (float x = from + step * 0.5f; x < to - step * 0.5f && count < IM_ARRAYSIZE(points) - 1; x += step) {
+                points[count++] = {x, y + side * height};
+                side = -side;
+            }
+            points[count++] = {to, y};
+            draw->AddPolyline(points, count, color, ImDrawFlags_None, Px(1.5f));
+        }
+
         // The match from start to end: its rounds, every kill as a tick on the line (your side's above, the other's
         // under it), and each listed play as a chip at its time, one click from watching.
         void Timeline(const Snapshot& s, const PlayOfTheGame::Plays& plays, const ListedPlays& listed, float width) {
@@ -325,7 +408,8 @@ namespace MatchLedger::Ui::Detail {
             const PinLayout layout;
             const float left = at.x + pad;
             const float right = at.x + width - pad;
-            const auto xOf = [&](double seconds) { return std::round(left + (right - left) * static_cast<float>(std::clamp(seconds / s.seconds, 0.0, 1.0))); };
+            const TimeAxis axis(plays, s.seconds, left, right);
+            const auto xOf = [&axis](double seconds) { return axis.X(seconds); };
 
             std::vector<Pin> pins;
             const auto add = [&](const Play& play, bool ofMatch, int round) {
@@ -362,16 +446,25 @@ namespace MatchLedger::Ui::Detail {
             const float height = scaleY + line * 0.78f + pad - at.y;
             PanelBox(at, {width, height});
 
-            const double step = ScaleStep(s.seconds, right - left);
-            for (double t = step; t < s.seconds - step * 0.4; t += step) {
+            // A mark falls in no break, and its time stays clear of its neighbours' and the ends'.
+            const double step = ScaleStep(axis.liveSeconds, axis.liveWidth);
+            float lastMark = left;
+            for (double t = step; t < s.seconds; t += step) {
                 const float x = xOf(t);
+                if (axis.InCut(t) || x - lastMark < Px(56) || right - x < Px(48)) continue;
+                lastMark = x;
                 draw->AddLine({x, scaleY - Px(6)}, {x, scaleY - Px(2)}, UiColor::ScaleAlpha(Palette::BorderStrong, alpha), 1.0f);
                 CenterText(x - Px(30), Px(60), scaleY, Duration(t), Palette::TextFaint, false, 0.78f);
             }
             TextAt({left, scaleY}, Px(60), "0:00", Palette::TextFaint, false, 0.78f);
             RightText(right, scaleY, Duration(s.seconds), Palette::TextFaint, false, 0.78f);
 
-            draw->AddLine({left, axisY}, {right, axisY}, UiColor::ScaleAlpha(Palette::Divider, alpha), Px(2));
+            for (const AxisPiece& piece : axis.pieces) {
+                if (piece.cut)
+                    AxisBreak(draw, piece, axisY, UiColor::ScaleAlpha(Palette::BorderStrong, alpha));
+                else
+                    draw->AddLine({piece.x, axisY}, {piece.x + piece.width, axisY}, UiColor::ScaleAlpha(Palette::Divider, alpha), Px(2));
+            }
             for (std::size_t round = 0; round < plays.spans.size(); ++round) {
                 const float from = xOf(plays.spans[round].start);
                 const float to = xOf(plays.spans[round].end);

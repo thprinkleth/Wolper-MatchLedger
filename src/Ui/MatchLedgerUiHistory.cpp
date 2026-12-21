@@ -953,7 +953,7 @@ namespace MatchLedger::Ui::Detail {
                             const bool rowHovered = listHovered && io.MousePos.x >= at.x && io.MousePos.x < at.x + tableWidth && io.MousePos.y >= at.y && io.MousePos.y < at.y + rowHeight;
                             const ImVec2 rowMin(at.x, at.y + 1), rowMax(at.x + tableWidth, at.y + rowHeight - 1);
                             // A hover brings the map's picture up; the open match keeps it up and is ringed in the accent.
-                            const bool backdrop = MapBackdrop(item->picture, rowMin, rowMax, rowHovered || isViewing ? 0.62f : 0.5f);
+                            const bool backdrop = MapBackdrop(item->picture, rowMin, rowMax, rowHovered || isViewing ? 0.3f : 0.15f);
                             if (isViewing && !backdrop)
                                 listDraw->AddRectFilled(rowMin, rowMax, UiColor::ScaleAlpha(UiColor::Lerp(Palette::BoxBg, Palette::Accent, 0.1f), alpha), Metrics::ControlRounding);
                             else if (rowHovered && !backdrop)
