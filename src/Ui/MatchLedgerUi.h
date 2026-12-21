@@ -67,4 +67,7 @@ namespace MatchLedger::Ui {
     // Experimental: through another player's eyes, the 3D view shows everyone else where that player's game had them.
     bool AsTheySawIt();
     void SetAsTheySawIt(bool on);
+    // Whether a saved match's replay loads while its other pages are open, outside a match.
+    bool LoadReplaysAhead();
+    void SetLoadReplaysAhead(bool on);
 } // namespace MatchLedger::Ui

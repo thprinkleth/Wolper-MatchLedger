@@ -82,6 +82,7 @@ namespace {
         MatchLedger::Ui::SetPlayIntro(1);
         MatchLedger::Ui::SetEnemiesThroughWalls(true);
         MatchLedger::Ui::SetAsTheySawIt(false);
+        MatchLedger::Ui::SetLoadReplaysAhead(true);
         MatchLedger::Ui::SetSetupDone(false);
         MatchLedger::Quality::SetPreset(MatchLedger::Quality::Preset::MatchGame);
         MatchLedger::Quality::SetCustomLevels({});
@@ -110,6 +111,7 @@ namespace {
             if (features.contains("matchLedgerPlayIntro") && features.at("matchLedgerPlayIntro").is_number_integer()) MatchLedger::Ui::SetPlayIntro(features.at("matchLedgerPlayIntro").get<int>());
             if (features.contains("matchLedgerEnemiesThroughWalls")) MatchLedger::Ui::SetEnemiesThroughWalls(features.at("matchLedgerEnemiesThroughWalls").get<bool>());
             if (features.contains("matchLedgerAsTheySawIt")) MatchLedger::Ui::SetAsTheySawIt(features.at("matchLedgerAsTheySawIt").get<bool>());
+            if (features.contains("matchLedgerLoadReplaysAhead")) MatchLedger::Ui::SetLoadReplaysAhead(features.at("matchLedgerLoadReplaysAhead").get<bool>());
             if (features.contains("matchLedgerSetupDone")) MatchLedger::Ui::SetSetupDone(features.at("matchLedgerSetupDone").get<bool>());
             if (features.contains("matchLedgerViewQuality") && features.at("matchLedgerViewQuality").is_string()) MatchLedger::Quality::SetPreset(QualityFromName(features.at("matchLedgerViewQuality").get<std::string>()));
             if (features.contains("matchLedgerViewQualityLevels") && features.at("matchLedgerViewQualityLevels").is_object()) MatchLedger::Quality::SetCustomLevels(QualityLevelsFrom(features.at("matchLedgerViewQualityLevels")));
@@ -134,6 +136,7 @@ namespace {
         features["matchLedgerPlayIntro"] = MatchLedger::Ui::PlayIntro();
         features["matchLedgerEnemiesThroughWalls"] = MatchLedger::Ui::EnemiesThroughWalls();
         features["matchLedgerAsTheySawIt"] = MatchLedger::Ui::AsTheySawIt();
+        features["matchLedgerLoadReplaysAhead"] = MatchLedger::Ui::LoadReplaysAhead();
         features["matchLedgerSetupDone"] = MatchLedger::Ui::SetupDone();
         features["matchLedgerViewQuality"] = QualityName(MatchLedger::Quality::CurrentPreset());
         features["matchLedgerViewQualityLevels"] = QualityLevelsJson(MatchLedger::Quality::CustomLevels());

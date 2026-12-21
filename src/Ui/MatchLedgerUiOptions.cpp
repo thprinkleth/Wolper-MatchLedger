@@ -487,6 +487,7 @@ namespace MatchLedger::Ui {
                 const char* const outlines[] = {"In sight", "Through walls"};
                 int enemies = enemiesThroughWalls.load(std::memory_order_relaxed) ? 1 : 0;
                 if (UiWidgets::SegmentedRow("enemyOutlines", "Enemy outlines", outlines, 2, &enemies, "Teammates always show through walls.")) enemiesThroughWalls.store(enemies == 1, std::memory_order_relaxed);
+                AtomicSwitch("Load ahead", loadReplaysAhead, "A past match's replay loads while you look at its other pages, so it's ready to play.");
                 AtomicSwitch("Adjust for lag in replay", asTheySawIt, "Experimental!");
                 UiWidgets::EndSection();
             }
@@ -776,6 +777,14 @@ namespace MatchLedger::Ui {
 
     void SetAsTheySawIt(bool on) {
         asTheySawIt.store(on, std::memory_order_relaxed);
+    }
+
+    bool LoadReplaysAhead() {
+        return loadReplaysAhead.load(std::memory_order_relaxed);
+    }
+
+    void SetLoadReplaysAhead(bool on) {
+        loadReplaysAhead.store(on, std::memory_order_relaxed);
     }
 
 } // namespace MatchLedger::Ui

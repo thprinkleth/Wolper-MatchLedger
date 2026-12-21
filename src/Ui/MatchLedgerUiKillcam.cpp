@@ -371,6 +371,7 @@ namespace MatchLedger::Ui {
     void KeepKillcamReady() {
         static const Snapshot* readFor = nullptr;
         static bool switchWas = false, potgWas = false, lastMatchWas = false;
+        static const Snapshot* savedWas = nullptr;
         static std::uint64_t readiedSession = 0;
         const auto live = Runtime::Read();
         const bool switchNow = showKillcam.load(std::memory_order_relaxed);
@@ -396,11 +397,26 @@ namespace MatchLedger::Ui {
             RequestHudArt(*live, live->seconds);
             PreloadMatch(*live, whole, {}, live->seconds, true);
         }
-        if (live.get() == readFor && switchNow == switchWas && potgNow == potgWas && lastMatch == lastMatchWas) return;
+        // A saved match opened outside a match loads its replay while its other pages are read. Once its movement is in:
+        // the summary it opens with has none.
+        const bool playing = live && live->active;
+        const Snapshot* saved = !keptReady && !playing && archived && !archivedPath.empty() && archived->streams && loadReplaysAhead.load(std::memory_order_relaxed) && FightView::Supported() ? archived.get() : nullptr;
+        if (saved) {
+            static Fight whole;
+            if (saved != savedWas) whole = WholeMatch(*saved);
+            // The Replay page's view asks for these itself, nearest its camera first.
+            constexpr std::uint64_t ReplayViewGoneMs = 100;
+            if (Platform::TickMs() - fightViewDrawnAt >= ReplayViewGoneMs) {
+                RequestHudArt(*saved, whole.start);
+                PreloadMatch(*saved, whole, {}, whole.start, true);
+            }
+        }
+        if (live.get() == readFor && switchNow == switchWas && potgNow == potgWas && lastMatch == lastMatchWas && saved == savedWas) return;
         readFor = live.get();
         switchWas = switchNow;
         potgWas = potgNow;
         lastMatchWas = lastMatch;
+        savedWas = saved;
         if (live && (!archived || potgNow) && (potgNow || live->betweenRounds || !live->active || live->winningTeam >= 0)) {
             PlayOfTheGame::Request(live);
         }
@@ -414,7 +430,7 @@ namespace MatchLedger::Ui {
             readiedSession = live->session;
         }
 
-        FightView::KeepReady(keptReady ? KillcamReadied(*live, potgNow) : lastMatch ? KillcamReadied(*live, true) : FightView::Readied{});
+        FightView::KeepReady(keptReady ? KillcamReadied(*live, potgNow) : lastMatch ? KillcamReadied(*live, true) : saved ? KillcamReadied(*saved, true) : FightView::Readied{});
         if (!keptReady) return;
         RequestHudArt(*live, live->seconds);
         // The view asks for the champions once the map is up, and the rest waits for them.
