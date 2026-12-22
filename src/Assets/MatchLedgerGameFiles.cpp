@@ -30,9 +30,11 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerFileUtil.h"
+#include "Support/MatchLedgerText.h"
 
 namespace MatchLedger::GameFiles {
     namespace {
@@ -449,7 +451,26 @@ namespace MatchLedger::GameFiles {
             if (!length || length >= MAX_PATH) return {};
             return fs::path(local) / L"Wolper" / L"match-ledger" / name;
         }
+
+        // The lowercase names of the game files the launcher keeps an original of, as it does of each one a mod changes:
+        // <game>\.tempest\v2\backup holds them under the game's own folders, v1\backup by name alone.
+        std::unordered_set<std::string> ReadChangedByMods() {
+            std::unordered_set<std::string> names;
+            const fs::path cooked = Runtime::CookedFolder();
+            if (cooked.empty()) return names;
+            const fs::path launcher = cooked.parent_path().parent_path() / L".tempest";
+            for (const fs::path& originals : {launcher / L"v2" / L"backup" / L"ChaosGame" / L"CookedPCConsole", launcher / L"v1" / L"backup"}) {
+                std::error_code error;
+                for (fs::directory_iterator at(originals, error), end; !error && at != end; at.increment(error))
+                    names.insert(Text::Lower(UpkTool::Utf8(at->path().filename())));
+            }
+            return names;
+        }
 #else
+        std::unordered_set<std::string> ReadChangedByMods() {
+            return {};
+        }
+
         // The browser's reader stamps its code with the game folder's listing, which only it can see.
         std::optional<std::uint64_t> GameStamp(std::string_view layout) {
             const std::uint64_t reader = UpkTool::ReaderStamp();
@@ -461,6 +482,12 @@ namespace MatchLedger::GameFiles {
             return fs::path("/cache/match-ledger") / name;
         }
 #endif
+
+        // Read once: the launcher changes the game's files only before it starts the game.
+        const std::unordered_set<std::string>& ChangedByMods() {
+            static const std::unordered_set<std::string> names = ReadChangedByMods();
+            return names;
+        }
 
         // The folder under root for what is kept under this stamp, made if need be. Every other folder there goes, in the
         // background: one of an older layout holds thousands of files.
@@ -1136,6 +1163,14 @@ namespace MatchLedger::GameFiles {
 
     std::string Utf8(const std::filesystem::path& path) {
         return UpkTool::Utf8(path);
+    }
+
+    bool AnyChangedByMods() {
+        return !ChangedByMods().empty();
+    }
+
+    bool ChangedByMod(std::string_view package) {
+        return ChangedByMods().contains(Text::Lower(package.substr(package.find_last_of("\\/") + 1)));
     }
 
     void FreeInBackground(std::shared_ptr<const void> held) {

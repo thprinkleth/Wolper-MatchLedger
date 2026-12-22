@@ -174,10 +174,12 @@ Out main(In input) {
             return *shared;
         }
 
-        // An image where the game finds it: in the champion's own package, or fetched from one always loaded.
+        // An image where the game finds it: in the champion's own package, in one loaded earlier, or fetched from one always
+        // loaded.
         struct TextureRef {
-            int index = -1; // An export, or with fetched one of SharedFiles::fetched. -1 for none.
+            int index = -1; // An export, of the earlier package with earlier, or with fetched one of SharedFiles::fetched. -1 for none.
             bool fetched = false;
+            bool earlier = false;
             explicit operator bool() const {
                 return index >= 0;
             }
@@ -244,10 +246,15 @@ Out main(In input) {
         class Loader {
         public:
             // Without the shaders, only what is imported can be asked.
-            Loader(const std::filesystem::path& path, const Quality::TextureSizing& sizing, int materialQuality, Look& look, bool withShaders = true, bool seeThroughToo = false, bool unlitFirst = false, bool skyLight = false) : sizing_(sizing), materialQuality_(materialQuality), seeThroughToo_(seeThroughToo), unlitFirst_(seeThroughToo && unlitFirst), skyLight_(skyLight), look_(look) {
+            Loader(const std::filesystem::path& path, const Quality::TextureSizing& sizing, int materialQuality, Look& look, bool withShaders = true, bool seeThroughToo = false, bool unlitFirst = false, bool skyLight = false, const std::filesystem::path& loadedEarlier = {}) : sizing_(sizing), materialQuality_(materialQuality), seeThroughToo_(seeThroughToo), unlitFirst_(seeThroughToo && unlitFirst), skyLight_(skyLight), look_(look) {
                 if (!package_.Open(path)) throw std::runtime_error("its package could not be opened");
                 if ((package_.version & 0xFFFF) != PackageVersion) throw std::runtime_error("the game's files have changed");
                 packageName_ = Lower(GameFiles::Utf8(path.stem()));
+                if (!loadedEarlier.empty() && earlier_.Open(loadedEarlier) && (earlier_.version & 0xFFFF) == PackageVersion) {
+                    earlierName_ = Lower(GameFiles::Utf8(loadedEarlier.stem()));
+                    for (std::size_t i = 0; i < earlier_.exports.size(); ++i)
+                        if (earlier_.ClassName(earlier_.exports[i]) == "texture2d") earlierTextures_.try_emplace(Lower(earlier_.ObjectPath(earlier_.exports[i])), static_cast<int>(i));
+                }
                 bool read = false;
                 for (std::size_t i = 0; i < package_.exports.size(); ++i) {
                     const auto& entry = package_.exports[i];
@@ -362,11 +369,19 @@ Out main(In input) {
                 }
                 return Lower(path);
             }
+            // This package's image, or the one the earlier package holds under its path: the game makes no second object of a
+            // path it has loaded.
+            TextureRef Held(int index) const {
+                if (earlierTextures_.empty()) return {index};
+                const auto found = earlierTextures_.find(Lower(package_.ObjectPath(package_.exports[static_cast<std::size_t>(index)])));
+                return found == earlierTextures_.end() ? TextureRef{index} : TextureRef{found->second, false, true};
+            }
+
             TextureRef TextureAt(std::int32_t index) const {
-                if (index > 0 && static_cast<std::size_t>(index) <= package_.exports.size()) return {index - 1};
+                if (index > 0 && static_cast<std::size_t>(index) <= package_.exports.size()) return Held(index - 1);
                 const auto imported = static_cast<std::size_t>(-(static_cast<std::int64_t>(index) + 1));
                 if (index >= 0 || imported >= package_.imports.size()) return {};
-                if (const auto found = texturesByName_.find(package_.imports[imported].name); found != texturesByName_.end()) return {found->second};
+                if (const auto found = texturesByName_.find(package_.imports[imported].name); found != texturesByName_.end()) return Held(found->second);
                 SharedFiles& shared = Shared();
                 std::scoped_lock lock(shared.mutex);
                 const auto found = shared.fetchedByPath.find(ImportPath(index));
@@ -375,16 +390,17 @@ Out main(In input) {
 
             std::string NameOf(TextureRef texture) const {
                 if (!texture) return "nothing";
-                if (!texture.fetched) return package_.exports[static_cast<std::size_t>(texture.index)].name;
-                return "fetched " + std::to_string(texture.index);
+                if (texture.fetched) return "fetched " + std::to_string(texture.index);
+                return (texture.earlier ? earlier_ : package_).exports[static_cast<std::size_t>(texture.index)].name;
             }
 
             std::optional<StoredImage> ReadImage(TextureRef texture, const Quality::TextureSizing& sizing, std::size_t face = 0, const std::optional<Objects::TextureLod>& sizedBy = std::nullopt) {
                 SharedFiles& shared = Shared();
                 std::scoped_lock lock(shared.mutex);
                 if (texture.fetched) return Decoded(shared.fetched[static_cast<std::size_t>(texture.index)], face, sizing);
-                const auto data = package_.ExportData(static_cast<std::size_t>(texture.index));
-                return data ? shared.textures.Read(package_, packageName_, package_.exports[static_cast<std::size_t>(texture.index)], *data, sizing, sizedBy) : std::nullopt;
+                GamePackage::Package& package = texture.earlier ? earlier_ : package_;
+                const auto data = package.ExportData(static_cast<std::size_t>(texture.index));
+                return data ? shared.textures.Read(package, texture.earlier ? earlierName_ : packageName_, package.exports[static_cast<std::size_t>(texture.index)], *data, sizing, sizedBy) : std::nullopt;
             }
 
             const Resolved& Resolve(int start) {
@@ -617,6 +633,9 @@ Out main(In input) {
 
             GamePackage::Package package_;
             std::string packageName_;
+            GamePackage::Package earlier_;
+            std::string earlierName_;
+            std::unordered_map<std::string, int> earlierTextures_; // By lowercase path; empty with no earlier package.
             Quality::TextureSizing sizing_;
             int materialQuality_ = 0;
             bool seeThroughToo_ = false;
@@ -709,11 +728,11 @@ Out main(In input) {
         }
     }
 
-    std::shared_ptr<const Look> Read(const std::filesystem::path& package, std::span<const std::string> materials, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool seeThroughToo, bool unlitFirst) {
+    std::shared_ptr<const Look> Read(const std::filesystem::path& package, std::span<const std::string> materials, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool seeThroughToo, bool unlitFirst, const std::filesystem::path& loadedEarlier) {
         auto look = std::make_shared<Look>();
         look->materials.resize(materials.size());
         try {
-            Loader(package, sizing, materialQuality, *look, true, seeThroughToo, unlitFirst, skyLight).ReadAll(materials);
+            Loader(package, sizing, materialQuality, *look, true, seeThroughToo, unlitFirst, skyLight, loadedEarlier).ReadAll(materials);
         } catch (const std::exception&) {
             *look = {};
             look->materials.resize(materials.size());

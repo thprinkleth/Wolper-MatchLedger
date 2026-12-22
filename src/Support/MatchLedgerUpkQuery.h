@@ -6,12 +6,14 @@
 
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Support/MatchLedgerText.h"
@@ -80,27 +82,56 @@ namespace MatchLedger::UpkQuery {
         auto operator<=>(const Found&) const = default;
     };
 
-    inline std::optional<Found> FindObject(const Call& call, const std::string& name, const char* objectClass) {
-        const Json hits = Ask(call, "workspace.search", {{"query", name}, {"class", objectClass}, {"exact", true}}).at("results");
-        const std::string wanted = Text::Lower(name);
-        for (const auto& hit : hits) {
-            if (Text::Lower(hit.at("object").get<std::string>()) == wanted) {
-                return Found{hit.at("path").get<std::string>(), hit.at("index").get<int>()};
-            }
-        }
+    // A search's hit of this lowercase object path.
+    inline std::optional<Found> HitOf(const GameFiles::Reply& reply, const std::string& wanted) {
+        if (!reply.error.empty() || !reply.result.is_object() || !reply.result.contains("results")) return std::nullopt;
+        for (const auto& hit : reply.result.at("results"))
+            if (Text::Lower(hit.at("object").get<std::string>()) == wanted) return Found{hit.at("path").get<std::string>(), hit.at("index").get<int>()};
         return std::nullopt;
     }
 
-    inline std::optional<Found> FindObjectSoft(const Call& call, const std::string& name, const char* objectClass) {
-        const auto reply = call("workspace.search", {{"query", name}, {"class", objectClass}, {"exact", true}});
-        if (!reply.error.empty() || !reply.result.is_object() || !reply.result.contains("results")) return std::nullopt;
-        const std::string wanted = Text::Lower(name);
-        for (const auto& hit : reply.result.at("results")) {
-            if (Text::Lower(hit.at("object").get<std::string>()) == wanted) {
-                return Found{hit.at("path").get<std::string>(), hit.at("index").get<int>()};
+    inline constexpr const char* SkinnedMeshClass = "SkeletalMesh";
+
+    // A skinned mesh's copy, by its lowercase path, in a package a mod changed. All are listed in one search the first
+    // time one is asked for, as a search for each reads through every package's paths.
+    inline std::optional<Found> MeshChangedByMod(const Call& call, const std::string& wanted) {
+        constexpr int Everything = 1000000;
+        static std::mutex mutex;
+        static std::optional<std::unordered_map<std::string, Found>> listed;
+        std::scoped_lock lock(mutex);
+        if (!listed) {
+            const auto all = call("workspace.search", {{"query", ""}, {"class", SkinnedMeshClass}, {"limit", Everything}});
+            if (!all.error.empty() || !all.result.is_object() || !all.result.contains("results")) return std::nullopt;
+            listed.emplace();
+            for (const auto& hit : all.result.at("results")) {
+                std::string package = hit.at("path").get<std::string>();
+                if (GameFiles::ChangedByMod(package)) listed->try_emplace(Text::Lower(hit.at("object").get<std::string>()), Found{std::move(package), hit.at("index").get<int>()});
             }
         }
-        return std::nullopt;
+        const auto copy = listed->find(wanted);
+        return copy == listed->end() ? std::nullopt : std::optional(copy->second);
+    }
+
+    // An exact search answers with the first package that holds the object. Game packages are cooked with copies of what
+    // they use, and a mod changes the copy the game shows, as a custom skin's body in its champion's package and not the
+    // one beside that champion's weapon: a skinned mesh is taken from a package a mod changed where one holds it, and its
+    // look with it. Other classes stay with the first package: listing the largest makes a first load up to a second longer.
+    inline std::optional<Found> FoundBy(const Call& call, const GameFiles::Reply& exact, const std::string& name, const char* objectClass) {
+        const std::string wanted = Text::Lower(name);
+        auto first = HitOf(exact, wanted);
+        if (!first || std::string_view(objectClass) != SkinnedMeshClass || !GameFiles::AnyChangedByMods() || GameFiles::ChangedByMod(first->package)) return first;
+        auto changed = MeshChangedByMod(call, wanted);
+        return changed ? changed : first;
+    }
+
+    inline std::optional<Found> FindObject(const Call& call, const std::string& name, const char* objectClass) {
+        const auto exact = call("workspace.search", {{"query", name}, {"class", objectClass}, {"exact", true}});
+        if (!exact.error.empty()) throw std::runtime_error(exact.error);
+        return FoundBy(call, exact, name, objectClass);
+    }
+
+    inline std::optional<Found> FindObjectSoft(const Call& call, const std::string& name, const char* objectClass) {
+        return FoundBy(call, call("workspace.search", {{"query", name}, {"class", objectClass}, {"exact", true}}), name, objectClass);
     }
 
     inline std::optional<Found> FindResource(const Call& call, int resource, const char* objectClass) {

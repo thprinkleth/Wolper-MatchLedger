@@ -100,8 +100,10 @@ namespace MatchLedger::ChampionAssets {
         }
 
         // onDemand for a model whose on-demand sections are drawn in an effect's see-through material.
-        ChampionModel::LookOf LookFrom(const std::string& packagePath, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool onDemand = false) {
-            return [path = std::filesystem::path(std::u8string(packagePath.begin(), packagePath.end())), sizing, materialQuality, skyLight, onDemand](std::span<const std::string> materials) { return ChampionLook::Read(path, materials, sizing, materialQuality, skyLight, onDemand, onDemand); };
+        // loadedEarlier is ChampionLook::Read's, a path as the tool gives it or none.
+        ChampionModel::LookOf LookFrom(const std::string& packagePath, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool onDemand = false, const std::string& loadedEarlier = {}) {
+            const auto pathOf = [](const std::string& text) { return std::filesystem::path(std::u8string(text.begin(), text.end())); };
+            return [path = pathOf(packagePath), earlier = pathOf(loadedEarlier), sizing, materialQuality, skyLight, onDemand](std::span<const std::string> materials) { return ChampionLook::Read(path, materials, sizing, materialQuality, skyLight, onDemand, onDemand, earlier); };
         }
 
         // The mesh file's own images are uncompressed, kept in memory beside the game's, and only drawn where the game's look
@@ -692,6 +694,9 @@ namespace MatchLedger::ChampionAssets {
                 bool assembly = false;
                 std::string arrival; // An assembly's, as ReadArrival gives it.
                 std::pair<std::string, std::string> lobbyClips; // A lobby look's, as ReadLobbyClips gives them.
+                // A lobby look's: the packages of the body and the weapon worn in a match, where a mod changed them.
+                std::string matchBody;
+                std::string matchWeapon;
                 int heldDevice = 0; // As KeptModel's.
                 std::string kept;   // The model's key in Baked.
                 Baked::Steady steady;
@@ -781,9 +786,9 @@ namespace MatchLedger::ChampionAssets {
                     const Quality::TextureSizing& imageSize = files.limits.textures;
                     const int quality = files.limits.materialQuality;
                     const bool skyLight = files.limits.skyLight;
-                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, imageSize, quality, skyLight)); });
+                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, imageSize, quality, skyLight, false, files.matchBody)); });
                     try {
-                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(files.weapon->package), LookFrom(files.weapon->package, imageSize, quality, skyLight)); });
+                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(files.weapon->package), LookFrom(files.weapon->package, imageSize, quality, skyLight, false, files.matchWeapon)); });
                     } catch (const std::exception&) {
                         files.weapon.reset();
                     }
@@ -2079,6 +2084,13 @@ namespace MatchLedger::ChampionAssets {
                     const int shown = previewOf(assembly, skin);
                     return shown ? FindMesh(call, shown) : std::nullopt;
                 };
+                // A lobby model is shown after its match, whose package the game has loaded by then: a custom skin's images
+                // are often changed there alone.
+                const auto matchPackage = [&](int assembly, int skin) -> std::string {
+                    if (!GameFiles::AnyChangedByMods()) return {};
+                    const auto worn = FindWornMesh(call, assembly, skin);
+                    return worn && GameFiles::ChangedByMod(worn->package) ? worn->package : std::string();
+                };
                 int heldModel = 0;
                 const auto mesh = lobbyMesh(IntOf(bot, "BODY_ASM_ID"), look.skin);
                 if (!mesh) throw std::runtime_error("This champion's lobby model was not found.");
@@ -2086,11 +2098,13 @@ namespace MatchLedger::ChampionAssets {
                 files.model->scale = FloatOf(lobby, "SCALE", 1);
                 files.model->halfHeight = FloatOf(core, "COLLISION_HEIGHT", 0);
                 files.mesh = *mesh;
+                files.matchBody = matchPackage(IntOf(bot, "BODY_ASM_ID"), look.skin);
                 if (!Has(bodies_, *mesh, generation, BodyKept(*mesh, limits))) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
                 try {
                     const Json held = HeldDevice(call, bot, ThirdPersonModel);
                     heldModel = held.is_object() ? IntOf(held, ThirdPersonModel) : 0;
                     if (heldModel) files.weapon = lobbyMesh(heldModel, look.weaponSkin);
+                    if (files.weapon) files.matchWeapon = matchPackage(heldModel, look.weaponSkin);
                     if (!files.weapon && heldModel) files.weapon = FindWornMesh(call, heldModel, look.weaponSkin);
                     if (files.weapon && !Has(bodies_, *files.weapon, generation, BodyKept(*files.weapon, limits))) files.held = ReadMesh(call, *files.weapon, limits.lod, limits.textures.largest);
                 } catch (const std::exception&) {

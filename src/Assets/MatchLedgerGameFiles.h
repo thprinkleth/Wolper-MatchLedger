@@ -9,6 +9,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "ext/json.hpp"
 #include "src/Game/UpkTool.h"
@@ -89,6 +90,10 @@ namespace MatchLedger::GameFiles {
     // exports a map goes into progress->within. Null stops it.
     void ReportExportTo(LoadProgress* progress);
     std::string Utf8(const std::filesystem::path& path);
+    // Whether a mod changed this package of the game's, a path as the tool gives it, and whether one changed any: the
+    // launcher keeps the original of each file its mods change. Never in the browser.
+    bool ChangedByMod(std::string_view package);
+    bool AnyChangedByMods();
     // Lets go of this reference away from the calling thread, as freeing a whole map takes a frame's worth of time.
     void FreeInBackground(std::shared_ptr<const void> held);
 } // namespace MatchLedger::GameFiles
