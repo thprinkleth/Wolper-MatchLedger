@@ -151,6 +151,7 @@ namespace MatchLedger::FightPose::Detail {
         float direction = 0; // Degrees clockwise from where the player faces.
         int mode = 0;
         unsigned inUse = 0; // As AbilitiesInUse at the reload's start.
+        float longer = 0;   // Seconds over the event's length, where it carries one.
     };
 
     // The tree's clip for a reload: the first whose conditions all hold, and of a direction node's the one nearest

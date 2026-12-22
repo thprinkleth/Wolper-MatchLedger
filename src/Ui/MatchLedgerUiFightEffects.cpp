@@ -539,6 +539,8 @@ namespace MatchLedger::Ui::Detail {
 
     FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock) {
         FightPose::Doings doings = DoingsOf(s, id);
+        // TgDevice.StartReload gives a reload this much more anywhere but on a dedicated server.
+        doings.reloadLonger = 0.1f;
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;

@@ -516,8 +516,9 @@ namespace MatchLedger::FightPose {
             float rate = chosen.when.rate;
             if (tree.reloads.fit.fits || play.fitsDuration) {
                 // Without the reload's length, as in older files, the clip keeps its own.
-                rate = tree.reloads.fit.RateFor(seconds, event.length);
-                if (play.fitsDuration && event.length > 0) rate = seconds / event.length * play.rateScale;
+                const float length = event.length > 0 ? event.length + state.longer : 0;
+                rate = tree.reloads.fit.RateFor(seconds, length);
+                if (play.fitsDuration && length > 0) rate = seconds / length * play.rateScale;
             }
             return std::pair{chosen.clip, rate > 0 ? rate : 1.0f};
         }
@@ -1106,8 +1107,12 @@ namespace MatchLedger::FightPose {
         }
 
         ReloadState ReloadStateAt(const ChampionMoves::Reload& reload, const ToggleState& toggle, const Motion& motion, const Doings& doings, const ReloadEvent& event, float clock) {
+            constexpr int LastPart = 2;
             ReloadState state{toggle.on, motion.speed >= StillSpeed, motion.direction, static_cast<int>(ModeAt(doings, clock))};
             if (std::ranges::any_of(reload.clips, [](const ChampionMoves::ReloadClip& each) { return each.when.used >= 0; })) state.inUse = AbilitiesInUse(doings, event.at);
+            // A reload that goes shell by shell is longer in its last part alone (TgDevice_BuckInhand.StartReload).
+            const bool byParts = std::ranges::any_of(reload.clips, [](const ChampionMoves::ReloadClip& each) { return each.when.part >= 0; });
+            if (!byParts || event.part == LastPart) state.longer = doings.reloadLonger;
             return state;
         }
 
