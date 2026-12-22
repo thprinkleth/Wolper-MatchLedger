@@ -217,6 +217,8 @@ namespace MatchLedger::FightView::Detail {
         OverlayPs,
         DesaturatePs,
         WashPs,
+        CopyPs,
+        GradePs,
         // Shader model 5, for a graphics card that runs the game's shaders or multisampled depth/stencil reads.
         ShadowMsPs,
         HaloMsPs,
@@ -429,7 +431,11 @@ namespace MatchLedger::FightView::Detail {
         void Render(const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, const Hands* hands, int width, int height, ImU32 background, std::span<const Sight> sights = {}, std::span<const PointLight> lights = {}, std::span<const PointState> points = {},
                     std::span<const MoverState> movers = {});
         bool MakeSurface(Surface& surface, int width, int height, DXGI_FORMAT format);
+        void ResolvePicture();
         bool Focus(const Camera& camera, int width, int height);
+        void FocusBehind(const Camera& camera, int width, int height);
+        bool Regrade(const Grade& grade, int width, int height);
+        ID3D11ShaderResourceView* FinishedView() const;
         bool SetModelsApart(int width, int height);
         bool Desaturate(float amount, int width, int height);
         void DrawLook(const Camera& camera, float aspect, int width, int height);
@@ -594,7 +600,13 @@ namespace MatchLedger::FightView::Detail {
         std::array<Surface, 3> focusHalves_;
         ComPtr<ID3D11PixelShader> focusHalvePs_, focusHalveMsPs_, focusBokehPs_, focusCombinePs_, focusCombineMsPs_;
         ComPtr<ID3D11Buffer> focusConstants_;
+        ComPtr<ID3D11PixelShader> copyPs_;
         bool focusedShown_ = false;
+        // The copy with the camera's grade, shown in the picture's place while it has one. Made at its first use.
+        Surface graded_;
+        ComPtr<ID3D11PixelShader> gradePs_;
+        ComPtr<ID3D11Buffer> gradeConstants_;
+        bool gradedShown_ = false;
         // The models alone, for a camera that asks for them apart. Made at its first use.
         ComPtr<ID3D11Texture2D> models_;
         ComPtr<ID3D11ShaderResourceView> modelsView_;

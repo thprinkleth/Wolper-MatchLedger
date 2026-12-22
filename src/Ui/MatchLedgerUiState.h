@@ -136,6 +136,23 @@ namespace MatchLedger::Ui::Detail {
     // until a moment, in ImGui's time, that moving the pointer puts off.
     inline bool photoMode = false;
     inline float photoFieldOfView = 0;
+    // What photo mode makes of the picture, kept until the game closes. As it stands it changes nothing.
+    struct PhotoLook {
+        float blur = 0; // How soon the blur sets in away from what is sharp, 0 to 1.
+        float blurRadius = 0.5f;
+        float focus = 0; // Engine units to what is sharp, or 0 for whatever the middle of the picture shows.
+        float exposure = 0;
+        // These three from -1 to 1.
+        float contrast = 0;
+        float saturation = 0;
+        float warmth = 0;
+        float vignette = 0;
+        bool operator==(const PhotoLook&) const = default;
+    };
+
+    inline PhotoLook photoLook;
+    // How far off what the middle of the picture shows is, in engine units.
+    inline float photoAutoFocus = 0;
     inline float photoControlsShown = 0;
     inline double photoControlsUntil = 0;
 
@@ -156,7 +173,9 @@ namespace MatchLedger::Ui::Detail {
     // Experimental: through another player's eyes, everyone else where that player's game had them.
     inline std::atomic<bool> asTheySawIt{false};
     inline std::atomic<bool> loadReplaysAhead{true};
-    // Clip export: whether it is offered, and what its sheet was last set to (ClipSettings).
+    // A clip's stretch is being chosen on Replay, where Esc closes its menu.
+    inline std::atomic<bool> clipChoosing{false};
+    // Clip export: whether it is offered, and what its menu was last set to (ClipSettings).
     inline std::atomic<bool> clipExport{true};
     inline std::atomic<int> clipSize{1};
     inline std::atomic<int> clipRate{1};

@@ -7,12 +7,35 @@
 // Clip export: a stretch of a finished match's replay written as an .mp4 into the Videos folder. Each picture is drawn
 // for its own moment, a frame apart, however fast the game runs meanwhile, and encoded on a thread of its own. Windows
 // only; in the browser nothing is offered.
+//
+// The stretch is chosen beside the replay, which plays, seeks and moves its camera as it does without the menu. A clip has
+// one view from its first picture to its last: the one the replay has as it is exported, the free camera where it stands or
+// a player's eyes.
 namespace MatchLedger::Ui::Detail::ClipExport {
 
-    // Where a clip starts and ends, as marked on the timeline with I and O. Either may be missing.
-    struct Marks {
-        std::optional<double> start;
-        std::optional<double> end;
+    // The stretch the menu is open on, and the section of the match around it that its range bar shows.
+    struct Stretch {
+        double from = 0;
+        double to = 0;
+        double seenFrom = 0;
+        double seenTo = 0;
+    };
+
+    // That section and the clip in it as a timeline of the whole match shows them: across from its left edge to its right,
+    // the timeline's edge towards the menu, and how far lines from there run straight before they may turn.
+    struct Section {
+        float left = 0;
+        float right = 0;
+        float clipLeft = 0;
+        float clipRight = 0;
+        float edge = 0;
+        float bend = 0;
+    };
+
+    // Which side of the menu that timeline is on. The range bar is on the same one.
+    enum class TimelineSide {
+        Above,
+        Below
     };
 
 #ifdef _WIN32
@@ -20,18 +43,28 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     bool Offered();
     // Why no clip of this match can be saved now, for a tooltip. Null when one can.
     const char* Unavailable(const Snapshot& s);
-    Marks Marked(const Snapshot& s);
-    void MarkStart(const Snapshot& s, double clock);
-    void MarkEnd(const Snapshot& s, double clock);
-    // A play or killcam opened on Replay: the sheet starts on its stretch and eyes while the clock is still inside it.
-    void Suggest(const Snapshot& s, double from, double to, int watching);
-    // Opens the sheet on the marked stretch, else the suggested one, else one around the clock.
+    // A play or killcam opened on Replay: the menu starts on its stretch while the clock is still inside it.
+    void Suggest(const Snapshot& s, double from, double to);
+    // That one ran to its end and its eyes were left with it: the menu goes back to them unless the camera was moved.
+    void SuggestEyes(int watching);
+    // Opens the menu on the suggested stretch, else one around the clock. While a clip is made it shows that one.
     void Open(const Snapshot& s);
-    // Opens it on this stretch, through this player's eyes.
-    void Open(const Snapshot& s, double from, double to, int watching);
-    // The sheet, after the page.
+    // Opens it on this stretch. False where it can't.
+    bool Open(const Snapshot& s, double from, double to);
+    bool Choosing(const Snapshot& s);
+    void StopChoosing();
+    // Playing stops at its end.
+    std::optional<Stretch> Chosen(const Snapshot& s);
+    // The menu is open on a clip without the game's interface, so the replay shows none either.
+    bool PictureAlone(const Snapshot& s);
+    // The menu itself, this tall at any width: the stretch on a range bar, and what the clip is saved as.
+    float ControlsHeight();
+    void Controls(const Snapshot& s, ImVec2 at, float width, TimelineSide timeline);
+    // The section fanning out from the timeline to the range bar of the menu at `at`.
+    void JoinTimeline(ImDrawList* draw, const Section& section, ImVec2 at, float width, TimelineSide timeline);
+    // The sheet of a clip being made, saved or failed, after the page.
     void Sheet();
-    // The sheet's picture or a clip's has the 3D view, which draws one picture a frame.
+    // A clip's pictures have the 3D view, which draws one a frame.
     bool HasView();
     // In place of the replay's picture while HasView.
     void Panel(ImVec2 at, ImVec2 size);
@@ -51,15 +84,32 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         return nullptr;
     }
 
-    inline Marks Marked(const Snapshot&) {
-        return {};
+    inline void Suggest(const Snapshot&, double, double) {}
+    inline void SuggestEyes(int) {}
+    inline void Open(const Snapshot&) {}
+    inline bool Open(const Snapshot&, double, double) {
+        return false;
     }
 
-    inline void MarkStart(const Snapshot&, double) {}
-    inline void MarkEnd(const Snapshot&, double) {}
-    inline void Suggest(const Snapshot&, double, double, int) {}
-    inline void Open(const Snapshot&) {}
-    inline void Open(const Snapshot&, double, double, int) {}
+    inline bool Choosing(const Snapshot&) {
+        return false;
+    }
+
+    inline void StopChoosing() {}
+    inline std::optional<Stretch> Chosen(const Snapshot&) {
+        return std::nullopt;
+    }
+
+    inline bool PictureAlone(const Snapshot&) {
+        return false;
+    }
+
+    inline float ControlsHeight() {
+        return 0;
+    }
+
+    inline void Controls(const Snapshot&, ImVec2, float, TimelineSide) {}
+    inline void JoinTimeline(ImDrawList*, const Section&, ImVec2, float, TimelineSide) {}
     inline void Sheet() {}
     inline bool HasView() {
         return false;

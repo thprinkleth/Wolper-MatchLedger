@@ -335,7 +335,7 @@ namespace MatchLedger::FightView {
             FightProbe::viewLoading = false;
             FightProbe::viewReady = true;
             frame.status = Status::Ready;
-            frame.texture = D3D11Util::TextureIdOf(greyedShown_ ? greyedView_.Get() : focusedShown_ ? focused_.view.Get() : shownView_.Get());
+            frame.texture = D3D11Util::TextureIdOf(FinishedView());
             if (modelsShown_ && lastCamera_.modelsApart) frame.models = D3D11Util::TextureIdOf(modelsView_.Get());
             readiedAllThere_ = false;
             return frame;
@@ -811,6 +811,8 @@ namespace MatchLedger::FightView {
                 (void)createPixelShader(ModelsPs, modelsPs_);
                 (void)createPixelShader(ModelsMsPs, modelsMsPs_);
             }
+            (void)createPixelShader(CopyPs, copyPs_);
+            (void)createPixelShader(GradePs, gradePs_);
 
             // Without them every model draws with the view's own shaders.
             if (FAILED(CreateGameShadingObjects(compiled))) {
@@ -866,6 +868,7 @@ namespace MatchLedger::FightView {
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &washConstants_))) return hr;
             constants.ByteWidth = 8 * sizeof(float);
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &focusConstants_))) return hr;
+            if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &gradeConstants_))) return hr;
             // What a material without one of its images reads instead: mid grey, a flat surface, and nothing.
             constexpr std::uint8_t Grey[4] = {107, 107, 107, 255}, Flat[4] = {128, 128, 255, 255}, Nothing[4] = {}, Far[4] = {255, 255, 255, 255};
             if (!(greyView_ = CreateImageView(device_.Get(), Image{{Mip{1, 1, {Grey, Grey + 4}}}}, true)) || !(flatView_ = CreateImageView(device_.Get(), Image{{Mip{1, 1, {Flat, Flat + 4}}}}, false)) || !(nothingView_ = CreateImageView(device_.Get(), Image{{Mip{1, 1, {Nothing, Nothing + 4}}}}, false))) return E_FAIL;
@@ -1231,9 +1234,9 @@ namespace MatchLedger::FightView {
             retire(shown_, multisampled_, behind_, shownView_, shownLinearView_, pictureView_, depthReadView_, stencilReadView_, modelLightView_, behindView_, behindLinearView_, floatCopyView_, frameDepthView_);
             retire(drawTarget_, linearTarget_, modelLightTarget_, floatCopyTarget_, frameDepthTarget_, depthView_, depthReadOnlyView_);
             retire(greyed_, greyedView_, greyedTarget_, models_, modelsView_, modelsTarget_);
-            for (Surface* surface : {&focused_, &focusHalves_[0], &focusHalves_[1], &focusHalves_[2]})
+            for (Surface* surface : {&focused_, &focusHalves_[0], &focusHalves_[1], &focusHalves_[2], &graded_})
                 retire(surface->texture, surface->view, surface->target);
-            greyedShown_ = focusedShown_ = modelsShown_ = false;
+            greyedShown_ = focusedShown_ = gradedShown_ = modelsShown_ = false;
             width_ = height_ = 0;
         }
 
@@ -1308,24 +1311,28 @@ namespace MatchLedger::FightView {
             DrawSeeThrough();
             UnbindLitInputs();
             DrawEffects(camera, effects, width, height, false);
-            if (std::any_of(effects.begin(), effects.end(), [](const Effects::Placement& placement) { return placement.foreground; })) {
+            const bool foreground = std::any_of(effects.begin(), effects.end(), [](const Effects::Placement& placement) { return placement.foreground; });
+            const bool drawsHands = hands && camera.firstPerson;
+            const bool focuses = camera.focus > 0 && camera.aperture > 0;
+            const bool depthReused = foreground || drawsHands;
+            if (focuses && depthReused) FocusBehind(camera, width, height);
+            if (foreground) {
                 context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH, 1, 0);
                 DrawEffects(camera, effects, width, height, true);
             }
 
             StageProbe::Mark(context_.Get(), "hands");
-            if (hands && camera.firstPerson) {
+            if (drawsHands) {
                 DrawHands(camera, *hands, aspect, lights);
                 UnbindLitInputs();
             }
             if (camera.wash > 0) DrawWash(camera.wash, width, height);
             StageProbe::Mark(context_.Get(), "resolve");
-            if (samples_ > 1)
-                context_->ResolveSubresource(shown_.Get(), 0, multisampled_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
-            else if (multisampled_)
-                context_->CopyResource(shown_.Get(), multisampled_.Get());
-            focusedShown_ = camera.focus > 0 && camera.aperture > 0 && Focus(camera, width, height);
+            ResolvePicture();
+            gradedShown_ = false;
+            focusedShown_ = focuses && !depthReused && Focus(camera, width, height);
             greyedShown_ = camera.desaturation > 0 && Desaturate(camera.desaturation, width, height);
+            gradedShown_ = !(camera.grade == Grade{}) && Regrade(camera.grade, width, height);
             modelsShown_ = camera.modelsApart && SetModelsApart(width, height);
             StageProbe::Mark(context_.Get(), "after");
             fightProbeGpu_.End(context_.Get());
@@ -1347,6 +1354,33 @@ namespace MatchLedger::FightView {
             return false;
         }
 
+        void Renderer::ResolvePicture() {
+            if (samples_ > 1)
+                context_->ResolveSubresource(shown_.Get(), 0, multisampled_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+            else if (multisampled_)
+                context_->CopyResource(shown_.Get(), multisampled_.Get());
+        }
+
+        ID3D11ShaderResourceView* Renderer::FinishedView() const {
+            return gradedShown_ ? graded_.view.Get() : greyedShown_ ? greyedView_.Get() : focusedShown_ ? focused_.view.Get() : shownView_.Get();
+        }
+
+        // The hands, and whatever else is drawn right before the eyes, clear the depth for themselves. So the rest is
+        // blurred before them and put back for them to be drawn over, sharp.
+        void Renderer::FocusBehind(const Camera& camera, int width, int height) {
+            // Without a texture of its own to draw into, the picture is the one that is read.
+            if (!copyPs_ || !multisampled_) return;
+            ResolvePicture();
+            if (!Focus(camera, width, height)) return;
+            context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), nullptr);
+            context_->PSSetShader(copyPs_.Get(), nullptr, 0);
+            context_->PSSetShaderResources(0, 1, focused_.view.GetAddressOf());
+            context_->Draw(3, 0);
+            ID3D11ShaderResourceView* const noView = nullptr;
+            context_->PSSetShaderResources(0, 1, &noView);
+            context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
+        }
+
         bool Renderer::Focus(const Camera& camera, int width, int height) {
             const bool multisampled = samples_ > 1;
             ID3D11PixelShader* const halve = multisampled ? focusHalveMsPs_.Get() : focusHalvePs_.Get();
@@ -1362,11 +1396,14 @@ namespace MatchLedger::FightView {
                 }
             }
 
-            // Sharp over the champion and what they hold out however close the lens is, blurring more and more past
-            // that, as much as it gets by about three times as far.
-            constexpr float SharpMetres = 0.6f, MostShare = 0.7f, MostOfHeight = 0.024f;
-            const float most = MostOfHeight * static_cast<float>(height) * camera.aperture;
-            const float constants[8] = {camera.focus * MetresPerUnit, SharpMetres, most / MostShare, most, 1.0f / static_cast<float>(halfWidth), 1.0f / static_cast<float>(halfHeight), 0, 0};
+            // Sharp over the champion and what they hold out however close the lens is, blurring more and more past that.
+            constexpr float SharpMetres = 0.6f;
+            constexpr float UsualRings = 4;
+            constexpr float MostRings = 8;
+            const float most = camera.blurRadius * static_cast<float>(height) * camera.aperture;
+            // A wider disc takes more rings, or they would show.
+            const float rings = std::clamp(std::ceil(UsualRings * camera.blurRadius / UsualBlurRadius), UsualRings, MostRings);
+            const float constants[8] = {camera.focus * MetresPerUnit, SharpMetres, most * camera.blurRise, most, 1.0f / static_cast<float>(halfWidth), 1.0f / static_cast<float>(halfHeight), rings, 0};
             context_->UpdateSubresource(focusConstants_.Get(), 0, nullptr, constants, 0, 0);
             context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
             context_->OMSetDepthStencilState(nullptr, 0);
@@ -1406,6 +1443,33 @@ namespace MatchLedger::FightView {
             return true;
         }
 
+        bool Renderer::Regrade(const Grade& grade, int width, int height) {
+            if (!gradePs_ || (!graded_.texture && !MakeSurface(graded_, width, height, DXGI_FORMAT_R8G8B8A8_UNORM))) return false;
+            const float easedHighlights = std::clamp(grade.exposure, 0.0f, 1.0f);
+            const float constants[8] = {std::exp2(grade.exposure), grade.contrast, grade.saturation, grade.warmth, grade.vignette, 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height), easedHighlights};
+            context_->UpdateSubresource(gradeConstants_.Get(), 0, nullptr, constants, 0, 0);
+            context_->OMSetRenderTargets(1, graded_.target.GetAddressOf(), nullptr);
+            const D3D11_VIEWPORT whole{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+            context_->RSSetViewports(1, &whole);
+            // The hands leave one that draws front faces only.
+            context_->RSSetState(raster_.Get());
+            context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+            context_->OMSetDepthStencilState(nullptr, 0);
+            context_->IASetInputLayout(nullptr);
+            context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context_->VSSetShader(screenVs_.Get(), nullptr, 0);
+            context_->PSSetShader(gradePs_.Get(), nullptr, 0);
+            context_->PSSetConstantBuffers(8, 1, gradeConstants_.GetAddressOf());
+            ID3D11ShaderResourceView* const source = FinishedView();
+            context_->PSSetShaderResources(0, 1, &source);
+            context_->Draw(3, 0);
+            ID3D11ShaderResourceView* const noView = nullptr;
+            context_->PSSetShaderResources(0, 1, &noView);
+            ID3D11Buffer* const noBlock = nullptr;
+            context_->PSSetConstantBuffers(8, 1, &noBlock);
+            return true;
+        }
+
         bool Renderer::SetModelsApart(int width, int height) {
             const bool multisampled = samples_ > 1;
             ID3D11PixelShader* const shader = multisampled ? modelsMsPs_.Get() : modelsPs_.Get();
@@ -1438,8 +1502,7 @@ namespace MatchLedger::FightView {
             context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context_->VSSetShader(screenVs_.Get(), nullptr, 0);
             context_->PSSetShader(shader, nullptr, 0);
-            ID3D11ShaderResourceView* const finished = greyedShown_ ? greyedView_.Get() : focusedShown_ ? focused_.view.Get() : shownView_.Get();
-            ID3D11ShaderResourceView* const inputs[5] = {finished, nullptr, nullptr, multisampled ? nullptr : stencilReadView_.Get(), multisampled ? stencilReadView_.Get() : nullptr};
+            ID3D11ShaderResourceView* const inputs[5] = {FinishedView(), nullptr, nullptr, multisampled ? nullptr : stencilReadView_.Get(), multisampled ? stencilReadView_.Get() : nullptr};
             context_->PSSetShaderResources(0, 5, inputs);
             context_->Draw(3, 0);
             ID3D11ShaderResourceView* const noViews[5] = {};

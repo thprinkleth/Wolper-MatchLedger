@@ -19,6 +19,21 @@ namespace MatchLedger::FightView {
     // the game's (LocalPlayer's AspectRatio_MaintainXFOV), it is the angle from the view's left edge to its right in
     // degrees, whatever the view's shape.
     constexpr float GameFieldOfView = 120;
+    // As wide as it gets by about three times as far away as what is sharp.
+    constexpr float UsualBlurRadius = 0.024f;
+    constexpr float UsualBlurRise = 1 / 0.7f;
+
+    // What a photo's settings do to the finished picture. As it stands it changes nothing.
+    struct Grade {
+        float exposure = 0; // Stops: twice the light for each one up.
+        // These three from -1 to 1.
+        float contrast = 0;
+        float saturation = 0;
+        float warmth = 0;
+        float vignette = 0; // How much darker the corners are, 0 to 1.
+        bool operator==(const Grade&) const = default;
+    };
+
     struct Camera {
         Position target;
         float yaw = 0.6f, pitch = 0.85f; // Radians. Pitch is the height of the eye over the target.
@@ -36,6 +51,11 @@ namespace MatchLedger::FightView {
         float focus = 0;
         // How far open that lens is, 0 to 1: the blur grows with it, and 0 keeps all of it sharp.
         float aperture = 1;
+        // The widest that blur gets, as a share of the picture's height.
+        float blurRadius = UsualBlurRadius;
+        // How soon past what stays sharp it gets that wide.
+        float blurRise = UsualBlurRise;
+        Grade grade;
         // Also hands back the finished picture with only the models showing (Frame::models), to lay over what is drawn on it.
         bool modelsApart = false;
         // What marks things out besides their own look: the outlines, whatever shows through walls and the plain marker of a

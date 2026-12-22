@@ -29,6 +29,7 @@
 #include "Model/MatchLedgerPlayOfTheGame.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerFightProbe.h"
+#include "Ui/MatchLedgerUiClipExport.h"
 #include "src/Game/ChampionNames.h"
 #include "src/Overlay/ChampionPortraits.h"
 #include "src/State/OverlayState.h"
@@ -3282,10 +3283,67 @@ namespace MatchLedger::Ui::Detail {
         return picture;
     }
 
+    namespace {
+        // How far ahead what the middle of the picture shows is: the player nearest the middle, where the map leaves them
+        // in view, and otherwise the map.
+        float MiddleDistance(const FightPicture& picture) {
+            constexpr double Nearest = 50;
+            constexpr double Farthest = 10000;
+            constexpr double MiddleOfHalfWidth = 0.3;
+            constexpr double BodyRadius = 90;
+            const Position eye = FightView::EyeOf(picture.camera);
+            const Position ahead = ListenerOf(picture.camera).forward;
+            const auto world = ShotFlight::WorldCollision();
+            double closest = MiddleOfHalfWidth * std::tan(picture.camera.fieldOfView * std::numbers::pi / 360);
+            double distance = 0;
+            for (const auto& actor : picture.actors) {
+                const Position to{actor.where.x - eye.x, actor.where.y - eye.y, actor.where.z - eye.z};
+                const double along = to.x * ahead.x + to.y * ahead.y + to.z * ahead.z;
+                if (along < Nearest) continue;
+                // To the body's edge, so that someone large in the picture goes before someone far behind them.
+                const double aside = (std::hypot(to.x - ahead.x * along, to.y - ahead.y * along, to.z - ahead.z * along) - BodyRadius) / along;
+                if (aside >= closest || (world && world->Trace(eye, actor.where))) continue;
+                closest = aside;
+                distance = along;
+            }
+
+            if (distance > 0) return static_cast<float>(distance);
+            const auto hit = world ? world->Trace(eye, {eye.x + ahead.x * Farthest, eye.y + ahead.y * Farthest, eye.z + ahead.z * Farthest}) : std::nullopt;
+            return static_cast<float>(hit ? (std::max)(Nearest, hit->fraction * Farthest) : Farthest);
+        }
+
+        void FollowMiddle(float distance) {
+            constexpr float Speed = 10;
+            constexpr float Settled = 0.005f;
+            const float ratio = photoAutoFocus > 0 ? distance / photoAutoFocus : 1;
+            const float step = UiColor::Clamp01(Speed * ImGui::GetIO().DeltaTime);
+            photoAutoFocus = photoAutoFocus <= 0 || std::abs(ratio - 1) < Settled ? distance : photoAutoFocus * std::pow(ratio, step);
+        }
+
+        void TakePhotoLook(FightPicture& picture) {
+            FightView::Camera& camera = picture.camera;
+            camera.outlines = camera.rings = false;
+            camera.grade = {photoLook.exposure, photoLook.contrast, photoLook.saturation, photoLook.warmth, photoLook.vignette};
+            if (photoLook.blur <= 0) {
+                photoAutoFocus = 0;
+                return;
+            }
+
+            // Both sliders have the play of the game's blur at their middle.
+            FollowMiddle(MiddleDistance(picture));
+            camera.focus = photoLook.focus > 0 ? photoLook.focus : photoAutoFocus;
+            camera.blurRise = FightView::UsualBlurRise * 4 * photoLook.blur * photoLook.blur;
+            camera.blurRadius = FightView::UsualBlurRadius * 2 * photoLook.blurRadius;
+        }
+
+    } // namespace
+
     void TakeFightPicture(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events) {
         fightCamera.fieldOfView = photoMode ? photoFieldOfView : FreeFieldOfView();
-        if (!TakeDirectedPicture(s, fight, events)) fightPicture = TakePicture(s, fight, events, fightBarFades, fightCamera, fightClock, fightWatching, fightPictureShows);
-        if (photoMode) fightPicture.camera.outlines = fightPicture.camera.rings = false;
+        // A clip is drawn through the plain view, so that is what its menu shows.
+        if (ClipExport::Choosing(s) || !TakeDirectedPicture(s, fight, events)) fightPicture = TakePicture(s, fight, events, fightBarFades, fightCamera, fightClock, fightWatching, fightPictureShows);
+        if (photoMode) TakePhotoLook(fightPicture);
+        if (!photoMode && ClipExport::PictureAlone(s)) fightPicture.camera.outlines = fightPicture.camera.rings = false;
         // Eyes with nothing recorded near the moment go back to the free camera, still flying.
         if (fightWatching && !fightPicture.watching && !fightPicture.heardThrough) fightWatching = 0;
     }

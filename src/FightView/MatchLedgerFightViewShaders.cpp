@@ -345,6 +345,37 @@ Texture2D<float4> finishedPicture : register(t0);
 float4 DesaturatePS(float4 position : SV_Position) : SV_Target {
     return float4((float3)dot(finishedPicture.Load(int3(position.xy, 0)).rgb, float3(0.3, 0.59, 0.11)), 1);
 }
+float4 CopyPS(float4 position : SV_Position) : SV_Target {
+    return finishedPicture.Load(int3(position.xy, 0));
+}
+cbuffer Grade : register(b8) {
+    float4 grade; // x: what linear light is multiplied by; y: contrast; z: saturation; w: warmth.
+    float4 gradeFrame; // x: vignette; yz: one over the picture's width and height; w: how far down the highlights are eased, 0 to 1.
+};
+float3 SteeperMiddle(float3 color) {
+    return color * color * (3 - 2 * color);
+}
+// A photo's settings on the finished picture: light, warmth and the darker corners in linear light, then contrast and
+// saturation as the eye sees them.
+float4 GradePS(float4 position : SV_Position) : SV_Target {
+    static const float3 LinearGrey = float3(0.2126, 0.7152, 0.0722);
+    float3 color = pow(finishedPicture.Load(int3(position.xy, 0)).rgb, 2.2);
+    const float3 warm = float3(1 + 0.4 * grade.w, 1, 1 - 0.4 * grade.w);
+    color *= grade.x * warm / dot(warm, LinearGrey);
+    const float fromMiddle = length(position.xy * gradeFrame.yz - 0.5) * 1.4142;
+    color *= 1 - gradeFrame.x * 0.95 * smoothstep(0.3, 1.05, fromMiddle);
+    // Brighter light eases towards white instead of clipping at it.
+    if (gradeFrame.w > 0) {
+        const float room = 0.4 * gradeFrame.w;
+        color = min(color, 1 - room) + room * (1 - exp(-max(0, color - (1 - room)) / room));
+    }
+    color = pow(saturate(color), 1 / 2.2);
+    color = grade.y >= 0 ? lerp(color, SteeperMiddle(SteeperMiddle(color)), grade.y) : lerp(color, 0.46, -0.6 * grade.y);
+    color = lerp((float3)dot(color, float3(0.3, 0.59, 0.11)), color, 1 + grade.z);
+    // Half a step of grain, so that a stretched dark or a soft corner shows no bands.
+    const float grain = frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+    return float4(saturate(color + grain / 255), 1);
+}
 cbuffer Wash : register(b6) {
     float4 wash; // x: how strong, 0 to 1; zw: the view's size in pixels.
 };
@@ -381,7 +412,7 @@ cbuffer Focus : register(b7) {
     // x: the sharp distance in map metres; y: metres either side of it that stay sharp; z: pixels of blur per share of the
     // distance past that; w: the most. Pixels of the whole picture.
     float4 focus;
-    float4 focusHalf; // xy: one over the half-size layers' width and height.
+    float4 focusHalf; // xy: one over the half-size layers' width and height; z: the rings FocusBokehPS gathers over.
 };
 Texture2D<float> focusDepth : register(t1);
 Texture2DMS<float> focusDepthMs : register(t2);
@@ -436,20 +467,21 @@ struct FocusLayers {
 // In front of it each tap spreads its light over its own disc, over sharp things too, and how much of the pixel those
 // discs cover is its share of the near layer.
 FocusLayers FocusBokehPS(float4 position : SV_Position) {
-    static const int Rings = 4, Taps = 71;
+    const int rings = int(focusHalf.z);
+    const float taps = 1 + 3.5 * rings * (rings + 1);
     const float most = focus.w * 0.5;
     const float own = focusLayer.Load(int3(position.xy, 0)).a;
     float4 far = 0, near = 0;
-    [loop] for (int ring = 0; ring <= Rings; ++ring) {
+    [loop] for (int ring = 0; ring <= rings; ++ring) {
         const int count = max(1, ring * 7);
-        const float radius = most * ring / Rings;
+        const float radius = most * ring / rings;
         [loop] for (int i = 0; i < count; ++i) {
             const float angle = (i + 0.5 * (ring & 1)) * 6.2831853 / count;
             const float4 tap = focusLayer.SampleLevel(focusFilter, (position.xy + float2(cos(angle), sin(angle)) * radius) * focusHalf.xy, 0);
             far += float4(tap.rgb, 1) * saturate(max(0, min(own, tap.a)) - radius + 1);
             const float reach = -tap.a;
             if (reach < 1) continue;
-            const float spread = max(1, Taps * (reach / most) * (reach / most));
+            const float spread = max(1, taps * (reach / most) * (reach / most));
             near += float4(tap.rgb, 1) * saturate(reach - radius + 1) / spread;
         }
     }
@@ -591,8 +623,8 @@ float4 OverlayPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
 )";
 
         CompiledShaders CompileShaders() {
-            static constexpr const char* Entries[ShaderCount] = {"MapVS", "ActorVS",     "SkinVS",   "SkinFaintVS", "RingVS",    "SightVS",   "PropVS",       "ShadowCastVS", "ShadowBoxVS", "ScreenVS", "MapPS",          "CutoutPS",         "GreyPS",       "ActorPS",        "HiddenActorPS", "PropImagePS",    "PropFlatPS",       "PieceTintPS", "PieceFaintPS",
-                                                                 "LitPS", "LitCutoutPS", "ShadowPS", "HaloPS",      "StealthPS", "OverlayPS", "DesaturatePS", "WashPS",       "ShadowMsPS",  "HaloMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS",  "FocusCombinePS", "FocusCombineMsPS", "ModelsPS",    "ModelsMsPS"};
+            static constexpr const char* Entries[ShaderCount] = {"MapVS",       "ActorVS",  "SkinVS", "SkinFaintVS", "RingVS",    "SightVS",      "PropVS", "ShadowCastVS", "ShadowBoxVS", "ScreenVS",   "MapPS",    "CutoutPS",       "GreyPS",           "ActorPS",      "HiddenActorPS",  "PropImagePS",  "PropFlatPS",     "PieceTintPS",      "PieceFaintPS", "LitPS",
+                                                                 "LitCutoutPS", "ShadowPS", "HaloPS", "StealthPS",   "OverlayPS", "DesaturatePS", "WashPS", "CopyPS",       "GradePS",     "ShadowMsPS", "HaloMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS",     "ModelsMsPS"};
             CompiledShaders compiled;
             for (int id = 0; id < ShaderCount && SUCCEEDED(compiled.result); ++id)
                 compiled.result = D3DCompile(ShaderSource, sizeof(ShaderSource) - 1, nullptr, nullptr, nullptr, Entries[id], id < MapPs ? "vs_4_0" : id >= ShadowMsPs ? "ps_5_0" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &compiled.code[static_cast<std::size_t>(id)], nullptr);

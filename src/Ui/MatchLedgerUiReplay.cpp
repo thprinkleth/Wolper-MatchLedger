@@ -44,9 +44,13 @@ namespace MatchLedger::Ui {
             constexpr bool playerOnly = false;
 #endif
 
-            void TogglePlaying(const Fight& fight) {
+            void TogglePlaying(const Snapshot& s, const Fight& fight) {
                 const auto [from, to] = FightWindow(fight);
-                if (!fightPlaying && fightClock >= to && fight.liveDelay <= 0) fightClock = from;
+                const auto clip = ClipExport::Chosen(s);
+                if (!fightPlaying && clip && fightClock == clip->to)
+                    fightClock = clip->from;
+                else if (!fightPlaying && fightClock >= to && fight.liveDelay <= 0)
+                    fightClock = from;
                 fightPlaying = !fightPlaying;
             }
 
@@ -169,23 +173,62 @@ namespace MatchLedger::Ui {
                 return pressed;
             }
 
-            // What is marked for a clip, over a seek bar: a bracket at each mark, and the stretch between two shaded.
+            // The buttons that open the clip menu and photo mode, at the right end of the bar under the small view and of the
+            // one over the fullscreen view alike. Returns their left edge.
+            float CaptureButtons(const Snapshot& s, float right, float y, ImVec2 size, float gap, bool available) {
+                available = available && !PlayIntroRuns();
+                right -= size.x;
+                if (TransportButton("##photo", TransportIcon::Photo, {right, y}, size, available && !ClipExport::HasView(), photoMode, photoMode ? "Leave photo mode (P)" : "Photo mode (P)")) TogglePhotoMode();
+                if (!ClipExport::Offered()) return right;
+
+                right -= gap + size.x;
+                const bool working = ClipExport::Working(), choosing = ClipExport::Choosing(s);
+                const char* blocked = working || choosing ? nullptr : ClipExport::Unavailable(s);
+                const std::string progress = working ? std::string(ClipExport::WorkingLabel()) + ". Click to see it." : std::string{};
+                const char* tooltip = blocked ? blocked : working ? progress.c_str() : choosing && !photoMode ? "Close the clip menu" : "Export clip";
+                if (!TransportButton("##clip", TransportIcon::Clip, {right, y}, size, available && !blocked, working || (choosing && !photoMode), tooltip)) return right;
+                if (choosing && !photoMode)
+                    ClipExport::StopChoosing();
+                else if (choosing)
+                    photoMode = false;
+                else
+                    ClipExport::Open(s);
+                return right;
+            }
+
+            // The clip being chosen on a seek bar, and round it the section of the match that the clip menu's range bar shows.
             template<typename Place>
-            void ClipMarksOver(const ClipExport::Marks& marks, Place&& place, float top, float bottom) {
-                if (!marks.start && !marks.end) return;
+            ClipExport::Section ClipOnTimeline(const ClipExport::Stretch& clip, Place&& place, float top, float bottom) {
+                // To be seen in a long match.
+                constexpr float LeastClip = 3;
+                constexpr float LeastSection = 9;
+                ClipExport::Section section;
+                section.left = std::round(place(clip.seenFrom));
+                section.right = (std::max)(section.left + LeastSection, std::round(place(clip.seenTo)));
+                section.clipLeft = std::round(place(clip.from));
+                section.clipRight = (std::max)(section.clipLeft + LeastClip, std::round(place(clip.to)));
+
                 auto* draw = ImGui::GetWindowDrawList();
                 const float alpha = ImGui::GetStyle().Alpha;
-                const ImU32 ink = UiColor::ScaleAlpha(Palette::Text, alpha);
-                if (marks.start && marks.end) draw->AddRectFilled({place(*marks.start), top}, {place(*marks.end), bottom}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.16f));
-                const auto bracket = [&](double at, bool opens) {
-                    const float x = std::round(place(at)), stem = opens ? x + 2 : x - 2, foot = opens ? x + 5 : x - 5;
-                    draw->AddRectFilled({(std::min)(x, stem), top}, {(std::max)(x, stem), bottom}, ink);
-                    draw->AddRectFilled({(std::min)(x, foot), top}, {(std::max)(x, foot), top + 2}, ink);
-                    draw->AddRectFilled({(std::min)(x, foot), bottom - 2}, {(std::max)(x, foot), bottom}, ink);
-                };
-                if (marks.start) bracket(*marks.start, true);
-                if (marks.end) bracket(*marks.end, false);
+                draw->AddRectFilled({section.left, top}, {section.right, bottom}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.12f));
+                for (const float side : {section.left, section.right})
+                    draw->AddRectFilled({side - 0.5f, top}, {side + 0.5f, bottom}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.45f));
+                draw->AddRectFilled({section.clipLeft, top}, {section.clipRight, bottom}, UiColor::ScaleAlpha(Palette::Accent, alpha * 0.8f));
+                return section;
             }
+
+            // The moment shown, thin enough to leave a clip beside it in sight.
+            void PlayheadLine(float x, float top, float bottom) {
+                ImGui::GetWindowDrawList()->AddRectFilled({x - 1, top}, {x + 1, bottom}, UiColor::ScaleAlpha(Palette::Text, ImGui::GetStyle().Alpha));
+            }
+
+            // Where the bar under the small view has that section, for the card below to join its range bar to.
+            struct CardSection {
+                ImGuiWindow* card = nullptr;
+                ClipExport::Section section;
+            };
+
+            std::optional<CardSection> smallTimeline;
 
             void SpeedSlider(const char* id, ImVec2 at, float width, float height, bool clickable = true) {
                 constexpr int Stops = static_cast<int>(PlaybackSpeeds.size());
@@ -244,7 +287,7 @@ namespace MatchLedger::Ui {
                 draw->AddCircle({thumbX, cy}, thumbR, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), 16, 1.4f);
             }
 
-            void ScrubSlider(const char* id, const Fight& fight, const ClipExport::Marks& marks, ImVec2 at, float width, float height) {
+            void ScrubSlider(const char* id, const Fight& fight, const std::optional<ClipExport::Stretch>& clip, ImVec2 at, float width, float height) {
                 const auto [from, to] = FightWindow(fight);
                 const double span = (std::max)(0.01, to - from);
                 auto* draw = ImGui::GetWindowDrawList();
@@ -267,18 +310,31 @@ namespace MatchLedger::Ui {
                 const float thumbX = std::round(left + trackW * share);
                 const float trackHalfH = (hovered || active) ? 2.6f : 1.8f;
                 draw->AddRectFilled({left, cy - trackHalfH}, {right, cy + trackHalfH}, UiColor::ScaleAlpha(Palette::Fill, alpha), trackHalfH);
-                draw->AddRectFilled({left, cy - trackHalfH}, {thumbX, cy + trackHalfH}, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), trackHalfH);
-                ClipMarksOver(marks, [&](double time) { return left + trackW * static_cast<float>(std::clamp((time - from) / span, 0.0, 1.0)); }, cy - 6, cy + 6);
+                // Beside a clip only the clip has the accent.
+                const ImU32 played = clip ? Palette::TextMuted : (hovered || active) ? Palette::AccentBright : Palette::Accent;
+                draw->AddRectFilled({left, cy - trackHalfH}, {thumbX, cy + trackHalfH}, UiColor::ScaleAlpha(played, alpha), trackHalfH);
+                const float top = cy - 7, bottom = cy + 7;
+                if (clip) {
+                    ImGuiWindow* const card = ImGui::GetCurrentWindow();
+                    auto section = ClipOnTimeline(*clip, [&](double time) { return left + trackW * static_cast<float>(std::clamp((time - from) / span, 0.0, 1.0)); }, top, bottom);
+                    section.edge = bottom;
+                    section.bend = card->Rect().Max.y;
+                    smallTimeline = CardSection{card, section};
+                }
 
                 if (hovered && !active) {
                     const float hoverX = std::round(left + trackW * pointerShare);
                     draw->AddLine({hoverX, cy - 5.0f}, {hoverX, cy + 5.0f}, UiColor::ScaleAlpha(Palette::TextFaint, alpha * 0.7f), 1.0f);
                 }
 
-                const float thumbR = active ? 6.0f : hovered ? 5.2f : 4.2f;
-                draw->AddCircleFilled({thumbX, cy}, thumbR + 1.0f, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.9f), 16);
-                draw->AddCircleFilled({thumbX, cy}, thumbR, UiColor::ScaleAlpha(Palette::Text, alpha), 16);
-                draw->AddCircle({thumbX, cy}, thumbR, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), 16, 1.3f);
+                if (clip) {
+                    PlayheadLine(thumbX, top, bottom);
+                } else {
+                    const float thumbR = active ? 6.0f : hovered ? 5.2f : 4.2f;
+                    draw->AddCircleFilled({thumbX, cy}, thumbR + 1.0f, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.9f), 16);
+                    draw->AddCircleFilled({thumbX, cy}, thumbR, UiColor::ScaleAlpha(Palette::Text, alpha), 16);
+                    draw->AddCircle({thumbX, cy}, thumbR, UiColor::ScaleAlpha(played, alpha), 16, 1.3f);
+                }
 
                 if (hovered || active) {
                     const double shownTime = active ? fightClock : from + span * static_cast<double>(pointerShare);
@@ -289,8 +345,8 @@ namespace MatchLedger::Ui {
 
             // The seek bar of the views that fill the picture, as one item: the rounds, pushes and points along the
             // line, and each kill as a cross on its team's side of it, larger for the watched player's kills and
-            // ringed where they died.
-            void MarkedTrack(const Snapshot& s, const Fight& fight, std::span<const FightEvent> events, std::span<const Playback::Moment> moments, const FightPicture& picture, float trackLeft, float trackWidth, float y, float height) {
+            // ringed where they died. Returns where it has the clip being chosen.
+            std::optional<ClipExport::Section> MarkedTrack(const Snapshot& s, const Fight& fight, std::span<const FightEvent> events, std::span<const Playback::Moment> moments, const FightPicture& picture, float trackLeft, float trackWidth, float y, float height) {
                 auto* draw = ImGui::GetWindowDrawList();
                 const float font = ImGui::GetFontSize(), alpha = ImGui::GetStyle().Alpha;
                 const float middleY = std::round(y + height * 0.5f);
@@ -310,6 +366,12 @@ namespace MatchLedger::Ui {
                 }
                 draw->AddRectFilled({trackLeft, middleY - 1}, {trackLeft + trackWidth, middleY + 1}, UiColor::ScaleAlpha(Palette::Fill, alpha));
                 draw->AddRectFilled({trackLeft, middleY - 1}, {place(picture.clock), middleY + 1}, UiColor::ScaleAlpha(Palette::TextMuted, alpha));
+                std::optional<ClipExport::Section> section;
+                if (const auto clip = ClipExport::Chosen(s)) {
+                    section = ClipOnTimeline(*clip, place, top, bottom);
+                    section->edge = top;
+                    section->bend = y;
+                }
                 const auto sideOf = [&](int team) -> std::size_t { return team == picture.top.teams[1] ? 1 : 0; };
                 const float mark = std::round(font * 0.17f), above = middleY - std::round(font * 0.45f), below = middleY + std::round(font * 0.45f);
                 for (const auto& moment : moments) {
@@ -351,11 +413,15 @@ namespace MatchLedger::Ui {
                     draw->AddLine({spot - arm, rowY + arm}, {spot + arm, rowY - arm}, color, theirs ? 2.5f : 1.5f);
                     if (died) draw->AddCircle({spot, rowY}, mark * 1.9f, ink, 0, 1.5f);
                 }
-                ClipMarksOver(ClipExport::Marked(s), place, top, bottom);
-                draw->AddCircleFilled({place(picture.clock), middleY}, std::round(font * 0.28f), ink);
+                if (section)
+                    PlayheadLine(place(picture.clock), top, bottom);
+                else
+                    draw->AddCircleFilled({place(picture.clock), middleY}, std::round(font * 0.28f), ink);
+                return section;
             }
 
-            void TimelineOver(const Snapshot& s, const Fight& fight, const std::vector<Fight>& fights, std::span<const FightEvent> events, std::span<const Playback::Moment> moments, const FightPicture& picture, const ImRect& area) {
+            // Returns what MarkedTrack does.
+            std::optional<ClipExport::Section> TimelineOver(const Snapshot& s, const Fight& fight, const std::vector<Fight>& fights, std::span<const FightEvent> events, std::span<const Playback::Moment> moments, const FightPicture& picture, const ImRect& area) {
                 const float font = ImGui::GetFontSize(), inset = std::round(font * 0.5f), pad = std::round(font * 0.6f), gap = std::round(font * 0.4f);
                 const float height = TimelineFoot() - inset, width = area.GetWidth() - inset * 2;
                 const ImVec2 at(area.Min.x + inset, area.Max.y - inset - height);
@@ -369,21 +435,12 @@ namespace MatchLedger::Ui {
                 float x = at.x + pad;
                 if (TransportButton("##back", TransportIcon::Prev, {x, buttonY}, {stepWidth, buttonHeight}, true, false, "Back (Left arrow)")) Skip(s, fight, fights, false);
                 x += stepWidth + buttonGap;
-                if (TransportButton("##play", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, buttonY}, {playWidth, buttonHeight}, true, true, fightPlaying ? "Pause (Space)" : "Play (Space)")) TogglePlaying(fight);
+                if (TransportButton("##play", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, buttonY}, {playWidth, buttonHeight}, true, true, fightPlaying ? "Pause (Space)" : "Play (Space)")) TogglePlaying(s, fight);
                 x += playWidth + buttonGap;
                 if (TransportButton("##ahead", TransportIcon::Next, {x, buttonY}, {stepWidth, buttonHeight}, true, false, "Ahead (Right arrow)")) Skip(s, fight, fights, true);
                 x += stepWidth + gap * 1.5f;
 
-                float right = at.x + width - pad;
-
-                right -= stepWidth;
-                if (TransportButton("##photo", TransportIcon::Photo, {right, buttonY}, {stepWidth, buttonHeight}, !PlayIntroRuns(), photoMode, photoMode ? "Leave photo mode (P)" : "Photo mode (P)")) TogglePhotoMode();
-                if (ClipExport::Offered()) {
-                    const char* blocked = ClipExport::Unavailable(s);
-                    right -= buttonGap + stepWidth;
-                    if (TransportButton("##clip", TransportIcon::Clip, {right, buttonY}, {stepWidth, buttonHeight}, !blocked && !PlayIntroRuns(), false, blocked ? blocked : "Export clip (I and O mark where it starts and ends)")) ClipExport::Open(s);
-                }
-                right -= gap;
+                float right = CaptureButtons(s, at.x + width - pad, buttonY, {stepWidth, buttonHeight}, buttonGap, true) - gap;
 
                 const std::string speed = SpeedText(fightSpeed);
                 const float speedWidth = TextWidth("0.25x", true, TextScale) + 4.0f;
@@ -400,11 +457,13 @@ namespace MatchLedger::Ui {
                 right -= gap * 1.5f;
 
                 const float trackLeft = std::round(x), trackWidth = right - trackLeft;
-                if (trackWidth >= font * 4) MarkedTrack(s, fight, events, moments, picture, trackLeft, trackWidth, at.y, height);
+                if (trackWidth < font * 4) return std::nullopt;
+                return MarkedTrack(s, fight, events, moments, picture, trackLeft, trackWidth, at.y, height);
             }
 
-            // A slider over a picture, for a share from 0 to 1, as one item. True while it is dragged.
-            bool ShareSlider(const char* id, ImVec2 at, float width, float height, float& share) {
+            // A slider over a picture, for a share from 0 to 1, as one item. True while it is dragged. It fills from `origin`,
+            // which it catches at where that is not an end.
+            bool ShareSlider(const char* id, ImVec2 at, float width, float height, float& share, float origin = 0) {
                 auto* draw = ImGui::GetWindowDrawList();
                 const float alpha = ImGui::GetStyle().Alpha;
                 const float padX = 5.0f;
@@ -414,12 +473,15 @@ namespace MatchLedger::Ui {
                 ImGui::InvisibleButton(id, {width, height});
                 const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
                 if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                constexpr float Catch = 0.02f;
                 if (active) share = std::clamp((ImGui::GetMousePos().x - left) / (right - left), 0.0f, 1.0f);
+                if (active && origin > 0 && std::abs(share - origin) < Catch) share = origin;
 
-                const float thumbX = std::round(left + (right - left) * share);
+                const float thumbX = std::round(left + (right - left) * share), originX = std::round(left + (right - left) * origin);
                 const float trackHalfH = (hovered || active) ? 2.6f : 1.8f;
                 draw->AddRectFilled({left, cy - trackHalfH}, {right, cy + trackHalfH}, UiColor::ScaleAlpha(Palette::Fill, alpha), trackHalfH);
-                draw->AddRectFilled({left, cy - trackHalfH}, {thumbX, cy + trackHalfH}, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), trackHalfH);
+                draw->AddRectFilled({(std::min)(originX, thumbX), cy - trackHalfH}, {(std::max)(originX, thumbX), cy + trackHalfH}, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), trackHalfH);
+                if (origin > 0) draw->AddRectFilled({originX - 1, cy - 4}, {originX + 1, cy + 4}, UiColor::ScaleAlpha(Palette::Raised, alpha));
                 const float thumbR = active ? 6.0f : hovered ? 5.2f : 4.2f;
                 draw->AddCircleFilled({thumbX, cy}, thumbR + 1.0f, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.9f), 16);
                 draw->AddCircleFilled({thumbX, cy}, thumbR, UiColor::ScaleAlpha(Palette::Text, alpha), 16);
@@ -463,7 +525,7 @@ namespace MatchLedger::Ui {
                 const float playWidth = std::round(buttonHeight * 1.48f);
 
                 float x = at.x + pad;
-                if (TransportButton("##play", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, buttonY}, {playWidth, buttonHeight}, true, true, fightPlaying ? "Pause (Space)" : "Play (Space)")) TogglePlaying(fight);
+                if (TransportButton("##play", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, buttonY}, {playWidth, buttonHeight}, true, true, fightPlaying ? "Pause (Space)" : "Play (Space)")) TogglePlaying(s, fight);
                 x += playWidth + gap;
 
                 const auto [from, to] = FightWindow(fight);
@@ -499,39 +561,159 @@ namespace MatchLedger::Ui {
             }
 #endif
 
-            // Left out where it would run past `left`.
-            void KeysOver(const ImRect& area, const char* keys, float left) {
+            // Over what takes up the picture's `foot`. Left out where it would run past `left`.
+            void KeysOver(const ImRect& area, const char* keys, float left, float foot) {
                 constexpr float TextScale = 0.78f;
                 const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale, pad = std::round(font * 0.5f), inset = std::round(font * 0.5f);
                 const float width = TextWidth(keys, false, TextScale) + 2, height = std::round(line + font * 0.4f);
-                const ImVec2 at(std::round(area.Max.x - inset - width - pad * 2), std::round(area.Max.y - TimelineFoot() - font * 0.3f - height));
+                const ImVec2 at(std::round(area.Max.x - inset - width - pad * 2), std::round(area.Max.y - foot - font * 0.3f - height));
                 if (at.x < left) return;
                 PictureLabel(at, {width + pad * 2, height});
                 TextAt({at.x + pad, std::round(at.y + (height - line) * 0.5f)}, width, keys, Palette::TextMuted, false, TextScale);
             }
 
-            // Photo mode's field of view, over the timeline's left end. Returns its right edge.
-            float LensOver(const ImRect& area) {
-                constexpr float TextScale = 0.82f, Range = WidestFreeFieldOfView - NarrowestPhotoFieldOfView;
-                const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale, pad = std::round(font * 0.6f), gap = std::round(font * 0.4f), inset = std::round(font * 0.5f);
-                const float labelWidth = TextWidth("FOV", false, TextScale) + 2, sliderWidth = std::round(font * 9), valueWidth = TextWidth("120\xC2\xB0", true, TextScale) + 2;
-                const ImVec2 size(pad * 2 + labelWidth + sliderWidth + valueWidth + gap * 2, std::round(font * 1.7f));
-                const ImVec2 at(area.Min.x + inset, std::round(area.Max.y - TimelineFoot() - font * 0.3f - size.y));
-                const float textY = std::round(at.y + (size.y - line) * 0.5f);
-                PictureLabel(at, size);
+            // Photo mode's settings, a slider a row, from `at` down.
+            class PhotoRows {
+            public:
+                static constexpr float TextScale = 0.82f;
+
+                explicit PhotoRows(ImVec2 at) : at_(at) {}
+
+                static float LabelWidth() {
+                    return TextWidth("Focus distance", false, TextScale) + 2;
+                }
+
+                static float SliderWidth() {
+                    return std::round(ImGui::GetFontSize() * 9);
+                }
+
+                static float ValueWidth() {
+                    return TextWidth("100 m", true, TextScale) + 2;
+                }
+
+                static float Gap() {
+                    return std::round(ImGui::GetFontSize() * 0.6f);
+                }
+
+                static float Width() {
+                    return LabelWidth() + SliderWidth() + ValueWidth() + Gap() * 2;
+                }
+
+                static float RowHeight() {
+                    return std::round(ImGui::GetFontSize() * 1.45f);
+                }
+
+                static float GroupGap() {
+                    return std::round(ImGui::GetFontSize() * 0.5f);
+                }
+
+                void NextGroup() {
+                    at_.y += GroupGap();
+                }
+
+                // True while the slider is dragged. Greyed out, `whyOff` is its tooltip.
+                bool Row(const char* label, const std::string& value, float& share, float origin = 0, const char* whyOff = nullptr) {
+                    const float height = RowHeight(), textY = std::round(at_.y + (height - ImGui::GetTextLineHeight() * TextScale) * 0.5f);
+                    float x = at_.x;
+                    ImGui::PushID(label);
+                    ImGui::BeginDisabled(whyOff != nullptr);
+                    TextAt({x, textY}, LabelWidth(), label, Palette::TextMuted, false, TextScale);
+                    x += LabelWidth() + Gap();
+                    const bool dragged = ShareSlider("##slider", {x, at_.y}, SliderWidth(), height, share, origin);
+                    if (whyOff && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(whyOff);
+                    x += SliderWidth() + Gap();
+                    RightText(x + ValueWidth(), textY, value, Palette::Text, true, TextScale);
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                    at_.y += height;
+                    return dragged;
+                }
+
+                // From nothing to all of it.
+                void Share(const char* label, float& amount, const char* whyOff = nullptr) {
+                    float share = amount;
+                    if (Row(label, std::to_string(std::lround(amount * 100)) + "%", share, 0, whyOff)) amount = std::round(share * 100) / 100;
+                }
+
+                // Either way from the middle, which changes nothing, to `most`, shown with this many decimals.
+                void Balance(const char* label, float& amount, float most, float shownAs, int decimals) {
+                    char value[16];
+                    std::snprintf(value, sizeof(value), amount == 0 ? "%.*f" : "%+.*f", decimals, amount == 0 ? 0.0 : static_cast<double>(amount * shownAs));
+                    float share = (amount / most + 1) * 0.5f;
+                    constexpr float Steps = 100;
+                    if (Row(label, value, share, 0.5f)) amount = std::round((share * 2 - 1) * Steps) / Steps * most;
+                }
+
+                ImVec2 At() const {
+                    return at_;
+                }
+
+            private:
+                ImVec2 at_;
+            };
+
+            void FieldOfViewRow(PhotoRows& rows) {
+                constexpr float Range = WidestFreeFieldOfView - NarrowestPhotoFieldOfView;
                 const bool free = !fightWatching;
-                ImGui::BeginDisabled(!free);
-                float x = at.x + pad;
-                TextAt({x, textY}, labelWidth, "FOV", Palette::TextMuted, false, TextScale);
-                x += labelWidth + gap;
                 const float degrees = free ? photoFieldOfView : fightPicture.camera.fieldOfView;
                 float share = std::clamp((degrees - NarrowestPhotoFieldOfView) / Range, 0.0f, 1.0f);
-                if (ShareSlider("##photoFov", {x, at.y + 2}, sliderWidth, size.y - 4, share)) photoFieldOfView = std::round(NarrowestPhotoFieldOfView + share * Range);
-                if (!free && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip("Press F to leave their eyes.");
-                x += sliderWidth + gap;
-                CenterText(x, valueWidth, textY, std::to_string(std::lround(degrees)) + "\xC2\xB0", Palette::Text, true, TextScale);
+                if (rows.Row("Field of view", std::to_string(std::lround(degrees)) + "\xC2\xB0", share, 0, free ? nullptr : "Press F to leave their eyes.")) photoFieldOfView = std::round(NarrowestPhotoFieldOfView + share * Range);
+            }
+
+            void FocusRow(PhotoRows& rows, const char* whyOff) {
+                constexpr float Nearest = 100, Farthest = 10000, UnitsPerMetre = 100;
+                const float units = std::clamp(photoLook.focus > 0 ? photoLook.focus : photoAutoFocus, Nearest, Farthest), metres = units / UnitsPerMetre;
+                char value[16];
+                std::snprintf(value, sizeof(value), metres < 10 ? "%.1f m" : "%.0f m", static_cast<double>(metres));
+                // By how many times as far, as near distances need the finer steps.
+                const float range = std::log(Farthest / Nearest);
+                float share = whyOff ? 0 : std::log(units / Nearest) / range;
+                if (rows.Row("Focus distance", photoLook.focus > 0 ? value : "Auto", share, 0, whyOff)) photoLook.focus = Nearest * std::exp(share * range);
+            }
+
+            // Over the timeline's left end. Returns its right edge.
+            float PhotoSettingsOver(const ImRect& area) {
+                const float font = ImGui::GetFontSize(), pad = std::round(font * 0.7f), inset = std::round(font * 0.5f), button = std::round(font * 1.6f);
+                constexpr float Rows = 9, Gaps = 3;
+                const ImVec2 size(pad * 2 + PhotoRows::Width(), pad * 2 + PhotoRows::RowHeight() * Rows + PhotoRows::GroupGap() * Gaps + button);
+                const ImVec2 at(area.Min.x + inset, std::round(area.Max.y - TimelineFoot() - font * 0.3f - size.y));
+                PictureLabel(at, size);
+                // Between the sliders a drag stays off the camera.
+                ImGui::SetCursorScreenPos(at);
+                ImGui::SetNextItemAllowOverlap();
+                ImGui::InvisibleButton("##photoSettings", size);
+
+                PhotoRows rows({at.x + pad, at.y + pad});
+                FieldOfViewRow(rows);
+                rows.NextGroup();
+                rows.Share("Blur", photoLook.blur);
+                const char* whyOff = photoLook.blur > 0 ? nullptr : "Turn up Blur first.";
+                FocusRow(rows, whyOff);
+                rows.Share("Blur radius", photoLook.blurRadius, whyOff);
+                rows.NextGroup();
+                constexpr float MostStops = 2;
+                rows.Balance("Exposure", photoLook.exposure, MostStops, 1, 1);
+                rows.Balance("Contrast", photoLook.contrast, 1, 100, 0);
+                rows.Balance("Saturation", photoLook.saturation, 1, 100, 0);
+                rows.Balance("Warmth", photoLook.warmth, 1, 100, 0);
+                rows.Share("Vignette", photoLook.vignette);
+                rows.NextGroup();
+
+                const bool changed = !(photoLook == PhotoLook{}) || (!fightWatching && photoFieldOfView != FreeFieldOfView());
+                const float buttonWidth = UiWidgets::ButtonWidth("Reset");
+                ImGui::SetCursorScreenPos({at.x + size.x - pad - buttonWidth, rows.At().y});
+                ImGui::BeginDisabled(!changed);
+                if (UiWidgets::Button("Reset", {buttonWidth, button})) {
+                    photoLook = {};
+                    photoFieldOfView = FreeFieldOfView();
+                }
                 ImGui::EndDisabled();
-                if (ImGui::IsItemActive() || ImRect(at, {at.x + size.x, at.y + size.y}).Contains(ImGui::GetMousePos())) KeepPhotoControls();
+
+                if (ImRect(at, {at.x + size.x, at.y + size.y}).Contains(ImGui::GetMousePos())) {
+                    floatingOverTimeline = true;
+                    KeepPhotoControls();
+                }
+                if (ImGui::IsAnyItemActive() && ImGui::GetActiveID() != floatingTakesClicksId) KeepPhotoControls();
                 return at.x + size.x;
             }
 
@@ -546,10 +728,31 @@ namespace MatchLedger::Ui {
                 ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * controls);
                 TimelineOver(s, fight, fights, events, FightMoments(s, fight), fightPicture, area);
                 if (floatingOverTimeline) KeepPhotoControls();
-                const float lensRight = LensOver(area);
-                if (!fightPicture.watching) KeysOver(area, "Drag to look  /  WASD, Q/E to fly  /  Shift faster, Ctrl slower  /  Scroll to zoom  /  P or Esc to leave", lensRight);
+                const float settingsRight = PhotoSettingsOver(area);
+                if (!fightPicture.watching) KeysOver(area, "Drag to look  /  WASD, Q/E to fly  /  Shift faster, Ctrl slower  /  Scroll to zoom  /  P or Esc to leave", settingsRight, TimelineFoot());
                 LoadingOverPicture(area.Min, area.GetSize(), frame);
                 ImGui::PopStyleVar();
+            }
+
+            // The clip menu on top of the timeline, as wide as it, with room at its foot for the lines that join the two.
+            ImRect ClipMenuOver(const ImRect& area) {
+                const float font = ImGui::GetFontSize(), inset = std::round(font * 0.5f), joint = std::round(font * 1.8f);
+                const float bottom = area.Max.y - TimelineFoot();
+                return {{area.Min.x + inset, bottom - joint - ClipExport::ControlsHeight() - inset}, {area.Max.x - inset, bottom}};
+            }
+
+            void ClipOver(const Snapshot& s, const ImRect& area, const std::optional<ClipExport::Section>& section) {
+                const float font = ImGui::GetFontSize(), inset = std::round(font * 0.5f), pad = std::round(font * 0.6f);
+                const ImRect menu = ClipMenuOver(area);
+                const ImVec2 at = menu.Min, size = menu.GetSize();
+                PictureLabel(at, size);
+                ImGui::SetCursorScreenPos(at);
+                ImGui::SetNextItemAllowOverlap();
+                ImGui::InvisibleButton("##clipMenu", size);
+                if (menu.Contains(ImGui::GetMousePos())) floatingOverTimeline = true;
+                const ImVec2 controls(at.x + pad, at.y + inset);
+                if (section) ClipExport::JoinTimeline(ImGui::GetWindowDrawList(), *section, controls, size.x - pad * 2, ClipExport::TimelineSide::Below);
+                ClipExport::Controls(s, controls, size.x - pad * 2, ClipExport::TimelineSide::Below);
             }
 
             bool CanWatch(const Snapshot& s, const Fight& fight, const Player& player) {
@@ -632,20 +835,29 @@ namespace MatchLedger::Ui {
                         ImGui::PopStyleVar(3);
                         return;
                     }
-                    const bool overView = area.Contains(mouse) && mouse.y < area.Max.y - TimelineFoot();
+                    const bool choosingClip = ClipExport::Choosing(s) && !PlayIntroRuns();
+                    const bool pictureAlone = choosingClip && ClipExport::PictureAlone(s);
+                    const float foot = choosingClip ? area.Max.y - ClipMenuOver(area).Min.y : TimelineFoot();
+                    const bool overView = area.Contains(mouse) && mouse.y < area.Max.y - foot;
                     MarkBodies(s, fight, rendered, area);
-                    ShowFightPicture(s, events, frame.texture, rendered, area.Min, area.GetSize(), rounding, false, TimelineFoot(), true);
+                    if (pictureAlone)
+                        PlainPicture(frame.texture, rendered, area.Min, area.GetSize(), rounding);
+                    else
+                        ShowFightPicture(s, events, frame.texture, rendered, area.Min, area.GetSize(), rounding, false, foot, true);
                     if (rimmed) ImmersiveRim(area);
                     const bool intro = PlayIntroShows();
                     if (intro) PlayIntroOver(s, area, frame.models, rendered);
-                    const float topFoot = intro ? area.Min.y : TopOver(s, fightPicture, area, true).second;
-                    const float teamsFoot = intro ? area.Min.y : (std::max)(topFoot, KillFeedOver(s, fightPicture, area));
+                    const bool topShows = !intro && !pictureAlone;
+                    const float topFoot = topShows ? TopOver(s, fightPicture, area, true).second : area.Min.y;
+                    const float teamsFoot = topShows ? (std::max)(topFoot, KillFeedOver(s, fightPicture, area)) : area.Min.y;
 #ifndef _WIN32
                     if (playerOnly) PlayerBar(s, fight, allEvents, FightMoments(s, fight), fightPicture, area);
 #endif
-                    if (!playerOnly) TimelineOver(s, fight, fights, allEvents, FightMoments(s, fight), fightPicture, area);
+                    std::optional<ClipExport::Section> section;
+                    if (!playerOnly) section = TimelineOver(s, fight, fights, allEvents, FightMoments(s, fight), fightPicture, area);
+                    if (choosingClip) ClipOver(s, area, section);
                     // Fading out, the keys no longer do anything.
-                    if (!playerOnly && Flying() && !fightPicture.watching && !fightPicture.heardThrough && !intro) KeysOver(area, "Hold Left or Right click + drag to look  /  WASD, Q/E to fly  /  Shift boost  /  Click a player for POV  /  P for photo mode  /  Esc to close", area.Min.x);
+                    if (!playerOnly && Flying() && !fightPicture.watching && !fightPicture.heardThrough && !intro) KeysOver(area, "Hold Left or Right click + drag to look  /  WASD, Q/E to fly  /  Shift boost  /  Click a player for POV  /  P for photo mode  /  Esc to close", area.Min.x, foot);
                     LoadingOverPicture({area.Min.x, teamsFoot}, {area.GetWidth(), area.Max.y - teamsFoot}, frame);
                     FrameRateLabel({area.Min.x, topFoot});
                     const bool pointing = overView && !floatingOverTimeline;
@@ -802,7 +1014,10 @@ namespace MatchLedger::Ui {
                 }
                 fightMarks.clear();
                 const auto marked = MarkedEvents(fight, events, fightPicture.clock);
-                ShowFightPicture(s, marked, frame.texture, pixels, at, cardPixels, Metrics::ControlRounding, floating <= 0);
+                if (ClipExport::PictureAlone(s))
+                    PlainPicture(frame.texture, pixels, at, cardPixels, Metrics::ControlRounding);
+                else
+                    ShowFightPicture(s, marked, frame.texture, pixels, at, cardPixels, Metrics::ControlRounding, floating <= 0);
                 LoadingOverPicture(at, cardPixels, frame);
                 FrameRateLabel(at);
                 if (floating > 0) FloatingFightView(s, fight, fights, marked, events, frame, pixels, floating, floatingArea);
@@ -923,18 +1138,15 @@ namespace MatchLedger::Ui {
                 if (pressed(ImGuiKey_Minus) || pressed(ImGuiKey_KeypadSubtract)) StepSpeed(-1);
                 if (pressed(ImGuiKey_Equal) || pressed(ImGuiKey_KeypadAdd)) StepSpeed(1);
                 if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_RightArrow)) Skip(s, fight, fights, pressed(ImGuiKey_RightArrow));
-                if ((pressed(ImGuiKey_I) || pressed(ImGuiKey_O)) && ClipExport::Offered() && !ClipExport::Unavailable(s)) {
-                    if (pressed(ImGuiKey_I))
-                        ClipExport::MarkStart(s, fightClock);
-                    else
-                        ClipExport::MarkEnd(s, fightClock);
-                }
                 // Any flying key leaves the eyes, alive or dead, and flies on in the same frame, in the small view too while
                 // it takes the keys.
                 constexpr std::array<ImGuiKey, 7> LeaveKeys{ImGuiKey_F, ImGuiKey_W, ImGuiKey_A, ImGuiKey_S, ImGuiKey_D, ImGuiKey_Q, ImGuiKey_E};
                 const auto leaving = [&] { return fightWatching && std::any_of(LeaveKeys.begin(), LeaveKeys.end(), pressed); };
+                const bool photoKey = !playerOnly && pressed(ImGuiKey_P) && !PlayIntroRuns();
                 if (!Flying()) {
                     if (PreviewCaptureActive() && leaving()) LeaveEyes();
+                    if (photoKey && FightView::Supported() && !ClipExport::HasView() && FightHasHeight(s, fight)) EnterPhotoMode();
+                    if (pressed(ImGuiKey_Escape)) ClipExport::StopChoosing();
                     return;
                 }
                 const auto rows = TeamRows(s);
@@ -949,7 +1161,7 @@ namespace MatchLedger::Ui {
                     if (pressed(Digits[index]) && index % KeysPerSide < row.size()) watch(*row[index % KeysPerSide]);
                 }
                 if (leaving()) LeaveEyes();
-                if (!playerOnly && !PlayIntroRuns() && pressed(ImGuiKey_P)) TogglePhotoMode();
+                if (photoKey) TogglePhotoMode();
             }
 
             std::optional<Fight> ResolveFight(const Snapshot& s) {
@@ -1134,7 +1346,6 @@ namespace MatchLedger::Ui {
                 }
                 if (fight) {
                     draw->AddRectFilled({x0, body.y}, {clockX, body.y + plotHeight}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.04f));
-                    ClipMarksOver(ClipExport::Marked(s), timeX, body.y, body.y + plotHeight);
                     draw->AddLine({clockX, body.y}, {clockX, body.y + plotHeight}, UiColor::ScaleAlpha(Palette::AccentBright, alpha), 2.0f);
                 }
                 draw->PopClipRect();
@@ -1177,6 +1388,37 @@ namespace MatchLedger::Ui {
                 UiWidgets::EndCard();
             }
 
+            // In the place of the match flow while a clip is chosen, so the replay above keeps its size and every control.
+            void ClipCard(const Snapshot& s, ImVec2 size) {
+                ImGuiWindow* const pageWindow = ImGui::GetCurrentWindow();
+                if (!UiWidgets::BeginCard("clip", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                    UiWidgets::EndCard();
+                    return;
+                }
+
+                const ImVec2 at = ImGui::GetCursorScreenPos(), room = ImGui::GetContentRegionAvail();
+                const float spare = std::clamp(room.y - ClipExport::ControlsHeight(), 0.0f, std::round(ImGui::GetFontSize() * 1.5f));
+                const ImVec2 controls(at.x, at.y + spare);
+                if (smallTimeline) {
+                    // Over the foot of the card above, the gap between the two, and this card's head: a card's own list is
+                    // the only one that shows on it.
+                    const ImGuiWindow* const card = ImGui::GetCurrentWindow();
+                    ImRect gap = pageWindow->ClipRect;
+                    gap.Min.y = (std::max)(gap.Min.y, smallTimeline->section.bend);
+                    gap.Max.y = (std::min)(gap.Max.y, card->Pos.y);
+                    for (const auto& [draw, within] : {std::pair{smallTimeline->card->DrawList, smallTimeline->card->OuterRectClipped}, std::pair{pageWindow->DrawList, gap}, std::pair{card->DrawList, card->OuterRectClipped}}) {
+                        draw->PushClipRect(within.Min, within.Max, false);
+                        ClipExport::JoinTimeline(draw, smallTimeline->section, controls, room.x, ClipExport::TimelineSide::Above);
+                        draw->PopClipRect();
+                    }
+                }
+
+                ClipExport::Controls(s, controls, room.x, ClipExport::TimelineSide::Above);
+                ImGui::SetCursorScreenPos(at);
+                ImGui::Dummy(room);
+                UiWidgets::EndCard();
+            }
+
             void ReplayViewCard(const Snapshot& s, const std::vector<Fight>& fights, const std::optional<Fight>& fight, ImVec2 size) {
                 if (!UiWidgets::BeginCard("replayView", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                     UiWidgets::EndCard();
@@ -1214,27 +1456,17 @@ namespace MatchLedger::Ui {
                 const float availBottom = barAt.y + ImGui::GetContentRegionAvail().y;
                 const float barHeight = (std::max)(frame, LineIcon() + 6);
                 float rightX = barAt.x + inner;
-                // As wide as `widest`, for a label that changes.
-                const auto barButton = [&](const char* label, const char* tip, const char* widest = nullptr) {
-                    const float width = TextWidth(widest ? widest : label, true) + font * 1.4f;
+                const auto barButton = [&](const char* label, const char* tip) {
+                    const float width = TextWidth(label, true) + font * 1.4f;
                     rightX -= width;
                     ImGui::SetCursorScreenPos({rightX, barAt.y + (barHeight - frame) * 0.5f});
                     const bool pressed = UiWidgets::Button(label, {width, frame});
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(tip);
+                    if (ImGui::IsItemHovered()) UiWidgets::Tooltip(tip);
                     rightX -= gap;
                     return pressed;
                 };
 
                 if (show3D && barButton("Fullscreen", "Open fullscreen replay view (cursor stays visible, Esc or click outside to close).")) TakeMouse();
-                if (show3D && barButton("Photo mode", "The picture alone over the whole screen, to take screenshots of.")) EnterPhotoMode();
-                if (show3D && ClipExport::Offered()) {
-                    const bool working = ClipExport::Working();
-                    const char* blocked = working ? nullptr : ClipExport::Unavailable(s);
-                    ImGui::BeginDisabled(blocked != nullptr);
-                    const char* tip = blocked ? blocked : working ? "Show the clip being exported." : "Save a stretch of this replay as a video. While watching, I and O mark where it starts and ends.";
-                    if (barButton(working ? ClipExport::WorkingLabel() : "Export clip", tip, working ? "Exporting 100%" : nullptr)) ClipExport::Open(s);
-                    ImGui::EndDisabled();
-                }
                 const auto& plays = PlayRows(s);
                 const auto matchPlay = std::find_if(plays.begin(), plays.end(), [](const PlayRow& row) { return row.ofMatch; });
                 if (show3D && matchPlay != plays.end() && PlayListed(s, *matchPlay) && barButton("Play of the game", "Watch the match's best play again.")) {
@@ -1331,12 +1563,12 @@ namespace MatchLedger::Ui {
                 tx += playBtnW + btnGap;
                 if (TransportButton("##nextReplay", TransportIcon::Next, {tx, ty}, {stepBtnW, btnH}, hasJumps, false, "Next fight or play")) StepReplay(s, fights, true);
                 tx += stepBtnW + gap;
-                if (playPressed || (!ImGui::GetIO().WantTextInput && !ImGui::GetTopMostPopupModal() && ImGui::IsKeyPressed(ImGuiKey_Space, false))) TogglePlaying(*fight);
+                if (playPressed || (!ImGui::GetIO().WantTextInput && !ImGui::GetTopMostPopupModal() && ImGui::IsKeyPressed(ImGuiKey_Space, false))) TogglePlaying(s, *fight);
 
                 const std::string speedStr = SpeedText(fightSpeed);
                 const float speedLabelW = TextWidth("0.25x", true, 0.86f) + 4.0f;
                 const float sliderW = std::clamp(inner * 0.24f, font * 5.2f, font * 8.2f);
-                float tRight = tAt.x + inner - padX;
+                float tRight = CaptureButtons(s, tAt.x + inner - padX, ty, {stepBtnW, btnH}, btnGap, show3D) - btnGap;
                 tRight -= speedLabelW;
                 CenterText(tRight, speedLabelW, tAt.y + (transportH - line * 0.86f) * 0.5f, speedStr, fightSpeed == 2 ? Palette::TextMuted : Palette::Text, true, 0.86f);
                 tRight -= sliderW + 4.0f;
@@ -1351,7 +1583,7 @@ namespace MatchLedger::Ui {
                     TextAt({tx, tAt.y + (transportH - line * 0.84f) * 0.5f}, clockW, clockStr, Palette::TextMuted, true, 0.84f);
                     tx += clockW + gap;
                 }
-                if (tRight - tx > font * 3) ScrubSlider("##replayScrub", *fight, ClipExport::Marked(s), {tx, ty}, tRight - tx, btnH);
+                if (tRight - tx > font * 3) ScrubSlider("##replayScrub", *fight, ClipExport::Chosen(s), {tx, ty}, tRight - tx, btnH);
 
                 if (note) {
                     const float noteY = transportY + transportH + 3.0f;
@@ -1425,6 +1657,7 @@ namespace MatchLedger::Ui {
                 if (!ran) return;
                 watchReturnTo = -1;
                 fightPlaying = false;
+                ClipExport::SuggestEyes(fightWatching);
                 StopWatching();
                 page = watchReturnPage;
             }
@@ -1443,7 +1676,12 @@ namespace MatchLedger::Ui {
                 if (fightPlaying) {
                     // A live replay plays on while the menu is closed and the page isn't drawn.
                     const double passed = fight->liveDelay > 0 ? sinceDrawn : ImGui::GetIO().DeltaTime;
+                    const double before = fightClock;
                     fightClock += passed * PlaybackSpeeds[static_cast<std::size_t>(fightSpeed)];
+                    if (const auto clip = ClipExport::Chosen(s); clip && before < clip->to && fightClock >= clip->to) {
+                        fightClock = clip->to;
+                        fightPlaying = false;
+                    }
                     Reports::NoteReplayWatched(s.matchId, ImGui::GetIO().DeltaTime);
                     // A view that runs behind the match keeps playing at its end, which moves on with the match.
                     if (fightClock >= to && fight->liveDelay <= 0) fightPlaying = false;
@@ -1470,10 +1708,16 @@ namespace MatchLedger::Ui {
             const float timelineHeight = std::clamp(std::floor(height * (hasFlow ? 0.22f : 0.16f)), timelineMin, (std::max)(timelineMin, height * 0.28f));
             const float theaterHeight = (std::max)(0.0f, height - timelineHeight - rowGap);
             const auto columns = Columns(ImGui::GetCursorScreenPos().x, width, {0.68f, 0.32f});
+            smallTimeline.reset();
             ReplayViewCard(s, fights, fight, {columns[0].width, theaterHeight});
             ImGui::SameLine(0, ColumnGap());
             ReplayFeedCard(s, fight, {columns[1].width, theaterHeight});
-            TimelineCard(s, fights, fight, {width, HeightLeft(top, height)});
+            const bool choosingClip = ClipExport::Choosing(s);
+            clipChoosing.store(choosingClip, std::memory_order_relaxed);
+            if (choosingClip)
+                ClipCard(s, {width, HeightLeft(top, height)});
+            else
+                TimelineCard(s, fights, fight, {width, HeightLeft(top, height)});
         }
 
         namespace {
@@ -1507,11 +1751,21 @@ namespace MatchLedger::Ui {
             watchReturnFrom = fightClock;
             watchReturnTo = at + DeathAfter;
             watchReturnPage = from;
-            ClipExport::Suggest(s, watchReturnFrom, watchReturnTo, killer);
+            ClipExport::Suggest(s, watchReturnFrom, watchReturnTo);
+        }
+
+        void ExportStretch(const Snapshot& s, double from, double to, int player) {
+            // Before the menu, which moves the clock into the stretch.
+            OpenWholeMatch(s);
+            if (!ClipExport::Open(s, from, to)) return;
+            page = Replay;
+            watchReturnTo = -1;
+            if (const auto clip = ClipExport::Chosen(s)) fightClock = clip->from;
+            fightWatching = PlayerById(s, player) ? player : 0;
         }
 
         void ExportDeath(const Snapshot& s, double at, int killer) {
-            ClipExport::Open(s, at - DeathBefore - WatchLeadIn, at + DeathAfter, killer);
+            ExportStretch(s, at - DeathBefore - WatchLeadIn, at + DeathAfter, killer);
         }
 
         void WatchPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title, bool ofMatch) {
@@ -1522,7 +1776,7 @@ namespace MatchLedger::Ui {
             const Fight fight = PlayFight(s, row);
             fightClock = fight.start;
             StartPlayIntro(s, row, fight);
-            ClipExport::Suggest(s, fight.start, fight.end, play.player);
+            ClipExport::Suggest(s, fight.start, fight.end);
             UiFeedback::Play(UiFeedback::Sound::Click);
         }
 
@@ -1545,7 +1799,7 @@ namespace MatchLedger::Ui {
                 return;
             }
             if (!Flying()) TakeMouse();
-            if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false)) TogglePlaying(*fight);
+            if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false)) TogglePlaying(s, *fight);
 
             FightMap3D(s, *fight, fights, FightEvents(s, *fight), {0, 0}, ImGui::GetIO().DisplaySize);
             if (!watchPending || !fightPictureShows) return;
@@ -1612,16 +1866,16 @@ namespace MatchLedger::Ui {
                 case VK_OEM_PLUS:
                 case VK_SUBTRACT:
                 case VK_ADD:
+                case 'P':
                     return true;
-                case 'I':
-                case 'O':
-                    return clipExport.load(std::memory_order_relaxed);
+                case VK_ESCAPE:
+                    return clipChoosing.load(std::memory_order_relaxed);
                 default:
                     return false;
             }
         };
 
-        const auto isTransportChar = [](unsigned long long ch) { return ch == ' ' || ch == '-' || ch == '+' || ch == '=' || ((ch == 'i' || ch == 'o' || ch == 'I' || ch == 'O') && clipExport.load(std::memory_order_relaxed)); };
+        const auto isTransportChar = [](unsigned long long ch) { return ch == ' ' || ch == '-' || ch == '+' || ch == '=' || ch == 'p' || ch == 'P'; };
         const auto shouldCaptureVKey = [&](unsigned long long vkey) { return (preview && isPreviewFlightKey(vkey)) || (transport && isTransportKey(vkey)); };
 
         if (message == WM_KEYDOWN) return flying || shouldCaptureVKey(wParam);

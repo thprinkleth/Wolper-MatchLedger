@@ -145,7 +145,7 @@ namespace MatchLedger::Ui::Detail {
                 const char* blocked = ClipExport::Working() ? nullptr : ClipExport::Unavailable(s);
                 ImGui::SetCursorScreenPos({buttonX, buttonsTop + frame + buttonGap});
                 ImGui::BeginDisabled(blocked != nullptr);
-                if (UiWidgets::Button("Export clip", {buttonWidth, frame})) ClipExport::Open(s, play->start, play->end, play->player);
+                if (UiWidgets::Button("Export clip", {buttonWidth, frame})) ExportStretch(s, play->start, play->end, play->player);
                 ImGui::EndDisabled();
                 if (blocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(blocked);
             }
