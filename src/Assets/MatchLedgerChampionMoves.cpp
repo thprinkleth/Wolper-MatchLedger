@@ -582,6 +582,21 @@ namespace MatchLedger::ChampionMoves {
             plays.supportStanceReset = slots.supportStanceReset;
             return plays;
         }
+
+        void TakeGaits(Moves& moves, const ChampionModel::Clips& clips, const std::map<std::string, Gait>& gaits) {
+            const auto take = [&](Stance& stance) {
+                if (stance.run[0] < 0) return;
+                const auto found = gaits.find(clips.all[static_cast<std::size_t>(stance.run[0])].name);
+                if (found != gaits.end()) stance.gait = found->second;
+            };
+
+            for (Stance* stance : {&moves.stance, &moves.swapped, &moves.tree.toggled.stance, &moves.tree.flying})
+                take(*stance);
+            for (Stance& stance : moves.postures)
+                take(stance);
+            for (PostureStance& posture : moves.treePostures)
+                take(posture.stance);
+        }
     } // namespace
 
     float ScaleKeys::At(float seconds) const {
@@ -686,6 +701,7 @@ namespace MatchLedger::ChampionMoves {
         moves.treePostures = ReadPostures(clips, slots);
         moves.tree = ReadTreePlays(clips, slots, moves.stance);
         if (moves.fireModes.empty()) TakeFireChain(moves.stance, moves.tree, clips, slots[TreeSlot::Fire]);
+        TakeGaits(moves, clips, slots.gaits);
         moves.fallBlends = slots.fallBlends;
         moves.roll = {slots.roll.joint.empty() ? -1 : clips.FindJoint(slots.roll.joint), slots.roll.axis, slots.roll.degreesPerSecond};
         for (const std::string& name : slots.roll.clips)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,6 +14,15 @@
 namespace MatchLedger::ChampionMoves {
     constexpr int RunDirections = 8;
     constexpr int MostFireClips = 4;
+
+    // How a tree goes between standing and running and from one way of running to another: its speed node
+    // (TgAnimBlendBySpeed) and the direction node under it (TgAnimNodeBlendAnimsByDirection). The defaults are most trees'.
+    struct Gait {
+        float above = 0;                    // Units a second along the floor. A player no faster than this stands.
+        float toRun = 0.2f, toStand = 0.4f; // The seconds each blend takes.
+        float turnRate = 8;                 // How fast each direction's share follows where the player goes (m_BlendSpeed).
+        float rate = 1;                     // What the runs play at, however fast the player goes.
+    };
 
     // What a champion does while holding one weapon or form.
     struct Stance {
@@ -29,6 +39,7 @@ namespace MatchLedger::ChampionMoves {
         // "stun_loop"; Atlas's, Caspian's and Nyx's sets keep only a "stunned" that drops the hands and ends there.
         bool stunnedOnce = false;
         int climb = -1; // What the tree plays in PHYS_Custom: Koga's wall climb.
+        Gait gait;
     };
 
     // Evie's flight, whose clips the tree plays by how she moves and turns.
@@ -411,6 +422,8 @@ namespace MatchLedger::ChampionMoves {
         bool read = false;
         std::array<SlotPlay, static_cast<std::size_t>(TreeSlot::Count)> plays;
         StanceNames stance; // What the idle slot plays.
+        // Third person only: by the clip a stance runs straight ahead on.
+        std::map<std::string, Gait> gaits;
         // Third person only: what the idle slot's speed node plays where its children are plain loops (AnimNodeBlendBySpeed),
         // each with the speed along the floor it plays whole at, as Imani's dragon flies slower and faster. And the clip
         // of the tree's introduction node (TgAnimNodeBlendByIntroduction), which a pawn plays once as it arrives.
