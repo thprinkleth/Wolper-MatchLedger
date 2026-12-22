@@ -54,6 +54,20 @@ namespace {
         return {{"resolution", levels.renderScalePercent}, {"antiAliasing", levels.antiAliasing}, {"shadows", levels.shadows}, {"characterModels", levels.characterModels}, {"characterTextures", levels.characterTextures}, {"mapTextures", levels.mapTextures}, {"mapLighting", levels.mapLighting}};
     }
 
+    MatchLedger::Ui::ClipSettings ClipSettingsFrom(const Json& json) {
+        MatchLedger::Ui::ClipSettings settings;
+        settings.offered = json.value("offered", settings.offered);
+        settings.size = json.value("size", settings.size);
+        settings.rate = json.value("rate", settings.rate);
+        settings.underLimit = json.value("underLimit", settings.underLimit);
+        settings.hud = json.value("hud", settings.hud);
+        return settings;
+    }
+
+    Json ClipSettingsJson(const MatchLedger::Ui::ClipSettings& settings) {
+        return {{"offered", settings.offered}, {"size", settings.size}, {"rate", settings.rate}, {"underLimit", settings.underLimit}, {"hud", settings.hud}};
+    }
+
 #ifdef _WIN32
     void LoadLive(const Json& live) {
         MatchLedger::LiveUpload::Settings settings;
@@ -89,6 +103,7 @@ namespace {
         MatchLedger::Ui::SetLoadReplaysAhead(true);
         MatchLedger::GameFiles::KeepLoads(true);
         MatchLedger::GameFiles::UseSpare(true);
+        MatchLedger::Ui::SetClipExportSettings({});
         MatchLedger::Ui::SetSetupDone(false);
         MatchLedger::Quality::SetPreset(MatchLedger::Quality::Preset::MatchGame);
         MatchLedger::Quality::SetCustomLevels({});
@@ -123,6 +138,7 @@ namespace {
             if (features.contains("matchLedgerLoadReplaysAhead")) MatchLedger::Ui::SetLoadReplaysAhead(features.at("matchLedgerLoadReplaysAhead").get<bool>());
             if (features.contains("matchLedgerKeepLoads")) MatchLedger::GameFiles::KeepLoads(features.at("matchLedgerKeepLoads").get<bool>());
             if (features.contains("matchLedgerUseSpare")) MatchLedger::GameFiles::UseSpare(features.at("matchLedgerUseSpare").get<bool>());
+            if (features.contains("matchLedgerClipExport") && features.at("matchLedgerClipExport").is_object()) MatchLedger::Ui::SetClipExportSettings(ClipSettingsFrom(features.at("matchLedgerClipExport")));
             if (features.contains("matchLedgerSetupDone")) MatchLedger::Ui::SetSetupDone(features.at("matchLedgerSetupDone").get<bool>());
             if (features.contains("matchLedgerViewQuality") && features.at("matchLedgerViewQuality").is_string()) MatchLedger::Quality::SetPreset(QualityFromName(features.at("matchLedgerViewQuality").get<std::string>()));
             if (features.contains("matchLedgerViewQualityLevels") && features.at("matchLedgerViewQualityLevels").is_object()) MatchLedger::Quality::SetCustomLevels(QualityLevelsFrom(features.at("matchLedgerViewQualityLevels")));
@@ -153,6 +169,7 @@ namespace {
         features["matchLedgerLoadReplaysAhead"] = MatchLedger::Ui::LoadReplaysAhead();
         features["matchLedgerKeepLoads"] = MatchLedger::GameFiles::KeepsLoads();
         features["matchLedgerUseSpare"] = MatchLedger::GameFiles::UsesSpare();
+        features["matchLedgerClipExport"] = ClipSettingsJson(MatchLedger::Ui::ClipExportSettings());
         features["matchLedgerSetupDone"] = MatchLedger::Ui::SetupDone();
         features["matchLedgerViewQuality"] = QualityName(MatchLedger::Quality::CurrentPreset());
         features["matchLedgerViewQualityLevels"] = QualityLevelsJson(MatchLedger::Quality::CustomLevels());

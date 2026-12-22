@@ -1,3 +1,4 @@
+#include "Ui/MatchLedgerUiClipExport.h"
 #include "Ui/MatchLedgerUiCommon.h"
 
 #include <algorithm>
@@ -299,8 +300,10 @@ namespace MatchLedger::Ui::Detail {
                     if (ImGui::InvisibleButton("##killer", {killer, killer})) WatchDeath(s, killedAt(), by->id);
                     if (ImGui::IsItemHovered()) {
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        const std::string tooltip = "Killed by " + PlayerName(*by) + " at " + Duration(killedAt()) + "\nClick for the killcam.";
+                        const bool exports = ClipExport::Offered() && !ClipExport::Unavailable(s);
+                        const std::string tooltip = "Killed by " + PlayerName(*by) + " at " + Duration(killedAt()) + "\nClick for the killcam." + (exports ? "\nRight-click to save it as a clip." : "");
                         UiWidgets::Tooltip(tooltip.c_str());
+                        if (exports && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ExportDeath(s, killedAt(), by->id);
                     }
                     ImGui::PopID();
                 }

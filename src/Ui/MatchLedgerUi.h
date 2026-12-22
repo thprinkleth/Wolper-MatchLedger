@@ -79,4 +79,15 @@ namespace MatchLedger::Ui {
     // Whether a saved match's replay loads while its other pages are open, outside a match.
     bool LoadReplaysAhead();
     void SetLoadReplaysAhead(bool on);
+    // Clip export (Windows): a stretch of a replay saved as a video file.
+    struct ClipSettings {
+        bool offered = true;
+        int size = 1;            // 0 for 720p, 1 for 1080p.
+        int rate = 1;            // 0 for 30 frames a second, 1 for 60.
+        bool underLimit = false; // Kept under 10 MB.
+        bool hud = true;         // With the game's interface over the picture.
+    };
+
+    ClipSettings ClipExportSettings();
+    void SetClipExportSettings(const ClipSettings& settings);
 } // namespace MatchLedger::Ui

@@ -1,4 +1,5 @@
 #include "Ui/MatchLedgerUi.h"
+#include "Ui/MatchLedgerUiClipExport.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
 
 #ifdef _WIN32
@@ -89,7 +90,8 @@ namespace MatchLedger::Ui {
                 Play,
                 Pause,
                 Next,
-                Photo
+                Photo,
+                Clip
             };
 
             bool TransportButton(const char* id, TransportIcon icon, ImVec2 at, ImVec2 size, bool enabled, bool primary, const char* tooltip) {
@@ -146,9 +148,43 @@ namespace MatchLedger::Ui {
                         draw->AddCircleFilled(middle, lens * 0.55f, ink, 24);
                         break;
                     }
+                    case TransportIcon::Clip: {
+                        // A frame of film: the picture between two rows of holes.
+                        const ImU32 cut = UiColor::ScaleAlpha(bg, alpha);
+                        const float halfWidth = std::round(r * 1.5f), halfHeight = std::round(r * 1.15f);
+                        const float edge = (std::max)(2.0f, std::round(r * 0.55f)), hole = (std::max)(1.0f, std::round(r * 0.3f));
+                        draw->AddRectFilled({c.x - halfWidth, c.y - halfHeight}, {c.x + halfWidth, c.y + halfHeight}, ink, r * 0.25f);
+                        draw->AddRectFilled({c.x - halfWidth + edge, c.y - halfHeight + hole}, {c.x + halfWidth - edge, c.y + halfHeight - hole}, cut);
+                        for (const float side : {-1.0f, 1.0f}) {
+                            const float x = std::round(c.x + side * (halfWidth - edge * 0.5f) - hole * 0.5f);
+                            for (const float row : {-1.0f, 0.0f, 1.0f}) {
+                                const float y = std::round(c.y + row * (halfHeight - hole * 1.5f) - hole * 0.5f);
+                                draw->AddRectFilled({x, y}, {x + hole, y + hole}, cut);
+                            }
+                        }
+                        break;
+                    }
                 }
                 if (pressed) UiFeedback::Play(UiFeedback::Sound::Click);
                 return pressed;
+            }
+
+            // What is marked for a clip, over a seek bar: a bracket at each mark, and the stretch between two shaded.
+            template<typename Place>
+            void ClipMarksOver(const ClipExport::Marks& marks, Place&& place, float top, float bottom) {
+                if (!marks.start && !marks.end) return;
+                auto* draw = ImGui::GetWindowDrawList();
+                const float alpha = ImGui::GetStyle().Alpha;
+                const ImU32 ink = UiColor::ScaleAlpha(Palette::Text, alpha);
+                if (marks.start && marks.end) draw->AddRectFilled({place(*marks.start), top}, {place(*marks.end), bottom}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.16f));
+                const auto bracket = [&](double at, bool opens) {
+                    const float x = std::round(place(at)), stem = opens ? x + 2 : x - 2, foot = opens ? x + 5 : x - 5;
+                    draw->AddRectFilled({(std::min)(x, stem), top}, {(std::max)(x, stem), bottom}, ink);
+                    draw->AddRectFilled({(std::min)(x, foot), top}, {(std::max)(x, foot), top + 2}, ink);
+                    draw->AddRectFilled({(std::min)(x, foot), bottom - 2}, {(std::max)(x, foot), bottom}, ink);
+                };
+                if (marks.start) bracket(*marks.start, true);
+                if (marks.end) bracket(*marks.end, false);
             }
 
             void SpeedSlider(const char* id, ImVec2 at, float width, float height, bool clickable = true) {
@@ -208,7 +244,7 @@ namespace MatchLedger::Ui {
                 draw->AddCircle({thumbX, cy}, thumbR, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), 16, 1.4f);
             }
 
-            void ScrubSlider(const char* id, const Fight& fight, ImVec2 at, float width, float height) {
+            void ScrubSlider(const char* id, const Fight& fight, const ClipExport::Marks& marks, ImVec2 at, float width, float height) {
                 const auto [from, to] = FightWindow(fight);
                 const double span = (std::max)(0.01, to - from);
                 auto* draw = ImGui::GetWindowDrawList();
@@ -232,6 +268,7 @@ namespace MatchLedger::Ui {
                 const float trackHalfH = (hovered || active) ? 2.6f : 1.8f;
                 draw->AddRectFilled({left, cy - trackHalfH}, {right, cy + trackHalfH}, UiColor::ScaleAlpha(Palette::Fill, alpha), trackHalfH);
                 draw->AddRectFilled({left, cy - trackHalfH}, {thumbX, cy + trackHalfH}, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), trackHalfH);
+                ClipMarksOver(marks, [&](double time) { return left + trackW * static_cast<float>(std::clamp((time - from) / span, 0.0, 1.0)); }, cy - 6, cy + 6);
 
                 if (hovered && !active) {
                     const float hoverX = std::round(left + trackW * pointerShare);
@@ -314,6 +351,7 @@ namespace MatchLedger::Ui {
                     draw->AddLine({spot - arm, rowY + arm}, {spot + arm, rowY - arm}, color, theirs ? 2.5f : 1.5f);
                     if (died) draw->AddCircle({spot, rowY}, mark * 1.9f, ink, 0, 1.5f);
                 }
+                ClipMarksOver(ClipExport::Marked(s), place, top, bottom);
                 draw->AddCircleFilled({place(picture.clock), middleY}, std::round(font * 0.28f), ink);
             }
 
@@ -340,6 +378,11 @@ namespace MatchLedger::Ui {
 
                 right -= stepWidth;
                 if (TransportButton("##photo", TransportIcon::Photo, {right, buttonY}, {stepWidth, buttonHeight}, !PlayIntroRuns(), photoMode, photoMode ? "Leave photo mode (P)" : "Photo mode (P)")) TogglePhotoMode();
+                if (ClipExport::Offered()) {
+                    const char* blocked = ClipExport::Unavailable(s);
+                    right -= buttonGap + stepWidth;
+                    if (TransportButton("##clip", TransportIcon::Clip, {right, buttonY}, {stepWidth, buttonHeight}, !blocked && !PlayIntroRuns(), false, blocked ? blocked : "Export clip (I and O mark where it starts and ends)")) ClipExport::Open(s);
+                }
                 right -= gap;
 
                 const std::string speed = SpeedText(fightSpeed);
@@ -875,11 +918,17 @@ namespace MatchLedger::Ui {
             }
 
             void SpectatorKeys(const Snapshot& s, const Fight& fight, const std::vector<Fight>& fights) {
-                if (ImGui::GetIO().WantTextInput) return;
+                if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal()) return;
                 const auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
                 if (pressed(ImGuiKey_Minus) || pressed(ImGuiKey_KeypadSubtract)) StepSpeed(-1);
                 if (pressed(ImGuiKey_Equal) || pressed(ImGuiKey_KeypadAdd)) StepSpeed(1);
                 if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_RightArrow)) Skip(s, fight, fights, pressed(ImGuiKey_RightArrow));
+                if ((pressed(ImGuiKey_I) || pressed(ImGuiKey_O)) && ClipExport::Offered() && !ClipExport::Unavailable(s)) {
+                    if (pressed(ImGuiKey_I))
+                        ClipExport::MarkStart(s, fightClock);
+                    else
+                        ClipExport::MarkEnd(s, fightClock);
+                }
                 // Any flying key leaves the eyes, alive or dead, and flies on in the same frame, in the small view too while
                 // it takes the keys.
                 constexpr std::array<ImGuiKey, 7> LeaveKeys{ImGuiKey_F, ImGuiKey_W, ImGuiKey_A, ImGuiKey_S, ImGuiKey_D, ImGuiKey_Q, ImGuiKey_E};
@@ -1085,6 +1134,7 @@ namespace MatchLedger::Ui {
                 }
                 if (fight) {
                     draw->AddRectFilled({x0, body.y}, {clockX, body.y + plotHeight}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.04f));
+                    ClipMarksOver(ClipExport::Marked(s), timeX, body.y, body.y + plotHeight);
                     draw->AddLine({clockX, body.y}, {clockX, body.y + plotHeight}, UiColor::ScaleAlpha(Palette::AccentBright, alpha), 2.0f);
                 }
                 draw->PopClipRect();
@@ -1164,18 +1214,27 @@ namespace MatchLedger::Ui {
                 const float availBottom = barAt.y + ImGui::GetContentRegionAvail().y;
                 const float barHeight = (std::max)(frame, LineIcon() + 6);
                 float rightX = barAt.x + inner;
-                const auto barButton = [&](const char* label, const char* tip) {
-                    const float width = TextWidth(label, true) + font * 1.4f;
+                // As wide as `widest`, for a label that changes.
+                const auto barButton = [&](const char* label, const char* tip, const char* widest = nullptr) {
+                    const float width = TextWidth(widest ? widest : label, true) + font * 1.4f;
                     rightX -= width;
                     ImGui::SetCursorScreenPos({rightX, barAt.y + (barHeight - frame) * 0.5f});
                     const bool pressed = UiWidgets::Button(label, {width, frame});
-                    if (ImGui::IsItemHovered()) UiWidgets::Tooltip(tip);
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(tip);
                     rightX -= gap;
                     return pressed;
                 };
 
                 if (show3D && barButton("Fullscreen", "Open fullscreen replay view (cursor stays visible, Esc or click outside to close).")) TakeMouse();
                 if (show3D && barButton("Photo mode", "The picture alone over the whole screen, to take screenshots of.")) EnterPhotoMode();
+                if (show3D && ClipExport::Offered()) {
+                    const bool working = ClipExport::Working();
+                    const char* blocked = working ? nullptr : ClipExport::Unavailable(s);
+                    ImGui::BeginDisabled(blocked != nullptr);
+                    const char* tip = blocked ? blocked : working ? "Show the clip being exported." : "Save a stretch of this replay as a video. While watching, I and O mark where it starts and ends.";
+                    if (barButton(working ? ClipExport::WorkingLabel() : "Export clip", tip, working ? "Exporting 100%" : nullptr)) ClipExport::Open(s);
+                    ImGui::EndDisabled();
+                }
                 const auto& plays = PlayRows(s);
                 const auto matchPlay = std::find_if(plays.begin(), plays.end(), [](const PlayRow& row) { return row.ofMatch; });
                 if (show3D && matchPlay != plays.end() && PlayListed(s, *matchPlay) && barButton("Play of the game", "Watch the match's best play again.")) {
@@ -1232,7 +1291,11 @@ namespace MatchLedger::Ui {
                 const float noteH = note ? std::round(line * 0.84f + 4.0f) : 0.0f;
                 const float bodyHeight = (std::max)(font * 6.0f, availBottom - bodyY - (transportGap + transportH + noteH + 2.0f));
                 const ImVec2 body(barAt.x, bodyY);
-                if (show3D) {
+                if (show3D && ClipExport::HasView()) {
+                    // One 3D view serves the page and the clip, which has it until its last picture is drawn.
+                    if (Flying()) LeaveFullscreen();
+                    ClipExport::Panel(body, {inner, bodyHeight});
+                } else if (show3D) {
                     FightMap3D(s, *fight, fights, events, body, {inner, bodyHeight});
                 } else {
                     draw->AddRectFilled(body, {body.x + inner, body.y + bodyHeight}, UiColor::ScaleAlpha(Palette::WindowBg, alpha), Metrics::ControlRounding);
@@ -1268,7 +1331,7 @@ namespace MatchLedger::Ui {
                 tx += playBtnW + btnGap;
                 if (TransportButton("##nextReplay", TransportIcon::Next, {tx, ty}, {stepBtnW, btnH}, hasJumps, false, "Next fight or play")) StepReplay(s, fights, true);
                 tx += stepBtnW + gap;
-                if (playPressed || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false))) TogglePlaying(*fight);
+                if (playPressed || (!ImGui::GetIO().WantTextInput && !ImGui::GetTopMostPopupModal() && ImGui::IsKeyPressed(ImGuiKey_Space, false))) TogglePlaying(*fight);
 
                 const std::string speedStr = SpeedText(fightSpeed);
                 const float speedLabelW = TextWidth("0.25x", true, 0.86f) + 4.0f;
@@ -1288,7 +1351,7 @@ namespace MatchLedger::Ui {
                     TextAt({tx, tAt.y + (transportH - line * 0.84f) * 0.5f}, clockW, clockStr, Palette::TextMuted, true, 0.84f);
                     tx += clockW + gap;
                 }
-                if (tRight - tx > font * 3) ScrubSlider("##replayScrub", *fight, {tx, ty}, tRight - tx, btnH);
+                if (tRight - tx > font * 3) ScrubSlider("##replayScrub", *fight, ClipExport::Marked(s), {tx, ty}, tRight - tx, btnH);
 
                 if (note) {
                     const float noteY = transportY + transportH + 3.0f;
@@ -1413,13 +1476,18 @@ namespace MatchLedger::Ui {
             TimelineCard(s, fights, fight, {width, HeightLeft(top, height)});
         }
 
+        namespace {
+            constexpr double WatchLeadIn = 1.5;
+            // A death is watched from this long before it to this long after.
+            constexpr double DeathBefore = 3, DeathAfter = 2;
+        } // namespace
+
         void WatchFrom(const Snapshot& s, double at) {
-            constexpr double LeadIn = 1.5;
             page = Replay;
             watchReturnTo = -1;
             OpenWholeMatch(s);
             const Fight whole = WholeMatch(s);
-            fightClock = std::clamp(at - LeadIn, whole.start, (std::max)(whole.start, whole.end));
+            fightClock = std::clamp(at - WatchLeadIn, whole.start, (std::max)(whole.start, whole.end));
             fightPlaying = true;
             UiFeedback::Play(UiFeedback::Sound::Click);
         }
@@ -1433,14 +1501,17 @@ namespace MatchLedger::Ui {
         }
 
         void WatchDeath(const Snapshot& s, double at, int killer) {
-            constexpr double Before = 3;
-            constexpr double After = 2;
             const int from = page;
-            WatchFrom(s, at - Before);
+            WatchFrom(s, at - DeathBefore);
             if (PlayerById(s, killer)) WatchAs(s, killer);
             watchReturnFrom = fightClock;
-            watchReturnTo = at + After;
+            watchReturnTo = at + DeathAfter;
             watchReturnPage = from;
+            ClipExport::Suggest(s, watchReturnFrom, watchReturnTo, killer);
+        }
+
+        void ExportDeath(const Snapshot& s, double at, int killer) {
+            ClipExport::Open(s, at - DeathBefore - WatchLeadIn, at + DeathAfter, killer);
         }
 
         void WatchPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title, bool ofMatch) {
@@ -1451,6 +1522,7 @@ namespace MatchLedger::Ui {
             const Fight fight = PlayFight(s, row);
             fightClock = fight.start;
             StartPlayIntro(s, row, fight);
+            ClipExport::Suggest(s, fight.start, fight.end, play.player);
             UiFeedback::Play(UiFeedback::Sound::Click);
         }
 
@@ -1541,12 +1613,15 @@ namespace MatchLedger::Ui {
                 case VK_SUBTRACT:
                 case VK_ADD:
                     return true;
+                case 'I':
+                case 'O':
+                    return clipExport.load(std::memory_order_relaxed);
                 default:
                     return false;
             }
         };
 
-        const auto isTransportChar = [](unsigned long long ch) { return ch == ' ' || ch == '-' || ch == '+' || ch == '='; };
+        const auto isTransportChar = [](unsigned long long ch) { return ch == ' ' || ch == '-' || ch == '+' || ch == '=' || ((ch == 'i' || ch == 'o' || ch == 'I' || ch == 'O') && clipExport.load(std::memory_order_relaxed)); };
         const auto shouldCaptureVKey = [&](unsigned long long vkey) { return (preview && isPreviewFlightKey(vkey)) || (transport && isTransportKey(vkey)); };
 
         if (message == WM_KEYDOWN) return flying || shouldCaptureVKey(wParam);

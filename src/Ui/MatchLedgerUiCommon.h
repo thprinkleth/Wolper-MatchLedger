@@ -172,6 +172,8 @@ namespace MatchLedger::Ui::Detail {
     // Opens Replay on the death at `at` through the killer's eyes, from a moment before it; the page it was opened from
     // shows again once it has played.
     void WatchDeath(const Snapshot& s, double at, int killer);
+    // Opens the clip export on the stretch WatchDeath shows, through the same eyes.
+    void ExportDeath(const Snapshot& s, double at, int killer);
     // Opens Replay on a play, with the play of the game's opening.
     void WatchPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title, bool ofMatch);
 #ifndef _WIN32

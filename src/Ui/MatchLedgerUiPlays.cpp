@@ -1,3 +1,4 @@
+#include "Ui/MatchLedgerUiClipExport.h"
 #include "Ui/MatchLedgerUiCommon.h"
 
 #include <algorithm>
@@ -135,8 +136,19 @@ namespace MatchLedger::Ui::Detail {
             const float frame = ImGui::GetFrameHeight();
             const float buttonWidth = Px(120);
             const float buttonX = at.x + width - pad - buttonWidth;
-            ImGui::SetCursorScreenPos({buttonX, at.y + (height - frame) * 0.5f});
+            const bool exports = ClipExport::Offered();
+            const float buttonGap = Px(8);
+            const float buttonsTop = at.y + (height - (exports ? frame * 2 + buttonGap : frame)) * 0.5f;
+            ImGui::SetCursorScreenPos({buttonX, buttonsTop});
             if (UiWidgets::Button("Watch", {buttonWidth, frame}, UiWidgets::ButtonKind::Primary)) WatchListed(s, *play, "Play of the game", true);
+            if (exports) {
+                const char* blocked = ClipExport::Working() ? nullptr : ClipExport::Unavailable(s);
+                ImGui::SetCursorScreenPos({buttonX, buttonsTop + frame + buttonGap});
+                ImGui::BeginDisabled(blocked != nullptr);
+                if (UiWidgets::Button("Export clip", {buttonWidth, frame})) ClipExport::Open(s, play->start, play->end, play->player);
+                ImGui::EndDisabled();
+                if (blocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(blocked);
+            }
 
             // Who they took down, between the name and Watch.
             const auto victims = Victims(s, *play);

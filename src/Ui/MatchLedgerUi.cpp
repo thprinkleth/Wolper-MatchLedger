@@ -1,4 +1,5 @@
 #include "Ui/MatchLedgerUi.h"
+#include "Ui/MatchLedgerUiClipExport.h"
 #include "Ui/MatchLedgerUiCommon.h"
 #include "Ui/MatchLedgerUiFightScene.h"
 
@@ -212,6 +213,8 @@ namespace MatchLedger::Ui {
     using namespace Detail;
 
     bool OverlaysWanted() {
+        // A clip being exported is drawn frame by frame, menu open or not.
+        if (ClipExport::WantsFrames()) return true;
         const auto live = Runtime::Read();
         if (!live) return false;
         archive = Archive::Read();
@@ -224,6 +227,7 @@ namespace MatchLedger::Ui {
 
     void RenderOverlays() {
         killcamInterfaceScale = ImGui::GetIO().DisplayFramebufferScale.x;
+        ClipExport::Step();
         const auto live = Runtime::Read();
         if (!live) return;
         archive = Archive::Read();
@@ -370,6 +374,7 @@ namespace MatchLedger::Ui {
         }
         ReportSheet();
         SetupSheetPanel();
+        ClipExport::Sheet();
 
         // The fullscreen view gives way as a break ends, so the player is back in the game when the gates open.
         constexpr float FullscreenGoneBeforeStart = 5;

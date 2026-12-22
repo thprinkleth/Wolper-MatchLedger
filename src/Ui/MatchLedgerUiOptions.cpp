@@ -498,6 +498,7 @@ namespace MatchLedger::Ui {
                 if (UiWidgets::SwitchRow("Faster loading", &keepLoads, "Keeps maps and champions on disk once a replay has loaded them, up to 4 GB, so the next one opens several times faster. Off deletes them.")) GameFiles::KeepLoads(keepLoads);
                 bool useSpare = GameFiles::UsesSpare();
                 if (UiWidgets::SwitchRow("Load with spare power", &useSpare, "A replay loads sooner by using more of your processor and memory while they are free. In a match, loading always stays light.")) GameFiles::UseSpare(useSpare);
+                AtomicSwitch("Clip export", clipExport, "Saves a play, a killcam or any stretch of a saved match as a video in your Videos folder, from Replay and Plays.");
 #endif
                 AtomicSwitch("Adjust for lag in replay", asTheySawIt, "Experimental!");
                 UiWidgets::EndSection();
@@ -820,6 +821,18 @@ namespace MatchLedger::Ui {
 
     void SetLoadReplaysAhead(bool on) {
         loadReplaysAhead.store(on, std::memory_order_relaxed);
+    }
+
+    ClipSettings ClipExportSettings() {
+        return {clipExport.load(std::memory_order_relaxed), clipSize.load(std::memory_order_relaxed), clipRate.load(std::memory_order_relaxed), clipUnderLimit.load(std::memory_order_relaxed), clipHud.load(std::memory_order_relaxed)};
+    }
+
+    void SetClipExportSettings(const ClipSettings& settings) {
+        clipExport.store(settings.offered, std::memory_order_relaxed);
+        clipSize.store(std::clamp(settings.size, 0, 1), std::memory_order_relaxed);
+        clipRate.store(std::clamp(settings.rate, 0, 1), std::memory_order_relaxed);
+        clipUnderLimit.store(settings.underLimit, std::memory_order_relaxed);
+        clipHud.store(settings.hud, std::memory_order_relaxed);
     }
 
 } // namespace MatchLedger::Ui

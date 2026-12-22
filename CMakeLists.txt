@@ -95,6 +95,7 @@ wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Hud/MatchLedgerHudFonts.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUi.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiCheat.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiClipExport.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiCommon.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiFightEffects.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiFightScene.cpp"
@@ -160,9 +161,10 @@ wolper_add_product(
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundPlayer.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Hud/MatchLedgerTitles.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerProductExtension.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoFile.cpp"
     EXTRA_DEFINITIONS ${WOLPER_MATCH_LEDGER_DEFINITIONS}
     EXTRA_INCLUDE_DIRECTORIES "${WOLPER_RUNTIME_ROOT}/products/matchledger" "${WOLPER_RUNTIME_ROOT}/products/matchledger/src"
-    EXTRA_LIBRARIES d3dcompiler bcrypt WolperMatchLedgerSensitive WolperLzma WolperUpkTool)
+    EXTRA_LIBRARIES d3dcompiler bcrypt mfplat mfreadwrite mfuuid WolperMatchLedgerSensitive WolperLzma WolperUpkTool)
 
 # The replay viewer in a browser (the web preset). See src/Web.
 set(WOLPER_MATCH_LEDGER_WEB_ASSETS

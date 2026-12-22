@@ -156,6 +156,12 @@ namespace MatchLedger::Ui::Detail {
     // Experimental: through another player's eyes, everyone else where that player's game had them.
     inline std::atomic<bool> asTheySawIt{false};
     inline std::atomic<bool> loadReplaysAhead{true};
+    // Clip export: whether it is offered, and what its sheet was last set to (ClipSettings).
+    inline std::atomic<bool> clipExport{true};
+    inline std::atomic<int> clipSize{1};
+    inline std::atomic<int> clipRate{1};
+    inline std::atomic<bool> clipUnderLimit{false};
+    inline std::atomic<bool> clipHud{true};
     // Play camera style: 0 classic (first-person), 1 balanced, 2 cinematic, 3 random per play.
     inline std::atomic<int> playCamera{0};
     // Play intro: 0 stage, 1 rewind, 2 random per play.
