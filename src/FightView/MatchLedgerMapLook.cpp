@@ -3,11 +3,14 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cfloat>
 #include <cmath>
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -16,6 +19,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "Assets/MatchLedgerBaked.h"
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Assets/MatchLedgerGameShaders.h"
 #include "Assets/MatchLedgerMaterialUtil.h"
@@ -1074,11 +1078,94 @@ namespace MatchLedger::MapLook {
             std::vector<PendingDraw> pendingDraws_;
         };
 
+        // Where Baked keeps a scene: its images, half of its bytes, one by one, so that a few threads read them back
+        // while another reads the rest.
+        class KeptScene {
+        public:
+            KeptScene(const std::string& map, Limits limits) : map_(map), limits_(limits) {}
+
+            std::string Rest() const {
+                return Baked::Key("map look", map_, limits_);
+            }
+
+            std::string ImageCount() const {
+                return Baked::Key("map look images", map_, limits_);
+            }
+
+            std::string Image(std::size_t index) const {
+                return Baked::Key("map look image", map_, limits_, index);
+            }
+
+        private:
+            const std::string& map_;
+            Limits limits_;
+        };
+
+        std::shared_ptr<Scene> FindKept(const KeptScene& kept) {
+#ifdef _WIN32
+            const auto count = Baked::Find<std::size_t>(kept.ImageCount());
+            if (!count) return nullptr;
+            std::vector<StoredImage> images(*count);
+            std::atomic<std::size_t> next{0};
+            std::atomic<bool> whole{true};
+            const auto readImages = [&] {
+                for (std::size_t i = next.fetch_add(1); i < images.size() && whole.load(); i = next.fetch_add(1)) {
+                    if (auto image = Baked::Find<StoredImage>(kept.Image(i))) {
+                        images[i] = std::move(*image);
+                    } else {
+                        whole.store(false);
+                    }
+                }
+            };
+            std::array<std::future<void>, 4> others;
+            for (auto& other : others)
+                other = std::async(std::launch::async, readImages);
+            const auto scene = Baked::Find<Scene>(kept.Rest());
+            readImages();
+            for (auto& other : others)
+                other.get();
+            if (!scene || !whole.load()) return nullptr;
+            scene->textures = std::move(images);
+            scene->effects = Effects();
+            return scene;
+#else
+            // The browser keeps none.
+            (void)kept;
+            return nullptr;
+#endif
+        }
+
+        void Keep(const KeptScene& kept, const std::shared_ptr<const Scene>& scene) {
+            if (!scene) return;
+            Baked::Keep(kept.Rest(), scene);
+            for (std::size_t i = 0; i < scene->textures.size(); ++i)
+                Baked::Keep(kept.Image(i), std::shared_ptr<const StoredImage>(scene, &scene->textures[i]));
+            // Last, so that the count is there only once every image is.
+            Baked::Keep(kept.ImageCount(), std::make_shared<const std::size_t>(scene->textures.size()));
+        }
+
         Result LoadUntil(const GameFiles::Call& call, const std::string& map, Limits limits, const std::function<bool()>& cancelled, GameFiles::LoadProgress* progress) {
             Result result;
+#ifdef _WIN32
+            // Compiled once a session, which takes about as long as reading a kept scene: started now, so that they are
+            // there when the scene is.
+            GameFiles::RunAsideFirst([] {
+                try {
+                    Effects();
+                } catch (const std::exception&) {
+                }
+            });
+#endif
+            const KeptScene kept(map, limits);
+            const Baked::Steady steady;
             try {
+                if (auto known = FindKept(kept)) {
+                    result.scene = std::move(known);
+                    return result;
+                }
                 Loader loader(call, cancelled, progress, limits);
                 result.scene = loader.Load(map);
+                if (steady) Keep(kept, result.scene);
             } catch (const std::exception& problem) {
                 result.scene = nullptr;
                 result.error = problem.what();

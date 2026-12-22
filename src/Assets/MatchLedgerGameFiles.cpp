@@ -11,6 +11,8 @@
 #endif
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -20,6 +22,7 @@
 #include <exception>
 #include <fstream>
 #include <future>
+#include <latch>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -27,6 +30,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerFileUtil.h"
 
@@ -62,77 +66,54 @@ namespace MatchLedger::GameFiles {
 #endif
         }
 
-        // The tool's answers to reads that depend only on the game's files, kept on disk across sessions. A folder holds
-        // the answers for one set of game files and one reader build, so an update or a different mod set starts a new one.
-        // They are kept in two pack files with an index each, not a file per answer: a replay reads some fifteen thousand
-        // answers, and opening that many files took up to a millisecond each once the game had run a while.
-        // New answers go into the newer pack. Once it is past half the space, the older pack goes and a new one starts;
-        // an answer read from the older pack is copied into the newer one, so the answers in use stay.
-        class ReplyCache {
+        // How many pieces hundreds of megabytes, as a map's record, are taken in side by side: going through that
+        // much memory is what takes the time, and one thread alone is slower at it than a few.
+        constexpr std::size_t MostPieces = 4;
+
+        std::size_t PiecesOf(std::size_t bytes) {
+            constexpr std::size_t LeastPiece = 16u << 20;
+            return std::clamp<std::size_t>(bytes / LeastPiece, 1, MostPieces);
+        }
+
+        // work(piece, from, size) for each piece of that many bytes, all but the first in the background, until all are done.
+        template<typename Work>
+        void InPieces(std::size_t bytes, const Work& work) {
+            const std::size_t pieces = PiecesOf(bytes), pieceBytes = bytes / pieces;
+            const auto workOn = [&](std::size_t piece) { work(piece, piece * pieceBytes, piece + 1 == pieces ? bytes - piece * pieceBytes : pieceBytes); };
+            std::latch others(static_cast<std::ptrdiff_t>(pieces - 1));
+            for (std::size_t piece = 1; piece < pieces; ++piece) {
+                InBackground([&workOn, &others, piece] {
+                    workOn(piece);
+                    others.count_down();
+                });
+            }
+            workOn(0);
+            others.wait();
+        }
+
+        std::uint64_t Hash(std::uint64_t hash, const void* data, std::size_t size) {
+            for (const auto byte : std::span(static_cast<const std::uint8_t*>(data), size))
+                hash = (hash ^ byte) * 0x100000001B3ull;
+            return hash;
+        }
+
+        constexpr std::uint64_t HashStart = 0xCBF29CE484222325ull;
+
+        std::uint64_t HashOf(std::string_view text) {
+            return Hash(HashStart, text.data(), text.size());
+        }
+
+        // Records kept on disk across sessions, each under a number, in two pack files with an index each, not a file per
+        // record: a replay reads some fifteen thousand of the tool's answers, and opening that many files took up to a
+        // millisecond each once the game had run a while.
+        // New records go into the newer pack. Once it is past half the space a new one starts and the older pack goes,
+        // a little later (StartNewPack); a record read from an older pack is copied into the newest, so the records in
+        // use stay.
+        // Never destroyed, as the job threads can outlast every destructor.
+        class PackStore {
         public:
-            // Also object.extract, whose bytes the tool writes to the file the call names instead of answering with them.
-            static bool Keeps(std::string_view method) {
-                static constexpr std::string_view Reads[] = {"object.get", "object.extract", "mesh.preview", "anim.preview", "particle.system", "texture.preview", "material.preview", "workspace.search", "map.scene", "mcts.find", "mcts.rowFull", "mcts.rows", "mcts.usages", "swf.bytes", "swf.tree", "swf.info", "swf.timeline", "package.open", "package.names", "wolper.wem"};
-                return std::find(std::begin(Reads), std::end(Reads), method) != std::end(Reads);
-            }
-
-            // Never destroyed, as the job threads can outlast every destructor.
-            static ReplyCache& Shared() {
-                static ReplyCache& cache = *new ReplyCache();
-                return cache;
-            }
-
-            std::optional<Reply> Find(const std::string& key) {
-                const std::uint64_t hash = Hash(0xCBF29CE484222325ull, key.data(), key.size());
-                const auto place = PlaceOf(hash);
-                if (!place) return std::nullopt;
-                std::vector<std::uint8_t> record(place->size);
-                auto reply = ReadAt(place->pack->data.Get(), place->offset, record) ? Decode(record, key) : std::nullopt;
-                if (!reply) {
-                    Forget(hash, *place);
-                    return std::nullopt;
-                }
-                if (place->pack->generation != newestGeneration_.load(std::memory_order_relaxed)) Later([this, hash, from = *place] { CopyForward(hash, from); });
-                return reply;
-            }
-
-            // Until it is written, a read of the same answer asks the tool again.
-            void Store(std::string key, Reply reply) {
-                Later([this, key = std::move(key), reply = std::move(reply)] { Append(Hash(0xCBF29CE484222325ull, key.data(), key.size()), Encode(key, reply)); });
-            }
-
-        private:
-            struct Pack {
-                FileUtil::FileHandle data;
-                FileUtil::FileHandle index; // Only the newer pack's, open to add to.
-                std::uint32_t generation = 0;
-            };
-
-            struct Place {
-                std::shared_ptr<const Pack> pack;
-                std::uint64_t offset = 0;
-                std::uint64_t size = 0;
-            };
-
-            struct IndexEntry {
-                std::uint64_t hash;
-                std::uint64_t offset;
-                std::uint64_t size;
-            };
-
-            static constexpr std::uint32_t Magic = 0x32434C57; // "WLC2"
-#ifdef _WIN32
-            // A champion's clips are the largest answers, about 17 MB: this holds every champion and then some.
-            static constexpr std::uint64_t LargestTotal = 3ull << 30;
-#else
-            // In the browser a later visit is quick only for what is kept, and a match's answers come to about
-            // 0.6 GB: room for about eleven matches with nothing in common, each pack still under 4 GB.
-            static constexpr std::uint64_t LargestTotal = 7ull << 30;
-#endif
-            static constexpr std::uint64_t GenerationBytes = LargestTotal / 2;
-
-            ReplyCache() {
-                folder_ = FolderOfThisStamp();
+            // With no folder it keeps nothing.
+            PackStore(fs::path folder, std::uint64_t generationBytes) : folder_(std::move(folder)), generationBytes_(generationBytes) {
                 if (folder_.empty()) return;
                 std::vector<std::uint32_t> generations;
                 std::error_code error;
@@ -159,6 +140,51 @@ namespace MatchLedger::GameFiles {
                 LoadIndex(older_);
                 LoadIndex(newest_);
             }
+
+            // Hands the record under this number to `read`, false when there is none. One `read` refuses, as one cut short
+            // when the game closed, is forgotten.
+            template<typename Read>
+            bool Find(std::uint64_t hash, const Read& read) {
+                const auto place = PlaceOf(hash);
+                if (!place) return false;
+                std::shared_ptr<std::uint8_t[]> record = std::make_shared_for_overwrite<std::uint8_t[]>(static_cast<std::size_t>(place->size));
+                const std::span<std::uint8_t> bytes(record.get(), static_cast<std::size_t>(place->size));
+                const bool taken = ReadWide(place->pack->data.Get(), place->offset, bytes) && read(std::span<const std::uint8_t>(bytes));
+                // Letting go of hundreds of megabytes takes milliseconds the caller needn't wait for.
+                if (PiecesOf(bytes.size()) > 1) InBackground([record = std::move(record)] {});
+                if (!taken) {
+                    Forget(hash, *place);
+                    return false;
+                }
+                if (place->pack->generation != newestGeneration_.load(std::memory_order_relaxed)) Later([this, hash, from = *place] { CopyForward(hash, from); });
+                return true;
+            }
+
+            // The record is made and written in the background. Until then a read of it finds none.
+            void Store(std::uint64_t hash, std::function<std::vector<std::uint8_t>()> record) {
+                Later([this, hash, record = std::move(record)] {
+                    if (Adds(hash)) Append(hash, record());
+                });
+            }
+
+        private:
+            struct Pack {
+                FileUtil::FileHandle data;
+                FileUtil::FileHandle index; // Only the newer pack's, open to add to.
+                std::uint32_t generation = 0;
+            };
+
+            struct Place {
+                std::shared_ptr<const Pack> pack;
+                std::uint64_t offset = 0;
+                std::uint64_t size = 0;
+            };
+
+            struct IndexEntry {
+                std::uint64_t hash;
+                std::uint64_t offset;
+                std::uint64_t size;
+            };
 
             static fs::path PackPath(const fs::path& folder, std::uint32_t generation) {
                 return folder / (std::to_wstring(generation) + L".pack");
@@ -210,15 +236,14 @@ namespace MatchLedger::GameFiles {
                 return found->second;
             }
 
-            // One that can't be read back, as one cut short when the game closed, is asked for again and kept anew.
             void Forget(std::uint64_t hash, const Place& place) {
                 std::unique_lock lock(placesMutex_);
                 const auto found = places_.find(hash);
                 if (found != places_.end() && found->second.pack == place.pack && found->second.offset == place.offset) places_.erase(found);
             }
 
-            // Adding runs on one pool thread at a time, in turn, so that a burst of answers neither holds the pool's
-            // threads waiting on each other nor every copied answer in memory at once.
+            // Adding runs on one pool thread at a time, in turn, so that a burst of records neither holds the pool's
+            // threads waiting on each other nor every copied record in memory at once.
             void Later(std::function<void()> work) {
                 {
                     std::scoped_lock lock(laterMutex_);
@@ -267,7 +292,19 @@ namespace MatchLedger::GameFiles {
             static bool WriteAt(HANDLE file, std::uint64_t offset, std::span<const std::uint8_t> bytes) {
                 return AtOffset(file, offset, bytes.size(), [&](DWORD size, OVERLAPPED* at) { return WriteFile(file, bytes.data(), size, nullptr, at); });
             }
+
+            static bool ReadWide(HANDLE file, std::uint64_t offset, std::span<std::uint8_t> into) {
+                std::atomic<bool> whole{true};
+                InPieces(into.size(), [&](std::size_t, std::size_t from, std::size_t size) {
+                    if (!ReadAt(file, offset + from, into.subspan(from, size))) whole.store(false, std::memory_order_relaxed);
+                });
+                return whole.load(std::memory_order_relaxed);
+            }
 #else
+            static bool ReadWide(int file, std::uint64_t offset, std::span<std::uint8_t> into) {
+                return ReadAt(file, offset, into);
+            }
+
             static bool ReadAt(int file, std::uint64_t offset, std::span<std::uint8_t> into) {
                 for (std::size_t done = 0; done < into.size();) {
                     const auto got = pread(file, into.data() + done, into.size() - done, static_cast<off_t>(offset + done));
@@ -292,15 +329,19 @@ namespace MatchLedger::GameFiles {
                 return place && place->pack == newest_;
             }
 
+            bool Adds(std::uint64_t hash) {
+                return newest_ && newest_->index && !InNewest(hash);
+            }
+
             void CopyForward(std::uint64_t hash, const Place& from) {
-                if (InNewest(hash)) return;
-                std::vector<std::uint8_t> record(from.size);
+                if (!Adds(hash)) return;
+                std::vector<std::uint8_t> record(static_cast<std::size_t>(from.size));
                 if (ReadAt(from.pack->data.Get(), from.offset, record)) Append(hash, record);
             }
 
             // In the browser another page of the site may add to the same pack, as two replays open at once or one
             // loaded ahead beside the one watched, so each adds at the file's own end. Two adds at once can still land
-            // on the same bytes: the one overwritten reads as not kept (Decode) and is asked for again.
+            // on the same bytes: the one overwritten reads as not kept and is made again.
             void FindNewestEnd() {
 #ifndef _WIN32
                 if (std::uint64_t size = 0; FileUtil::SizeOf(newest_->data.Get(), size)) newestEnd_ = size;
@@ -308,9 +349,10 @@ namespace MatchLedger::GameFiles {
             }
 
             void Append(std::uint64_t hash, const std::vector<std::uint8_t>& record) {
-                if (!newest_ || !newest_->index || InNewest(hash)) return;
+                LetGoOfLeavingWhenDue();
+                if (!Adds(hash)) return;
                 FindNewestEnd();
-                if (newestEnd_ && newestEnd_ + record.size() > GenerationBytes) {
+                if (newestEnd_ && newestEnd_ + record.size() > generationBytes_) {
                     if (!StartNewPack()) return;
                     FindNewestEnd();
                 }
@@ -322,17 +364,31 @@ namespace MatchLedger::GameFiles {
                 places_[hash] = {newest_, entry.offset, entry.size};
             }
 
-            // The older pack goes, after any read of it in progress, as its files were opened to allow that.
+            // The older pack isn't let go at once: the load that filled the newer one may have been copying its records
+            // forward out of that pack, and without the rest of them it would ask the tool for all they were made of.
+            // Until it goes, the store is over its space by up to half.
             bool StartNewPack() {
                 auto next = OpenPack(newest_->generation + 1, true);
                 if (!next) return false;
-                const auto gone = std::move(older_);
+                LetGo(std::move(leaving_));
+                leaving_ = std::move(older_);
+                leavingSince_ = std::chrono::steady_clock::now();
                 older_ = std::move(newest_);
                 older_->index.Close();
                 newest_ = std::move(next);
                 newestEnd_ = 0;
                 newestGeneration_ = newest_->generation;
-                if (!gone) return true;
+                return true;
+            }
+
+            void LetGoOfLeavingWhenDue() {
+                constexpr auto LongerThanALoad = std::chrono::minutes(2);
+                if (leaving_ && std::chrono::steady_clock::now() - leavingSince_ > LongerThanALoad) LetGo(std::move(leaving_));
+            }
+
+            // The pack goes after any read of it in progress, as its files were opened to allow that.
+            void LetGo(const std::shared_ptr<Pack> gone) {
+                if (!gone) return;
                 {
                     std::unique_lock lock(placesMutex_);
                     std::erase_if(places_, [&gone](const auto& each) { return each.second.pack == gone; });
@@ -344,8 +400,124 @@ namespace MatchLedger::GameFiles {
                 unlink(PackPath(folder_, gone->generation).c_str());
                 unlink(IndexPath(folder_, gone->generation).c_str());
 #endif
-                return true;
             }
+
+            const fs::path folder_;
+            const std::uint64_t generationBytes_;
+            // Past the constructor, only while adding.
+            std::shared_ptr<Pack> newest_;
+            std::shared_ptr<Pack> older_;
+            std::shared_ptr<Pack> leaving_;
+            std::chrono::steady_clock::time_point leavingSince_;
+            std::uint64_t newestEnd_ = 0;
+            std::atomic<std::uint32_t> newestGeneration_{0};
+            std::shared_mutex placesMutex_;
+            std::unordered_map<std::uint64_t, Place> places_;
+            std::mutex laterMutex_;
+            std::deque<std::function<void()>> later_;
+            bool adding_ = false;
+        };
+
+#ifdef _WIN32
+        std::uint64_t HashStamp(std::uint64_t hash, const WIN32_FIND_DATAW& found) {
+            hash = Hash(hash, found.cFileName, std::wcslen(found.cFileName) * sizeof(wchar_t));
+            hash = Hash(hash, &found.nFileSizeLow, sizeof(found.nFileSizeLow));
+            hash = Hash(hash, &found.nFileSizeHigh, sizeof(found.nFileSizeHigh));
+            return Hash(hash, &found.ftLastWriteTime, sizeof(found.ftLastWriteTime));
+        }
+
+        // Of every file in the game's folder, of the tool's code, and of how what it is for is kept.
+        std::optional<std::uint64_t> GameStamp(std::string_view layout) {
+            const auto folder = Runtime::CookedFolder();
+            if (folder.empty()) return std::nullopt;
+            const std::uint64_t reader = UpkTool::ReaderStamp();
+            std::uint64_t hash = Hash(HashStart, &reader, sizeof(reader));
+            hash = Hash(hash, layout.data(), layout.size());
+            WIN32_FIND_DATAW found{};
+            const HANDLE search = FindFirstFileExW((folder / L"*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+            if (search == INVALID_HANDLE_VALUE) return std::nullopt;
+            do {
+                if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) hash = HashStamp(hash, found);
+            } while (FindNextFileW(search, &found));
+            FindClose(search);
+            return hash;
+        }
+
+        fs::path CacheRoot(const char* name) {
+            wchar_t local[MAX_PATH];
+            const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+            if (!length || length >= MAX_PATH) return {};
+            return fs::path(local) / L"Wolper" / L"match-ledger" / name;
+        }
+#else
+        // The browser's reader stamps its code with the game folder's listing, which only it can see.
+        std::optional<std::uint64_t> GameStamp(std::string_view layout) {
+            const std::uint64_t reader = UpkTool::ReaderStamp();
+            return Hash(Hash(HashStart, &reader, sizeof(reader)), layout.data(), layout.size());
+        }
+
+        // The page's own storage (the origin private file system), mounted at /cache.
+        fs::path CacheRoot(const char* name) {
+            return fs::path("/cache/match-ledger") / name;
+        }
+#endif
+
+        // The folder under root for what is kept under this stamp, made if need be. Every other folder there goes, in the
+        // background: one of an older layout holds thousands of files.
+        fs::path FolderOfStamp(const fs::path& root, std::optional<std::uint64_t> stamp) {
+            if (root.empty() || !stamp) return {};
+            char name[17];
+            std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(*stamp));
+            const auto current = root / name;
+            std::error_code error;
+            fs::create_directories(current, error);
+            if (error) return {};
+            InBackground([root, current] {
+                std::error_code ignored;
+                for (const auto& entry : fs::directory_iterator(root, ignored))
+                    if (entry.path() != current) fs::remove_all(entry.path(), ignored);
+            });
+            return current;
+        }
+
+        // The tool's answers to reads that depend only on the game's files, kept on disk across sessions. A folder holds
+        // the answers for one set of game files and one reader build, so an update or a different mod set starts a new one.
+        class ReplyCache {
+        public:
+            // Also object.extract, whose bytes the tool writes to the file the call names instead of answering with them.
+            static bool Keeps(std::string_view method) {
+                static constexpr std::string_view Reads[] = {"object.get", "object.extract", "mesh.preview", "anim.preview", "particle.system", "texture.preview", "material.preview", "workspace.search", "map.scene", "mcts.find", "mcts.rowFull", "mcts.rows", "mcts.usages", "swf.bytes", "swf.tree", "swf.info", "swf.timeline", "package.open", "package.names", "wolper.wem"};
+                return std::find(std::begin(Reads), std::end(Reads), method) != std::end(Reads);
+            }
+
+            static ReplyCache& Shared() {
+                static ReplyCache& cache = *new ReplyCache();
+                return cache;
+            }
+
+            // One that can't be read back is asked for again and kept anew.
+            std::optional<Reply> Find(const std::string& key) {
+                std::optional<Reply> reply;
+                store_.Find(HashOf(key), [&reply, &key](std::span<const std::uint8_t> record) { return (reply = Decode(record, key)).has_value(); });
+                return reply;
+            }
+
+            // Until it is written, a read of the same answer asks the tool again.
+            void Store(std::string key, Reply reply) {
+                const std::uint64_t hash = HashOf(key);
+                store_.Store(hash, [key = std::move(key), reply = std::move(reply)] { return Encode(key, reply); });
+            }
+
+        private:
+            static constexpr std::uint32_t Magic = 0x32434C57; // "WLC2"
+#ifdef _WIN32
+            // A champion's clips are the largest answers, about 17 MB: this holds every champion and then some.
+            static constexpr std::uint64_t LargestTotal = 3ull << 30;
+#else
+            // In the browser a later visit is quick only for what is kept, and a match's answers come to about
+            // 0.6 GB: room for about eleven matches with nothing in common, each pack still under 4 GB.
+            static constexpr std::uint64_t LargestTotal = 7ull << 30;
+#endif
 
             static std::vector<std::uint8_t> Encode(const std::string& key, const Reply& reply) {
                 const std::string result = reply.result.is_null() ? std::string() : reply.result.dump();
@@ -402,86 +574,109 @@ namespace MatchLedger::GameFiles {
                 return reply;
             }
 
-            static std::uint64_t Hash(std::uint64_t hash, const void* data, std::size_t size) {
-                for (const auto byte : std::span(static_cast<const std::uint8_t*>(data), size))
-                    hash = (hash ^ byte) * 0x100000001B3ull;
-                return hash;
+            PackStore store_{FolderOfStamp(CacheRoot("tool-cache"), GameStamp("packs")), LargestTotal / 2};
+        };
+
+        // What loads made of the tool's answers (FindBaked), kept beside them. A folder holds it for one set of game files
+        // and one reader, like the answers; the keys tell apart what builds keep differently.
+        class BakedStore {
+        public:
+            static BakedStore& Shared() {
+                static BakedStore& store = *new BakedStore();
+                return store;
+            }
+
+            bool Find(const std::string& key, const std::function<bool(std::span<const std::uint8_t>)>& read) {
+                return store_.Find(HashOf(key), [&key, &read](std::span<const std::uint8_t> record) {
+                    Header header{};
+                    if (record.size() < sizeof(header)) return false;
+                    std::memcpy(&header, record.data(), sizeof(header));
+                    const std::size_t start = StartOf(key);
+                    if (header.magic != Magic || header.keySize != key.size() || record.size() < start || std::memcmp(record.data() + sizeof(header), key.data(), key.size()) != 0) return false;
+                    const auto bytes = record.subspan(start);
+                    return header.sum == Sum(bytes) && read(bytes);
+                });
+            }
+
+            void Keep(std::string key, std::function<std::vector<std::uint8_t>(std::size_t ahead)> bytes) {
+                const std::uint64_t hash = HashOf(key);
+                store_.Store(hash, [key = std::move(key), bytes = std::move(bytes)] {
+                    const std::size_t start = StartOf(key);
+                    std::vector<std::uint8_t> record = bytes(start);
+                    if (record.size() < start) return std::vector<std::uint8_t>();
+                    const Header header{Magic, static_cast<std::uint32_t>(key.size()), Sum(std::span(record).subspan(start))};
+                    std::memcpy(record.data(), &header, sizeof(header));
+                    std::memcpy(record.data() + sizeof(header), key.data(), key.size());
+                    return record;
+                });
+            }
+
+            // Everything kept, in the background. Files this run has open go once it lets go of them.
+            static void DeleteAll() {
+#ifdef _WIN32
+                InBackground([] {
+                    std::error_code ignored;
+                    if (const auto root = CacheRoot("baked"); !root.empty()) fs::remove_all(root, ignored);
+                });
+#endif
+            }
+
+        private:
+            struct Header {
+                std::uint32_t magic;
+                std::uint32_t keySize;
+                std::uint64_t sum;
+            };
+
+            static constexpr std::uint32_t Magic = 0x31424C57; // "WLB1"
+            // A first match comes to about 0.65 GB, 0.25 of it its map; one after it adds what it has that is new.
+            static constexpr std::uint64_t LargestTotal = 4ull << 30;
+
+            // Where the bytes start in a record: on a boundary any of their values can be read at.
+            static std::size_t StartOf(const std::string& key) {
+                constexpr std::size_t Boundary = 16;
+                return (sizeof(Header) + key.size() + Boundary - 1) / Boundary * Boundary;
+            }
+
+            // Tells whole bytes from ones that never reached the disk: the sums of their pieces, in order.
+            static std::uint64_t Sum(std::span<const std::uint8_t> bytes) {
+                std::array<std::uint64_t, MostPieces> sums{};
+                InPieces(bytes.size(), [&](std::size_t piece, std::size_t from, std::size_t size) { sums[piece] = SumOfPiece(bytes.subspan(from, size)); });
+                return Hash(HashStart, sums.data(), PiecesOf(bytes.size()) * sizeof(sums[0]));
+            }
+
+            // Eight bytes at a time in four sums side by side, as one sum alone waits on its own last step.
+            static std::uint64_t SumOfPiece(std::span<const std::uint8_t> bytes) {
+                constexpr std::size_t Lanes = 4;
+                constexpr std::uint64_t Multiplier = 0x9FB21C651E98DF25ull;
+                std::array<std::uint64_t, Lanes> sums{1, 2, 3, 4};
+                std::size_t at = 0;
+                for (; at + sizeof(sums) <= bytes.size(); at += sizeof(sums)) {
+                    std::array<std::uint64_t, Lanes> words{};
+                    std::memcpy(words.data(), bytes.data() + at, sizeof(words));
+                    for (std::size_t lane = 0; lane < Lanes; ++lane) {
+                        sums[lane] = (sums[lane] ^ words[lane]) * Multiplier;
+                        sums[lane] ^= sums[lane] >> 29;
+                    }
+                }
+                std::uint64_t sum = 0x9E3779B97F4A7C15ull ^ bytes.size();
+                for (const std::uint64_t lane : sums)
+                    sum = (sum ^ lane) * Multiplier;
+                return Hash(sum, bytes.data() + at, bytes.size() - at);
             }
 
 #ifdef _WIN32
-            static std::uint64_t HashStamp(std::uint64_t hash, const WIN32_FIND_DATAW& found) {
-                hash = Hash(hash, found.cFileName, std::wcslen(found.cFileName) * sizeof(wchar_t));
-                hash = Hash(hash, &found.nFileSizeLow, sizeof(found.nFileSizeLow));
-                hash = Hash(hash, &found.nFileSizeHigh, sizeof(found.nFileSizeHigh));
-                return Hash(hash, &found.ftLastWriteTime, sizeof(found.ftLastWriteTime));
-            }
-
-            // Of every file in the game's folder, of the tool's code, and of how answers are kept here.
-            static std::optional<std::uint64_t> Stamp() {
-                const auto folder = Runtime::CookedFolder();
-                if (folder.empty()) return std::nullopt;
-                constexpr std::string_view Layout = "packs";
-                const std::uint64_t reader = UpkTool::ReaderStamp();
-                std::uint64_t hash = Hash(0xCBF29CE484222325ull, &reader, sizeof(reader));
-                hash = Hash(hash, Layout.data(), Layout.size());
-                WIN32_FIND_DATAW found{};
-                const HANDLE search = FindFirstFileExW((folder / L"*").c_str(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-                if (search == INVALID_HANDLE_VALUE) return std::nullopt;
-                do {
-                    if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) hash = HashStamp(hash, found);
-                } while (FindNextFileW(search, &found));
-                FindClose(search);
-                return hash;
-            }
-
-            static fs::path CacheRoot() {
-                wchar_t local[MAX_PATH];
-                const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-                if (!length || length >= MAX_PATH) return {};
-                return fs::path(local) / L"Wolper" / L"match-ledger" / L"tool-cache";
+            static fs::path Folder() {
+                return FolderOfStamp(CacheRoot("baked"), GameStamp("baked"));
             }
 #else
-            // The browser's reader stamps its code with the game folder's listing, which only it can see.
-            static std::optional<std::uint64_t> Stamp() {
-                constexpr std::string_view Layout = "packs";
-                const std::uint64_t reader = UpkTool::ReaderStamp();
-                return Hash(Hash(0xCBF29CE484222325ull, &reader, sizeof(reader)), Layout.data(), Layout.size());
-            }
-
-            // The page's own storage (the origin private file system), mounted at /cache.
-            static fs::path CacheRoot() {
-                return "/cache/match-ledger/tool-cache";
+            // Not kept in the browser, whose storage holds the tool's answers alone.
+            static fs::path Folder() {
+                return {};
             }
 #endif
 
-            // Other game versions' folders go, in the background: one of an older layout holds thousands of files.
-            static fs::path FolderOfThisStamp() {
-                const auto root = CacheRoot();
-                const auto stamp = Stamp();
-                if (root.empty() || !stamp) return {};
-                char name[17];
-                std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(*stamp));
-                const auto current = root / name;
-                std::error_code error;
-                fs::create_directories(current, error);
-                if (error) return {};
-                InBackground([root, current] {
-                    std::error_code ignored;
-                    for (const auto& entry : fs::directory_iterator(root, ignored))
-                        if (entry.path() != current) fs::remove_all(entry.path(), ignored);
-                });
-                return current;
-            }
-
-            fs::path folder_;
-            std::shared_ptr<Pack> newest_, older_; // Past the constructor, only while adding.
-            std::uint64_t newestEnd_ = 0;
-            std::atomic<std::uint32_t> newestGeneration_{0};
-            std::shared_mutex placesMutex_;
-            std::unordered_map<std::uint64_t, Place> places_;
-            std::mutex laterMutex_;
-            std::deque<std::function<void()>> later_;
-            bool adding_ = false;
+            PackStore store_{Folder(), LargestTotal / 2};
         };
 
         std::optional<std::vector<std::uint8_t>> ReadWhole(const fs::path& file) {
@@ -499,9 +694,93 @@ namespace MatchLedger::GameFiles {
             return static_cast<bool>(out);
         }
 
-        // The one open tool, which the job threads take turns on a call at a time, or in the browser call side by side
-        // once its first call has opened it (UpkTool::CallsSideBySide). It opens at its first call. One that stopped
-        // stays stopped until the next job starts, so a tool that can't open isn't tried at every call.
+        std::atomic<bool> usesSpare{true};
+
+        bool MatchIsPlayed() {
+            const auto live = Runtime::Read();
+            return live && live->active;
+        }
+
+#ifdef _WIN32
+        // What a load leaves free of the PC's memory: with less, it takes no more than it must.
+        constexpr double MemoryLeftFreeGb = 2.0;
+
+        double FreeMemoryGb() {
+            MEMORYSTATUSEX memory{};
+            memory.dwLength = sizeof(memory);
+            return GlobalMemoryStatusEx(&memory) ? static_cast<double>(memory.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0) : 0.0;
+        }
+
+        // How many threads a worker may run now, outside a match: from the fewest, as many more as logical processors
+        // sat idle since the last look, less a few left to the game, and fewer again once those fill up.
+        class SpareThreads {
+        public:
+            unsigned Now(unsigned fewest, unsigned most) {
+                constexpr auto BetweenLooks = std::chrono::milliseconds(100);
+                std::scoped_lock lock(mutex_);
+                const auto now = std::chrono::steady_clock::now();
+                if (now - lookedAt_ >= BetweenLooks) {
+                    lookedAt_ = now;
+                    threads_ += static_cast<int>(IdleProcessors() - LeftToTheGame());
+                    if (FreeMemoryGb() < MemoryLeftFreeGb) threads_ = 0;
+                }
+                threads_ = std::clamp(threads_, static_cast<int>(fewest), static_cast<int>(most));
+                return static_cast<unsigned>(threads_);
+            }
+
+        private:
+            static double LeftToTheGame() {
+                return (std::max)(2.0, std::thread::hardware_concurrency() / 8.0);
+            }
+
+            static std::uint64_t Ticks(const FILETIME& time) {
+                return static_cast<std::uint64_t>(time.dwHighDateTime) << 32 | time.dwLowDateTime;
+            }
+
+            // Since the last look. As many as are left to the game, which changes nothing, at the first look and where
+            // the system doesn't say.
+            double IdleProcessors() {
+                FILETIME idle{};
+                FILETIME kernel{};
+                FILETIME user{};
+                if (!GetSystemTimes(&idle, &kernel, &user)) return LeftToTheGame();
+                // The kernel's time has the idle time in it.
+                const std::uint64_t all = Ticks(kernel) + Ticks(user);
+                const std::uint64_t idleBefore = std::exchange(idle_, Ticks(idle));
+                const std::uint64_t allBefore = std::exchange(all_, all);
+                if (!allBefore || all <= allBefore) return LeftToTheGame();
+                return static_cast<double>(idle_ - idleBefore) / static_cast<double>(all - allBefore) * std::thread::hardware_concurrency();
+            }
+
+            std::mutex mutex_;
+            std::chrono::steady_clock::time_point lookedAt_;
+            std::uint64_t idle_ = 0;
+            std::uint64_t all_ = 0;
+            int threads_ = 0;
+        };
+#endif
+
+        // Readers for a tool that opens now: one, and outside a match one more for each four logical processors while
+        // the PC has the memory free. A first load of a match takes about 6 GB with one reader and its threads, and
+        // about 2 GB more with each further one.
+        std::size_t ReadersForNow() {
+#ifdef _WIN32
+            if (!usesSpare.load(std::memory_order_relaxed) || MatchIsPlayed()) return 1;
+            constexpr double FirstLoadGb = 6.0;
+            constexpr double EachMoreGb = 2.0;
+            const double spareGb = FreeMemoryGb() - FirstLoadGb - MemoryLeftFreeGb;
+            const std::size_t byMemory = spareGb > 0 ? 1 + static_cast<std::size_t>(spareGb / EachMoreGb) : 1;
+            const std::size_t byProcessors = std::thread::hardware_concurrency() / 4;
+            return (std::max<std::size_t>)(1, (std::min)(byMemory, byProcessors));
+#else
+            // The browser's readers are the page's.
+            return 1;
+#endif
+        }
+
+        // The one open tool, which the job threads take turns on a call at a time, or where it has several readers call
+        // side by side once its first call has opened it (CallsSideBySide). It opens at its first call. One that
+        // stopped stays stopped until the next job starts, so a tool that can't open isn't tried at every call.
         class SharedTool {
         public:
             // The answer is parsed after the tool is let go, so the other job threads can use it meanwhile.
@@ -514,10 +793,10 @@ namespace MatchLedger::GameFiles {
                 {
                     std::unique_lock lock(mutex_);
                     const bool opens = !tool_;
-                    if (opens) tool_ = std::make_shared<Tool>(NoteExportReport);
+                    if (opens) tool_ = std::make_shared<Tool>(NoteExportReport, ReadersForNow());
                     // A call under way keeps the tool it was made on, whoever takes this one meanwhile.
                     const std::shared_ptr<Tool> tool = tool_;
-                    if (UpkTool::CallsSideBySide && !opens) lock.unlock();
+                    if (tool->CallsSideBySide() && !opens) lock.unlock();
                     reply = tool->CallUnparsed(method, params);
                     if (reply.error.find("mcts.open first") != std::string::npos && tool->CallUnparsed("mcts.open", Json::object()).error.empty()) reply = tool->CallUnparsed(method, params);
                     stopped = tool->HasStopped();
@@ -570,6 +849,9 @@ namespace MatchLedger::GameFiles {
             std::vector<Json> closes_;
         };
 
+        std::atomic<unsigned> passingRefusals{0};
+        std::atomic<bool> keepsLoads{true};
+
         // What the jobs call: kept answers first, then the tool. A load that finds its tables' first answers kept
         // starts the tool without them, so a read that needs them opens them and asks again. The tool's own refusals,
         // as a mesh with no such level of detail, are kept too, but not a tool that stopped or wasn't ready.
@@ -590,7 +872,9 @@ namespace MatchLedger::GameFiles {
 
             bool stopped = false;
             Reply reply = tool.Call(method, params, stopped);
-            if (!kept || stopped || reply.error.find("workspace") != std::string::npos || reply.error.find("mcts.open") != std::string::npos || reply.error.find("no document") != std::string::npos) return reply;
+            const bool passing = stopped || reply.error.find("workspace") != std::string::npos || reply.error.find("mcts.open") != std::string::npos || reply.error.find("no document") != std::string::npos;
+            if (passing) ++passingRefusals;
+            if (!kept || passing) return reply;
             if (!extracts || !reply.error.empty()) {
                 ReplyCache::Shared().Store(std::move(key), reply);
             } else if (auto bytes = ReadWhole(out)) {
@@ -601,12 +885,19 @@ namespace MatchLedger::GameFiles {
 
         // Threads side by side in each worker. The game shares its cores and cache with every one, and four side by side
         // slowed its frames while a killcam loaded, so two while a match is played; outside one, as when a saved match
-        // loads from the lobby, up to six where the processor has the cores for them.
+        // loads from the lobby, up to six where the processor has the cores for them, and up to twenty while that many
+        // sit idle: on 32 logical processors a load with every answer kept took 3.0 s with six and 1.9 s with twenty.
         unsigned SideBySide() {
             constexpr unsigned InMatch = 2;
-            const auto live = Runtime::Read();
-            if (live && live->active) return InMatch;
-            static const unsigned outside = std::clamp(std::thread::hardware_concurrency() / 4, InMatch, 6u);
+            if (MatchIsPlayed()) return InMatch;
+            static const unsigned processors = std::thread::hardware_concurrency();
+            static const unsigned outside = std::clamp(processors / 4, InMatch, 6u);
+#ifdef _WIN32
+            static const unsigned withSpare = std::clamp(processors * 5 / 8, outside, 20u);
+            // Never destroyed, as the job threads ask it past every destructor.
+            static SpareThreads& spare = *new SpareThreads;
+            if (usesSpare.load(std::memory_order_relaxed)) return spare.Now(outside, withSpare);
+#endif
             return outside;
         }
 
@@ -711,9 +1002,15 @@ namespace MatchLedger::GameFiles {
             };
 
             explicit Worker(std::chrono::seconds keepOpen) : keepOpen_(keepOpen) {}
-            // Null after the wait with no job, which also gives up the thread, so the next job starts a new one.
+            // Null after the wait with no job, and where more threads run than may now: either gives up the thread, so
+            // the next job starts a new one.
             std::optional<Keyed> NextJob() {
+                const unsigned width = SideBySide();
                 std::unique_lock lock(mutex_);
+                if (running_ > width) {
+                    --running_;
+                    return std::nullopt;
+                }
                 ++waiting_;
                 const bool posted = posted_.wait_for(lock, keepOpen_, [this] { return !jobs_.empty() || !idle_.empty(); });
                 --waiting_;
@@ -803,6 +1100,34 @@ namespace MatchLedger::GameFiles {
             Run([answer, method = std::string(method), params](const Call& call) { answer->set_value(call(method.c_str(), params)); }, Priority::Urgent);
             return reply.get();
         };
+    }
+
+    bool FindBaked(const std::string& key, const std::function<bool(std::span<const std::uint8_t>)>& read) {
+        return KeepsLoads() && BakedStore::Shared().Find(key, read);
+    }
+
+    void KeepBaked(std::string key, std::function<std::vector<std::uint8_t>(std::size_t ahead)> bytes) {
+        if (KeepsLoads()) BakedStore::Shared().Keep(std::move(key), std::move(bytes));
+    }
+
+    void KeepLoads(bool keep) {
+        if (keepsLoads.exchange(keep, std::memory_order_relaxed) && !keep) BakedStore::DeleteAll();
+    }
+
+    bool KeepsLoads() {
+        return keepsLoads.load(std::memory_order_relaxed);
+    }
+
+    void UseSpare(bool use) {
+        usesSpare.store(use, std::memory_order_relaxed);
+    }
+
+    bool UsesSpare() {
+        return usesSpare.load(std::memory_order_relaxed);
+    }
+
+    unsigned PassingRefusals() {
+        return passingRefusals.load(std::memory_order_relaxed);
     }
 
     void ReportExportTo(LoadProgress* progress) {

@@ -478,8 +478,8 @@ namespace MatchLedger::MapLookGpu {
         ready_ = true;
     }
 
-    bool Renderer::WarmSomeShaders() {
-        constexpr std::size_t ShadersPerFrame = 3;
+    bool Renderer::WarmSomeShaders(Clock::duration budget) {
+        constexpr std::size_t ShadersAtATime = 3;
         constexpr UINT Side = 4;
         if (!warmTarget_) {
             D3D11_TEXTURE2D_DESC description{};
@@ -516,11 +516,16 @@ namespace MatchLedger::MapLookGpu {
         context_->OMSetRenderTargets(1, warmTarget_.GetAddressOf(), warmDepth_.Get());
         context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
         Bound bound;
-        for (std::size_t i = 0; i < ShadersPerFrame && warmedItems_ < toWarm_.size(); ++i) {
-            const Item& item = *toWarm_[warmedItems_++];
-            context_->OMSetBlendState(shadings_[static_cast<std::size_t>(item.shading)].blend, nullptr, 0xffffffff);
-            DrawItem(item, bound);
-        }
+        const auto until = Clock::now() + budget;
+        do {
+            for (std::size_t i = 0; i < ShadersAtATime && warmedItems_ < toWarm_.size(); ++i) {
+                const Item& item = *toWarm_[warmedItems_++];
+                context_->OMSetBlendState(shadings_[static_cast<std::size_t>(item.shading)].blend, nullptr, 0xffffffff);
+                DrawItem(item, bound);
+            }
+            // The driver does its work on a draw as the draw is sent, so the flush is what takes the time.
+            context_->Flush();
+        } while (warmedItems_ < toWarm_.size() && Clock::now() < until);
 
         context_->OMSetRenderTargets(0, nullptr, nullptr);
         if (warmedItems_ < toWarm_.size()) return false;

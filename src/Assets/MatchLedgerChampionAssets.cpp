@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "Anticheat/DeviceCatalogue.h"
+#include "Assets/MatchLedgerBaked.h"
 #include "Assets/MatchLedgerChampionLook.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerGlb.h"
@@ -200,6 +201,35 @@ namespace MatchLedger::ChampionAssets {
         constexpr const char* ReadingEmotes = "Loading emotes";
         constexpr const char* ReadingMounts = "Loading mounts";
 
+        // What Baked keeps of a model once its tree is read, without its bodies and clips: other looks share those, so
+        // each is kept once, apart, and found again by the meshes named here.
+        struct KeptModel {
+            Model model;
+            Found mesh;
+            std::optional<Found> weapon;
+            std::optional<Found> ultMesh;
+            int tree = 0;
+            int heldDevice = 0; // Whose shots are read with the model, 0 for none.
+            int lod = 0;        // What the bodies were read at.
+        };
+
+        // As a model's: the arms and the held model are kept apart unless baked for this look alone.
+        struct KeptHands {
+            Hands hands;
+            Found held;
+            std::optional<Found> arms;
+            bool ownArms = false;
+            bool ownWeapon = false;
+        };
+
+        // As a model's, the rider's clips with it. `none` for a look with no mount to ride.
+        struct KeptMount {
+            Mount mount;
+            Found mesh;
+            Found set;
+            bool none = false;
+        };
+
         class Service {
         public:
             void Request(std::span<const Look> looks) {
@@ -354,17 +384,18 @@ namespace MatchLedger::ChampionAssets {
                         key,
                         [this, device, generation = generation_](const Call& call) {
                             if (!Current(generation)) return;
-                            DeviceView view;
-                            try {
-                                view = ReadViewOfDevice(call, device, [&](const std::string& formClass) {
-                                    const auto* scripts = Scripts(call);
-                                    return scripts ? ReadScriptedFieldOfView(call, TgGamePackage(), *scripts, formClass) : std::nullopt;
-                                });
-                            } catch (const std::exception&) {
-                                view.known = true;
-                            }
+                            const auto view = Baked::Kept<DeviceView>(Baked::Key("device view", device), [&](DeviceView& read) {
+                                try {
+                                    read = ReadViewOfDevice(call, device, [&](const std::string& formClass) {
+                                        const auto* scripts = Scripts(call);
+                                        return scripts ? ReadScriptedFieldOfView(call, TgGamePackage(), *scripts, formClass) : std::nullopt;
+                                    });
+                                } catch (const std::exception&) {
+                                    read.known = true;
+                                }
+                            });
                             std::scoped_lock lock(mutex_);
-                            if (generation == generation_) views_[device] = view;
+                            if (generation == generation_) views_[device] = *view;
                         },
                         priority, ReadingWeapons);
                 }
@@ -382,14 +413,15 @@ namespace MatchLedger::ChampionAssets {
                     GameFiles::Run(
                         [this, group, generation = generation_](const Call& call) {
                             if (!Current(generation)) return;
-                            StatusLook look;
-                            try {
-                                look = ReadStatusLookOf(call, group);
-                            } catch (const std::exception&) {
-                            }
-                            look.known = true;
+                            const auto look = Baked::Kept<StatusLook>(Baked::Key("status look", group), [&](StatusLook& read) {
+                                try {
+                                    read = ReadStatusLookOf(call, group);
+                                } catch (const std::exception&) {
+                                }
+                                read.known = true;
+                            });
                             std::scoped_lock lock(mutex_);
-                            if (generation == generation_) statusLooks_[group] = std::move(look);
+                            if (generation == generation_) statusLooks_[group] = *look;
                         },
                         GameFiles::Priority::Normal, ReadingEffects);
                 }
@@ -414,14 +446,15 @@ namespace MatchLedger::ChampionAssets {
                 GameFiles::Run(
                     [this, material, generation = generation_, sizing = limits_.overlays, quality = limits_.materialQuality, skyLight = limits_.skyLight](const Call& call) {
                         if (!Current(generation)) return;
-                        OverlayLook look;
-                        try {
-                            look = ReadOverlayOf(call, material, sizing, quality, skyLight);
-                        } catch (const std::exception&) {
-                        }
-                        look.known = true;
+                        const auto look = Baked::Kept<OverlayLook>(Baked::Key("overlay", material, sizing, quality, skyLight), [&](OverlayLook& read) {
+                            try {
+                                read = ReadOverlayOf(call, material, sizing, quality, skyLight);
+                            } catch (const std::exception&) {
+                            }
+                            read.known = true;
+                        });
                         std::scoped_lock lock(mutex_);
-                        if (generation == generation_) overlays_[material] = std::move(look);
+                        if (generation == generation_) overlays_[material] = *look;
                     },
                     GameFiles::Priority::Normal, ReadingEffects);
             }
@@ -468,11 +501,12 @@ namespace MatchLedger::ChampionAssets {
                 GameFiles::Run(
                     [this, generation = generation_](const Call& call) {
                         if (!Current(generation)) return;
-                        auto shakes = std::make_shared<CameraShakes>();
-                        try {
-                            *shakes = ReadCameraShakesOf(call);
-                        } catch (const std::exception&) {
-                        }
+                        auto shakes = Baked::Kept<CameraShakes>(Baked::Key("camera shakes"), [&](CameraShakes& read) {
+                            try {
+                                read = ReadCameraShakesOf(call);
+                            } catch (const std::exception&) {
+                            }
+                        });
                         std::scoped_lock lock(mutex_);
                         if (generation == generation_) shakes_ = std::move(shakes);
                     },
@@ -658,16 +692,39 @@ namespace MatchLedger::ChampionAssets {
                 bool assembly = false;
                 std::string arrival; // An assembly's, as ReadArrival gives it.
                 std::pair<std::string, std::string> lobbyClips; // A lobby look's, as ReadLobbyClips gives them.
+                int heldDevice = 0; // As KeptModel's.
+                std::string kept;   // The model's key in Baked.
+                Baked::Steady steady;
             };
+
+            // What hands a model to Baked once nothing more is to be read for it.
+            struct ModelKeep {
+                std::string kept;
+                std::shared_ptr<KeptModel> record;
+                Baked::Steady steady;
+            };
+
+            static std::string BodyKept(const Found& mesh, const Limits& limits) {
+                return Baked::Key("body", mesh, limits.lod, limits.textures, limits.materialQuality, limits.skyLight);
+            }
+
+            static std::string ClipsKept(const Found& mesh, const std::optional<Found>& weapon, const Limits& limits) {
+                return Baked::Key("clips", mesh, weapon, limits.lod);
+            }
 
             void Load(const Call& call, const Look& look, unsigned generation, bool forceModestLod = false) {
                 if (!Current(generation)) return;
                 Limits limits = CurrentLimits();
+                const std::string kept = Baked::Key("model", look, limits);
+                if (LoadKeptModel(call, look, generation, kept, limits)) return;
                 if (forceModestLod) limits.lod = ModestLevelOfDetail;
+                const Baked::Steady steady;
                 try {
                     // Baking takes about as long as reading, so the tool goes on to the next model meanwhile.
                     auto files = std::make_shared<ModelFiles>(ReadModelFiles(call, look, generation, limits));
                     files->limits = limits;
+                    files->kept = kept;
+                    files->steady = steady;
                     FetchLookImports(call, files->mesh, files->body, limits.materialQuality);
                     if (files->weapon) FetchLookImports(call, *files->weapon, files->held, limits.materialQuality);
                     if (files->ultMesh) FetchLookImports(call, *files->ultMesh, files->ultBody, limits.materialQuality);
@@ -675,6 +732,45 @@ namespace MatchLedger::ChampionAssets {
                 } catch (const std::exception& failure) {
                     Publish(look, generation, {Status::Failed, nullptr, failure.what()}, {});
                 }
+            }
+
+            // A model Baked keeps, put together with the bodies and clips kept apart from it. False when any of it is missing.
+            bool LoadKeptModel(const Call& call, const Look& look, unsigned generation, const std::string& kept, Limits limits) {
+                const auto known = Baked::Find<KeptModel>(kept);
+                if (!known) return false;
+                limits.lod = known->lod;
+                Model& model = known->model;
+                model.body = Known(bodies_, known->mesh, generation, BodyKept(known->mesh, limits));
+                if (known->weapon) model.weapon = Known(bodies_, *known->weapon, generation, BodyKept(*known->weapon, limits));
+                model.clips = Known(clips_, std::pair(known->mesh, known->weapon), generation, ClipsKept(known->mesh, known->weapon, limits));
+                if (!model.body || !model.clips || (known->weapon && !model.weapon)) return false;
+                if (model.ultimateForm) {
+                    if (!known->ultMesh) return false;
+                    model.ultimateForm->body = Known(bodies_, *known->ultMesh, generation, BodyKept(*known->ultMesh, limits));
+                    model.ultimateForm->clips = Known(clips_, std::pair(*known->ultMesh, std::optional<Found>{}), generation, ClipsKept(*known->ultMesh, std::nullopt, limits));
+                    if (!model.ultimateForm->body || !model.ultimateForm->clips) return false;
+                }
+                {
+                    std::scoped_lock lock(mutex_);
+                    if (generation != generation_) return true;
+                    wornBodies_[look] = {known->mesh, known->tree};
+                    entries_[look] = {Status::Ready, std::shared_ptr<const Model>(known, &model), {}};
+                }
+                LoadHeldWeapon(call, known->heldDevice, look, generation);
+                return true;
+            }
+
+            // The model as it is shown from now on, handed to Baked without what is kept apart.
+            static void KeepModel(const ModelKeep& keep, const Model& model) {
+                if (!keep.record || !keep.steady) return;
+                KeptModel& record = *keep.record;
+                record.model = model;
+                record.model.body = nullptr;
+                record.model.weapon = nullptr;
+                record.model.clips = nullptr;
+                if (record.model.ultimateForm) record.model.ultimateForm->body = nullptr;
+                if (record.model.ultimateForm) record.model.ultimateForm->clips = nullptr;
+                Baked::Keep<KeptModel>(keep.kept, keep.record);
             }
 
             void Bake(const Look& look, unsigned generation, ModelFiles& files) {
@@ -685,14 +781,14 @@ namespace MatchLedger::ChampionAssets {
                     const Quality::TextureSizing& imageSize = files.limits.textures;
                     const int quality = files.limits.materialQuality;
                     const bool skyLight = files.limits.skyLight;
-                    model.body = Shared(bodies_, files.mesh, generation, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, imageSize, quality, skyLight)); });
+                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, imageSize, quality, skyLight)); });
                     try {
-                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(files.weapon->package), LookFrom(files.weapon->package, imageSize, quality, skyLight)); });
+                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(files.weapon->package), LookFrom(files.weapon->package, imageSize, quality, skyLight)); });
                     } catch (const std::exception&) {
                         files.weapon.reset();
                     }
                     const auto bakeClips = [&](bool lastTry) {
-                        return Shared(clips_, std::pair(files.mesh, files.weapon), generation, [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets), lastTry ? std::move(files.weaponClips) : files.weaponClips); });
+                        return Shared(clips_, std::pair(files.mesh, files.weapon), generation, ClipsKept(files.mesh, files.weapon, files.limits), files.steady, [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets), lastTry ? std::move(files.weaponClips) : files.weaponClips); });
                     };
                     try {
                         model.clips = bakeClips(!model.weapon);
@@ -706,8 +802,8 @@ namespace MatchLedger::ChampionAssets {
                     if (files.ultMesh && files.ultSet) {
                         try {
                             Model::UltimateForm ult;
-                            ult.body = Shared(bodies_, *files.ultMesh, generation, [&] { return ChampionModel::BakeMesh(std::move(files.ultBody), ChampionModel::MeshKind::Body, ShadingFrom(files.ultMesh->package), LookFrom(files.ultMesh->package, imageSize, quality, skyLight)); });
-                            ult.clips = Shared(clips_, std::pair(*files.ultMesh, std::optional<Found>{}), generation, [&] { return ChampionModel::BakeClips(std::move(files.ultClips), *ult.body, nullptr, ChampionModel::Viewpoint::ThirdPerson); });
+                            ult.body = Shared(bodies_, *files.ultMesh, generation, BodyKept(*files.ultMesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.ultBody), ChampionModel::MeshKind::Body, ShadingFrom(files.ultMesh->package), LookFrom(files.ultMesh->package, imageSize, quality, skyLight)); });
+                            ult.clips = Shared(clips_, std::pair(*files.ultMesh, std::optional<Found>{}), generation, ClipsKept(*files.ultMesh, std::nullopt, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.ultClips), *ult.body, nullptr, ChampionModel::Viewpoint::ThirdPerson); });
                             ult.intro = ult.clips->Find("intro");
                             ult.loop = ult.clips->Find("run_f");
                             if (ult.loop >= 0) model.ultimateForm = std::move(ult);
@@ -733,21 +829,24 @@ namespace MatchLedger::ChampionAssets {
                     }
                     loaded = {Status::Failed, nullptr, failure.what()};
                 }
-                Publish(look, generation, std::move(loaded), files.tree, files.mesh);
+                ModelKeep keep{files.kept, nullptr, files.steady};
+                if (loaded.model) keep.record = std::make_shared<KeptModel>(KeptModel{{}, files.mesh, files.weapon, files.ultMesh, files.tree.tree, files.heldDevice, files.limits.lod});
+                Publish(look, generation, std::move(loaded), files.tree, files.mesh, std::move(keep));
             }
 
-            void Publish(const Look& look, unsigned generation, Loaded loaded, const TreeJob& tree, const std::optional<Found>& mesh = std::nullopt) {
+            void Publish(const Look& look, unsigned generation, Loaded loaded, const TreeJob& tree, const std::optional<Found>& mesh = std::nullopt, ModelKeep keep = {}) {
                 std::scoped_lock lock(mutex_);
                 if (generation != generation_) return;
                 const bool ready = loaded.model != nullptr;
                 if (ready && mesh) wornBodies_[look] = {*mesh, tree.tree};
+                if (ready && !tree.set) KeepModel(keep, *loaded.model);
                 entries_[look] = std::move(loaded);
                 // Behind every model already waiting, as abilities can show a moment after the champion does.
-                if (ready && tree.set) GameFiles::Run([this, look, tree, generation](const Call& call) { AddTree(call, look, tree, generation); }, GameFiles::Priority::Normal, ReadingAbilities);
+                if (ready && tree.set) GameFiles::Run([this, look, tree, generation, keep = std::move(keep)](const Call& call) { AddTree(call, look, tree, generation, keep); }, GameFiles::Priority::Normal, ReadingAbilities);
             }
 
             // Gives a ready model the abilities, fire modes and hidden parts its tree and clip set say.
-            void AddTree(const Call& call, const Look& look, const TreeJob& job, unsigned generation) {
+            void AddTree(const Call& call, const Look& look, const TreeJob& job, unsigned generation, const ModelKeep& keep) {
                 if (!Current(generation)) return;
                 TreeFacts facts = TreeOf(call, job.tree, *job.set, false);
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
@@ -801,6 +900,7 @@ namespace MatchLedger::ChampionAssets {
                     effect.clip = model->clips->Find(name);
                     if (effect.clip >= 0 && model->sockets.contains(effect.effect.socket)) model->clipEffects.push_back(std::move(effect));
                 }
+                KeepModel(keep, *model);
                 entry->second.model = std::move(model);
             }
 
@@ -808,6 +908,7 @@ namespace MatchLedger::ChampionAssets {
             void LoadEmote(const Call& call, const Look& look, int emote, unsigned generation) {
                 std::shared_ptr<const Model> model;
                 WornBody worn;
+                int lod = 0;
                 {
                     std::scoped_lock lock(mutex_);
                     const auto entry = entries_.find(look);
@@ -815,14 +916,26 @@ namespace MatchLedger::ChampionAssets {
                     if (generation != generation_ || entry == entries_.end() || !entry->second.model || found == wornBodies_.end()) return;
                     model = entry->second.model;
                     worn = found->second;
+                    lod = limits_.lod;
                 }
+                // The clips are baked for the model's bodies, which are the look's at this level of detail.
+                const std::string kept = Baked::Key("emote", look, emote, lod);
+                if (const auto known = Baked::Find<Baked::Maybe<Emote>>(kept)) {
+                    std::scoped_lock lock(mutex_);
+                    if (generation == generation_) emotes_[{look, emote}] = known->value;
+                    return;
+                }
+                const Baked::Steady steady;
                 std::vector<std::uint8_t> file;
                 std::vector<ChampionMoves::ScaleNames> scales;
                 try {
                     OpenTables(call);
                     const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", emote);
                     const auto set = device.is_object() ? FindResource(call, IntOf(device, "OWNER_ANIMSET_RES_ID"), "AnimSet") : std::nullopt;
-                    if (!set) return;
+                    if (!set) {
+                        if (steady) Baked::KeepMaybe<Emote>(kept, nullptr);
+                        return;
+                    }
                     file = ReadClips(call, *set, worn.mesh);
                     if (worn.tree) {
                         PackageFiles packages;
@@ -831,13 +944,15 @@ namespace MatchLedger::ChampionAssets {
                     call("package.close", {{"path", set->package}});
                     call("package.close", {{"path", worn.mesh.package}});
                 } catch (const std::exception&) {
+                    if (steady) Baked::KeepMaybe<Emote>(kept, nullptr);
                     return;
                 }
-                GameFiles::RunAside([this, look, emote, generation, model, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), scales = std::move(scales)] {
+                GameFiles::RunAside([this, look, emote, generation, model, kept, steady, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), scales = std::move(scales)] {
                     if (!Current(generation)) return;
                     std::shared_ptr<const Emote> baked;
                     try {
                         baked = BakeEmote(std::move(*file), *model, scales);
+                        if (steady) Baked::KeepMaybe(kept, baked);
                     } catch (const std::exception&) {
                     }
                     std::scoped_lock lock(mutex_);
@@ -915,7 +1030,47 @@ namespace MatchLedger::ChampionAssets {
                 std::vector<std::uint8_t> body, clips, rider;
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
                 Limits limits;
+                Baked::Steady steady;
             };
+
+            static std::string MountClipsKept(const Found& set, const Found& mesh, const Limits& limits) {
+                return Baked::Key("mount clips", set, mesh, limits.lod);
+            }
+
+            static std::string RiderClipsKept(const Look& look, MountKind kind, const Limits& limits) {
+                return Baked::Key("rider clips", look, kind, limits.lod);
+            }
+
+            // A mount Baked keeps, put together with its body and clips, which are kept apart. False when any of it is missing.
+            bool LoadKeptMount(const Look& look, int mountSkin, unsigned generation, const std::string& kept, const Limits& limits) {
+                const auto known = Baked::Find<KeptMount>(kept);
+                if (!known) return false;
+                if (known->none) return true;
+                Mount& mount = known->mount;
+                mount.body = Known(bodies_, known->mesh, generation, BodyKept(known->mesh, limits));
+                mount.clips = Known(mountClips_, std::pair(known->set, known->mesh), generation, MountClipsKept(known->set, known->mesh, limits));
+                mount.riderClips = Known(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, limits));
+                if (!mount.body || !mount.clips || !mount.riderClips) return false;
+                std::scoped_lock lock(mutex_);
+                if (generation == generation_) mounts_[{look, mountSkin}] = std::shared_ptr<const Mount>(known, &mount);
+                return true;
+            }
+
+            // Null for a look that turned out to have no mount to ride.
+            static void KeepMount(const std::string& kept, const MountFiles& files, const Mount* mount) {
+                if (!files.steady) return;
+                auto record = std::make_shared<KeptMount>();
+                record->none = !mount;
+                if (mount) {
+                    record->mount = *mount;
+                    record->mount.body = nullptr;
+                    record->mount.clips = nullptr;
+                    record->mount.riderClips = nullptr;
+                    record->mesh = files.mesh;
+                    record->set = files.set;
+                }
+                Baked::Keep<KeptMount>(kept, std::move(record));
+            }
 
             // A mount that can't be read stays null, and its champion rides on foot as before.
             void LoadMount(const Call& call, const Look& look, int mountSkin, unsigned generation) {
@@ -931,20 +1086,23 @@ namespace MatchLedger::ChampionAssets {
                     body = found->second.mesh;
                     limits = limits_;
                 }
+                const std::string kept = Baked::Key("mount", look, mountSkin, limits);
+                if (LoadKeptMount(look, mountSkin, generation, kept, limits)) return;
                 auto files = std::make_shared<MountFiles>();
                 files->limits = limits;
                 try {
-                    files->mount = ReadMountFiles(call, look, mountSkin, body, *files);
+                    files->mount = ReadMountFiles(call, look, mountSkin, body, generation, *files);
                 } catch (const std::exception&) {
-                    return;
+                    files->mount = nullptr;
                 }
-                if (!files->mount) return;
+                if (!files->mount) return KeepMount(kept, *files, nullptr);
                 FetchLookImports(call, files->mesh, files->body, limits.materialQuality);
-                GameFiles::RunAside([this, look, mountSkin, generation, model, files] {
+                GameFiles::RunAside([this, look, mountSkin, generation, model, files, kept] {
                     if (!Current(generation)) return;
                     std::shared_ptr<const Mount> baked;
                     try {
                         baked = BakeMount(look, *files, *model, generation);
+                        KeepMount(kept, *files, baked.get());
                     } catch (const std::exception&) {
                     }
                     std::scoped_lock lock(mutex_);
@@ -952,7 +1110,7 @@ namespace MatchLedger::ChampionAssets {
                 });
             }
 
-            std::shared_ptr<Mount> ReadMountFiles(const Call& call, const Look& look, int mountSkin, const Found& body, MountFiles& files) {
+            std::shared_ptr<Mount> ReadMountFiles(const Call& call, const Look& look, int mountSkin, const Found& body, unsigned generation, MountFiles& files) {
                 OpenTables(call);
                 const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                 if (!bot.is_object()) return nullptr;
@@ -977,17 +1135,13 @@ namespace MatchLedger::ChampionAssets {
                     if (files.seat.empty()) return nullptr;
                     mount->kind = MountKind::Seat;
                 }
-                std::shared_ptr<const ChampionModel::Body> known;
-                {
-                    std::scoped_lock lock(mutex_);
-                    if (const auto found = bodies_.find(*mesh); found != bodies_.end()) known = found->second;
-                }
+                const auto known = Known(bodies_, *mesh, generation, BodyKept(*mesh, files.limits));
                 if (!known) files.body = ReadMesh(call, *mesh, files.limits.lod, files.limits.textures.largest);
                 if (mount->kind != MountKind::Seat) mount->kind = KindOfSkeleton(known ? RootJointName(*known) : RootJointName(files.body));
                 const auto rider = FindRiderSet(call, bot, mount->kind);
                 if (!rider) return nullptr;
-                if (!Has(mountClips_, std::pair(*set, *mesh))) files.clips = ReadClips(call, *set, *mesh);
-                if (!Has(riderClips_, std::pair(look, mount->kind))) files.rider = ReadClips(call, *rider, body);
+                if (!Known(mountClips_, std::pair(*set, *mesh), generation, MountClipsKept(*set, *mesh, files.limits))) files.clips = ReadClips(call, *set, *mesh);
+                if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *rider, body);
                 mount->sockets = AlignedSockets(call, *mesh, *mesh);
                 try {
                     PackageFiles packages;
@@ -1028,9 +1182,9 @@ namespace MatchLedger::ChampionAssets {
 
             std::shared_ptr<const Mount> BakeMount(const Look& look, MountFiles& files, const Model& model, unsigned generation) {
                 Mount& mount = *files.mount;
-                mount.body = Shared(bodies_, files.mesh, generation, [&] { return ChampionModel::BakeMesh(std::move(files.body), ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, files.limits.textures, files.limits.materialQuality, files.limits.skyLight)); });
-                mount.clips = Shared(mountClips_, std::pair(files.set, files.mesh), generation, [&] { return ChampionModel::BakeClips(std::move(files.clips), *mount.body, nullptr, ChampionModel::Viewpoint::ThirdPerson, std::span(&files.seat, 1)); });
-                mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get()); });
+                mount.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, files.limits.textures, files.limits.materialQuality, files.limits.skyLight)); });
+                mount.clips = Shared(mountClips_, std::pair(files.set, files.mesh), generation, MountClipsKept(files.set, files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clips), *mount.body, nullptr, ChampionModel::Viewpoint::ThirdPerson, std::span(&files.seat, 1)); });
+                mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get()); });
                 mount.moves = ChampionMoves::FindRide(*mount.clips);
                 mount.riderMoves = ChampionMoves::FindRide(*mount.riderClips);
                 if (!files.seat.empty()) mount.seat = mount.clips->FindJoint(files.seat);
@@ -1054,6 +1208,19 @@ namespace MatchLedger::ChampionAssets {
 
             void LoadWeapon(const Call& call, const WeaponKey& weapon, unsigned generation, const std::optional<Look>& owner = std::nullopt) {
                 if (!Current(generation)) return;
+                auto modes = Baked::Kept<std::vector<ShotStyle>>(Baked::Key("weapon", weapon.device, weapon.skin, weapon.weaponSkin, weapon.projectile, owner), [&](std::vector<ShotStyle>& read) { read = ReadWeapon(call, weapon, owner); });
+                std::scoped_lock lock(mutex_);
+                if (generation != generation_) return;
+                const auto effectsPriority = readAhead_.contains(Keyed(weapon.Name())) ? GameFiles::Priority::Idle : GameFiles::Priority::Normal;
+                for (const auto& mode : *modes) {
+                    if (const std::pair projectile{mode.projectile, mode.projectileAssembly}; mode.projectile && projectiles_.try_emplace(projectile).second) GameFiles::Run([this, projectile, generation](const Call& call) { LoadProjectile(call, projectile, generation); }, GameFiles::Priority::Normal, ReadingWeapons);
+                    if (mode.chain && chains_.try_emplace(mode.chain).second) GameFiles::Run([this, chain = mode.chain, generation](const Call& call) { LoadChain(call, chain, generation); }, GameFiles::Priority::Normal, ReadingWeapons);
+                    RequestEffectsOf(mode, effectsPriority);
+                }
+                weapons_[weapon] = std::move(modes);
+            }
+
+            std::vector<ShotStyle> ReadWeapon(const Call& call, const WeaponKey& weapon, const std::optional<Look>& owner) {
                 const int device = weapon.device;
                 std::vector<ShotStyle> modes;
                 // Read against a copy, so readsMutex_ isn't held while the tool answers; what is learned is kept.
@@ -1067,19 +1234,9 @@ namespace MatchLedger::ChampionAssets {
                 } catch (const std::exception&) {
                     // Its shots draw nothing, and the view carries on without them.
                 }
-                {
-                    std::scoped_lock lock(readsMutex_);
-                    classes_.merge(classes);
-                }
-                std::scoped_lock lock(mutex_);
-                if (generation != generation_) return;
-                const auto effectsPriority = readAhead_.contains(Keyed(weapon.Name())) ? GameFiles::Priority::Idle : GameFiles::Priority::Normal;
-                for (const auto& mode : modes) {
-                    if (const std::pair projectile{mode.projectile, mode.projectileAssembly}; mode.projectile && projectiles_.try_emplace(projectile).second) GameFiles::Run([this, projectile, generation](const Call& call) { LoadProjectile(call, projectile, generation); }, GameFiles::Priority::Normal, ReadingWeapons);
-                    if (mode.chain && chains_.try_emplace(mode.chain).second) GameFiles::Run([this, chain = mode.chain, generation](const Call& call) { LoadChain(call, chain, generation); }, GameFiles::Priority::Normal, ReadingWeapons);
-                    RequestEffectsOf(mode, effectsPriority);
-                }
-                weapons_[weapon] = std::make_shared<const std::vector<ShotStyle>>(std::move(modes));
+                std::scoped_lock lock(readsMutex_);
+                classes_.merge(classes);
+                return modes;
             }
 
             static void RequestEffectsOf(const ShotStyle& mode, GameFiles::Priority priority) {
@@ -1093,17 +1250,28 @@ namespace MatchLedger::ChampionAssets {
             // A projectile with nothing to draw stays null, as one still being read is.
             void LoadProjectile(const Call& call, std::pair<int, int> projectile, unsigned generation) {
                 if (!Current(generation)) return;
+                const std::string kept = Baked::Key("projectile", projectile.first, projectile.second);
+                if (const auto known = Baked::Find<Baked::Maybe<ProjectileMesh>>(kept)) {
+                    std::scoped_lock lock(mutex_);
+                    if (generation == generation_) projectiles_[projectile] = known->value;
+                    return;
+                }
+                const Baked::Steady steady;
                 std::optional<ProjectileFiles> files;
                 try {
                     files = ReadProjectileFiles(call, projectile.first, projectile.second);
                 } catch (const std::exception&) {
                 }
-                if (!files) return;
-                GameFiles::RunAside([this, projectile, generation, files = std::make_shared<ProjectileFiles>(std::move(*files))] {
+                if (!files) {
+                    if (steady) Baked::KeepMaybe<ProjectileMesh>(kept, nullptr);
+                    return;
+                }
+                GameFiles::RunAside([this, projectile, generation, kept, steady, files = std::make_shared<ProjectileFiles>(std::move(*files))] {
                     if (!Current(generation)) return;
                     std::shared_ptr<const ProjectileMesh> mesh;
                     try {
                         mesh = BakeProjectile(std::move(*files));
+                        if (steady) Baked::KeepMaybe(kept, mesh);
                     } catch (const std::exception&) {
                     }
                     std::scoped_lock lock(mutex_);
@@ -1113,17 +1281,28 @@ namespace MatchLedger::ChampionAssets {
 
             void LoadChain(const Call& call, int assembly, unsigned generation) {
                 if (!Current(generation)) return;
+                const std::string kept = Baked::Key("chain", assembly);
+                if (const auto known = Baked::Find<Baked::Maybe<ProjectileMesh>>(kept)) {
+                    std::scoped_lock lock(mutex_);
+                    if (generation == generation_) chains_[assembly] = known->value;
+                    return;
+                }
+                const Baked::Steady steady;
                 std::optional<ProjectileFiles> files;
                 try {
                     files = ReadChainFiles(call, assembly);
                 } catch (const std::exception&) {
                 }
-                if (!files) return;
-                GameFiles::RunAside([this, assembly, generation, files = std::make_shared<ProjectileFiles>(std::move(*files))] {
+                if (!files) {
+                    if (steady) Baked::KeepMaybe<ProjectileMesh>(kept, nullptr);
+                    return;
+                }
+                GameFiles::RunAside([this, assembly, generation, kept, steady, files = std::make_shared<ProjectileFiles>(std::move(*files))] {
                     if (!Current(generation)) return;
                     std::shared_ptr<const ProjectileMesh> mesh;
                     try {
                         mesh = BakeChain(std::move(*files));
+                        if (steady) Baked::KeepMaybe(kept, mesh);
                     } catch (const std::exception&) {
                     }
                     std::scoped_lock lock(mutex_);
@@ -1134,15 +1313,23 @@ namespace MatchLedger::ChampionAssets {
             // One that can't be read draws as a plain marker.
             void LoadPiece(const Call& call, int id, bool pets, unsigned generation) {
                 if (!Current(generation)) return;
+                const std::string kept = Baked::Key(pets ? "pet" : "deployable", id);
+                if (auto known = Baked::Find<PieceLook>(kept)) {
+                    std::scoped_lock lock(mutex_);
+                    if (generation == generation_) (pets ? pets_ : deployables_)[id] = std::move(known);
+                    return;
+                }
+                const Baked::Steady steady;
                 auto files = std::make_shared<PieceFiles>();
                 try {
                     *files = pets ? ReadPetFiles(call, id) : ReadDeployableFiles(call, id);
                 } catch (const std::exception&) {
                     files->look = std::make_shared<PieceLook>();
                 }
-                GameFiles::RunAside([this, id, pets, generation, files] {
+                GameFiles::RunAside([this, id, pets, generation, files, kept, steady] {
                     if (!Current(generation)) return;
                     auto look = BakePiece(*files);
+                    if (steady) Baked::Keep(kept, look);
                     std::scoped_lock lock(mutex_);
                     if (generation == generation_) (pets ? pets_ : deployables_)[id] = std::move(look);
                 });
@@ -1150,23 +1337,31 @@ namespace MatchLedger::ChampionAssets {
 
             void LoadWallPillar(const Call& call, int assembly, int skin, unsigned generation) {
                 if (!Current(generation)) return;
+                const std::string kept = Baked::Key("wall pillar", assembly, skin);
+                if (auto known = Baked::Find<WallPillar>(kept)) {
+                    std::scoped_lock lock(mutex_);
+                    if (generation == generation_) wallPillars_[{assembly, skin}] = std::move(known);
+                    return;
+                }
+                const Baked::Steady steady;
                 auto files = std::make_shared<WallPillarFiles>();
                 try {
                     *files = ReadWallPillarFiles(call, assembly, skin);
                 } catch (const std::exception&) {
                     files->pillar = std::make_shared<WallPillar>();
                 }
-                GameFiles::RunAside([this, assembly, skin, generation, files] {
+                GameFiles::RunAside([this, assembly, skin, generation, files, kept, steady] {
                     if (!Current(generation)) return;
                     auto pillar = BakeWallPillar(*files);
+                    if (steady) Baked::Keep(kept, pillar);
                     std::scoped_lock lock(mutex_);
                     if (generation == generation_) wallPillars_[{assembly, skin}] = std::move(pillar);
                 });
             }
 
             // With the model, since asking only at the first shot seen would start the tool again.
-            void LoadHeldWeapon(const Call& call, const Json& device, const Look& look, unsigned generation) {
-                const WeaponKey weapon{IntOf(device, "DEVICE_ID"), look.skin, look.weaponSkin};
+            void LoadHeldWeapon(const Call& call, int device, const Look& look, unsigned generation) {
+                const WeaponKey weapon{device, look.skin, look.weaponSkin};
                 {
                     std::scoped_lock lock(mutex_);
                     if (!weapon.device || generation != generation_ || !weapons_.try_emplace(weapon).second) return;
@@ -1189,23 +1384,58 @@ namespace MatchLedger::ChampionAssets {
                 Quality::TextureSizing textures{HandsTextureSize};
                 int materialQuality = 0;
                 bool skyLight = false;
+                Baked::Steady steady;
             };
+
+            static std::string HandBodyKept(const Found& mesh, const Limits& limits) {
+                return Baked::Key("hand body", mesh, limits.hands, limits.materialQuality, limits.skyLight);
+            }
+
+            static std::string HandClipsKept(const Found& held, const std::optional<Found>& arms) {
+                return Baked::Key("hand clips", held, arms);
+            }
+
+            // As LoadKeptModel.
+            bool LoadKeptHands(const Look& look, unsigned generation, const std::string& kept, const Limits& limits) {
+                const auto known = Baked::Find<KeptHands>(kept);
+                if (!known) return false;
+                Hands& hands = known->hands;
+                if (!known->ownArms) hands.arms = Known(handBodies_, known->arms ? *known->arms : known->held, generation, HandBodyKept(known->arms ? *known->arms : known->held, limits));
+                if (known->arms && !known->ownWeapon) hands.weapon = Known(handBodies_, known->held, generation, HandBodyKept(known->held, limits));
+                hands.clips = Known(handClips_, std::pair(known->held, known->arms), generation, HandClipsKept(known->held, known->arms));
+                if (!hands.arms || !hands.clips || (known->arms && !hands.weapon)) return false;
+                PublishHands(look, generation, {Status::Ready, std::shared_ptr<const Hands>(known, &hands), {}});
+                return true;
+            }
+
+            static void KeepHands(const std::string& kept, const HandFiles& files, const Hands& hands) {
+                auto record = std::make_shared<KeptHands>(KeptHands{hands, files.held, files.arms, !files.arms && files.onDemand, files.onDemand.has_value()});
+                if (!record->ownArms) record->hands.arms = nullptr;
+                if (!record->ownWeapon) record->hands.weapon = nullptr;
+                record->hands.clips = nullptr;
+                Baked::Keep<KeptHands>(kept, std::move(record));
+            }
 
             void LoadHands(const Call& call, const Look& look, unsigned generation) {
                 if (!Current(generation)) return;
                 const Limits limits = CurrentLimits();
+                const std::string kept = Baked::Key("hands", look, limits.hands, limits.materialQuality, limits.skyLight);
+                if (LoadKeptHands(look, generation, kept, limits)) return;
+                const Baked::Steady steady;
                 try {
-                    auto files = std::make_shared<HandFiles>(ReadHandFiles(call, look, limits.hands.largest));
+                    auto files = std::make_shared<HandFiles>(ReadHandFiles(call, look, generation, limits));
+                    files->steady = steady;
                     files->textures = limits.hands;
                     files->materialQuality = limits.materialQuality;
                     files->skyLight = limits.skyLight;
                     FetchLookImports(call, files->arms ? *files->arms : files->held, files->armsFile, limits.materialQuality, files->arms ? std::nullopt : files->onDemand);
                     if (files->arms) FetchLookImports(call, files->held, files->heldFile, limits.materialQuality, files->onDemand);
-                    GameFiles::RunAside([this, look, generation, files] {
+                    GameFiles::RunAside([this, look, generation, files, kept, limits] {
                         if (!Current(generation)) return;
                         LoadedHands loaded;
                         try {
-                            loaded = {Status::Ready, BakeHands(*files, generation), {}};
+                            loaded = {Status::Ready, BakeHands(*files, generation, limits), {}};
+                            if (files->steady) KeepHands(kept, *files, *loaded.hands);
                         } catch (const std::exception& failure) {
                             loaded = {Status::Failed, nullptr, failure.what()};
                         }
@@ -1502,11 +1732,12 @@ namespace MatchLedger::ChampionAssets {
 
             void LoadAbilityEffects(const Call& call, const Look& look, unsigned generation) {
                 if (!Current(generation)) return;
-                auto effects = std::make_shared<AbilityEffects>();
-                try {
-                    *effects = ReadAbilityEffectRows(call, look);
-                } catch (const std::exception&) {
-                }
+                auto effects = Baked::Kept<AbilityEffects>(Baked::Key("ability effects", look), [&](AbilityEffects& read) {
+                    try {
+                        read = ReadAbilityEffectRows(call, look);
+                    } catch (const std::exception&) {
+                    }
+                });
                 std::scoped_lock lock(mutex_);
                 if (generation == generation_) abilityEffects_[look] = std::move(effects);
             }
@@ -1696,12 +1927,12 @@ namespace MatchLedger::ChampionAssets {
 
             ModelFiles ReadModelFiles(const Call& call, const Look& look, unsigned generation, const Limits& limits) {
                 OpenTables(call);
-                if (look.champion == AssemblyMarker) return ReadAssemblyModelFiles(call, WornAssembly(call, WornAssembly(call, look.profile, look.skin), look.weaponSkin), limits);
+                if (look.champion == AssemblyMarker) return ReadAssemblyModelFiles(call, WornAssembly(call, WornAssembly(call, look.profile, look.skin), look.weaponSkin), generation, limits);
                 const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                 if (bot.is_null()) throw std::runtime_error("No such champion.");
-                if (look.lobby) return ReadLobbyModelFiles(call, look, bot, limits);
+                if (look.lobby) return ReadLobbyModelFiles(call, look, bot, generation, limits);
                 const Json skeleton = SkeletonOf(call, bot);
-                if (skeleton.is_null()) return ReadRestingModelFiles(call, bot, limits);
+                if (skeleton.is_null()) return ReadRestingModelFiles(call, bot, generation, limits);
                 const Json sets = skeleton.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array());
                 const auto set = sets.empty() ? std::nullopt : FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
                 if (!set) throw std::runtime_error("This champion's clips were not found.");
@@ -1717,12 +1948,13 @@ namespace MatchLedger::ChampionAssets {
                 files.model->possessed = PossessedOf(call, bot);
                 files.model->possessedBot = PossessedBot(call, bot);
                 files.mesh = *mesh;
-                if (!Has(bodies_, *mesh)) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
+                if (!Has(bodies_, *mesh, generation, BodyKept(*mesh, limits))) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
                 try {
                     const Json held = HeldDevice(call, bot, ThirdPersonModel);
-                    LoadHeldWeapon(call, held.is_object() ? held : HeldDevice(call, bot, FirstPersonModel), look, generation);
+                    files.heldDevice = IntOf(held.is_object() ? held : HeldDevice(call, bot, FirstPersonModel), "DEVICE_ID");
+                    LoadHeldWeapon(call, files.heldDevice, look, generation);
                     if (held.is_object()) files.weapon = FindWornMesh(call, IntOf(held, ThirdPersonModel), look.weaponSkin);
-                    if (files.weapon && !Has(bodies_, *files.weapon)) files.held = ReadMesh(call, *files.weapon, limits.lod, limits.textures.largest);
+                    if (files.weapon && !Has(bodies_, *files.weapon, generation, BodyKept(*files.weapon, limits))) files.held = ReadMesh(call, *files.weapon, limits.lod, limits.textures.largest);
                 } catch (const std::exception&) {
                     files.weapon.reset();
                 }
@@ -1732,7 +1964,7 @@ namespace MatchLedger::ChampionAssets {
                     files.model->sockets.merge(AlignedSockets(call, *coreMesh, *mesh));
                     call("package.close", {{"path", coreMesh->package}});
                 }
-                if (!Has(clips_, std::pair(*mesh, files.weapon))) {
+                if (!Has(clips_, std::pair(*mesh, files.weapon), generation, ClipsKept(*mesh, files.weapon, limits))) {
                     files.clips = ReadClips(call, *set, *mesh);
                     try {
                         if (files.weapon) files.weaponClips = ReadClips(call, *set, *files.weapon);
@@ -1761,8 +1993,8 @@ namespace MatchLedger::ChampionAssets {
                         files.ultMesh = FindWornMesh(call, ultAsm, look.skin);
                         if (files.ultMesh && !ultSets.empty()) files.ultSet = FindResource(call, IntOf(ultSets[0], "ANIM_SET_RES_ID"), "AnimSet");
                         if (files.ultMesh && files.ultSet) {
-                            if (!Has(bodies_, *files.ultMesh)) files.ultBody = ReadMesh(call, *files.ultMesh, limits.lod, limits.textures.largest);
-                            if (!Has(clips_, std::pair(*files.ultMesh, std::optional<Found>{}))) files.ultClips = ReadClips(call, *files.ultSet, *files.ultMesh);
+                            if (!Has(bodies_, *files.ultMesh, generation, BodyKept(*files.ultMesh, limits))) files.ultBody = ReadMesh(call, *files.ultMesh, limits.lod, limits.textures.largest);
+                            if (!Has(clips_, std::pair(*files.ultMesh, std::optional<Found>{}), generation, ClipsKept(*files.ultMesh, std::nullopt, limits))) files.ultClips = ReadClips(call, *files.ultSet, *files.ultMesh);
                         } else {
                             files.ultMesh.reset();
                             files.ultSet.reset();
@@ -1790,7 +2022,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             // A deployable's skinned assembly with its anim set's clips, at the assembly's scale, its origin at its feet.
-            ModelFiles ReadAssemblyModelFiles(const Call& call, int id, const Limits& limits) {
+            ModelFiles ReadAssemblyModelFiles(const Call& call, int id, unsigned generation, const Limits& limits) {
                 const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", id);
                 const auto mesh = assembly.is_object() ? FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh") : std::nullopt;
                 const Json sets = assembly.is_object() ? assembly.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array()) : Json::array();
@@ -1803,8 +2035,8 @@ namespace MatchLedger::ChampionAssets {
                 files.mesh = *mesh;
                 files.assembly = true;
                 files.arrival = ReadArrival(call, assembly);
-                if (!Has(bodies_, *mesh)) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
-                if (!Has(clips_, std::pair(*mesh, std::optional<Found>{}))) files.clips = ReadClips(call, *set, *mesh);
+                if (!Has(bodies_, *mesh, generation, BodyKept(*mesh, limits))) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
+                if (!Has(clips_, std::pair(*mesh, std::optional<Found>{}), generation, ClipsKept(*mesh, std::nullopt, limits))) files.clips = ReadClips(call, *set, *mesh);
                 call("package.close", {{"path", mesh->package}});
                 call("package.close", {{"path", set->package}});
                 return files;
@@ -1812,7 +2044,7 @@ namespace MatchLedger::ChampionAssets {
 
             // The champion as their lobby shows them. The lobby assembly is the one the skin wears in place of the core's
             // preview, or that preview itself, and its clip set is the one holding the intro.
-            ModelFiles ReadLobbyModelFiles(const Call& call, const Look& look, const Json& bot, const Limits& limits) {
+            ModelFiles ReadLobbyModelFiles(const Call& call, const Look& look, const Json& bot, unsigned generation, const Limits& limits) {
                 const Json core = SkeletonOf(call, bot);
                 const int preview = core.is_object() ? IntOf(core, "PREVIEW_ASM_ID") : 0;
                 if (!preview) throw std::runtime_error("This champion has no lobby model.");
@@ -1854,13 +2086,13 @@ namespace MatchLedger::ChampionAssets {
                 files.model->scale = FloatOf(lobby, "SCALE", 1);
                 files.model->halfHeight = FloatOf(core, "COLLISION_HEIGHT", 0);
                 files.mesh = *mesh;
-                if (!Has(bodies_, *mesh)) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
+                if (!Has(bodies_, *mesh, generation, BodyKept(*mesh, limits))) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
                 try {
                     const Json held = HeldDevice(call, bot, ThirdPersonModel);
                     heldModel = held.is_object() ? IntOf(held, ThirdPersonModel) : 0;
                     if (heldModel) files.weapon = lobbyMesh(heldModel, look.weaponSkin);
                     if (!files.weapon && heldModel) files.weapon = FindWornMesh(call, heldModel, look.weaponSkin);
-                    if (files.weapon && !Has(bodies_, *files.weapon)) files.held = ReadMesh(call, *files.weapon, limits.lod, limits.textures.largest);
+                    if (files.weapon && !Has(bodies_, *files.weapon, generation, BodyKept(*files.weapon, limits))) files.held = ReadMesh(call, *files.weapon, limits.lod, limits.textures.largest);
                 } catch (const std::exception&) {
                     files.weapon.reset();
                 }
@@ -1869,7 +2101,7 @@ namespace MatchLedger::ChampionAssets {
                     files.model->sockets.merge(AlignedSockets(call, *skeletonMesh, *mesh));
                     call("package.close", {{"path", skeletonMesh->package}});
                 }
-                if (!Has(clips_, std::pair(*mesh, files.weapon))) {
+                if (!Has(clips_, std::pair(*mesh, files.weapon), generation, ClipsKept(*mesh, files.weapon, limits))) {
                     files.clips = ReadClips(call, *set, *mesh);
                     try {
                         if (files.weapon) files.weaponClips = ReadClips(call, *set, *files.weapon);
@@ -1908,7 +2140,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             // A bot with no skeleton of its own whose body is still a skeletal mesh, as the payload: that body at rest.
-            ModelFiles ReadRestingModelFiles(const Call& call, const Json& bot, const Limits& limits) {
+            ModelFiles ReadRestingModelFiles(const Call& call, const Json& bot, unsigned generation, const Limits& limits) {
                 const Json body = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(bot, "BODY_ASM_ID"));
                 const auto mesh = body.is_object() ? FindResource(call, IntOf(body, "MESH_RES_ID"), "SkeletalMesh") : std::nullopt;
                 if (!mesh) throw std::runtime_error("This champion has no skeleton.");
@@ -1918,7 +2150,7 @@ namespace MatchLedger::ChampionAssets {
                 files.model->halfHeight = body.value("COLLISION_HEIGHT", 0.0f);
                 files.mesh = *mesh;
                 files.resting = true;
-                if (!Has(bodies_, *mesh)) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
+                if (!Has(bodies_, *mesh, generation, BodyKept(*mesh, limits))) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
                 call("package.close", {{"path", mesh->package}});
                 return files;
             }
@@ -1965,7 +2197,8 @@ namespace MatchLedger::ChampionAssets {
                     if (!socket.joint.empty() && std::find(joints.begin(), joints.end(), socket.joint) == joints.end()) joints.push_back(socket.joint);
                 return joints;
             }
-            HandFiles ReadHandFiles(const Call& call, const Look& look, unsigned textureSize) {
+            HandFiles ReadHandFiles(const Call& call, const Look& look, unsigned generation, const Limits& limits) {
+                const unsigned textureSize = limits.hands.largest;
                 OpenTables(call);
                 const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                 if (bot.is_null()) throw std::runtime_error("No such champion.");
@@ -2001,10 +2234,10 @@ namespace MatchLedger::ChampionAssets {
                 files.arms = arms;
                 files.onDemand = AccursedArmSlotOf(call, bot, look);
                 // A held model with an on-demand slot is baked for each look, as the skin picks the slot's material.
-                if ((!arms && files.onDemand) || !Has(handBodies_, arms ? *arms : *held)) files.armsFile = ReadHandMesh(call, arms ? *arms : *held, textureSize);
-                if (arms && (files.onDemand || !Has(handBodies_, *held))) files.heldFile = ReadHandMesh(call, *held, textureSize);
+                if ((!arms && files.onDemand) || !Has(handBodies_, arms ? *arms : *held, generation, HandBodyKept(arms ? *arms : *held, limits))) files.armsFile = ReadHandMesh(call, arms ? *arms : *held, textureSize);
+                if (arms && (files.onDemand || !Has(handBodies_, *held, generation, HandBodyKept(*held, limits)))) files.heldFile = ReadHandMesh(call, *held, textureSize);
                 if (files.onDemand) AddFormedSlots(call, *files.onDemand, *held, Glb::MaterialNames(arms ? files.heldFile : files.armsFile));
-                if (!Has(handClips_, std::pair(*held, arms))) {
+                if (!Has(handClips_, std::pair(*held, arms), generation, HandClipsKept(*held, arms))) {
                     files.clipsFile = ReadClips(call, sets.front(), *held);
                     for (std::size_t each = 1; each < sets.size(); ++each)
                         files.clipsFile = Glb::WithAnimations(std::move(files.clipsFile), ReadClips(call, sets[each], *held));
@@ -2062,18 +2295,18 @@ namespace MatchLedger::ChampionAssets {
                 return files;
             }
 
-            std::shared_ptr<const Hands> BakeHands(HandFiles& files, unsigned generation) {
+            std::shared_ptr<const Hands> BakeHands(HandFiles& files, unsigned generation, const Limits& limits) {
                 Hands& hands = *files.hands;
                 const auto bake = [&](const Found& mesh, std::vector<std::uint8_t>& file, const std::optional<ChampionModel::ShownOnDemand>& onDemand) {
                     const auto read = [&] { return ChampionModel::BakeMesh(std::move(file), ChampionModel::MeshKind::Weapon, ShadingFrom(mesh.package), LookFrom(mesh.package, files.textures, files.materialQuality, files.skyLight, onDemand.has_value()), onDemand); };
-                    return onDemand ? read() : Shared(handBodies_, mesh, generation, read);
+                    return onDemand ? read() : Shared(handBodies_, mesh, generation, HandBodyKept(mesh, limits), files.steady, read);
                 };
                 hands.arms = bake(files.arms ? *files.arms : files.held, files.armsFile, files.arms ? std::nullopt : files.onDemand);
                 if (files.arms) hands.weapon = bake(files.held, files.heldFile, files.onDemand);
                 constexpr int UltimateAbility = 3;
                 if (files.onDemand) hands.onDemandAbility = UltimateAbility;
                 // Against the mesh the set belongs to, whichever the arms then follow by their joints' names.
-                hands.clips = Shared(handClips_, std::pair(files.held, files.arms), generation, [&] { return ChampionModel::BakeClips(std::move(files.clipsFile), *hands.arms, hands.weapon.get(), ChampionModel::Viewpoint::FirstPerson, JointsOf(hands.sockets)); });
+                hands.clips = Shared(handClips_, std::pair(files.held, files.arms), generation, HandClipsKept(files.held, files.arms), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clipsFile), *hands.arms, hands.weapon.get(), ChampionModel::Viewpoint::FirstPerson, JointsOf(hands.sockets)); });
                 hands.moves = ChampionMoves::FindHands(*hands.clips, files.tree.slots);
                 hands.moves.tree.chargeSeconds = files.chargeSeconds;
                 hands.moves.tree.supportChargeSeconds = files.supportChargeSeconds;
@@ -2114,19 +2347,33 @@ namespace MatchLedger::ChampionAssets {
                 return trees_.try_emplace(tree, std::move(facts)).first->second;
             }
 
-            template<typename Key, typename Baked>
-            bool Has(const std::map<Key, std::shared_ptr<const Baked>>& known, const Key& key) {
-                std::scoped_lock lock(mutex_);
-                return known.contains(key);
-            }
-
-            template<typename Key, typename Baked, typename Read>
-            std::shared_ptr<const Baked> Shared(std::map<Key, std::shared_ptr<const Baked>>& known, const Key& key, unsigned generation, const Read& read) {
+            // A part looks share, from those in memory or else from what Baked keeps as `kept`, which then joins them.
+            // Null for one in neither.
+            template<typename Key, typename Part>
+            std::shared_ptr<const Part> Known(std::map<Key, std::shared_ptr<const Part>>& known, const Key& key, unsigned generation, const std::string& kept) {
                 {
                     std::scoped_lock lock(mutex_);
                     if (const auto found = known.find(key); found != known.end()) return found->second;
                 }
-                std::shared_ptr<const Baked> baked = read();
+                std::shared_ptr<const Part> part = Baked::Find<Part>(kept);
+                if (!part) return nullptr;
+                std::scoped_lock lock(mutex_);
+                return generation == generation_ ? known.try_emplace(key, part).first->second : part;
+            }
+
+            template<typename Key, typename Part>
+            bool Has(std::map<Key, std::shared_ptr<const Part>>& known, const Key& key, unsigned generation, const std::string& kept) {
+                return Known(known, key, generation, kept) != nullptr;
+            }
+
+            template<typename Key, typename Part, typename Read>
+            std::shared_ptr<const Part> Shared(std::map<Key, std::shared_ptr<const Part>>& known, const Key& key, unsigned generation, const std::string& kept, const Baked::Steady& steady, const Read& read) {
+                {
+                    std::scoped_lock lock(mutex_);
+                    if (const auto found = known.find(key); found != known.end()) return found->second;
+                }
+                std::shared_ptr<const Part> baked = read();
+                if (steady) Baked::Keep(kept, baked);
                 std::scoped_lock lock(mutex_);
                 if (generation == generation_) known[key] = baked;
                 return baked;

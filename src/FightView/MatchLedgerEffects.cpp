@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Assets/MatchLedgerBaked.h"
 #include "Support/MatchLedgerText.h"
 
 namespace MatchLedger::Effects {
@@ -115,6 +116,9 @@ namespace MatchLedger::Effects {
             void Load(const Call& call, SystemId id, const std::string& name, unsigned generation, const Limits& limits) {
                 const auto priority = Start(id, generation);
                 if (!priority) return;
+                const std::string kept = Baked::Key("effect", name, limits);
+                if (const auto known = Baked::Find<Baked::Maybe<System>>(kept)) return Publish(id, generation, known->value);
+                const Baked::Steady steady;
                 // A system a picture shows now is built ahead of the work waiting aside: tens of milliseconds against a
                 // champion's bake of hundreds.
                 const auto aside = *priority == GameFiles::Priority::Urgent ? &GameFiles::RunAsideFirst : &GameFiles::RunAside;
@@ -126,12 +130,13 @@ namespace MatchLedger::Effects {
                         decal = ReadDecal(call, name);
                     } catch (const std::exception&) {
                     }
-                    if (!decal) return Publish(id, generation, nullptr);
-                    aside([this, id, generation, decal = std::make_shared<DecalFiles>(std::move(*decal))] {
+                    if (!decal) return PublishMissing(id, generation, kept, steady);
+                    aside([this, id, generation, kept, steady, decal = std::make_shared<DecalFiles>(std::move(*decal))] {
                         if (!Current(generation)) return;
                         std::shared_ptr<const System> system;
                         try {
                             system = BuildDecal(*decal);
+                            if (steady) Baked::KeepMaybe(kept, system);
                         } catch (const std::exception&) {
                         }
                         Publish(id, generation, std::move(system));
@@ -144,21 +149,27 @@ namespace MatchLedger::Effects {
                 } catch (const std::exception&) {
                     // Missing: the shot keeps its plain shape.
                 }
-                if (!files) return Publish(id, generation, nullptr);
+                if (!files) return PublishMissing(id, generation, kept, steady);
                 std::shared_ptr<const EffectLook::Fetched> startup;
                 try {
                     startup = EffectLook::Prefetch(call, files->package, MaterialNamesIn(*files), limits.materialQuality);
                 } catch (const std::exception&) {
                 }
-                aside([this, id, generation, files = std::make_shared<Files>(std::move(*files)), startup, limits] {
+                aside([this, id, generation, kept, steady, files = std::make_shared<Files>(std::move(*files)), startup, limits] {
                     if (!Current(generation)) return;
                     std::shared_ptr<const System> system;
                     try {
                         system = Parse(*files, startup, limits);
+                        if (steady) Baked::KeepMaybe(kept, system);
                     } catch (const std::exception&) {
                     }
                     Publish(id, generation, std::move(system));
                 });
+            }
+
+            void PublishMissing(SystemId id, unsigned generation, const std::string& kept, const Baked::Steady& steady) {
+                if (steady) Baked::KeepMaybe<System>(kept, nullptr);
+                Publish(id, generation, nullptr);
             }
 
             std::mutex mutex_;
@@ -192,6 +203,10 @@ namespace MatchLedger::Effects {
     SystemId WithParameters(SystemId system, std::span<const Parameter> parameters) {
         const auto name = Instance().NameOf(system);
         return name ? Intern(*name, parameters) : 0;
+    }
+
+    std::string NameOf(SystemId system) {
+        return Instance().NameOf(system).value_or(std::string());
     }
 
     SystemId InternDecal(const DecalMaterials& materials, float width, float height) {

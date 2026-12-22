@@ -2,6 +2,7 @@
 #include <utility>
 #include "Product/MatchLedgerQuality.h"
 #include "Product/MatchLedgerRuntime.h"
+#include "Assets/MatchLedgerGameFiles.h"
 #include "Audio/MatchLedgerSoundPlayer.h"
 #ifdef _WIN32
 #include "Storage/MatchLedgerLiveUpload.h"
@@ -86,6 +87,8 @@ namespace {
         MatchLedger::Ui::SetShowStreaks(true);
         MatchLedger::Ui::SetAsTheySawIt(false);
         MatchLedger::Ui::SetLoadReplaysAhead(true);
+        MatchLedger::GameFiles::KeepLoads(true);
+        MatchLedger::GameFiles::UseSpare(true);
         MatchLedger::Ui::SetSetupDone(false);
         MatchLedger::Quality::SetPreset(MatchLedger::Quality::Preset::MatchGame);
         MatchLedger::Quality::SetCustomLevels({});
@@ -118,6 +121,8 @@ namespace {
             if (features.contains("matchLedgerKillStreaks")) MatchLedger::Ui::SetShowStreaks(features.at("matchLedgerKillStreaks").get<bool>());
             if (features.contains("matchLedgerAsTheySawIt")) MatchLedger::Ui::SetAsTheySawIt(features.at("matchLedgerAsTheySawIt").get<bool>());
             if (features.contains("matchLedgerLoadReplaysAhead")) MatchLedger::Ui::SetLoadReplaysAhead(features.at("matchLedgerLoadReplaysAhead").get<bool>());
+            if (features.contains("matchLedgerKeepLoads")) MatchLedger::GameFiles::KeepLoads(features.at("matchLedgerKeepLoads").get<bool>());
+            if (features.contains("matchLedgerUseSpare")) MatchLedger::GameFiles::UseSpare(features.at("matchLedgerUseSpare").get<bool>());
             if (features.contains("matchLedgerSetupDone")) MatchLedger::Ui::SetSetupDone(features.at("matchLedgerSetupDone").get<bool>());
             if (features.contains("matchLedgerViewQuality") && features.at("matchLedgerViewQuality").is_string()) MatchLedger::Quality::SetPreset(QualityFromName(features.at("matchLedgerViewQuality").get<std::string>()));
             if (features.contains("matchLedgerViewQualityLevels") && features.at("matchLedgerViewQualityLevels").is_object()) MatchLedger::Quality::SetCustomLevels(QualityLevelsFrom(features.at("matchLedgerViewQualityLevels")));
@@ -146,6 +151,8 @@ namespace {
         features["matchLedgerKillStreaks"] = MatchLedger::Ui::ShowStreaks();
         features["matchLedgerAsTheySawIt"] = MatchLedger::Ui::AsTheySawIt();
         features["matchLedgerLoadReplaysAhead"] = MatchLedger::Ui::LoadReplaysAhead();
+        features["matchLedgerKeepLoads"] = MatchLedger::GameFiles::KeepsLoads();
+        features["matchLedgerUseSpare"] = MatchLedger::GameFiles::UsesSpare();
         features["matchLedgerSetupDone"] = MatchLedger::Ui::SetupDone();
         features["matchLedgerViewQuality"] = QualityName(MatchLedger::Quality::CurrentPreset());
         features["matchLedgerViewQualityLevels"] = QualityLevelsJson(MatchLedger::Quality::CustomLevels());

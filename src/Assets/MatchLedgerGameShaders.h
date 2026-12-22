@@ -1,12 +1,14 @@
 #pragma once
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 #include "src/Game/GamePackage.h"
@@ -91,6 +93,13 @@ namespace MatchLedger::GameShaders {
         float time = 0;                         // Seconds. Read from the values Evaluate is given, never from those under them.
         const ParameterValues* under = nullptr; // Asked for what these don't have.
     };
+
+    // What Blob keeps of them: `under` points at a draw's own values and is null in any that are kept.
+    template<typename Archive, typename Values>
+        requires std::same_as<std::remove_const_t<Values>, ParameterValues>
+    void BlobFields(Archive& archive, Values& values) {
+        archive(values.scalars, values.vectors, values.time);
+    }
 
     // Always an answer: odd input gives zeros.
     std::array<float, 4> Evaluate(const UniformTable& table, int root, const ParameterValues& values);

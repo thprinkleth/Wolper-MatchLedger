@@ -6,17 +6,21 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <concepts>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <iterator>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
+#include "Assets/MatchLedgerBaked.h"
 #include "Assets/MatchLedgerGameFiles.h"
 #include "FightView/MatchLedgerD3D11Util.h"
 #include "Product/MatchLedgerRuntime.h"
@@ -143,6 +147,12 @@ namespace MatchLedger::HudArt {
             ImVec2 uv1{1, 1};
             std::vector<std::vector<std::uint8_t>> levels;
         };
+
+        template<typename Archive, typename Self>
+            requires std::same_as<std::remove_const_t<Self>, Decoded>
+        void BlobFields(Archive& archive, Self& decoded) {
+            archive(decoded.width, decoded.height, decoded.shownWidth, decoded.shownHeight, decoded.uv1.x, decoded.uv1.y, decoded.levels);
+        }
 
         std::vector<std::uint8_t> HalfOf(const std::vector<std::uint8_t>& pixels, unsigned width, unsigned height) {
             const unsigned halfWidth = (std::max)(1u, width / 2);
@@ -428,20 +438,34 @@ namespace MatchLedger::HudArt {
             return devices;
         }
 
+        std::string IconKept(Key key) {
+            return Baked::Key("hud icon", key.first, key.second);
+        }
+
+        void FinishIcon(Key key, const Baked::Steady& steady, std::optional<Decoded> decoded) {
+            if (steady) Baked::KeepMaybe<Decoded>(IconKept(key), decoded ? std::make_shared<const Decoded>(*decoded) : nullptr);
+            Finish(key, std::move(decoded));
+        }
+
         void ReadIcons(const Call& call, const std::vector<Key>& keys) {
             std::map<std::string, std::vector<std::pair<Key, std::string>>> byPackage;
+            const Baked::Steady steady;
             for (const Key& key : keys) {
+                if (const auto known = Baked::Find<Baked::Maybe<Decoded>>(IconKept(key))) {
+                    Finish(key, known->value ? std::optional<Decoded>(*known->value) : std::nullopt);
+                    continue;
+                }
                 std::optional<IconPlace> place;
                 try {
                     place = IconOf(call, key.second);
                 } catch (const std::exception&) {
                 }
                 if (place && place->image) {
-                    Finish(key, WithLevels(std::move(*place->image), 0, 0, IconWidest));
+                    FinishIcon(key, steady, WithLevels(std::move(*place->image), 0, 0, IconWidest));
                 } else if (place) {
                     byPackage[place->package].emplace_back(key, place->texture);
                 } else {
-                    Finish(key, std::nullopt);
+                    FinishIcon(key, steady, std::nullopt);
                 }
             }
 
@@ -455,7 +479,7 @@ namespace MatchLedger::HudArt {
                 // Devices can share an icon, so each takes a copy.
                 for (const auto& [key, texture] : wanted) {
                     const auto image = images.find(texture);
-                    Finish(key, image == images.end() ? std::nullopt : WithLevels(image->second, 0, 0, IconWidest));
+                    FinishIcon(key, steady, image == images.end() ? std::nullopt : WithLevels(image->second, 0, 0, IconWidest));
                 }
             }
         }
@@ -464,11 +488,12 @@ namespace MatchLedger::HudArt {
             UpkQuery::OpenTables(call);
             State& state = Shared();
             for (const int bot : champions) {
-                ChampionDevices devices;
-                try {
-                    devices = ReadChampion(call, bot);
-                } catch (const std::exception&) {
-                }
+                const ChampionDevices devices = *Baked::Kept<ChampionDevices>(Baked::Key("hud champion", bot), [&](ChampionDevices& read) {
+                    try {
+                        read = ReadChampion(call, bot);
+                    } catch (const std::exception&) {
+                    }
+                });
                 std::scoped_lock lock(state.mutex);
                 state.champions[bot] = devices;
                 for (const int device : {devices.weapon, devices.ultimate, devices.q, devices.f, devices.altFire}) {

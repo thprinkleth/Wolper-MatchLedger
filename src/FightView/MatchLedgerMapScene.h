@@ -17,6 +17,8 @@ namespace MatchLedger::MapScene {
         float uv[2];
     };
 
+    void KeptAsBytes(Vertex*);
+
     struct Batch {
         int image = -1; // -1 draws in plain grey.
         std::uint32_t firstIndex = 0, indexCount = 0;

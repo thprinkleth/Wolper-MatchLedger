@@ -2171,12 +2171,17 @@ namespace MatchLedger::Ui::Detail {
     }
 
     void PreloadMatch(const Snapshot& s, const Fight& fight, const Position& eye, double clock, bool models) {
-        // Often enough that what one read reveals, as the effects of a champion's abilities, is asked for soon after.
+        // Often enough that what one read reveals, as the effects of a champion's abilities, is asked for soon after, and
+        // at once when the tool has read all it was asked, which the loading bar takes for the end unless more is asked.
         constexpr auto AskEvery = std::chrono::milliseconds(250);
         static std::chrono::steady_clock::time_point askedAt;
+        static std::uint64_t askedWithRead = 0;
         const auto now = std::chrono::steady_clock::now();
-        if (now - askedAt < AskEvery) return;
+        const auto backlog = GameFiles::ToolBacklog();
+        const bool readAll = backlog.finished == backlog.posted && backlog.finished != askedWithRead;
+        if (!readAll && now - askedAt < AskEvery) return;
         askedAt = now;
+        askedWithRead = backlog.finished;
         std::vector<std::pair<double, const Player*>> players;
         players.reserve(s.players.size());
         if (models) {

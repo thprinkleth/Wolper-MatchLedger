@@ -66,8 +66,9 @@ namespace MatchLedger::MapLookGpu {
         // Upload. True when it is ready to draw.
         bool UploadWhole(const MapLook::Scene& scene);
         // Drivers finish a shader on its first draw, which for all of them at once is a long frame.
-        // Draws a few, out of sight, on the caller's own bindings. True once all have been drawn.
-        bool WarmSomeShaders();
+        // Draws a few, out of sight, on the caller's own bindings: three, then more while the time lasts, as ones the
+        // driver kept from an earlier run take it next to none. True once all have been drawn.
+        bool WarmSomeShaders(std::chrono::steady_clock::duration budget);
         // Draws the map and its after-effects into cleared targets, and leaves the encoded view bound
         // with the depth. Binds whatever it needs, so the caller's own bindings have to be set again.
         // Materials that move with the time show these seconds on the replay's clock.

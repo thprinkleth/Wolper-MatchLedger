@@ -74,6 +74,10 @@ Before writing any helper in an anonymous namespace, check the shared utilities 
 - Shared D3D11 sampler sets, immutable/dynamic buffers, `StoredImage` SRV upload, blend states, global constants -> `FightView/MatchLedgerD3D11Util.h`
 - Shared SWF bit/tag reading -> `Hud/MatchLedgerSwfBits.h`
 
+## Kept loads
+
+What a load makes of the game's files (map look, champion bodies and clips, effects, HUD icons) is kept on disk through `Assets/MatchLedgerBaked.h` and read back by later builds too. A change that makes a load come out differently from the same game files, as a fix to how a mesh or a clip is baked, raises `Baked::Edition` in the same change; so does one that only reorders a kept struct's fields. A field added, removed or retyped needs no raise.
+
 ## Comments
 
 - Write comments only for non-obvious *why*, wire-format/engine invariants, threading contracts, or tricky workarounds.

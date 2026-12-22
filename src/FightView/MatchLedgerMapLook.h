@@ -1,10 +1,12 @@
 #pragma once
 
 #include <array>
+#include <concepts>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include "Assets/MatchLedgerGameFiles.h"
@@ -59,6 +61,7 @@ namespace MatchLedger::MapLook {
     };
 
     static_assert(sizeof(Vertex) == 48);
+    void KeptAsBytes(Vertex*);
 
     // The elements a vertex shader of this kind reads, in D3D11 form, valid forever.
     std::pair<const D3D11_INPUT_ELEMENT_DESC*, unsigned> InputElements(Light light);
@@ -198,6 +201,14 @@ namespace MatchLedger::MapLook {
         Fog fog;
         const EffectShaders* effects = nullptr; // Never destroyed.
     };
+
+    // What Blob keeps of one: all but `effects`, which are this run's own, and `textures`, half of its bytes, which the
+    // loader keeps one by one so that they are read back side by side with the rest.
+    template<typename Archive, typename Self>
+        requires std::same_as<std::remove_const_t<Self>, Scene>
+    void BlobFields(Archive& archive, Self& scene) {
+        archive(scene.vertices, scene.indices, scene.draws, scene.movers, scene.materials, scene.vertexShaders, scene.pixelShaders, scene.cubes, scene.constantBlocks, scene.constants, scene.liveBlocks, scene.emitters, scene.tone, scene.fog);
+    }
 
     // Result::progress counts 0 while the job waits, then each load stage in turn, up to this at the end.
     inline constexpr int StageCount = 11;

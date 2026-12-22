@@ -1,10 +1,12 @@
 #pragma once
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "FightView/MatchLedgerEffectLook.h"
 #include "Assets/MatchLedgerGameFiles.h"
@@ -33,6 +35,8 @@ namespace MatchLedger::Effects {
     SystemId Intern(const std::string& name, std::span<const Parameter> parameters);
     // The same system as `system` with these parameters set, 0 for none. Any thread.
     SystemId WithParameters(SystemId system, std::span<const Parameter> parameters);
+    // What a system was interned as, its parameters with it, which interns it again in any run. Empty for none. Any thread.
+    std::string NameOf(SystemId system);
     // A decal the game projects on the ground under an effect (a DATA_SET_SPECIAL_FX_DECALS row), as a system of its own:
     // its material's picture lying flat, width by height engine units. One material for everyone, or one each for the
     // owner, their team and their opponents (the row's material group); empty for none.
@@ -73,6 +77,15 @@ namespace MatchLedger::Effects {
         float scale = 1;
         bool operator==(const Placed&) const = default;
     };
+
+    // What Blob keeps of one: the system by its name, as its number is this run's alone.
+    template<typename Archive, typename Self>
+        requires std::same_as<std::remove_const_t<Self>, Placed>
+    void BlobFields(Archive& archive, Self& placed) {
+        std::string name = NameOf(placed.system);
+        archive(name, placed.scale);
+        if constexpr (!std::is_const_v<Self>) placed.system = name.empty() ? 0 : Intern(name);
+    }
 
     struct ShotEffects {
         std::array<std::vector<Placed>, static_cast<std::size_t>(Role::Count)> roles;

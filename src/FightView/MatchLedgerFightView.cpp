@@ -589,7 +589,7 @@ namespace MatchLedger::FightView {
                 StageProbe::Mark(context_.Get(), "look-warm");
                 ComPtr<ID3DDeviceContextState> saved;
                 context_->SwapDeviceContextState(state_.Get(), &saved);
-                const bool warmed = look_->WarmSomeShaders();
+                const bool warmed = look_->WarmSomeShaders(UploadBudget(LookUploadBudget));
                 context_->SwapDeviceContextState(saved.Get(), nullptr);
                 lookSecondsDone_ = TotalSeconds(LookStages) + LookUploadSeconds + LookWarmSeconds * look_->WarmShare();
                 if (!warmed) return;
@@ -615,8 +615,10 @@ namespace MatchLedger::FightView {
         }
 
         void Renderer::UpdateLoadingBar(Frame& frame) {
-            // Quiet for twice as long as the preload takes to ask again, so what the last read revealed is asked for first.
-            constexpr std::uint64_t FullForMs = 250, FadeForMs = 150, QuietForMs = 500;
+            // Quiet for some frames, so what the last read revealed is asked for first: the preload asks again at once when
+            // the tool has read all it was asked. Full for a share of the time the bar ran, so that one up for a moment
+            // is gone as quickly.
+            constexpr std::uint64_t LongestFullForMs = 250, FadeForMs = 150, QuietForMs = 100, FullShare = 8;
             const bool wantLook = lookProblem_.empty();
             const bool plainUp = uploadedMap_ == requestedMap_;
             frame.loading = barStage_;
@@ -636,19 +638,21 @@ namespace MatchLedger::FightView {
                 if (barRunning_) {
                     barRunning_ = false;
                     barFullAt_ = wantLook == barWantsLook_ ? lastUsed_ : 0;
+                    barFullForMs_ = (std::min)(LongestFullForMs, (lastUsed_ - barStartedAt_) / FullShare);
                 }
                 if (!barFullAt_) return;
                 const std::uint64_t since = lastUsed_ - barFullAt_;
-                if (since >= FullForMs + FadeForMs) {
+                if (since >= barFullForMs_ + FadeForMs) {
                     barFullAt_ = 0;
                     return;
                 }
                 frame.loaded = 1;
-                frame.loadedOpacity = since <= FullForMs ? 1 : 1 - static_cast<float>(since - FullForMs) / FadeForMs;
+                frame.loadedOpacity = since <= barFullForMs_ ? 1 : 1 - static_cast<float>(since - barFullForMs_) / FadeForMs;
                 return;
             }
             if (!barRunning_) {
                 barRunning_ = true;
+                barStartedAt_ = lastUsed_;
                 barAt_ = 0;
                 barFullAt_ = 0;
                 barChampionsBefore_ = barChampionsDone_ = champions.done;

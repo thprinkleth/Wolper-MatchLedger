@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 
+#include "Assets/MatchLedgerGameFiles.h"
 #include "Audio/MatchLedgerSoundPlayer.h"
 #include "FightView/MatchLedgerFightView.h"
 #include "Product/MatchLedgerQuality.h"
@@ -492,6 +493,12 @@ namespace MatchLedger::Ui {
                 AtomicSwitch("Circles under players", showRings);
                 AtomicSwitch("Kill streaks", showStreaks, "On the portraits at the top and on health bars, as in the game.");
                 AtomicSwitch("Load ahead", loadReplaysAhead, "A past match's replay loads while you look at its other pages, so it's ready to play.");
+#ifdef _WIN32
+                bool keepLoads = GameFiles::KeepsLoads();
+                if (UiWidgets::SwitchRow("Faster loading", &keepLoads, "Keeps maps and champions on disk once a replay has loaded them, up to 4 GB, so the next one opens several times faster. Off deletes them.")) GameFiles::KeepLoads(keepLoads);
+                bool useSpare = GameFiles::UsesSpare();
+                if (UiWidgets::SwitchRow("Load with spare power", &useSpare, "A replay loads sooner by using more of your processor and memory while they are free. In a match, loading always stays light.")) GameFiles::UseSpare(useSpare);
+#endif
                 AtomicSwitch("Adjust for lag in replay", asTheySawIt, "Experimental!");
                 UiWidgets::EndSection();
             }

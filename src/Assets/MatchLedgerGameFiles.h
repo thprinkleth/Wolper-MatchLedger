@@ -2,10 +2,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 #include "ext/json.hpp"
@@ -16,7 +18,8 @@
 // while jobs are waiting and for 5 seconds after. Three copies side by side loaded slower than one and took
 // far more memory.
 // The tool's answers to reads are kept on disk for the current game files, so a load seen before
-// never starts the tool.
+// never starts the tool. What loads make of those answers is kept beside them (FindBaked), so a load seen before
+// doesn't work it out again either.
 namespace MatchLedger::GameFiles {
     using Reply = UpkTool::Reply;
     using Call = std::function<Reply(const char* method, const nlohmann::json& params)>;
@@ -63,6 +66,25 @@ namespace MatchLedger::GameFiles {
     // For work aside that needs the tool now and then: each call goes ahead of the tool's waiting jobs and
     // blocks until the tool answers, so the tool reads for others while that work goes on. Never in a job of Run.
     Call CallFromAside();
+    // What a load made of the tool's answers, kept on disk under a key that names it and everything that decided it, for
+    // these game files (Assets/MatchLedgerBaked.h puts values in and takes them out, and tells builds apart). FindBaked hands
+    // the bytes kept under the key to `read`, false when there are none or `read` refuses them. KeepBaked makes the
+    // bytes and writes them later, on a background thread: `bytes` gives them with that many more left free ahead of
+    // them, a multiple of 16, for what the record says of itself. Any thread.
+    bool FindBaked(const std::string& key, const std::function<bool(std::span<const std::uint8_t>)>& read);
+    void KeepBaked(std::string key, std::function<std::vector<std::uint8_t>(std::size_t ahead)> bytes);
+    // The player's switch for all of that, on unless they turn it off: off, nothing is found or kept, and what was
+    // kept is deleted.
+    void KeepLoads(bool keep);
+    bool KeepsLoads();
+    // The player's switch for loading with what the PC has to spare, on unless they turn it off: outside a match, a
+    // load runs more threads while processors sit idle and more readers of the game's files while memory is free.
+    // Off, or in the browser, every load keeps to the few it always ran.
+    void UseSpare(bool use);
+    bool UsesSpare();
+    // How many answers so far were refusals that pass, of a tool that had stopped or wasn't ready: they say nothing of
+    // the game's files, so what a load made while this went up is not for KeepBaked.
+    unsigned PassingRefusals();
     // In a job of Run: until this is called again on its thread, what the tool reports while it
     // exports a map goes into progress->within. Null stops it.
     void ReportExportTo(LoadProgress* progress);

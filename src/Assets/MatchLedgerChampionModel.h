@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -11,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 #include "Support/MatchLedgerImage.h"
 
@@ -34,6 +36,8 @@ namespace MatchLedger::ChampionModel {
         // them: Androxus's dragon forms along them.
         std::uint16_t secondUv[2];
     };
+
+    void KeptAsBytes(Vertex*);
 
     // What the game's character material takes besides its images. These are the material's own values, which an
     // instance replaces one by one.
@@ -64,6 +68,8 @@ namespace MatchLedger::ChampionModel {
     struct alignas(16) JointRows {
         float rows[3][4];
     };
+
+    void KeptAsBytes(JointRows*);
 
     // Case doesn't matter in clip and joint names.
     struct NameOrder {
@@ -96,6 +102,13 @@ namespace MatchLedger::ChampionModel {
         std::shared_ptr<const ChampionLook::Look> look;
     };
 
+    // Blob can't take apart a struct with a base, so every field is named here, the tree's first.
+    template<typename Archive, typename Self>
+        requires std::same_as<std::remove_const_t<Self>, Body>
+    void BlobFields(Archive& archive, Self& body) {
+        archive(body.parents, body.ends, body.joints, body.vertices, body.indices, body.steadyIndices, body.sections, body.images, body.inverseBind, body.look);
+    }
+
     // Rotations and translations as 16-bit fixed point, since a float's reach is wasted on them.
     using PackedValue = std::array<std::int16_t, 4>;
     // One joint through one clip. A track that doesn't move holds one value, shared with any other
@@ -104,6 +117,8 @@ namespace MatchLedger::ChampionModel {
         std::uint32_t rotationAt : 31, rotationMoves : 1;
         std::uint32_t translationAt : 31, translationMoves : 1;
     };
+
+    void KeptAsBytes(Track*);
 
     struct Clip {
         std::string name;
@@ -153,6 +168,13 @@ namespace MatchLedger::ChampionModel {
         // -1 when there is none.
         int Find(std::string_view name) const;
     };
+
+    // As Body's.
+    template<typename Archive, typename Self>
+        requires std::same_as<std::remove_const_t<Self>, Clips>
+    void BlobFields(Archive& archive, Self& clips) {
+        archive(clips.parents, clips.ends, clips.joints, clips.all, clips.names, clips.tracks, clips.values, clips.metresPerStep, clips.palette, clips.bodyEntries, clips.weaponPlacers, clips.firstPerson, clips.hands, clips.weaponOwn, clips.weaponOwnClip);
+    }
 
     // One clip's part in a pose. Layers apply in order, each over the result of those before it.
     struct PoseLayer {

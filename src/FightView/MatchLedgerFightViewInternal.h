@@ -660,7 +660,9 @@ namespace MatchLedger::FightView::Detail {
         // The look's load isn't following the plain map's, so it has the tool to start.
         bool plainFailed_ = false, barRunning_ = false, barWantsLook_ = false;
         float plainSecondsDone_ = 0, lookSecondsDone_ = 0, barAt_ = 0;
+        std::uint64_t barStartedAt_ = 0;
         std::uint64_t barFullAt_ = 0;
+        std::uint64_t barFullForMs_ = 0;
         const char *plainStage_ = Starting, *lookStage_ = Starting, *barStage_ = Starting;
         // Champions read before the bar started, as at the last frame, and since when that many.
         std::size_t barChampionsBefore_ = 0, barChampionsDone_ = 0;
