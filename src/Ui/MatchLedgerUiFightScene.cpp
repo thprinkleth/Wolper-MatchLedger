@@ -3144,6 +3144,7 @@ namespace MatchLedger::Ui::Detail {
         const Player* viewer = PlayerById(s, picture.watching);
         const Player* side = viewer ? viewer : PlayerById(s, sideOf);
         const int viewersTeam = side ? side->team : LocalTeam(s);
+        picture.camera.viewersTeam = (std::max)(viewersTeam, 0);
         const bool enemiesShow = enemiesThroughWalls.load(std::memory_order_relaxed);
         // A stealthed opponent the eyes can't see isn't there for them: no body, outline, bar or effect on it.
         if (viewer) std::erase_if(picture.walkers, [&](const auto& entry) { return StealthSeenBy(s, KnownPlayer(s, entry.first), viewer, viewersTeam, viewerEye, entry.second.at, bodyClock(entry.first)).hidden; });

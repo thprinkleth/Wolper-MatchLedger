@@ -543,6 +543,11 @@ namespace MatchLedger::MapLookGpu {
             return dx * dx + dy * dy + dz * dz < Apart * Apart;
         }
     } // namespace
+
+    void Renderer::ShowTo(int viewersTeam) {
+        viewersTeam_ = viewersTeam;
+    }
+
     void Renderer::ShowCaptures(std::span<const CaptureState> states) {
         for (std::size_t i = 0; i < liveBlocks_.size(); ++i) {
             const auto& point = liveBlocks_[i].point;
@@ -581,10 +586,10 @@ namespace MatchLedger::MapLookGpu {
         if (item.live < 0 || !item.constants) return;
         const auto at = static_cast<std::size_t>(item.live);
         const MapLook::LiveBlock& live = liveBlocks_[at];
-        const LiveState wanted{live.moves ? seconds_ : 0, captureWanted_[at].first, captureWanted_[at].second};
-        if (wanted == liveWritten_[at]) return;
+        const MapLook::LiveState wanted{live.moves ? seconds_ : 0, captureWanted_[at].first, captureWanted_[at].second, live.team ? viewersTeam_ : 0};
+        if (liveWritten_[at] == wanted) return;
         liveWritten_[at] = wanted;
-        MapLook::LiveConstants(live, wanted.seconds, wanted.status, wanted.percent, liveValues_, liveConstants_);
+        MapLook::LiveConstants(live, wanted, liveValues_, liveConstants_);
         context_->UpdateSubresource(item.constants, 0, nullptr, liveConstants_.data(), 0, 0);
     }
 

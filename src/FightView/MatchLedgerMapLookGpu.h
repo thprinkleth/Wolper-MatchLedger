@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -75,6 +76,8 @@ namespace MatchLedger::MapLookGpu {
         void Draw(const View& view, const Targets& targets, float seconds);
         // How the next Draw recolours the meshes of each point given, and those of any other as nobody's.
         void ShowCaptures(std::span<const CaptureState> states);
+        // The team the next Draw's team-coloured meshes are seen by, 0 for the colours the map gives them.
+        void ShowTo(int viewersTeam);
         // Where the next Draw puts each mover given; any other stands where its level puts it.
         void ShowMovers(std::span<const MoverState> states);
         // Moves everything sizeable out for the caller to let go of a little at a time. This can't draw after that.
@@ -142,14 +145,6 @@ namespace MatchLedger::MapLookGpu {
             bool hidden = false;
         };
 
-        // What a live block's buffer holds; status -1 until it is first written.
-        struct LiveState {
-            float seconds = 0;
-            int status = -1;
-            float percent = 0;
-            bool operator==(const LiveState&) const = default;
-        };
-
         // What's bound, so that a redraw of thousands of draws sets each thing only when it changes.
         struct Bound {
             const Shading* shading = nullptr;
@@ -196,10 +191,11 @@ namespace MatchLedger::MapLookGpu {
         std::vector<Microsoft::WRL::ComPtr<ID3D11PixelShader>> pixelShaders_;
         std::vector<Microsoft::WRL::ComPtr<ID3D11Buffer>> blocks_;
         std::vector<MapLook::LiveBlock> liveBlocks_;
-        std::vector<int> liveOfBlock_;                     // By block, -1 for one that never changes.
-        std::vector<std::pair<int, float>> captureWanted_; // By live block: its point's status and percent.
-        std::vector<LiveState> liveWritten_;
+        std::vector<int> liveOfBlock_;                               // By block, -1 for one that never changes.
+        std::vector<std::pair<int, float>> captureWanted_;           // By live block: its point's status and percent.
+        std::vector<std::optional<MapLook::LiveState>> liveWritten_; // By live block: what its buffer holds, once written.
         float seconds_ = 0;
+        int viewersTeam_ = 0;
         GameShaders::ParameterValues liveValues_;
         std::vector<std::array<float, 4>> liveConstants_;
 

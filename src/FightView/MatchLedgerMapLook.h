@@ -150,8 +150,9 @@ namespace MatchLedger::MapLook {
     };
 
     // A constant block that changes as the map is drawn: one whose material moves with the time, as panning water,
-    // waterfalls and pulsing glows do, or one of a mesh the game recolours as its capture point is taken (a
-    // TgStaticMeshActor_CapturePoint the point lists). LiveConstants fills it for a moment.
+    // waterfalls and pulsing glows do, or one of a mesh the game recolours, as its capture point is taken (a
+    // TgStaticMeshActor_CapturePoint the point lists) or for the team that sees it (a TgStaticMeshActor_TeamColor).
+    // LiveConstants fills it for a moment.
     struct LiveBlock {
         int block = -1; // In Scene::constantBlocks.
         std::shared_ptr<const GameShaders::UniformTable> table;
@@ -160,13 +161,23 @@ namespace MatchLedger::MapLook {
         std::vector<GameShaders::PlacedRoot> roots;  // Only those that change.
         bool moves = false;                          // With the time.
         std::optional<std::array<float, 3>> point;   // The capture point that recolours it.
+        int team = 0;                                // A team-coloured mesh's own (nTaskForce), else 0.
     };
 
-    // As of seconds on the replay's clock, and for a recoloured mesh its point's state as
-    // TgStaticMeshActor_CapturePoint.SetCaptureStatus takes it: status 0 for nobody's, 1 the viewer's team's, 2 the other
-    // team's, and how far it is taken, 0 to 1. Into constants, which takes the block's registers. Scratch is any values,
-    // kept from call to call so that a redraw's many blocks allocate nothing.
-    void LiveConstants(const LiveBlock& live, float seconds, int status, float percent, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& constants);
+    // What a live block shows at a moment.
+    struct LiveState {
+        float seconds = 0; // On the replay's clock.
+        // Its capture point's state as TgStaticMeshActor_CapturePoint.SetCaptureStatus takes it: 0 for nobody's, 1 the
+        // viewer's team's, 2 the other team's, and how far it is taken, 0 to 1.
+        int status = 0;
+        float percent = 0;
+        int viewersTeam = 0; // 0 leaves a team-coloured mesh as the map has it.
+        bool operator==(const LiveState&) const = default;
+    };
+
+    // Into constants, which takes the block's registers. Scratch is any values, kept from call to call so that a redraw's
+    // many blocks allocate nothing.
+    void LiveConstants(const LiveBlock& live, const LiveState& state, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& constants);
 
     // When an emitter runs: always, or as a spawn gate switches it (TgSpawnGate.Activate and Deactivate), its curtain
     // while the gate is shut and its team's mark while it is open.

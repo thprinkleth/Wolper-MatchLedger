@@ -1259,6 +1259,7 @@ namespace MatchLedger::FightView {
                 for (const PointState& point : points)
                     captureStates_.push_back({{static_cast<float>(point.where.x), static_cast<float>(point.where.y), static_cast<float>(point.where.z)}, point.status, point.percent});
                 look_->ShowCaptures(captureStates_);
+                look_->ShowTo(camera.viewersTeam);
                 moverStates_.clear();
                 for (const MoverState& mover : movers)
                     moverStates_.push_back({mover.level, mover.exportIndex, mover.hidden, mover.moved});

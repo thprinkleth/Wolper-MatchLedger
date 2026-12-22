@@ -245,18 +245,18 @@ float4 PlainPS(PlainOut input) : SV_Target {
         return {CommonElements, static_cast<unsigned>(std::size(CommonElements) - (light == Light::Texture ? 0 : 1))};
     }
 
-    void LiveConstants(const LiveBlock& live, float seconds, int status, float percent, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& constants) {
+    void LiveConstants(const LiveBlock& live, const LiveState& state, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& constants) {
         // TgStaticMeshActor_CapturePoint's defaults: UncontestedCaptureColor, FriendlyCaptureColor and EnemyCaptureColor.
         constexpr std::array<std::array<float, 4>, 3> Colors{{{0.41f, 0.41f, 0.41f, 1}, {0.04f, 0.33f, 1, 1}, {1.23f, 0.12f, 0, 1}}};
         scratch.under = live.values.get();
-        scratch.time = live.moves ? seconds : 0;
+        scratch.time = live.moves ? state.seconds : 0;
+        scratch.vectors.clear();
+        scratch.scalars.clear();
         if (live.point) {
-            scratch.vectors["emissive_color"] = Colors[static_cast<std::size_t>(std::clamp(status, 0, 2))];
-            scratch.scalars["capturepercent"] = status > 0 ? std::clamp(percent, 0.0f, 1.0f) : 0.0f;
-        } else {
-            scratch.vectors.clear();
-            scratch.scalars.clear();
+            scratch.vectors["emissive_color"] = Colors[static_cast<std::size_t>(std::clamp(state.status, 0, 2))];
+            scratch.scalars["capturepercent"] = state.status > 0 ? std::clamp(state.percent, 0.0f, 1.0f) : 0.0f;
         }
+        if (live.team && state.viewersTeam) scratch.scalars["color_switch"] = live.team == state.viewersTeam ? 0.0f : 1.0f;
 
         constants = live.constants;
         GameShaders::Rewrite(*live.table, live.roots, scratch, constants);

@@ -62,6 +62,8 @@ namespace MatchLedger::FightView {
         // deployable with nothing of its own to show.
         bool outlines = true;
         bool rings = true; // At the feet of each outlined player.
+        // The team that sees the map's team-coloured meshes in their friendly colours, 0 for the colours the map gives them.
+        int viewersTeam = 0;
         bool operator==(const Camera&) const = default;
     };
 

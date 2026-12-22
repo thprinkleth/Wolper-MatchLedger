@@ -121,13 +121,20 @@ namespace MatchLedger::MapLook {
             std::vector<Shaders::PlacedRoot> timed; // Of the constants, those that change with the time.
         };
 
+        // What the game changes a mesh's colours by.
+        struct Recolour {
+            int capture = -1; // A capture point, in Loader::capturePoints_.
+            int team = 0;     // A team-coloured mesh's own.
+            auto operator<=>(const Recolour&) const = default;
+        };
+
         struct PendingDraw {
             Draw draw;
             int pending = -1;
             std::array<ObjectRef, 2> pages;
             std::array<std::array<float, 3>, 2> scales{};
             std::array<float, 4> bounds{};
-            int capture = -1;
+            Recolour recolour;
         };
 
         struct LoadedMesh {
@@ -148,8 +155,8 @@ namespace MatchLedger::MapLook {
             std::array<float, 3> center{};
             float radius = 0;
             std::array<float, 4> bounds{}; // The engine's sphere for it: middle and radius.
-            int capture = -1;              // The capture point that recolours it, in capturePoints_.
-            int mover = -1;                // In Scene::movers.
+            Recolour recolour;
+            int mover = -1; // In Scene::movers.
         };
 
         class Loader {
@@ -409,14 +416,15 @@ namespace MatchLedger::MapLook {
                         const auto actorWorld = ReadMatrix(*actorMatrix);
                         if (!actorWorld) continue;
                         const auto capture = captureMeshes.find({path->get<std::string>(), actor.value("export", std::size_t{0})});
+                        const Recolour recolour{capture != captureMeshes.end() ? capture->second : -1, TeamOf(*package, actor)};
                         int mover = -1;
                         if (actor.value("class", std::string()).find("interpactor") != std::string::npos) {
                             mover = static_cast<int>(scene_->movers.size());
                             scene_->movers.push_back({package->name, actor.value("export", std::size_t{0})});
                         }
                         for (const auto& part : *parts) {
-                            CollectPart(*package, part, *actorWorld, capture != captureMeshes.end() ? capture->second : -1, mover);
-                            CollectEmitter(*package, actor, part, *actorWorld);
+                            CollectPart(*package, part, *actorWorld, recolour, mover);
+                            CollectEmitter(*package, actor, part, *actorWorld, recolour.team);
                         }
                     }
                 }
@@ -431,6 +439,18 @@ namespace MatchLedger::MapLook {
                     Measure(ReadingShare + (1 - ReadingShare) * Share(partsDone++, placedParts_.size()));
                     BakePart(placed);
                 }
+            }
+
+            // Of a TgStaticMeshActor_TeamColor or a TgEmitter_TeamColor its nTaskForce, 0 for any other actor.
+            static int TeamOf(LevelPackage& level, const Json& actor) {
+                int team = 0;
+                const std::size_t index = actor.value("export", level.package.exports.size());
+                if (!actor.value("class", std::string()).ends_with("_teamcolor") || index >= level.package.exports.size()) return team;
+                if (const auto data = level.package.ExportData(index))
+                    Objects::ReadActorProperties(level.package, level.package.exports[index], *data, [&team](const Objects::Property& property) {
+                        if (property.name == "ntaskforce" && property.value.size() == sizeof(team)) std::memcpy(&team, property.value.data(), sizeof(team));
+                    });
+                return team;
             }
 
             // The meshes each capture point recolours, by their actor's level and export, to the point's place in capturePoints_:
@@ -491,15 +511,15 @@ namespace MatchLedger::MapLook {
             }
 
             // The capture points' and payloads' own systems (fx_npc_*) are left to what was recorded of them.
-            void CollectEmitter(LevelPackage& level, const Json& actor, const Json& part, const std::array<double, 16>& actorWorld) {
+            void CollectEmitter(LevelPackage& level, const Json& actor, const Json& part, const std::array<double, 16>& actorWorld, int team) {
                 if (part.value("kind", std::string()) != "particles" || actor.value("hidden", false)) return;
                 const auto system = part.find("template"), matrix = part.find("matrix"), component = part.find("export");
                 if (system == part.end() || !system->is_string() || matrix == part.end() || component == part.end() || !component->is_number_unsigned()) return;
                 Emitter emitter;
                 emitter.system = Text::Lower(system->get<std::string>());
                 if (emitter.system.starts_with("fx_npc_")) return;
-                const std::size_t actorIndex = actor.value("export", level.package.exports.size());
-                if (const auto gate = gated_.find({&level, actorIndex}); gate != gated_.end()) std::tie(emitter.runs, emitter.gate) = gate->second;
+                emitter.taskForce = team;
+                if (const auto gate = gated_.find({&level, actor.value("export", level.package.exports.size())}); gate != gated_.end()) std::tie(emitter.runs, emitter.gate) = gate->second;
                 bool starts = true, hidden = false;
                 int detailMode = 0;
                 const auto readFlags = [&](const Objects::Property& property) {
@@ -525,12 +545,6 @@ namespace MatchLedger::MapLook {
                     if (lengths[0] > 0) emitter.forward[axis] = static_cast<float>(placement.linear[axis][0]) / lengths[0];
                     if (lengths[2] > 0) emitter.up[axis] = static_cast<float>(placement.linear[axis][2]) / lengths[2];
                 }
-                if (actor.value("class", std::string()) == "tgemitter_teamcolor" && actorIndex < level.package.exports.size()) {
-                    if (const auto data = level.package.ExportData(actorIndex))
-                        Objects::ReadActorProperties(level.package, level.package.exports[actorIndex], *data, [&emitter](const Objects::Property& property) {
-                            if (property.name == "ntaskforce" && property.value.size() == sizeof(std::int32_t)) std::memcpy(&emitter.taskForce, property.value.data(), sizeof(std::int32_t));
-                        });
-                }
                 scene_->emitters.push_back(std::move(emitter));
             }
 
@@ -544,7 +558,7 @@ namespace MatchLedger::MapLook {
                 return detailMode;
             }
 
-            void CollectPart(LevelPackage& level, const Json& part, const std::array<double, 16>& actorWorld, int capture, int mover) {
+            void CollectPart(LevelPackage& level, const Json& part, const std::array<double, 16>& actorWorld, const Recolour& recolour, int mover) {
                 if (part.value("kind", std::string()) != "mesh" || part.value("hidden", false)) return;
                 const std::string meshName = Text::LastName(Text::Lower(part.value("meshName", std::string())));
                 if (Text::ContainsAny(meshName, {"arealightcard", "lightblocker", "distanceblocker"})) return;
@@ -572,7 +586,7 @@ namespace MatchLedger::MapLook {
                 }
                 placedParts_.push_back({&level, meshLevel, &part, loaded, placement, exportNumber->get<std::size_t>()});
                 PlacedPart& added = placedParts_.back();
-                added.capture = capture;
+                added.recolour = recolour;
                 added.mover = mover;
                 float squared = 0;
                 for (int c = 0; c < 3; ++c) {
@@ -638,7 +652,7 @@ namespace MatchLedger::MapLook {
                     pending.draw.radius = placed.radius;
                     pending.draw.mover = placed.mover;
                     pending.bounds = placed.bounds;
-                    pending.capture = placed.capture;
+                    pending.recolour = placed.recolour;
                     pending.pending = PendingFor(resolved, policy);
                     if (light == Light::Texture) SetLightPages(pending, level, *component);
                     pendingDraws_.push_back(pending);
@@ -981,7 +995,7 @@ namespace MatchLedger::MapLook {
                 }
 
                 BeginStage();
-                std::map<std::tuple<int, std::array<std::array<float, 3>, 2>, std::array<float, 4>, int>, int> blockIndex;
+                std::map<std::tuple<int, std::array<std::array<float, 3>, 2>, std::array<float, 4>, Recolour>, int> blockIndex;
                 SharedForLive shared;
                 scene_->draws.reserve(pendingDraws_.size());
                 for (PendingDraw& pending : pendingDraws_) {
@@ -995,7 +1009,7 @@ namespace MatchLedger::MapLook {
                             const auto known = textureIndex_.find(pending.pages[i]);
                             draw.lightMap[i] = known != textureIndex_.end() ? known->second : -1;
                         }
-                        const auto key = std::make_tuple(pending.pending, material.shader->hasLightMap ? pending.scales : std::array<std::array<float, 3>, 2>{}, material.shader->objectBoundsBase ? pending.bounds : std::array<float, 4>{}, pending.capture);
+                        const auto key = std::make_tuple(pending.pending, material.shader->hasLightMap ? pending.scales : std::array<std::array<float, 3>, 2>{}, material.shader->objectBoundsBase ? pending.bounds : std::array<float, 4>{}, pending.recolour);
                         const auto [known, added] = blockIndex.try_emplace(key, static_cast<int>(scene_->constantBlocks.size()));
                         if (added) {
                             ConstantBlock block;
@@ -1010,7 +1024,7 @@ namespace MatchLedger::MapLook {
                             }
                             if (material.shader->objectBoundsBase) scene_->constants[block.firstRegister + material.shader->objectBoundsBase / 16u] = pending.bounds;
                             scene_->constantBlocks.push_back(block);
-                            AddLiveBlock(pending.capture, known->second, pending.pending, shared);
+                            AddLiveBlock(pending.recolour, known->second, pending.pending, shared);
                         }
                         draw.constants = known->second;
                     }
@@ -1030,23 +1044,28 @@ namespace MatchLedger::MapLook {
                 std::map<int, std::shared_ptr<const Shaders::ParameterValues>> values; // By pending material.
             };
 
-            // Kept only when something the shader reads changes: the time, or the state of the capture point that recolours it.
-            // BindShader has checked the shader's lists against its table and its block.
-            void AddLiveBlock(int capture, int block, int pendingIndex, SharedForLive& shared) {
+            // Kept only when something the shader reads changes: the time, or what recolours it. BindShader has checked the
+            // shader's lists against its table and its block.
+            void AddLiveBlock(const Recolour& recolour, int block, int pendingIndex, SharedForLive& shared) {
                 const PendingMaterial& material = pendingMaterials_[static_cast<std::size_t>(pendingIndex)];
                 const Shaders::UniformTable& table = *material.resolved->shaders->table;
                 LiveBlock live;
                 live.roots = material.timed;
                 live.moves = !live.roots.empty();
-                if (capture >= 0) {
-                    const auto recolours = [&table](int root) { return Shaders::ReadsVector(table, root, "emissive_color") || Shaders::ReadsScalar(table, root, "capturepercent"); };
+                if (recolour != Recolour{}) {
+                    const bool captured = recolour.capture >= 0;
+                    const auto recolours = [&table, captured](int root) {
+                        if (!captured) return Shaders::ReadsScalar(table, root, "color_switch");
+                        return Shaders::ReadsVector(table, root, "emissive_color") || Shaders::ReadsScalar(table, root, "capturepercent");
+                    };
                     const std::size_t timed = live.roots.size();
                     for (const auto& vector : material.shader->vectors)
                         if (const int root = table.vectors[vector.expression]; recolours(root)) live.roots.push_back({vector.base / 16u, -1, root});
                     for (const auto& scalars : material.shader->scalars)
                         for (std::size_t k = 0; k < 4; ++k)
                             if (const std::size_t index = scalars.expression * std::size_t{4} + k; index < table.scalars.size() && recolours(table.scalars[index])) live.roots.push_back({scalars.base / 16u, static_cast<int>(k), table.scalars[index]});
-                    if (live.roots.size() > timed) live.point = capturePoints_[static_cast<std::size_t>(capture)];
+                    if (live.roots.size() > timed && captured) live.point = capturePoints_[static_cast<std::size_t>(recolour.capture)];
+                    if (live.roots.size() > timed && !captured) live.team = recolour.team;
                 }
                 if (live.roots.empty()) return;
                 auto& sharedTable = shared.tables[&table];
