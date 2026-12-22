@@ -55,6 +55,12 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     void StopChoosing();
     // Playing stops at its end.
     std::optional<Stretch> Chosen(const Snapshot& s);
+    // The menu was opened on the fullscreen view, which has stayed up since.
+    bool OpenedFullscreen();
+    // Widens or narrows the section around the clip.
+    void ZoomSection(float steps);
+    // Moves the section's start or its end, as far as the clip in it allows.
+    void MoveSectionEnd(bool start, double time);
     // The menu is open on a clip without the game's interface, so the replay shows none either.
     bool PictureAlone(const Snapshot& s);
     // The menu itself, this tall at any width: the stretch on a range bar, and what the clip is saved as.
@@ -64,7 +70,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     void JoinTimeline(ImDrawList* draw, const Section& section, ImVec2 at, float width, TimelineSide timeline);
     // The sheet of a clip being made, saved or failed, after the page.
     void Sheet();
-    // A clip's pictures have the 3D view, which draws one a frame.
+    // A clip's pictures have the 3D view.
     bool HasView();
     // In place of the replay's picture while HasView.
     void Panel(ImVec2 at, ImVec2 size);
@@ -73,7 +79,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     const char* WorkingLabel();
     // The overlay has to draw for the clip alone: one is being made and no match played holds it up.
     bool WantsFrames();
-    // Each frame the overlay draws while Working: the clip's next picture.
+    // Each frame the overlay draws while Working: the clip's next pictures.
     void Step();
 #else
     inline bool Offered() {
@@ -100,6 +106,12 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         return std::nullopt;
     }
 
+    inline bool OpenedFullscreen() {
+        return false;
+    }
+
+    inline void ZoomSection(float) {}
+    inline void MoveSectionEnd(bool, double) {}
     inline bool PictureAlone(const Snapshot&) {
         return false;
     }

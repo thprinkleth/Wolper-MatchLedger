@@ -6,7 +6,7 @@
 #include <vector>
 
 // An .mp4 made of finished pictures: H.264 through Windows' Media Foundation, on the graphics card's encoder where it
-// has one. The pictures are converted and encoded on a thread of the writer's own. Windows only.
+// has one. The pictures are encoded on a thread of the writer's own. Windows only.
 namespace MatchLedger::VideoFile {
 
     struct Format {
@@ -37,7 +37,8 @@ namespace MatchLedger::VideoFile {
 
         // Whether another picture can wait for the encoder. Without room, the owner holds its next picture back.
         bool HasRoom() const;
-        // Room for one picture of the format's size: four bytes a pixel, blue first, the top row first.
+        // Room for one picture of the format's size as NV12: a byte of luma a pixel, then a pair of chroma for each two by
+        // two of them, in BT.709 at studio range, the top row first.
         std::vector<std::uint8_t> TakeBuffer();
         void Add(std::vector<std::uint8_t> picture);
         // No more pictures: the file is finished and takes its name.

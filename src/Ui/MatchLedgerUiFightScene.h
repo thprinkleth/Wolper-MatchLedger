@@ -303,6 +303,8 @@ namespace MatchLedger::Ui::Detail {
         std::chrono::steady_clock::time_point at;
         // Whose eyes the fades were for. A cut to other eyes starts them over, since what the old view saw says nothing about the new one.
         int watching = 0;
+        // Who can be seen is worked out against the map at once, for pictures drawn faster than the graphics card answers.
+        bool atOnce = false;
     };
 
     using SocketKey = std::tuple<const void*, const void*, float, float, std::string>;
@@ -392,6 +394,8 @@ namespace MatchLedger::Ui::Detail {
     void LeaveFullscreen();
     // Pauses on the moment, through the same eyes or from the same place.
     void EnterPhotoMode();
+    // Back to the view it was entered from.
+    void LeavePhotoMode();
     void StopWatching();
     void WatchPlayer(const Snapshot& s, const Fight& fight, int id);
     void MoveFightCamera(const Snapshot& s, const Fight& fight, ImVec2 at, ImVec2 pixels, bool pictureShows);

@@ -72,16 +72,18 @@ namespace MatchLedger::Ui {
                 fightClock = std::clamp(fightClock, from, to);
             }
 
-            void TogglePhotoMode() {
-                if (photoMode)
-                    photoMode = false;
-                else
-                    EnterPhotoMode();
-            }
+            void TogglePhotoMode(const Snapshot& s) {
+                if (photoMode) {
+                    LeavePhotoMode();
+                    return;
+                }
 
-            void ScrubTo(const Fight& fight, float share) {
-                const auto [from, to] = FightWindow(fight);
-                fightClock = from + (to - from) * std::clamp(share, 0.0f, 1.0f);
+                // In place of the clip menu, which starts on the same stretch when it is opened again.
+                if (const auto clip = ClipExport::Chosen(s)) {
+                    ClipExport::StopChoosing();
+                    ClipExport::Suggest(s, clip->from, clip->to);
+                }
+                EnterPhotoMode();
             }
 
             float TimelineFoot() {
@@ -178,43 +180,101 @@ namespace MatchLedger::Ui {
             float CaptureButtons(const Snapshot& s, float right, float y, ImVec2 size, float gap, bool available) {
                 available = available && !PlayIntroRuns();
                 right -= size.x;
-                if (TransportButton("##photo", TransportIcon::Photo, {right, y}, size, available && !ClipExport::HasView(), photoMode, photoMode ? "Leave photo mode (P)" : "Photo mode (P)")) TogglePhotoMode();
+                if (TransportButton("##photo", TransportIcon::Photo, {right, y}, size, available && !ClipExport::HasView(), photoMode, photoMode ? "Leave photo mode (P)" : "Photo mode (P)")) TogglePhotoMode(s);
                 if (!ClipExport::Offered()) return right;
 
                 right -= gap + size.x;
                 const bool working = ClipExport::Working(), choosing = ClipExport::Choosing(s);
                 const char* blocked = working || choosing ? nullptr : ClipExport::Unavailable(s);
                 const std::string progress = working ? std::string(ClipExport::WorkingLabel()) + ". Click to see it." : std::string{};
-                const char* tooltip = blocked ? blocked : working ? progress.c_str() : choosing && !photoMode ? "Close the clip menu" : "Export clip";
-                if (!TransportButton("##clip", TransportIcon::Clip, {right, y}, size, available && !blocked, working || (choosing && !photoMode), tooltip)) return right;
-                if (choosing && !photoMode)
+                const char* tooltip = blocked ? blocked : working ? progress.c_str() : choosing ? "Close the clip menu" : "Export clip";
+                if (!TransportButton("##clip", TransportIcon::Clip, {right, y}, size, available && !blocked, working || choosing, tooltip)) return right;
+                if (choosing)
                     ClipExport::StopChoosing();
-                else if (choosing)
-                    photoMode = false;
                 else
                     ClipExport::Open(s);
                 return right;
             }
 
+            // Between the match's seconds and the pixels of a seek bar over all of it.
+            struct SeekScale {
+                float left = 0;
+                float width = 1;
+                double from = 0;
+                double to = 0;
+
+                float Place(double time) const {
+                    return std::round(left + width * static_cast<float>(std::clamp((time - from) / (std::max)(0.01, to - from), 0.0, 1.0)));
+                }
+
+                double TimeAt(float x) const {
+                    return from + (to - from) * std::clamp((x - left) / width, 0.0f, 1.0f);
+                }
+            };
+
             // The clip being chosen on a seek bar, and round it the section of the match that the clip menu's range bar shows.
-            template<typename Place>
-            ClipExport::Section ClipOnTimeline(const ClipExport::Stretch& clip, Place&& place, float top, float bottom) {
+            ClipExport::Section SectionOf(const ClipExport::Stretch& clip, const SeekScale& scale) {
                 // To be seen in a long match.
                 constexpr float LeastClip = 3;
                 constexpr float LeastSection = 9;
                 ClipExport::Section section;
-                section.left = std::round(place(clip.seenFrom));
-                section.right = (std::max)(section.left + LeastSection, std::round(place(clip.seenTo)));
-                section.clipLeft = std::round(place(clip.from));
-                section.clipRight = (std::max)(section.clipLeft + LeastClip, std::round(place(clip.to)));
+                section.left = scale.Place(clip.seenFrom);
+                section.right = (std::max)(section.left + LeastSection, scale.Place(clip.seenTo));
+                section.clipLeft = scale.Place(clip.from);
+                section.clipRight = (std::max)(section.clipLeft + LeastClip, scale.Place(clip.to));
+                return section;
+            }
 
+            enum class SectionEnd {
+                None,
+                Start,
+                End
+            };
+
+            // The end of the section a drag on a seek bar moves, and how far beside it the pointer took it.
+            SectionEnd heldEnd = SectionEnd::None;
+            float heldBeside = 0;
+
+            // With a seek bar as the last item: a drag moves the end of the section it was started on, and the wheel widens or
+            // narrows the section. Returns the end held or pointed at.
+            SectionEnd SteerSection(const Snapshot& s, const SeekScale& scale) {
+                const auto clip = ClipExport::Chosen(s);
+                if (!clip) return SectionEnd::None;
+                constexpr float Reach = 6;
+                const auto& io = ImGui::GetIO();
+                const bool hovered = ImGui::IsItemHovered();
+                if (hovered) {
+                    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+                    if (io.MouseWheel != 0) ClipExport::ZoomSection(io.MouseWheel);
+                }
+
+                const ClipExport::Section section = SectionOf(*clip, scale);
+                const float mouse = io.MousePos.x, inside = (std::min)(Reach, (section.right - section.left) * 0.25f);
+                SectionEnd over = SectionEnd::None;
+                if (mouse >= section.left - Reach && mouse <= section.left + inside)
+                    over = SectionEnd::Start;
+                else if (mouse >= section.right - inside && mouse <= section.right + Reach)
+                    over = SectionEnd::End;
+
+                if (ImGui::IsItemActivated()) {
+                    heldEnd = over;
+                    heldBeside = mouse - scale.Place(over == SectionEnd::Start ? clip->seenFrom : clip->seenTo);
+                }
+                if (!ImGui::IsItemActive()) return hovered ? over : SectionEnd::None;
+                if (heldEnd != SectionEnd::None && io.MouseDelta.x != 0) ClipExport::MoveSectionEnd(heldEnd == SectionEnd::Start, scale.TimeAt(mouse - heldBeside));
+                return heldEnd;
+            }
+
+            // `lit` is the end SteerSection returned.
+            void DrawSection(const ClipExport::Section& section, SectionEnd lit, float top, float bottom) {
                 auto* draw = ImGui::GetWindowDrawList();
                 const float alpha = ImGui::GetStyle().Alpha;
                 draw->AddRectFilled({section.left, top}, {section.right, bottom}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.12f));
-                for (const float side : {section.left, section.right})
-                    draw->AddRectFilled({side - 0.5f, top}, {side + 0.5f, bottom}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.45f));
                 draw->AddRectFilled({section.clipLeft, top}, {section.clipRight, bottom}, UiColor::ScaleAlpha(Palette::Accent, alpha * 0.8f));
-                return section;
+                for (const SectionEnd end : {SectionEnd::Start, SectionEnd::End}) {
+                    const float x = end == SectionEnd::Start ? section.left : section.right;
+                    draw->AddRectFilled({x - 1, top - 1}, {x + 1, bottom + 1}, end == lit ? UiColor::ScaleAlpha(Palette::AccentBright, alpha) : UiColor::ScaleAlpha(Palette::Text, alpha * 0.7f), 1);
+                }
             }
 
             // The moment shown, thin enough to leave a clip beside it in sight.
@@ -287,27 +347,26 @@ namespace MatchLedger::Ui {
                 draw->AddCircle({thumbX, cy}, thumbR, UiColor::ScaleAlpha((hovered || active) ? Palette::AccentBright : Palette::Accent, alpha), 16, 1.4f);
             }
 
-            void ScrubSlider(const char* id, const Fight& fight, const std::optional<ClipExport::Stretch>& clip, ImVec2 at, float width, float height) {
+            void ScrubSlider(const char* id, const Snapshot& s, const Fight& fight, ImVec2 at, float width, float height) {
                 const auto [from, to] = FightWindow(fight);
-                const double span = (std::max)(0.01, to - from);
                 auto* draw = ImGui::GetWindowDrawList();
                 const float alpha = ImGui::GetStyle().Alpha;
                 const float padX = 5.0f;
                 const float left = at.x + padX, right = (std::max)(left + 8.0f, at.x + width - padX);
-                const float trackW = right - left;
+                const SeekScale scale{left, right - left, from, to};
                 const float cy = std::round(at.y + height * 0.5f);
 
                 ImGui::SetCursorScreenPos(at);
                 ImGui::InvisibleButton(id, {width, height});
                 const bool hovered = ImGui::IsItemHovered();
                 const bool active = ImGui::IsItemActive();
-                if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                const auto& io = ImGui::GetIO();
-                const float pointerShare = std::clamp((io.MousePos.x - left) / trackW, 0.0f, 1.0f);
-                if (active) ScrubTo(fight, pointerShare);
+                const SectionEnd end = SteerSection(s, scale);
+                const auto clip = ClipExport::Chosen(s);
+                if (hovered || active) ImGui::SetMouseCursor(end == SectionEnd::None ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_ResizeEW);
+                const double pointed = scale.TimeAt(ImGui::GetIO().MousePos.x);
+                if (active && end == SectionEnd::None) fightClock = pointed;
 
-                const float share = static_cast<float>(std::clamp((fightClock - from) / span, 0.0, 1.0));
-                const float thumbX = std::round(left + trackW * share);
+                const float thumbX = scale.Place(fightClock);
                 const float trackHalfH = (hovered || active) ? 2.6f : 1.8f;
                 draw->AddRectFilled({left, cy - trackHalfH}, {right, cy + trackHalfH}, UiColor::ScaleAlpha(Palette::Fill, alpha), trackHalfH);
                 // Beside a clip only the clip has the accent.
@@ -316,14 +375,15 @@ namespace MatchLedger::Ui {
                 const float top = cy - 7, bottom = cy + 7;
                 if (clip) {
                     ImGuiWindow* const card = ImGui::GetCurrentWindow();
-                    auto section = ClipOnTimeline(*clip, [&](double time) { return left + trackW * static_cast<float>(std::clamp((time - from) / span, 0.0, 1.0)); }, top, bottom);
+                    auto section = SectionOf(*clip, scale);
+                    DrawSection(section, end, top, bottom);
                     section.edge = bottom;
                     section.bend = card->Rect().Max.y;
                     smallTimeline = CardSection{card, section};
                 }
 
-                if (hovered && !active) {
-                    const float hoverX = std::round(left + trackW * pointerShare);
+                if (hovered && !active && end == SectionEnd::None) {
+                    const float hoverX = scale.Place(pointed);
                     draw->AddLine({hoverX, cy - 5.0f}, {hoverX, cy + 5.0f}, UiColor::ScaleAlpha(Palette::TextFaint, alpha * 0.7f), 1.0f);
                 }
 
@@ -337,7 +397,7 @@ namespace MatchLedger::Ui {
                 }
 
                 if (hovered || active) {
-                    const double shownTime = active ? fightClock : from + span * static_cast<double>(pointerShare);
+                    const double shownTime = clip && end != SectionEnd::None ? (end == SectionEnd::Start ? clip->seenFrom : clip->seenTo) : active ? fightClock : pointed;
                     const std::string tip = Duration(shownTime) + " / " + Duration(to);
                     UiWidgets::Tooltip(tip.c_str());
                 }
@@ -352,11 +412,13 @@ namespace MatchLedger::Ui {
                 const float middleY = std::round(y + height * 0.5f);
                 const ImU32 ink = UiColor::ScaleAlpha(Palette::Text, alpha);
                 const auto [from, to] = FightWindow(fight);
+                const SeekScale scale{trackLeft, trackWidth, from, to};
                 ImGui::SetCursorScreenPos({trackLeft, y});
                 ImGui::InvisibleButton("##scrub", {trackWidth, height});
-                if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                if (ImGui::IsItemActive()) ScrubTo(fight, (ImGui::GetMousePos().x - trackLeft) / trackWidth);
-                const auto place = [&](double time) { return std::round(trackLeft + trackWidth * static_cast<float>(std::clamp((time - from) / (std::max)(0.01, to - from), 0.0, 1.0))); };
+                const SectionEnd end = SteerSection(s, scale);
+                if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(end == SectionEnd::None ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_ResizeEW);
+                if (ImGui::IsItemActive() && end == SectionEnd::None) fightClock = scale.TimeAt(ImGui::GetMousePos().x);
+                const auto place = [&scale](double time) { return scale.Place(time); };
                 const float top = y + 4, bottom = y + height - 4;
                 // Between a round's end and the next start nothing happens: those stretches are shaded.
                 for (std::size_t index = 0; index < moments.size(); ++index) {
@@ -368,7 +430,8 @@ namespace MatchLedger::Ui {
                 draw->AddRectFilled({trackLeft, middleY - 1}, {place(picture.clock), middleY + 1}, UiColor::ScaleAlpha(Palette::TextMuted, alpha));
                 std::optional<ClipExport::Section> section;
                 if (const auto clip = ClipExport::Chosen(s)) {
-                    section = ClipOnTimeline(*clip, place, top, bottom);
+                    section = SectionOf(*clip, scale);
+                    DrawSection(*section, end, top, bottom);
                     section->edge = top;
                     section->bend = y;
                 }
@@ -855,7 +918,8 @@ namespace MatchLedger::Ui {
 #endif
                     std::optional<ClipExport::Section> section;
                     if (!playerOnly) section = TimelineOver(s, fight, fights, allEvents, FightMoments(s, fight), fightPicture, area);
-                    if (choosingClip) ClipOver(s, area, section);
+                    // The timeline's buttons may just have closed it.
+                    if (choosingClip && ClipExport::Choosing(s)) ClipOver(s, area, section);
                     // Fading out, the keys no longer do anything.
                     if (!playerOnly && Flying() && !fightPicture.watching && !fightPicture.heardThrough && !intro) KeysOver(area, "Hold Left or Right click + drag to look  /  WASD, Q/E to fly  /  Shift boost  /  Click a player for POV  /  P for photo mode  /  Esc to close", area.Min.x, foot);
                     LoadingOverPicture({area.Min.x, teamsFoot}, {area.GetWidth(), area.Max.y - teamsFoot}, frame);
@@ -1145,7 +1209,7 @@ namespace MatchLedger::Ui {
                 const bool photoKey = !playerOnly && pressed(ImGuiKey_P) && !PlayIntroRuns();
                 if (!Flying()) {
                     if (PreviewCaptureActive() && leaving()) LeaveEyes();
-                    if (photoKey && FightView::Supported() && !ClipExport::HasView() && FightHasHeight(s, fight)) EnterPhotoMode();
+                    if (photoKey && FightView::Supported() && !ClipExport::HasView() && FightHasHeight(s, fight)) TogglePhotoMode(s);
                     if (pressed(ImGuiKey_Escape)) ClipExport::StopChoosing();
                     return;
                 }
@@ -1161,7 +1225,7 @@ namespace MatchLedger::Ui {
                     if (pressed(Digits[index]) && index % KeysPerSide < row.size()) watch(*row[index % KeysPerSide]);
                 }
                 if (leaving()) LeaveEyes();
-                if (photoKey) TogglePhotoMode();
+                if (photoKey) TogglePhotoMode(s);
             }
 
             std::optional<Fight> ResolveFight(const Snapshot& s) {
@@ -1583,7 +1647,7 @@ namespace MatchLedger::Ui {
                     TextAt({tx, tAt.y + (transportH - line * 0.84f) * 0.5f}, clockW, clockStr, Palette::TextMuted, true, 0.84f);
                     tx += clockW + gap;
                 }
-                if (tRight - tx > font * 3) ScrubSlider("##replayScrub", *fight, ClipExport::Chosen(s), {tx, ty}, tRight - tx, btnH);
+                if (tRight - tx > font * 3) ScrubSlider("##replayScrub", s, *fight, {tx, ty}, tRight - tx, btnH);
 
                 if (note) {
                     const float noteY = transportY + transportH + 3.0f;

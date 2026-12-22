@@ -9,7 +9,9 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -27,6 +29,7 @@
 #include "Product/MatchLedgerQuality.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerVideoFile.h"
+#include "Support/MatchLedgerVideoFrames.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
 #include "src/Overlay/SetupSheet.h"
 #include "src/Overlay/UiFeedback.h"
@@ -42,8 +45,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         constexpr double LongestSeconds = 300;
         // The least of the match the range bar zooms in to, in seconds.
         constexpr double ShortestSeen = 3;
-        // Pictures drawn and waiting to be read back from the graphics card, which answers a frame or two later.
-        constexpr int ReadbackSlots = 3;
+        constexpr double MebiByte = 1024.0 * 1024.0;
 
         enum class Stage {
             Idle,
@@ -93,14 +95,19 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             double goalTo = 0;
             Grab grab = Grab::None;
             double heldAside = 0;
+            bool openedFullscreen = false;
 
             int width = 0;
             int height = 0;
             int framesPerSecond = 0;
             bool hud = true;
             int frames = 0;
-            int next = 0; // The picture to draw next. It moves on once the one before is on its way to the file.
+            // The picture to draw next. It moves on once the one before is on its way to the file.
+            int next = 0;
+            // Pictures drawn in each of the game's frames, as many as its frame time leaves room for.
+            int atOnce = 1;
             std::unique_ptr<VideoFile::Writer> writer;
+            std::vector<std::uint8_t> readInto;
             std::filesystem::path file;
             std::uintmax_t bytes = 0;
             std::string error;
@@ -120,21 +127,18 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         // What the draw callbacks use, kept apart from the clip so that a clip cancelled in the frame that drew it leaves
         // them something to work on.
         struct Gpu {
+            struct Issued {
+                int number = 0;
+                int place = 0;
+            };
+
             ComPtr<ID3D11DeviceContext> context;
-            ComPtr<ID3D11Texture2D> target;
-            ComPtr<ID3D11RenderTargetView> targetOut;
-            ComPtr<ID3D11ShaderResourceView> targetView;
             ComPtr<ID3D11Buffer> projection;
-            std::array<ComPtr<ID3D11Texture2D>, ReadbackSlots> readback;
-            // The picture each holds, or -1.
-            std::array<int, ReadbackSlots> holds{-1, -1, -1};
+            std::unique_ptr<VideoFile::Frames> frames;
+            // The pictures built into this frame of the interface. A callback is given its picture's index.
+            std::vector<Issued> issued;
             int width = 0;
             int height = 0;
-            int issuedFrame = -1;
-            int issuedSlot = -1;
-            bool bound = false;
-            ComPtr<ID3D11RenderTargetView> savedTarget;
-            ComPtr<ID3D11DepthStencilView> savedDepth;
         };
 
         struct Suggestion {
@@ -196,26 +200,85 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         std::string SizeText(double bytes) {
-            const double megabytes = bytes / (1024.0 * 1024.0);
+            const double size = bytes / MebiByte;
             char buffer[32];
-            std::snprintf(buffer, sizeof(buffer), megabytes < 10 ? "%.1f MB" : "%.0f MB", megabytes);
+            if (size < 1000)
+                std::snprintf(buffer, sizeof(buffer), size < 10 ? "%.1f MiB" : "%.0f MiB", size);
+            else
+                std::snprintf(buffer, sizeof(buffer), "%.1f GiB", size / 1024);
             return buffer;
         }
 
-        std::uint32_t BitsPerSecond(const ClipSettings& settings, double seconds) {
-            constexpr std::uint32_t Usual[2][2] = {{5'000'000, 7'500'000}, {8'000'000, 12'000'000}};
-            const std::uint32_t usual = Usual[settings.size == 0 ? 0 : 1][settings.rate == 0 ? 0 : 1];
-            if (!settings.underLimit) return usual;
-            // Short of the limit, since an encoder keeps to its rate only roughly.
-            constexpr double SmallBits = 10.0 * 1024 * 1024 * 8 * 0.88;
-            constexpr double Lowest = 300'000;
-            return (std::min)(usual, static_cast<std::uint32_t>((std::max)(Lowest, SmallBits / (std::max)(seconds, ShortestSeconds))));
+        // As ClipSettings names them.
+        constexpr std::array<int, 4> Heights{720, 1080, 1440, 2160};
+        constexpr std::array<int, 3> Rates{30, 60, 120};
+
+        // H.264 has no level for the largest picture at the fastest rate.
+        int RateOf(const ClipSettings& settings) {
+            constexpr int LargestSize = 3;
+            constexpr int FastestAtLargest = 1;
+            return settings.size == LargestSize ? (std::min)(settings.rate, FastestAtLargest) : settings.rate;
         }
 
-        // Below this the picture breaks up in fast fights.
-        bool TooLongToKeepSmall(const ClipSettings& settings, double seconds) {
-            constexpr std::uint32_t Fair[2] = {1'500'000, 2'500'000};
-            return settings.underLimit && BitsPerSecond(settings, seconds) < Fair[settings.size == 0 ? 0 : 1];
+        struct Saved {
+            int height = 0;
+            int framesPerSecond = 0;
+            std::uint32_t bitsPerSecond = 0;
+            // Smaller or slower than chosen, to keep under the limit.
+            bool reduced = false;
+            // False where the clip is too long for the limit at any size.
+            bool fits = true;
+
+            int Width() const {
+                return (height * 16 / 9 + 1) / 2 * 2;
+            }
+
+            double PixelsPerSecond() const {
+                return static_cast<double>(Width()) * height * framesPerSecond;
+            }
+        };
+
+        // Twenty megabits a second for 1080p at 60, which leaves a fast fight clean. Twice the pictures or pixels need
+        // less than twice as many.
+        std::uint32_t CleanBits(int height, int framesPerSecond) {
+            constexpr double Usual = 20'000'000;
+            return static_cast<std::uint32_t>(Usual * std::pow(height / 1080.0, 1.7) * std::pow(framesPerSecond / 60.0, 0.7));
+        }
+
+        // An encoder keeps to its rate only over a while. Measured, a file has the bits of up to this many seconds.
+        double SecondsOfBits(double seconds) {
+            return seconds + (std::min)(seconds / 8, 0.75);
+        }
+
+        // What the settings make of a clip this long. An encoder spends some bits on every pixel however coarse the picture,
+        // two to three hundredths in a fast fight, and overruns the rate it is given where that is less. So a limit first
+        // lowers the bits, and then the size and rate, before the picture breaks up and the file outgrows it.
+        Saved SavedAs(const ClipSettings& settings, double seconds) {
+            constexpr double FairBitsPerPixel = 0.035;
+            constexpr double LeastBitsPerPixel = 0.03;
+            constexpr double ShareOfLimit = 0.93;
+            const int height = Heights[static_cast<std::size_t>(settings.size)];
+            const int rate = Rates[static_cast<std::size_t>(RateOf(settings))];
+            Saved saved{height, rate, CleanBits(height, rate)};
+            if (!settings.underLimit) return saved;
+
+            const double allowed = settings.limit * MebiByte * 8 * ShareOfLimit / SecondsOfBits(seconds);
+            const auto fair = [allowed](const Saved& each) { return allowed >= (std::min)(static_cast<double>(each.bitsPerSecond), each.PixelsPerSecond() * FairBitsPerPixel); };
+            const auto reduceTo = [&](int smaller, int slower) {
+                if (!fair(saved)) saved = {(std::min)(height, smaller), (std::min)(rate, slower), CleanBits((std::min)(height, smaller), (std::min)(rate, slower)), true};
+            };
+            for (const int smaller : {2160, 1440, 1080, 720})
+                reduceTo(smaller, 60);
+            for (const int smaller : {720, 480, 360})
+                reduceTo(smaller, 30);
+            saved.fits = allowed >= saved.PixelsPerSecond() * LeastBitsPerPixel;
+            saved.bitsPerSecond = static_cast<std::uint32_t>((std::min)(static_cast<double>(saved.bitsPerSecond), allowed));
+            return saved;
+        }
+
+        // The most it comes to: a quiet picture has too little in it to use all its bits.
+        double MostBytes(const Saved& saved, double seconds) {
+            return saved.bitsPerSecond / 8.0 * SecondsOfBits(seconds);
         }
 
         std::string FileStem(const Snapshot& s, int watching, double from) {
@@ -275,23 +338,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             ComPtr<ID3D11Device> device;
             if (FAILED(graphics.device->QueryInterface(IID_PPV_ARGS(&device)))) return false;
             device->GetImmediateContext(&gpu.context);
-
-            D3D11_TEXTURE2D_DESC description{};
-            description.Width = static_cast<UINT>(width);
-            description.Height = static_cast<UINT>(height);
-            description.MipLevels = 1;
-            description.ArraySize = 1;
-            // The order the encoder's conversion reads.
-            description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            description.SampleDesc.Count = 1;
-            description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            if (FAILED(device->CreateTexture2D(&description, nullptr, &gpu.target)) || FAILED(device->CreateRenderTargetView(gpu.target.Get(), nullptr, &gpu.targetOut)) || FAILED(device->CreateShaderResourceView(gpu.target.Get(), nullptr, &gpu.targetView))) return false;
-
-            description.Usage = D3D11_USAGE_STAGING;
-            description.BindFlags = 0;
-            description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            for (auto& readback : gpu.readback)
-                if (FAILED(device->CreateTexture2D(&description, nullptr, &readback))) return false;
+            gpu.frames = VideoFile::Frames::Make(device.Get(), width, height);
+            if (!gpu.frames) return false;
 
             // The interface's own projection, over the clip's size in the interface's units instead of the screen's.
             const ImVec2 scale = ImGui::GetIO().DisplayFramebufferScale;
@@ -310,40 +358,25 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         // Called by the interface's renderer as it reaches the clip's picture among everything drawn this frame.
-        void BeginTarget(const ImDrawList*, const ImDrawCmd*) {
-            if (!gpu.targetOut || gpu.issuedFrame < 0) return;
-            gpu.context->OMGetRenderTargets(1, gpu.savedTarget.ReleaseAndGetAddressOf(), gpu.savedDepth.ReleaseAndGetAddressOf());
-            gpu.context->OMSetRenderTargets(1, gpu.targetOut.GetAddressOf(), nullptr);
+        const Gpu::Issued* IssuedFor(const ImDrawCmd* command) {
+            const auto index = reinterpret_cast<std::uintptr_t>(command->UserCallbackData);
+            return gpu.frames && index < gpu.issued.size() ? &gpu.issued[index] : nullptr;
+        }
+
+        void BeginTarget(const ImDrawList*, const ImDrawCmd* command) {
+            if (!IssuedFor(command)) return;
+            gpu.frames->Bind();
             const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(gpu.width), static_cast<float>(gpu.height), 0, 1};
             gpu.context->RSSetViewports(1, &viewport);
             gpu.context->VSSetConstantBuffers(0, 1, gpu.projection.GetAddressOf());
-            gpu.bound = true;
         }
 
-        void EndTarget(const ImDrawList*, const ImDrawCmd*) {
-            if (!std::exchange(gpu.bound, false)) return;
-            gpu.context->OMSetRenderTargets(1, gpu.savedTarget.GetAddressOf(), gpu.savedDepth.Get());
-            gpu.savedTarget.Reset();
-            gpu.savedDepth.Reset();
-            gpu.context->CopyResource(gpu.readback[static_cast<std::size_t>(gpu.issuedSlot)].Get(), gpu.target.Get());
-            gpu.holds[static_cast<std::size_t>(gpu.issuedSlot)] = gpu.issuedFrame;
-            // Only now: a frame the interface built but never drew leaves the picture to be drawn again.
-            clip.next = gpu.issuedFrame + 1;
-            gpu.issuedFrame = gpu.issuedSlot = -1;
-        }
-
-        int FreeSlot() {
-            const auto slot = std::find(gpu.holds.begin(), gpu.holds.end(), -1);
-            return slot == gpu.holds.end() ? -1 : static_cast<int>(slot - gpu.holds.begin());
-        }
-
-        int OldestSlot() {
-            int oldest = -1;
-            for (int slot = 0; slot < ReadbackSlots; ++slot) {
-                const int held = gpu.holds[static_cast<std::size_t>(slot)];
-                if (held >= 0 && (oldest < 0 || held < gpu.holds[static_cast<std::size_t>(oldest)])) oldest = slot;
-            }
-            return oldest;
+        void EndTarget(const ImDrawList*, const ImDrawCmd* command) {
+            const Gpu::Issued* const issued = IssuedFor(command);
+            if (!issued) return;
+            gpu.frames->Keep(issued->place, issued->number);
+            // Only now: a frame the interface built but never drew leaves its pictures to be drawn again.
+            clip.next = (std::max)(clip.next, issued->number + 1);
         }
 
         void Fail(std::string why) {
@@ -354,28 +387,14 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         // Hands the pictures the graphics card has finished to the writer, oldest first. It waits for one only when
-        // none is free for the next picture, or nothing is left to draw.
+        // there is no place for the next picture, or nothing is left to draw.
         void ReadBack() {
-            while (clip.writer && clip.writer->HasRoom()) {
-                const int slot = OldestSlot();
-                if (slot < 0) return;
-                const bool wait = FreeSlot() < 0 || clip.stage == Stage::Finishing;
-                ID3D11Texture2D* texture = gpu.readback[static_cast<std::size_t>(slot)].Get();
-                D3D11_MAPPED_SUBRESOURCE mapped{};
-                const HRESULT result = gpu.context->Map(texture, 0, D3D11_MAP_READ, wait ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-                if (result == DXGI_ERROR_WAS_STILL_DRAWING) return;
-                if (FAILED(result)) {
-                    Fail("The graphics card stopped answering.");
-                    return;
-                }
-
-                std::vector<std::uint8_t> picture = clip.writer->TakeBuffer();
-                const std::size_t row = static_cast<std::size_t>(gpu.width) * 4;
-                for (int y = 0; y < gpu.height; ++y)
-                    std::memcpy(picture.data() + row * static_cast<std::size_t>(y), static_cast<const std::uint8_t*>(mapped.pData) + static_cast<std::size_t>(mapped.RowPitch) * static_cast<std::size_t>(y), row);
-                gpu.context->Unmap(texture, 0);
-                clip.writer->Add(std::move(picture));
-                gpu.holds[static_cast<std::size_t>(slot)] = -1;
+            while (!gpu.frames->Empty() && clip.writer->HasRoom()) {
+                if (clip.readInto.empty()) clip.readInto = clip.writer->TakeBuffer();
+                const auto answer = gpu.frames->TakeNext(gpu.frames->Full() || clip.stage == Stage::Finishing, clip.readInto);
+                if (answer == VideoFile::Frames::Answer::Lost) Fail("The graphics card stopped answering.");
+                if (answer != VideoFile::Frames::Answer::Read) return;
+                clip.writer->Add(std::exchange(clip.readInto, {}));
             }
         }
 
@@ -398,7 +417,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             }
 
             // What is sized by the interface's text keeps its share of the picture, whatever the picture's size.
-            const float share = std::clamp(size.y / (std::max)(1.0f, ImGui::GetIO().DisplaySize.y), 0.15f, 2.0f);
+            const float share = std::clamp(size.y / (std::max)(1.0f, ImGui::GetIO().DisplaySize.y), 0.15f, 4.0f);
             ImGui::PushFont(nullptr, ImGui::GetFontSize() * share);
             {
                 // A foot, however thin, tells ShowFightPicture the top bar is up, so the damage numbers keep clear of it.
@@ -427,14 +446,12 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             if (!resource || FAILED(resource.As(&texture))) return false;
             D3D11_TEXTURE2D_DESC description{};
             texture->GetDesc(&description);
-            const int percent = std::clamp(Quality::EffectiveLevels().renderScalePercent, 1, 100);
-            const long wanted = std::lround(static_cast<double>(clip.width) * percent / 100.0);
-            return std::abs(static_cast<long>(description.Width) - wanted) <= 2;
+            return static_cast<int>(description.Width) == clip.width;
         }
 
-        // Builds the clip's picture into the interface's frame, between callbacks that point the renderer at the clip's
+        // Builds a picture of the clip into the interface's frame, between callbacks that point the renderer at the clip's
         // target for it.
-        void Composite(const Snapshot& s, const FightView::Frame& frame, int slot) {
+        void Composite(const Snapshot& s, ID3D11ShaderResourceView* picture, const Gpu::Issued& issued) {
             const ImVec2 scale = ImGui::GetIO().DisplayFramebufferScale;
             const ImVec2 size(static_cast<float>(clip.width) / scale.x, static_cast<float>(clip.height) / scale.y);
             ImGui::SetNextWindowPos({0, 0});
@@ -443,7 +460,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
             ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 1.0f);
             constexpr ImGuiWindowFlags Flags = (HudPanel & ~ImGuiWindowFlags_AlwaysAutoResize) | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus;
-            if (ImGui::Begin("##WolperLedgerClipFrame", nullptr, Flags)) {
+            const std::string name = "##WolperLedgerClipFrame" + std::to_string(gpu.issued.size());
+            if (ImGui::Begin(name.c_str(), nullptr, Flags)) {
                 ImGuiWindow* window = ImGui::GetCurrentWindow();
                 ImGui::BringWindowToDisplayBack(window);
                 ImDrawList* draw = window->DrawList;
@@ -451,12 +469,12 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 const ImRect whole({0, 0}, size);
                 window->ClipRect = whole;
                 draw->PushClipRect(whole.Min, whole.Max, false);
-                gpu.issuedFrame = clip.next;
-                gpu.issuedSlot = slot;
-                draw->AddCallback(BeginTarget, nullptr);
+                void* const index = reinterpret_cast<void*>(static_cast<std::uintptr_t>(gpu.issued.size()));
+                gpu.issued.push_back(issued);
+                draw->AddCallback(BeginTarget, index);
                 draw->AddRectFilled(whole.Min, whole.Max, Palette::WindowBg | IM_COL32_A_MASK);
-                PictureWithHud(s, frame.texture, ClipPixels(), whole.Min, size, clip.hud);
-                draw->AddCallback(EndTarget, nullptr);
+                PictureWithHud(s, D3D11Util::TextureIdOf(picture), ClipPixels(), whole.Min, size, clip.hud);
+                draw->AddCallback(EndTarget, index);
                 draw->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
                 draw->PopClipRect();
             }
@@ -471,9 +489,15 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return std::clamp(static_cast<int>(std::ceil((clip.to - clip.from) / Apart)) + 1, 2, Most);
         }
 
+        BarFades FreshFades() {
+            BarFades fades;
+            fades.atOnce = true;
+            return fades;
+        }
+
         // Draws the stretch at moments along it, each until nothing it asked for is still being read, so that the clip's
-        // own pictures find everything there.
-        void Prepare(const Snapshot& s) {
+        // own pictures find everything there. False while it waits for something.
+        bool PrepareNext(const Snapshot& s) {
             constexpr int DrawsPerSample = 3;
             constexpr auto LongestLoad = std::chrono::seconds(120);
             constexpr auto LongestResize = std::chrono::seconds(5);
@@ -485,7 +509,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             clip.loading = frame.loading;
             if (frame.status == FightView::Status::Failed) {
                 Fail(frame.error.empty() ? "The replay could not be drawn." : frame.error);
-                return;
+                return false;
             }
 
             PreloadMatch(s, clip.fight, FightView::EyeOf(clip.picture.camera), clock, true);
@@ -495,56 +519,87 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 clip.settledAt = now;
             } else if (now - clip.settledAt < (loading ? LongestLoad : LongestResize)) {
                 clip.sampleDraws = 0;
-                return;
+                return false;
             } else if (loading) {
                 Fail("The replay took too long to load.");
-                return;
+                return false;
             }
 
-            if (++clip.sampleDraws < DrawsPerSample) return;
+            if (++clip.sampleDraws < DrawsPerSample) return true;
             clip.sampleDraws = 0;
-            if (++clip.sample < samples) return;
-            clip.fades = {};
+            if (++clip.sample < samples) return true;
+            clip.fades = FreshFades();
             clip.stage = Stage::Drawing;
+            return true;
         }
 
-        void DrawNext(const Snapshot& s) {
+        void Prepare(const Snapshot& s) {
+            constexpr auto LongestTurn = std::chrono::milliseconds(30);
+            const auto until = Clock::now() + LongestTurn;
+            while (PrepareNext(s) && clip.stage == Stage::Preparing && Clock::now() < until) {
+            }
+        }
+
+        // Draws a picture of the clip and builds it into the interface's frame. False when it has to wait.
+        bool DrawPicture(const Snapshot& s, int number) {
             // A read a picture sets off is waited for this long, then the clip goes on without it.
             constexpr auto LongestHold = std::chrono::seconds(3);
-            if (clip.next >= clip.frames) {
-                clip.stage = Stage::Finishing;
-                return;
-            }
-
-            const int slot = FreeSlot();
-            if (slot < 0 || !clip.writer->HasRoom()) return;
             const double step = 1.0 / clip.framesPerSecond;
             const auto now = Clock::now();
             // The health bars fade by the time since the picture before, which for a clip is one frame of it.
             BarFades fades = clip.fades;
             fades.at = now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(step));
-            TakeClipPicture(s, clip.from + clip.next * step, fades, clip.hud);
+            TakeClipPicture(s, clip.from + number * step, fades, clip.hud);
             KillcamLayer::Hide();
             const auto frame = DrawFightView(s, clip.picture, ClipPixels());
             if (frame.status != FightView::Status::Ready) {
                 Fail(frame.error.empty() ? "The replay could not be drawn." : frame.error);
-                return;
+                return false;
             }
 
             if (!AssetsPending()) {
                 clip.holding = clip.holdSpent = false;
             } else if (!clip.holdSpent) {
                 if (!std::exchange(clip.holding, true)) clip.heldSince = now;
-                if (now - clip.heldSince < LongestHold) return;
+                if (now - clip.heldSince < LongestHold) return false;
                 clip.holdSpent = true;
             }
 
+            // The view draws the next picture into the same texture, before the interface has drawn from it.
+            auto* const drawn = gpu.frames->Hold(static_cast<int>(gpu.issued.size()), reinterpret_cast<ID3D11ShaderResourceView*>(frame.texture));
+            const int place = drawn ? gpu.frames->Reserve() : -1;
+            if (place < 0) {
+                if (!drawn) Fail("The graphics card has no room for the clip's picture.");
+                return false;
+            }
+
             clip.fades = std::move(fades);
-            Composite(s, frame, slot);
+            Composite(s, drawn, {number, place});
+            return true;
+        }
+
+        // As many pictures as keep the interface at some twenty-five frames a second, which is what a slow graphics card
+        // or a short stretch of heavy pictures is left with too.
+        void DrawPictures(const Snapshot& s) {
+            constexpr float SlowFrame = 0.055f;
+            constexpr float QuickFrame = 0.035f;
+            if (clip.next >= clip.frames) {
+                clip.stage = Stage::Finishing;
+                return;
+            }
+
+            const float took = ImGui::GetIO().DeltaTime;
+            if (took > SlowFrame)
+                clip.atOnce = (std::max)(1, clip.atOnce * 2 / 3);
+            else if (took < QuickFrame)
+                clip.atOnce = (std::min)(gpu.frames->MostAtOnce(), clip.atOnce + 1);
+            const int until = (std::min)(clip.frames, clip.next + clip.atOnce);
+            for (int number = clip.next; number < until && !gpu.frames->Full(); ++number)
+                if (!DrawPicture(s, number)) return;
         }
 
         void Finish() {
-            if (OldestSlot() >= 0) return;
+            if (!gpu.frames->Empty()) return;
             if (!std::exchange(clip.finishAsked, true)) clip.writer->Finish();
             const VideoFile::State state = clip.writer->CurrentState();
             if (state == VideoFile::State::Writing) return;
@@ -564,9 +619,10 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         void Start() {
             const Snapshot& s = *clip.match;
             const ClipSettings settings = ClipExportSettings();
-            clip.height = settings.size == 0 ? 720 : 1080;
-            clip.width = clip.height * 16 / 9;
-            clip.framesPerSecond = settings.rate == 0 ? 30 : 60;
+            const Saved saved = SavedAs(settings, clip.to - clip.from);
+            clip.height = saved.height;
+            clip.width = saved.Width();
+            clip.framesPerSecond = saved.framesPerSecond;
             clip.hud = settings.hud;
             clip.watching = fightWatching;
             clip.camera = fightCamera;
@@ -576,7 +632,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             LeaveFullscreen();
             clip.frames = (std::max)(1, static_cast<int>(std::lround((clip.to - clip.from) * clip.framesPerSecond)));
             clip.next = 0;
-            clip.fades = {};
+            clip.fades = FreshFades();
             clip.settledAt = Clock::now();
             clip.viewFrom = ImGui::GetFrameCount() + 1;
             clip.grab = Grab::None;
@@ -591,7 +647,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 return;
             }
 
-            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, BitsPerSecond(settings, clip.to - clip.from)});
+            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, saved.bitsPerSecond});
             if (!clip.writer) {
                 Fail("The video file could not be started.");
                 return;
@@ -852,7 +908,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const bool dragged = io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] > ClickSlop;
             if (ImGui::IsItemDeactivated() && !dragged) fightClock = clip.grab == Grab::Start ? clip.from : clip.grab == Grab::End ? clip.to : std::clamp(scale.TimeAt(mouse), clip.seenFrom, clip.seenTo);
             if (active && dragged) DragRange(mouse, scale);
-            if (!active) clip.grab = Grab::None;
+            // The page's bar is still there under the fullscreen view's, whose drag it has to leave alone.
+            if (!ImGui::IsAnyItemActive()) clip.grab = Grab::None;
 
             if (hovered || active) ImGui::SetMouseCursor(clip.grab == Grab::Start || clip.grab == Grab::End || (!active && (overStart || overEnd)) ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
             if (active && dragged && clip.grab != Grab::View)
@@ -887,20 +944,35 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         // A switch with its label before it, which flips it too.
-        bool LabelledSwitch(const char* id, const char* label, const char* tooltip, bool& value, ImVec2 at, float labelWidth, float height) {
+        bool LabelledSwitch(const char* id, const char* label, bool& value, ImVec2 at, float labelWidth, float height) {
             ImGui::PushID(id);
             ImGui::SetCursorScreenPos(at);
             bool changed = ImGui::InvisibleButton("##label", {labelWidth, height});
             if (changed) value = !value;
-            bool hovered = ImGui::IsItemHovered();
-            if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             TextAt({at.x, std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f)}, labelWidth, label, Palette::TextMuted, false, ControlText);
             ImGui::SetCursorScreenPos({at.x + labelWidth, at.y});
             changed |= UiWidgets::ToggleSwitch("##switch", &value);
-            hovered |= ImGui::IsItemHovered();
-            if (hovered) UiWidgets::Tooltip(tooltip);
             ImGui::PopID();
             return changed;
+        }
+
+        // A whole number typed into a field, or turned with the wheel over it.
+        bool NumberField(const char* id, int& value, int least, int most, ImVec2 at, float width) {
+            char text[8];
+            std::snprintf(text, sizeof(text), "%d", value);
+            const int before = value;
+            ImGui::SetCursorScreenPos(at);
+            if (UiWidgets::TextField(id, nullptr, text, sizeof(text), ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll, width))
+                if (const int typed = std::atoi(text); typed >= least) value = (std::min)(typed, most);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+                const int turned = static_cast<int>(ImGui::GetIO().MouseWheel);
+                // A field being typed in would put its own text back.
+                if (turned && ImGui::IsItemActive()) ImGui::ClearActiveID();
+                value = std::clamp(value + turned, least, most);
+            }
+            return value != before;
         }
 
         // Right-aligned, the primary one last. Returns the index pressed, or -1.
@@ -927,53 +999,131 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return {width, std::round(width * 9 / 16)};
         }
 
-        // What the clip is seen through, as "Atlas's eyes".
         std::string ViewText(const Snapshot& s) {
             const Player* watched = fightWatching ? PlayerById(s, fightWatching) : nullptr;
-            return watched ? ChampionName(*watched) + "'s eyes" : std::string("the free camera");
+            return watched ? ChampionName(*watched) + " POV" : std::string("Free Camera View");
+        }
+
+        // How wide the settings' parts are. Where the whole names don't fit beside the buttons, shorter ones stand in.
+        struct SettingsLayout {
+            const char* interfaceName = "Show Game Interface";
+            const char* limitName = "Compress to below";
+            float gap = 0;
+            float sizes = 0;
+            float rates = 0;
+            float ratesUnit = 0;
+            float interfaceLabel = 0;
+            float limitLabel = 0;
+            float limitField = 0;
+            float limitUnit = 0;
+            float toggle = 0;
+
+            float Width() const {
+                return sizes + rates + ratesUnit + interfaceLabel + limitLabel + limitField + limitUnit + toggle * 2 + gap * 3;
+            }
+        };
+
+        SettingsLayout LayOutSettings(bool shorter) {
+            const float font = ImGui::GetFontSize(), space = std::round(font * 0.45f);
+            const auto text = [](const char* name) { return TextWidth(name, false, ControlText) + 2; };
+            SettingsLayout layout;
+            if (shorter) {
+                layout.interfaceName = "Interface";
+                layout.limitName = "Below";
+            }
+
+            layout.gap = std::round(font * (shorter ? 0.7f : 1.1f));
+            layout.sizes = std::round(font * (shorter ? 11.6f : 13.4f));
+            layout.rates = std::round(font * (shorter ? 6.8f : 8.0f));
+            layout.ratesUnit = space + text("fps");
+            layout.interfaceLabel = text(layout.interfaceName) + space;
+            layout.limitLabel = text(layout.limitName) + space;
+            layout.limitField = std::round(font * 2.9f);
+            layout.limitUnit = space + text("MiB") + space;
+            // As UiWidgets::ToggleSwitch draws it.
+            layout.toggle = std::round(ImGui::GetFrameHeight() * 1.72f);
+            return layout;
+        }
+
+        bool SettingsControls(ClipSettings& settings, const SettingsLayout& layout, ImVec2 at) {
+            static constexpr UiWidgets::Segment SizeNames[] = {{"720p"}, {"1080p"}, {"1440p"}, {"4K"}};
+            constexpr int LeastLimit = 1;
+            constexpr int MostLimit = 9999;
+            const float height = ImGui::GetFrameHeight(), space = std::round(ImGui::GetFontSize() * 0.45f);
+            const float textY = std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f);
+            const auto unit = [&](float x, const char* name) { TextAt({x + space, textY}, TextWidth(name, false, ControlText) + 2, name, Palette::TextMuted, false, ControlText); };
+
+            float x = at.x;
+            ImGui::SetCursorScreenPos(at);
+            bool changed = UiWidgets::Segmented("clipSize", SizeNames, 4, &settings.size, layout.sizes, height);
+            x += layout.sizes + layout.gap;
+
+            const bool fastest = RateOf({.size = settings.size, .rate = 2}) == 2;
+            const UiWidgets::Segment rateNames[] = {{"30"}, {"60"}, {"120", nullptr, fastest}};
+            int rate = RateOf(settings);
+            ImGui::SetCursorScreenPos({x, at.y});
+            if (UiWidgets::Segmented("clipRate", rateNames, 3, &rate, layout.rates, height)) {
+                settings.rate = rate;
+                changed = true;
+            }
+            x += layout.rates;
+            unit(x, "fps");
+            x += layout.ratesUnit + layout.gap;
+
+            changed |= LabelledSwitch("clipHud", layout.interfaceName, settings.hud, {x, at.y}, layout.interfaceLabel, height);
+            x += layout.interfaceLabel + layout.toggle + layout.gap;
+
+            TextAt({x, textY}, layout.limitLabel, layout.limitName, Palette::TextMuted, false, ControlText);
+            x += layout.limitLabel;
+            if (NumberField("##clipLimit", settings.limit, LeastLimit, MostLimit, {x, at.y}, layout.limitField)) settings.underLimit = changed = true;
+            x += layout.limitField;
+            unit(x, "MiB");
+            x += layout.limitUnit;
+            ImGui::SetCursorScreenPos({x, at.y});
+            changed |= UiWidgets::ToggleSwitch("clipUnder", &settings.underLimit);
+            return changed;
         }
 
         void SettingsRow(const Snapshot& s, ImVec2 at, float width) {
-            static constexpr const char* Sizes[] = {"720p", "1080p"};
-            static constexpr const char* Rates[] = {"30 fps", "60 fps"};
-            constexpr const char* Interface = "Game interface";
-            constexpr const char* Under = "Under 10 MB";
             ClipSettings settings = ClipExportSettings();
-            const float font = ImGui::GetFontSize(), height = ImGui::GetFrameHeight(), gap = std::round(font * 1.1f), labelGap = std::round(font * 0.5f);
-            // As UiWidgets::ToggleSwitch draws it.
-            const float switchWidth = std::round(height * 1.72f);
+            const double seconds = clip.to - clip.from;
+            const Saved saved = SavedAs(settings, seconds);
+            const float height = ImGui::GetFrameHeight();
             const float textY = std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f);
 
+            const std::string picture = std::to_string(saved.height) + "p, " + std::to_string(saved.framesPerSecond) + " fps", fileSize = "up to " + SizeText(MostBytes(saved, seconds));
+
             // The two that end it, at the right.
-            const char* blocked = Unavailable(s);
+            const std::string tooLong = saved.fits ? std::string{} : "Too long for " + std::to_string(settings.limit) + " MiB";
+            const char* blocked = saved.fits ? Unavailable(s) : tooLong.c_str();
             float right = at.x + width - UiWidgets::ButtonWidth("Export clip", UiWidgets::ButtonKind::Primary);
             ImGui::SetCursorScreenPos({right, at.y});
             ImGui::BeginDisabled(blocked != nullptr);
             const bool exported = UiWidgets::Button("Export clip", {0, height}, UiWidgets::ButtonKind::Primary);
             ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(blocked ? blocked : "Saves the whole stretch through the view as it is now, as an .mp4 without sound in Videos\\Wolper.");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(blocked ? blocked : (picture + ", " + fileSize + "\nSaved without sound in Videos\\Wolper").c_str());
             right -= ImGui::GetStyle().ItemSpacing.x + UiWidgets::ButtonWidth("Cancel");
             ImGui::SetCursorScreenPos({right, at.y});
             const bool cancelled = UiWidgets::Button("Cancel", {0, height});
 
-            // What the clip is, in the room the settings leave: its length first, then its size, where it is in the match and
-            // what it is seen through.
-            const float sizeWidth = std::round(font * 7.4f), rateWidth = std::round(font * 8.2f);
-            const float interfaceWidth = TextWidth(Interface, false, ControlText) + 2 + labelGap, underWidth = TextWidth(Under, false, ControlText) + 2 + labelGap;
-            const float settingsWidth = sizeWidth + rateWidth + interfaceWidth + underWidth + switchWidth * 2 + gap * 3;
-            const std::string view = "Seen through " + ViewText(s);
-            const float secondsWidth = TextWidth("888.8 seconds", true, ControlText) + 2, fileWidth = TextWidth("about 888 MB", false, ControlText) + 2;
-            const float endsWidth = TextWidth("88:88.8 to 88:88.8", false, ControlText) + 2, viewWidth = TextWidth(view, false, ControlText) + 2;
-            float room = right - at.x - settingsWidth - gap;
-            const auto fits = [&room, gap](float width) {
-                if (room < width + gap) return false;
-                room -= width + gap;
+            // What the clip is, in the room the settings leave: its length first, then its size, what it is seen through and
+            // where it is in the match. One made smaller than chosen says so in place of its view.
+            const std::string note = !saved.fits ? tooLong : saved.reduced ? "Saved at " + picture : ViewText(s);
+            const float secondsWidth = TextWidth("888.8 seconds", true, ControlText) + 2, fileWidth = TextWidth("up to 888 MiB", false, ControlText) + 2;
+            const float endsWidth = TextWidth("88:88.8 to 88:88.8", false, ControlText) + 2, noteWidth = TextWidth(note, false, ControlText) + 2;
+            SettingsLayout layout = LayOutSettings(false);
+            if (at.x + secondsWidth + fileWidth + layout.Width() + layout.gap * 3 > right) layout = LayOutSettings(true);
+            const float gap = layout.gap;
+            float room = right - at.x - layout.Width() - gap;
+            const auto fits = [&room, gap](float part) {
+                if (room < part + gap) return false;
+                room -= part + gap;
                 return true;
             };
 
-            const double seconds = clip.to - clip.from;
             float x = at.x;
-            const bool showsSeconds = fits(secondsWidth), showsFile = showsSeconds && fits(fileWidth), showsEnds = showsFile && fits(endsWidth);
+            const bool showsSeconds = fits(secondsWidth), showsFile = showsSeconds && fits(fileWidth), showsNote = showsFile && fits(noteWidth), showsEnds = showsNote && fits(endsWidth);
+            const ImU32 noteColor = saved.reduced || !saved.fits ? Palette::Warning : Palette::TextMuted;
             if (showsEnds) {
                 TextAt({x, textY}, endsWidth, Moment(clip.from) + " to " + Moment(clip.to), Palette::Text, false, ControlText);
                 x += endsWidth + gap;
@@ -983,23 +1133,12 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 x += secondsWidth + gap;
             }
             if (showsFile) {
-                const bool blurry = TooLongToKeepSmall(settings, seconds);
-                TextAt({x, textY}, fileWidth, "about " + SizeText(BitsPerSecond(settings, seconds) / 8.0 * seconds), blurry ? Palette::Warning : Palette::TextMuted, false, ControlText);
-                if (blurry) HoverTooltip({x, at.y}, {fileWidth, height}, "Too long to look good under 10 MB. A shorter clip or 720p looks better.");
+                // With no room for the note its colour is all that says so.
+                if (saved.fits) TextAt({x, textY}, fileWidth, fileSize, showsNote ? Palette::TextMuted : noteColor, false, ControlText);
                 x += fileWidth + gap;
             }
-            if (showsEnds && fits(viewWidth)) RightText(right - gap, textY, view, Palette::TextMuted, false, ControlText);
-
-            ImGui::SetCursorScreenPos({x, at.y});
-            bool changed = UiWidgets::Segmented("clipSize", Sizes, 2, &settings.size, sizeWidth, height);
-            x += sizeWidth + gap;
-            ImGui::SetCursorScreenPos({x, at.y});
-            changed |= UiWidgets::Segmented("clipRate", Rates, 2, &settings.rate, rateWidth, height);
-            x += rateWidth + gap;
-            changed |= LabelledSwitch("clipHud", Interface, "Health bars, the kill feed and the ability row, as in the game. Off saves the picture alone.", settings.hud, {x, at.y}, interfaceWidth, height);
-            x += interfaceWidth + switchWidth + gap;
-            changed |= LabelledSwitch("clipUnder", Under, "Lowers the picture quality as far as the clip's length needs, for places that take no larger file.", settings.underLimit, {x, at.y}, underWidth, height);
-            if (changed) SetClipExportSettings(settings);
+            if (showsNote) RightText(right - gap, textY, note, noteColor, false, ControlText);
+            if (SettingsControls(settings, layout, {x, at.y})) SetClipExportSettings(settings);
 
             if (cancelled) StopChoosing();
             if (exported) Start();
@@ -1011,8 +1150,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const float alpha = ImGui::GetStyle().Alpha;
             const ImVec2 end(at.x + size.x, at.y + size.y);
             draw->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::WindowBg, alpha), Metrics::ControlRounding);
-            if (clip.next > 0 && gpu.targetView)
-                draw->AddImageRounded(D3D11Util::TextureIdOf(gpu.targetView.Get()), at, end, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), Metrics::ControlRounding);
+            if (clip.next > 0 && gpu.frames)
+                draw->AddImageRounded(D3D11Util::TextureIdOf(gpu.frames->Newest()), at, end, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), Metrics::ControlRounding);
             else
                 CenterText(at.x, size.x, at.y + (size.y - ImGui::GetTextLineHeight()) * 0.5f, StatusText(), Palette::TextMuted);
             draw->AddRect(at, end, UiColor::ScaleAlpha(Palette::Rim, alpha), Metrics::ControlRounding);
@@ -1145,7 +1284,9 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         if (Unavailable(s)) return false;
         clip.match = archived ? archived : liveMatch;
         clip.fight = WholeMatch(s);
-        fightPlaying = photoMode = false;
+        fightPlaying = false;
+        if (photoMode) LeavePhotoMode();
+        clip.openedFullscreen = Flying();
         UiFeedback::Play(UiFeedback::Sound::Click);
         const auto [matchFrom, matchTo] = FightWindow(clip.fight);
         if (matchTo - matchFrom < ShortestSeconds || !FightHasHeight(s, clip.fight)) {
@@ -1177,6 +1318,26 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         return Stretch{clip.from, clip.to, clip.seenFrom, clip.seenTo};
     }
 
+    bool OpenedFullscreen() {
+        return clip.stage == Stage::Choosing && clip.openedFullscreen;
+    }
+
+    void ZoomSection(float steps) {
+        if (clip.stage == Stage::Choosing) ZoomView(steps, std::clamp((clip.from + clip.to) * 0.5, clip.seenFrom, clip.seenTo));
+    }
+
+    void MoveSectionEnd(bool start, double time) {
+        if (clip.stage != Stage::Choosing) return;
+        const auto [matchFrom, matchTo] = FightWindow(clip.fight);
+        const double least = (std::min)(ShortestSeen, matchTo - matchFrom);
+        if (start)
+            clip.goalFrom = (std::max)(matchFrom, (std::min)({time, clip.goalTo - least, (std::max)(clip.from, clip.goalFrom)}));
+        else
+            clip.goalTo = (std::min)(matchTo, (std::max)({time, clip.goalFrom + least, (std::min)(clip.to, clip.goalTo)}));
+        clip.seenFrom = clip.goalFrom;
+        clip.seenTo = clip.goalTo;
+    }
+
     bool PictureAlone(const Snapshot& s) {
         return Choosing(s) && !clipHud.load(std::memory_order_relaxed);
     }
@@ -1187,6 +1348,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
     void Controls(const Snapshot& s, ImVec2 at, float width, TimelineSide timeline) {
         const Rows rows = RowsOf(at, width, timeline);
+        clip.openedFullscreen &= Flying();
         ImGui::PushID("clipControls");
         RangeBar(s, rows);
         SettingsRow(s, {at.x, rows.settingsY}, width);
@@ -1289,6 +1451,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     }
 
     void Step() {
+        Quality::SetDrawingClip(Rendering() && !ViewTaken());
         if (!Working() || ImGui::GetFrameCount() < clip.viewFrom) return;
         clip.paused = ViewTaken();
         if (clip.paused) return;
@@ -1299,11 +1462,13 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
         const Snapshot& s = *clip.match;
         const Snapshot* const shown = std::exchange(shownMatch, &s);
+        gpu.frames->StartOver();
+        gpu.issued.clear();
         ReadBack();
         if (clip.stage == Stage::Preparing)
             Prepare(s);
         else if (clip.stage == Stage::Drawing)
-            DrawNext(s);
+            DrawPictures(s);
         else if (clip.stage == Stage::Finishing)
             Finish();
         shownMatch = shown;

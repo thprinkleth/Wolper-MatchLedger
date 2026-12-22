@@ -135,6 +135,7 @@ namespace MatchLedger::Ui::Detail {
     // The fullscreen view over the whole screen with nothing marked and no HUD, for taking pictures. Its controls show
     // until a moment, in ImGui's time, that moving the pointer puts off.
     inline bool photoMode = false;
+    inline bool photoFromSmallView = false;
     inline float photoFieldOfView = 0;
     // What photo mode makes of the picture, kept until the game closes. As it stands it changes nothing.
     struct PhotoLook {
@@ -180,6 +181,7 @@ namespace MatchLedger::Ui::Detail {
     inline std::atomic<int> clipSize{1};
     inline std::atomic<int> clipRate{1};
     inline std::atomic<bool> clipUnderLimit{false};
+    inline std::atomic<int> clipLimit{10};
     inline std::atomic<bool> clipHud{true};
     // Play camera style: 0 classic (first-person), 1 balanced, 2 cinematic, 3 random per play.
     inline std::atomic<int> playCamera{0};

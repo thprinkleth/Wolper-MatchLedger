@@ -8,8 +8,10 @@
 #include <codecapi.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <utility>
@@ -34,40 +36,16 @@ namespace MatchLedger::VideoFile {
     };
 
     namespace {
-        // Pictures waiting for the encoder, each a few megabytes.
-        constexpr std::size_t MostWaiting = 4;
+        // Megabytes of pictures waiting for the encoder, or two pictures where one is larger.
+        constexpr std::size_t MostWaitingBytes = 48 * 1024 * 1024;
         constexpr LONGLONG TicksPerSecond = 10'000'000;
+
+        std::size_t PictureBytes(const Format& format) {
+            return static_cast<std::size_t>(format.width) * static_cast<std::size_t>(format.height) * 3 / 2;
+        }
 
         LONGLONG TimeOfFrame(int frame, int framesPerSecond) {
             return static_cast<LONGLONG>(frame) * TicksPerSecond / framesPerSecond;
-        }
-
-        // BT.709 at studio range, which players take a picture of this size to be in.
-        void ToNv12(const std::uint8_t* bgra, int width, int height, std::uint8_t* out) {
-            std::uint8_t* luma = out;
-            std::uint8_t* chroma = out + static_cast<std::size_t>(width) * height;
-            for (int y = 0; y < height; y += 2) {
-                const std::uint8_t* rows[2] = {bgra + static_cast<std::size_t>(y) * width * 4, bgra + static_cast<std::size_t>(y + 1) * width * 4};
-                std::uint8_t* lumaRows[2] = {luma + static_cast<std::size_t>(y) * width, luma + static_cast<std::size_t>(y + 1) * width};
-                std::uint8_t* chromaRow = chroma + static_cast<std::size_t>(y / 2) * width;
-                for (int x = 0; x < width; x += 2) {
-                    int blue = 0;
-                    int green = 0;
-                    int red = 0;
-                    for (int row = 0; row < 2; ++row) {
-                        for (int column = 0; column < 2; ++column) {
-                            const std::uint8_t* pixel = rows[row] + static_cast<std::size_t>(x + column) * 4;
-                            lumaRows[row][x + column] = static_cast<std::uint8_t>(((47 * pixel[2] + 157 * pixel[1] + 16 * pixel[0] + 128) >> 8) + 16);
-                            blue += pixel[0];
-                            green += pixel[1];
-                            red += pixel[2];
-                        }
-                    }
-
-                    chromaRow[x] = static_cast<std::uint8_t>(((-26 * red - 86 * green + 112 * blue + 512) >> 10) + 128);
-                    chromaRow[x + 1] = static_cast<std::uint8_t>(((112 * red - 102 * green - 10 * blue + 512) >> 10) + 128);
-                }
-            }
         }
 
         HRESULT SetVideoBasics(IMFMediaType* type, const GUID& subtype, const Format& format) {
@@ -127,14 +105,14 @@ namespace MatchLedger::VideoFile {
         }
 
         HRESULT WritePicture(IMFSinkWriter* sink, DWORD stream, const Format& format, const std::vector<std::uint8_t>& picture, int frame) {
-            const DWORD bytes = static_cast<DWORD>(format.width) * static_cast<DWORD>(format.height) * 3 / 2;
+            const auto bytes = static_cast<DWORD>(picture.size());
             ComPtr<IMFMediaBuffer> buffer;
             HRESULT result = MFCreateMemoryBuffer(bytes, &buffer);
             if (FAILED(result)) return result;
             BYTE* data = nullptr;
             result = buffer->Lock(&data, nullptr, nullptr);
             if (FAILED(result)) return result;
-            ToNv12(picture.data(), format.width, format.height, data);
+            std::memcpy(data, picture.data(), bytes);
             buffer->Unlock();
             buffer->SetCurrentLength(bytes);
 
@@ -225,12 +203,12 @@ namespace MatchLedger::VideoFile {
     }
 
     bool Writer::HasRoom() const {
+        const std::size_t most = (std::max)(std::size_t{2}, MostWaitingBytes / PictureBytes(shared_->format));
         std::lock_guard lock(shared_->mutex);
-        return shared_->waiting.size() < MostWaiting;
+        return shared_->waiting.size() < most;
     }
 
     std::vector<std::uint8_t> Writer::TakeBuffer() {
-        const std::size_t bytes = static_cast<std::size_t>(shared_->format.width) * static_cast<std::size_t>(shared_->format.height) * 4;
         std::vector<std::uint8_t> buffer;
         {
             std::lock_guard lock(shared_->mutex);
@@ -240,7 +218,7 @@ namespace MatchLedger::VideoFile {
             }
         }
 
-        buffer.resize(bytes);
+        buffer.resize(PictureBytes(shared_->format));
         return buffer;
     }
 

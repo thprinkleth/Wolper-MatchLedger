@@ -82,9 +82,10 @@ namespace MatchLedger::Ui {
     // Clip export (Windows): a stretch of a replay saved as a video file.
     struct ClipSettings {
         bool offered = true;
-        int size = 1;            // 0 for 720p, 1 for 1080p.
-        int rate = 1;            // 0 for 30 frames a second, 1 for 60.
-        bool underLimit = false; // Kept under 10 MB.
+        int size = 1;            // 0 for 720p, then 1080p, 1440p and 4K.
+        int rate = 1;            // 0 for 30 frames a second, then 60 and 120.
+        bool underLimit = false; // Kept below `limit`.
+        int limit = 10;          // MiB.
         bool hud = true;         // With the game's interface over the picture.
     };
 

@@ -413,9 +413,17 @@ namespace MatchLedger::Ui::Detail {
             FightProbe::Timed fightProbeFly(FightProbe::Current().fly);
             const auto& io = ImGui::GetIO();
             const bool menuOpen = overlayState.menuOpen.load(std::memory_order_acquire);
-            bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-            // Out of photo mode it goes back to the fullscreen view first.
-            if (escape && photoMode) escape = photoMode = false;
+            bool escape = !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            // It closes only what was opened last.
+            if (escape && (photoMode || ClipExport::OpenedFullscreen())) {
+                if (photoMode)
+                    LeavePhotoMode();
+                else
+                    ClipExport::StopChoosing();
+                if (!Flying()) return;
+                escape = false;
+            }
+
             // A screenshot tool may take the focus, which has to leave the picture as it is.
             if (escape || (!photoMode && !Runtime::GameWindowFocused()) || !menuOpen) {
                 fightResumeFlying = !escape && !menuOpen;
@@ -471,11 +479,20 @@ namespace MatchLedger::Ui::Detail {
     void EnterPhotoMode() {
         // Long enough to read what the keys do.
         constexpr double FirstShownSeconds = 5;
+        photoFromSmallView = !Flying();
         TakeMouse();
         photoMode = true;
         photoFieldOfView = FreeFieldOfView();
         photoControlsUntil = ImGui::GetTime() + FirstShownSeconds;
         fightPlaying = false;
+    }
+
+    void LeavePhotoMode() {
+        photoMode = false;
+        if (!photoFromSmallView) return;
+        LeaveFullscreen();
+        // At once: fading out it would show the fullscreen view, which wasn't open.
+        fightFloating = 0;
     }
 
     void StopWatching() {
@@ -1728,26 +1745,30 @@ namespace MatchLedger::Ui::Detail {
             }
             const auto clock = static_cast<float>(picture.clock);
             const Position eye = FightView::EyeOf(picture.camera);
+            const auto world = fades.atOnce ? ShotFlight::WorldCollision() : nullptr;
             const bool streaksShow = showStreaks.load(std::memory_order_relaxed);
             for (const auto& [id, walker] : picture.walkers) {
                 const Player& player = KnownPlayer(s, id);
                 const bool ally = viewersTeam >= 0 && player.team == viewersTeam;
+                const double eyes = EyeHeight(player);
+                const Position head{walker.at.x, walker.at.y, walker.at.z + eyes};
+                const Position chest{walker.at.x, walker.at.y, walker.at.z + eyes * ChestShare};
                 // Asked with no health recorded too, since a click chooses an opponent only where seen.
-                if (!ally) {
-                    const double eyes = EyeHeight(player);
-                    picture.sights.push_back({id, {walker.at.x, walker.at.y, walker.at.z + eyes}, {walker.at.x, walker.at.y, walker.at.z + eyes * ChestShare}});
-                }
+                if (!ally && !world) picture.sights.push_back({id, head, chest});
                 const PlayerStreams* streams = s.StreamsOf(id);
                 const VitalsRecord* vitals = streams ? Playback::HealthAt(streams->vitals.View(), clock) : nullptr;
                 if (!vitals) continue;
                 const bool alive = vitals->health > 0 && !Playback::DeadAt(streams->state.View(), clock);
-                float& shown = fades.shown[id];
+                const auto [fade, first] = fades.shown.try_emplace(id, 0.0f);
+                float& shown = fade->second;
                 if (!alive) {
                     shown = 0;
                 } else if (ally) {
                     shown = 1;
                 } else {
-                    const bool seen = FightView::CanBeSeen(id) && !Playback::StealthedAt(streams->state.View(), clock);
+                    const bool inSight = world ? !world->Trace(eye, head) || !world->Trace(eye, chest) : FightView::CanBeSeen(id);
+                    const bool seen = inSight && !Playback::StealthedAt(streams->state.View(), clock);
+                    if (world && first) shown = seen ? 1.0f : 0.0f;
                     shown = seen ? (std::min)(1.0f, shown + step / FadeInSeconds) : (std::max)(0.0f, shown - step / FadeOutSeconds);
                 }
                 const auto distance = static_cast<float>(std::hypot(walker.at.x - eye.x, walker.at.y - eye.y));

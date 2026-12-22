@@ -122,6 +122,10 @@ namespace MatchLedger::Quality {
     // The [SystemSettings] section of a ChaosSystemSettings.ini, read as the engine reads it at start-up.
     std::optional<LiveGame> ReadSystemSettingsIni(const std::filesystem::path& path);
 
+    // While a clip is drawn, the picture has its whole size and the smoothest edges at every level: nobody waits on its
+    // frame rate.
+    void SetDrawingClip(bool drawing);
+
     Levels EffectiveLevels();
     Settings Effective();
 
