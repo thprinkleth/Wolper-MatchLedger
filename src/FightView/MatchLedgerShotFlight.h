@@ -112,7 +112,7 @@ namespace MatchLedger::ShotFlight {
     // Where it is at this many seconds after launch, held at its stop after that.
     State StateAt(const Flight& flight, float since);
 
-    // A map's solid triangles, found along a segment.
+    // A map's solid triangles, found along a segment or a box's way.
     class Collision {
     public:
         // Triangles as three corners each, in engine units.
@@ -123,6 +123,9 @@ namespace MatchLedger::ShotFlight {
         };
 
         std::optional<Hit> Trace(const Position& from, const Position& to) const;
+        // The share of the way a box with sides along the axes, halfSize from its centre, goes before it touches the map.
+        // What it touches from the start doesn't stop it.
+        double SweepBox(const Position& from, const Position& to, double halfSize) const;
         std::size_t Triangles() const {
             return triangles_.size();
         }
@@ -139,12 +142,17 @@ namespace MatchLedger::ShotFlight {
             float corner[3], edge1[3], edge2[3];
         };
 
+        // Visits the triangles whose nodes, grown by `reach` to every side, the segment enters before `nearest`, nearer
+        // nodes first. The visitor lowers `nearest` as it finds hits.
+        template<typename Visit>
+        void Walk(const float (&origin)[3], const float (&direction)[3], float reach, const float& nearest, Visit&& visit) const;
+
         std::vector<Node> nodes_;
         std::vector<Triangle> triangles_;
     };
 
-    // What draws solid, so no leaves, glass or water, which the game's shots mostly pass. The game's own
-    // collision isn't exported, so a few props stop a shot that passes them in the game, and the reverse.
+    // What draws solid, so no leaves, glass or water, which the game's shots mostly pass. What stops a shot in the
+    // game isn't read, so a few props stop one that passes them there, and the reverse.
     std::shared_ptr<const Collision> CollisionOf(const MapLook::Scene& scene);
     std::shared_ptr<const Collision> CollisionOf(const MapScene::Scene& scene);
 
@@ -168,6 +176,9 @@ namespace MatchLedger::ShotFlight {
     WorldStatus World();
     // The map's collision once built, else null. Any thread.
     std::shared_ptr<const Collision> WorldCollision();
+    // What the game's camera behind a player can't pass (MapLook::Scene::cameraStops), and what is drawn where only the
+    // plain look was read. Null until built. Any thread.
+    std::shared_ptr<const Collision> CameraCollision();
 
     // One shot to follow: everything the background thread needs, so nothing points into the view.
     struct Shot {

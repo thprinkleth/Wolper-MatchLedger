@@ -63,6 +63,12 @@ namespace MatchLedger::PackageObjects {
 
     std::optional<Mesh> ReadMesh(const GamePackage::Package& package, const GamePackage::Export& entry, Bytes data);
 
+    // The package index of a static mesh's RB_BodySetup, whose simple shapes are all of the mesh that players and the
+    // camera collide with. Zero for a mesh that stops neither.
+    std::int32_t ReadBodySetupIndex(const GamePackage::Package& package, const GamePackage::Export& entry, std::span<const std::uint8_t> data);
+    // Those shapes as triangles, three corners each, in the mesh's own space. No spheres or capsules, which no Siege map has.
+    std::vector<std::array<float, 9>> ReadBodySetup(const GamePackage::Package& package, const GamePackage::Export& entry, std::span<const std::uint8_t> data);
+
     enum class LightKind : std::uint8_t {
         None,
         Vertex,

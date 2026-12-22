@@ -221,6 +221,9 @@ namespace MatchLedger::MapLook {
         std::vector<std::array<float, 4>> constants;
         std::vector<LiveBlock> liveBlocks;
         std::vector<Emitter> emitters;
+        // What the game's camera behind a player can't pass, which isn't what is drawn: the level's blocking volumes and the
+        // simple shapes its meshes collide as. Triangles as three corners each, in game units.
+        std::vector<std::array<float, 9>> cameraStops;
         Tone tone;
         Fog fog;
         const EffectShaders* effects = nullptr; // Never destroyed.
@@ -231,7 +234,7 @@ namespace MatchLedger::MapLook {
     template<typename Archive, typename Self>
         requires std::same_as<std::remove_const_t<Self>, Scene>
     void BlobFields(Archive& archive, Self& scene) {
-        archive(scene.vertices, scene.indices, scene.draws, scene.movers, scene.materials, scene.vertexShaders, scene.pixelShaders, scene.cubes, scene.constantBlocks, scene.constants, scene.liveBlocks, scene.emitters, scene.tone, scene.fog);
+        archive(scene.vertices, scene.indices, scene.draws, scene.movers, scene.materials, scene.vertexShaders, scene.pixelShaders, scene.cubes, scene.constantBlocks, scene.constants, scene.liveBlocks, scene.emitters, scene.cameraStops, scene.tone, scene.fog);
     }
 
     // Result::progress counts 0 while the job waits, then each load stage in turn, up to this at the end.

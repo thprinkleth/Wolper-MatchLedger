@@ -329,37 +329,57 @@ namespace MatchLedger::MapLook {
                 if (!read || maps_.empty()) throw std::runtime_error(unreadable ? "The game's shader data has changed." : "This map has no shader data.");
             }
 
-            LoadedMesh* MeshFor(const Json& reference, LevelPackage*& level) {
+            // The mesh a placement names, by its number in its package or by its name.
+            ObjectRef MeshAt(const Json& reference) {
                 const auto path = reference.find("path");
-                if (path == reference.end() || !path->is_string()) return nullptr;
-                level = OpenPackage(path->get<std::string>());
-                if (!level) return nullptr;
-                std::size_t index = 0;
+                if (path == reference.end() || !path->is_string()) return {};
+                LevelPackage* level = OpenPackage(path->get<std::string>());
+                if (!level) return {};
+                const auto& exports = level->package.exports;
+                std::size_t index = exports.size();
                 if (const auto number = reference.find("index"); number != reference.end() && number->is_number_unsigned()) {
                     index = number->get<std::size_t>();
                 } else if (const auto object = reference.find("object"); object != reference.end() && object->is_string()) {
                     const std::string wanted = Text::LastName(Text::Lower(object->get<std::string>()));
-                    const auto& exports = level->package.exports;
                     const auto found = std::find_if(exports.begin(), exports.end(), [&](const GamePackage::Export& each) { return each.name == wanted && level->package.ClassName(each).ends_with("mesh"); });
-                    if (found == exports.end()) return nullptr;
                     index = static_cast<std::size_t>(found - exports.begin());
-                } else {
-                    return nullptr;
                 }
-                if (index >= level->package.exports.size()) return nullptr;
-                const auto [entry, added] = meshes_.try_emplace(ObjectRef{level, index});
+                return index < exports.size() ? ObjectRef{level, index} : ObjectRef{};
+            }
+
+            LoadedMesh* MeshFor(const Json& reference, LevelPackage*& level) {
+                const ObjectRef mesh = MeshAt(reference);
+                if (!mesh) return nullptr;
+                level = mesh.level;
+                const auto [entry, added] = meshes_.try_emplace(mesh);
                 if (added) {
                     LoadedMesh& loaded = entry->second;
-                    const auto& meshExport = level->package.exports[index];
+                    const auto& meshExport = level->package.exports[mesh.index];
                     if (level->package.ClassName(meshExport) == "skeletalmesh") {
                         loaded.skeletal = true;
-                        ReadSkeletalMesh(loaded, *path, index);
-                    } else if (auto data = level->package.ExportData(index)) {
+                        ReadSkeletalMesh(loaded, reference.at("path"), mesh.index);
+                    } else if (auto data = level->package.ExportData(mesh.index)) {
                         loaded.mesh = Objects::ReadMesh(level->package, meshExport, std::move(*data));
                     }
                     if (loaded.mesh) AddMesh(loaded);
                 }
                 return entry->second.mesh ? &entry->second : nullptr;
+            }
+
+            // The simple shapes a mesh collides as, in its own space.
+            const std::vector<std::array<float, 9>>& ShapesOf(const ObjectRef& mesh) {
+                // Their index stands right behind the mesh's few properties, so its vertices needn't be read.
+                constexpr std::size_t HeadBytes = 4096;
+                const auto [entry, added] = shapes_.try_emplace(mesh);
+                if (!added) return entry->second;
+                GamePackage::Package& package = mesh.level->package;
+                const auto& meshExport = package.exports[mesh.index];
+                const auto head = package.Slice(meshExport.offset, (std::min)(meshExport.size, HeadBytes));
+                const std::int32_t number = head ? Objects::ReadBodySetupIndex(package, meshExport, *head) : 0;
+                if (number <= 0 || static_cast<std::size_t>(number) > package.exports.size()) return entry->second;
+                const std::size_t setup = static_cast<std::size_t>(number) - 1;
+                if (const auto data = package.ExportData(setup)) entry->second = Objects::ReadBodySetup(package, package.exports[setup], *data);
+                return entry->second;
             }
 
             void ReadSkeletalMesh(LoadedMesh& loaded, const Json& path, std::size_t index) {
@@ -425,6 +445,7 @@ namespace MatchLedger::MapLook {
                         for (const auto& part : *parts) {
                             CollectPart(*package, part, *actorWorld, recolour, mover);
                             CollectEmitter(*package, actor, part, *actorWorld, recolour.team);
+                            CollectCameraStops(*package, actor, part, *actorWorld);
                         }
                     }
                 }
@@ -546,6 +567,59 @@ namespace MatchLedger::MapLook {
                     if (lengths[2] > 0) emitter.up[axis] = static_cast<float>(placement.linear[axis][2]) / lengths[2];
                 }
                 scene_->emitters.push_back(std::move(emitter));
+            }
+
+            // TgPlayerCamera.CameraTrace meets blocking volumes and the level's own meshes, hidden ones too, but no mesh of
+            // an actor that isn't world geometry, as the game's TgStaticMeshActor isn't.
+            void CollectCameraStops(LevelPackage& level, const Json& actor, const Json& part, const std::array<double, 16>& actorWorld) {
+                const std::string kind = part.value("kind", std::string()), owner = actor.value("class", std::string());
+                if (kind == "brush" && (owner == "blockingvolume" || owner == "tgplayerblockingvolume" || owner == "dynamicblockingvolume" || owner == "gamecamerablockingvolume")) {
+                    const auto positions = part.find("positions"), indices = part.find("indices");
+                    if (positions == part.end() || indices == part.end() || !StopsCamera(level, actor, part)) return;
+                    const Placement placement = MakePlacement(actorWorld);
+                    std::vector<std::array<float, 3>> corners(positions->size() / 3);
+                    // In the view's axes and metres, but the actor's own space.
+                    constexpr std::size_t Swap[3] = {0, 2, 1};
+                    for (std::size_t i = 0; i < corners.size(); ++i)
+                        for (std::size_t c = 0; c < 3; ++c)
+                            corners[i][c] = (*positions)[i * 3 + Swap[c]].get<float>() * 100;
+                    for (std::size_t i = 0; i + 2 < indices->size(); i += 3) {
+                        const std::size_t a = (*indices)[i].get<std::size_t>(), b = (*indices)[i + 1].get<std::size_t>(), c = (*indices)[i + 2].get<std::size_t>();
+                        if ((std::max)({a, b, c}) < corners.size()) AddCameraStop(placement, corners[a].data(), corners[b].data(), corners[c].data());
+                    }
+                } else if (kind == "mesh" && (owner == "staticmeshactor" || owner == "staticmeshcomponent")) {
+                    const auto reference = part.find("mesh"), matrix = part.find("matrix");
+                    if (reference == part.end() || matrix == part.end() || !StopsCamera(level, actor, part)) return;
+                    const auto partWorld = ReadMatrix(*matrix);
+                    const ObjectRef mesh = MeshAt(*reference);
+                    if (!partWorld || !mesh) return;
+                    const Placement placement = MakePlacement(Multiply(*partWorld, actorWorld));
+                    for (const auto& triangle : ShapesOf(mesh))
+                        AddCameraStop(placement, triangle.data(), triangle.data() + 3, triangle.data() + 6);
+                }
+            }
+
+            void AddCameraStop(const Placement& placement, const float* a, const float* b, const float* c) {
+                auto& stop = scene_->cameraStops.emplace_back();
+                auto out = stop.begin();
+                for (const float* corner : {a, b, c})
+                    out = std::ranges::copy(placement.Apply(corner), out).out;
+            }
+
+            // Whether neither the actor nor the component is set to let a moving box through; their classes stop one.
+            static bool StopsCamera(LevelPackage& level, const Json& actor, const Json& part) {
+                bool stops = true;
+                const auto readFlags = [&stops](const Objects::Property& property) {
+                    for (const char* flag : {"bcollideactors", "bworldgeometry", "bblockcamera", "collideactors", "blocknonzeroextent"})
+                        if (property.name == flag) stops = stops && property.flag;
+                };
+                const auto& exports = level.package.exports;
+                const std::size_t component = part.value("export", exports.size()), owner = actor.value("export", exports.size());
+                if (component < exports.size())
+                    if (const auto data = level.package.ExportData(component)) Objects::ReadComponentProperties(level.package, exports[component], *data, readFlags);
+                if (owner < exports.size() && owner != component)
+                    if (const auto data = level.package.ExportData(owner)) Objects::ReadActorProperties(level.package, exports[owner], *data, readFlags);
+                return stops;
             }
 
             static int ComponentDetailMode(LevelPackage& level, std::size_t component) {
@@ -1109,6 +1183,7 @@ namespace MatchLedger::MapLook {
             ObjectRef lookupTable_;
             Shaders::MaterialMaps maps_;
             std::map<ObjectRef, LoadedMesh> meshes_;
+            std::map<ObjectRef, std::vector<std::array<float, 9>>> shapes_;
             std::map<ObjectRef, ResolvedMaterial> resolved_;
             std::map<ObjectRef, int> textureIndex_, cubeIndex_;
             std::map<std::pair<const ResolvedMaterial*, LightPolicy>, int> pendingIndex_;

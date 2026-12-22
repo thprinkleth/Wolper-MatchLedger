@@ -29,6 +29,10 @@ namespace MatchLedger::ShotFlight {
             return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         }
 
+        Vector Cross(const Vector& a, const Vector& b) {
+            return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+        }
+
         double Length(const Vector& v) {
             return std::sqrt(Dot(v, v));
         }
@@ -401,17 +405,22 @@ namespace MatchLedger::ShotFlight {
             return spawned(Simulate(start, velocity, ballistics, launchAt, world, targets, playerAt));
         }
 
+        // Of one map: what is drawn, and what stops the camera behind a player.
+        struct MapCollision {
+            std::shared_ptr<const Collision> drawn, camera;
+        };
+
         class Service {
         public:
-            void UseMap(const std::string& map, std::function<std::shared_ptr<const Collision>()> build) {
+            void UseMap(const std::string& map, std::function<MapCollision()> build) {
                 std::scoped_lock lock(mutex_);
                 if (map == map_ && status_ != WorldStatus::None) return;
                 map_ = map;
-                world_.reset();
+                world_ = {};
                 status_ = WorldStatus::Building;
                 const unsigned generation = ++mapGeneration_;
                 GameFiles::RunAside([this, build = std::move(build), generation] {
-                    std::shared_ptr<const Collision> built;
+                    MapCollision built;
                     try {
                         built = build();
                     } catch (const std::exception&) {
@@ -427,7 +436,7 @@ namespace MatchLedger::ShotFlight {
                 return status_;
             }
 
-            std::shared_ptr<const Collision> WorldCollision() {
+            MapCollision WorldCollision() {
                 std::scoped_lock lock(mutex_);
                 return world_;
             }
@@ -451,7 +460,7 @@ namespace MatchLedger::ShotFlight {
                 entry.working = true;
                 entry.streams = shot.streams;
                 if (++asked_ % 512 == 0) std::erase_if(entries_, [](const auto& each) { return each.second.streams.expired() && !each.second.working; });
-                GameFiles::RunAside([this, shot, key, world = world_, generation = generation_] {
+                GameFiles::RunAside([this, shot, key, world = world_.drawn, generation = generation_] {
                     // A shot whose path can't be worked out keeps the one it had, and is still marked done.
                     std::shared_ptr<const Flight> flight;
                     try {
@@ -471,7 +480,7 @@ namespace MatchLedger::ShotFlight {
             void Release() {
                 struct Retired {
                     decltype(entries_) entries;
-                    std::shared_ptr<const Collision> world;
+                    MapCollision world;
                 };
                 auto retired = std::make_shared<Retired>();
                 {
@@ -479,7 +488,7 @@ namespace MatchLedger::ShotFlight {
                     ++generation_;
                     ++mapGeneration_;
                     retired->entries.swap(entries_);
-                    retired->world = std::move(world_);
+                    std::swap(retired->world, world_);
                     map_.clear();
                     status_ = WorldStatus::None;
                 }
@@ -489,7 +498,7 @@ namespace MatchLedger::ShotFlight {
         private:
             std::mutex mutex_;
             std::map<Key, Entry> entries_;
-            std::shared_ptr<const Collision> world_;
+            MapCollision world_;
             std::string map_;
             WorldStatus status_ = WorldStatus::None;
             unsigned generation_ = 0, mapGeneration_ = 0;
@@ -576,17 +585,16 @@ namespace MatchLedger::ShotFlight {
         return nodes_.capacity() * sizeof(Node) + triangles_.capacity() * sizeof(Triangle);
     }
 
-    std::optional<Collision::Hit> Collision::Trace(const Position& from, const Position& to) const {
-        if (nodes_.empty() || triangles_.empty()) return std::nullopt;
-        const float origin[3] = {static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)};
-        const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
+    template<typename Visit>
+    void Collision::Walk(const float (&origin)[3], const float (&direction)[3], float reach, const float& nearest, Visit&& visit) const {
+        if (nodes_.empty() || triangles_.empty()) return;
         float inverse[3];
         for (int axis = 0; axis < 3; ++axis)
             inverse[axis] = direction[axis] != 0 ? 1 / direction[axis] : 1e30f;
         const auto enters = [&](const Node& node, float limit) {
             float low = 0, high = limit;
             for (int axis = 0; axis < 3; ++axis) {
-                float a = (node.low[axis] - origin[axis]) * inverse[axis], b = (node.high[axis] - origin[axis]) * inverse[axis];
+                float a = (node.low[axis] - reach - origin[axis]) * inverse[axis], b = (node.high[axis] + reach - origin[axis]) * inverse[axis];
                 if (a > b) std::swap(a, b);
                 low = (std::max)(low, a);
                 high = (std::min)(high, b);
@@ -594,33 +602,15 @@ namespace MatchLedger::ShotFlight {
             return low <= high ? low : -1.0f;
         };
 
-        float nearest = 1;
-        const Triangle* nearestTriangle = nullptr;
         std::uint32_t stack[64];
         int depth = 0;
-        if (enters(nodes_[0], nearest) < 0) return std::nullopt;
+        if (enters(nodes_[0], nearest) < 0) return;
         stack[depth++] = 0;
         while (depth) {
             const Node& node = nodes_[stack[--depth]];
             if (node.count) {
-                for (std::uint32_t i = node.first; i < node.first + node.count; ++i) {
-                    const Triangle& t = triangles_[i];
-                    const float p[3] = {direction[1] * t.edge2[2] - direction[2] * t.edge2[1], direction[2] * t.edge2[0] - direction[0] * t.edge2[2], direction[0] * t.edge2[1] - direction[1] * t.edge2[0]};
-                    const float determinant = t.edge1[0] * p[0] + t.edge1[1] * p[1] + t.edge1[2] * p[2];
-                    if (std::abs(determinant) < 1e-12f) continue;
-                    const float inverseDeterminant = 1 / determinant;
-                    const float s[3] = {origin[0] - t.corner[0], origin[1] - t.corner[1], origin[2] - t.corner[2]};
-                    const float u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * inverseDeterminant;
-                    if (u < 0 || u > 1) continue;
-                    const float q[3] = {s[1] * t.edge1[2] - s[2] * t.edge1[1], s[2] * t.edge1[0] - s[0] * t.edge1[2], s[0] * t.edge1[1] - s[1] * t.edge1[0]};
-                    const float v = (direction[0] * q[0] + direction[1] * q[1] + direction[2] * q[2]) * inverseDeterminant;
-                    if (v < 0 || u + v > 1) continue;
-                    const float hit = (t.edge2[0] * q[0] + t.edge2[1] * q[1] + t.edge2[2] * q[2]) * inverseDeterminant;
-                    if (hit >= 0 && hit < nearest) {
-                        nearest = hit;
-                        nearestTriangle = &t;
-                    }
-                }
+                for (std::uint32_t i = node.first; i < node.first + node.count; ++i)
+                    visit(triangles_[i]);
                 continue;
             }
             const float a = enters(nodes_[node.first], nearest), b = enters(nodes_[node.first + 1], nearest);
@@ -638,6 +628,31 @@ namespace MatchLedger::ShotFlight {
                 push(node.first + 1);
             }
         }
+    }
+
+    std::optional<Collision::Hit> Collision::Trace(const Position& from, const Position& to) const {
+        const float origin[3] = {static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)};
+        const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
+        float nearest = 1;
+        const Triangle* nearestTriangle = nullptr;
+        Walk(origin, direction, 0, nearest, [&](const Triangle& t) {
+            const float p[3] = {direction[1] * t.edge2[2] - direction[2] * t.edge2[1], direction[2] * t.edge2[0] - direction[0] * t.edge2[2], direction[0] * t.edge2[1] - direction[1] * t.edge2[0]};
+            const float determinant = t.edge1[0] * p[0] + t.edge1[1] * p[1] + t.edge1[2] * p[2];
+            if (std::abs(determinant) < 1e-12f) return;
+            const float inverseDeterminant = 1 / determinant;
+            const float s[3] = {origin[0] - t.corner[0], origin[1] - t.corner[1], origin[2] - t.corner[2]};
+            const float u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * inverseDeterminant;
+            if (u < 0 || u > 1) return;
+            const float q[3] = {s[1] * t.edge1[2] - s[2] * t.edge1[1], s[2] * t.edge1[0] - s[0] * t.edge1[2], s[0] * t.edge1[1] - s[1] * t.edge1[0]};
+            const float v = (direction[0] * q[0] + direction[1] * q[1] + direction[2] * q[2]) * inverseDeterminant;
+            if (v < 0 || u + v > 1) return;
+            const float hit = (t.edge2[0] * q[0] + t.edge2[1] * q[1] + t.edge2[2] * q[2]) * inverseDeterminant;
+            if (hit >= 0 && hit < nearest) {
+                nearest = hit;
+                nearestTriangle = &t;
+            }
+        });
+
         if (!nearestTriangle) return std::nullopt;
         const Triangle& t = *nearestTriangle;
         Vector normal{t.edge1[1] * t.edge2[2] - t.edge1[2] * t.edge2[1], t.edge1[2] * t.edge2[0] - t.edge1[0] * t.edge2[2], t.edge1[0] * t.edge2[1] - t.edge1[1] * t.edge2[0]};
@@ -645,6 +660,34 @@ namespace MatchLedger::ShotFlight {
         // Facing back the way the shot came, whichever way the triangle winds.
         const double facing = Dot(normal, {direction[0], direction[1], direction[2]}) > 0 ? -1 : 1;
         return Hit{nearest, {static_cast<float>(normal[0] / length * facing), static_cast<float>(normal[1] / length * facing), static_cast<float>(normal[2] / length * facing)}};
+    }
+
+    double Collision::SweepBox(const Position& from, const Position& to, double halfSize) const {
+        const float origin[3] = {static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)};
+        const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
+        const Vector way = Minus(to, from);
+        float nearest = 1;
+        // Box and triangle touch while they overlap along every axis that could part them.
+        Walk(origin, direction, static_cast<float>(halfSize), nearest, [&](const Triangle& t) {
+            const Vector corner{t.corner[0] - from.x, t.corner[1] - from.y, t.corner[2] - from.z};
+            const Vector edge1{t.edge1[0], t.edge1[1], t.edge1[2]}, edge2{t.edge2[0], t.edge2[1], t.edge2[2]}, edge3 = {edge2[0] - edge1[0], edge2[1] - edge1[1], edge2[2] - edge1[2]};
+            double enter = 0, leave = nearest;
+            const auto overlaps = [&](const Vector& axis) {
+                const double reach = halfSize * (std::abs(axis[0]) + std::abs(axis[1]) + std::abs(axis[2]));
+                const double at = Dot(corner, axis), first = Dot(edge1, axis), second = Dot(edge2, axis), speed = Dot(way, axis);
+                const double low = at + (std::min)({0.0, first, second}) - reach, high = at + (std::max)({0.0, first, second}) + reach;
+                if (std::abs(speed) < 1e-9) return low <= 0 && high >= 0;
+                enter = (std::max)(enter, (std::min)(low / speed, high / speed));
+                leave = (std::min)(leave, (std::max)(low / speed, high / speed));
+                return enter <= leave;
+            };
+            if (!overlaps(Cross(edge1, edge2))) return;
+            for (const Vector& side : {Vector{1, 0, 0}, Vector{0, 1, 0}, Vector{0, 0, 1}})
+                if (!overlaps(side) || !overlaps(Cross(side, edge1)) || !overlaps(Cross(side, edge2)) || !overlaps(Cross(side, edge3))) return;
+            if (enter > 0) nearest = static_cast<float>(enter);
+        });
+
+        return nearest;
     }
 
     std::shared_ptr<const Collision> CollisionOf(const MapLook::Scene& scene) {
@@ -798,11 +841,15 @@ namespace MatchLedger::ShotFlight {
     }
 
     void UseMap(const std::string& map, std::shared_ptr<const MapLook::Scene> scene) {
-        if (scene) Instance().UseMap(map, [scene = std::move(scene)] { return CollisionOf(*scene); });
+        if (scene) Instance().UseMap(map, [scene = std::move(scene)] { return MapCollision{CollisionOf(*scene), std::make_shared<const Collision>(scene->cameraStops)}; });
     }
 
     void UseMap(const std::string& map, std::shared_ptr<const MapScene::Scene> scene) {
-        if (scene) Instance().UseMap(map, [scene = std::move(scene)] { return CollisionOf(*scene); });
+        if (scene)
+            Instance().UseMap(map, [scene = std::move(scene)] {
+                const auto drawn = CollisionOf(*scene);
+                return MapCollision{drawn, drawn};
+            });
     }
 
     WorldStatus World() {
@@ -810,7 +857,11 @@ namespace MatchLedger::ShotFlight {
     }
 
     std::shared_ptr<const Collision> WorldCollision() {
-        return Instance().WorldCollision();
+        return Instance().WorldCollision().drawn;
+    }
+
+    std::shared_ptr<const Collision> CameraCollision() {
+        return Instance().WorldCollision().camera;
     }
 
     std::shared_ptr<const Flight> Find(const Shot& shot) {

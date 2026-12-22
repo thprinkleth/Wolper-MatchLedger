@@ -659,12 +659,19 @@ namespace MatchLedger::Ui::Detail {
         return hit ? (std::max)(0.0, hit->fraction * length - Clearance) / length : 1;
     }
 
+    namespace {
+        Position PartOfWay(const Position& from, const Position& to, double share) {
+            return {from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share, from.z + (to.z - from.z) * share};
+        }
+    } // namespace
+
     Position ClearOfWalls(const Position& pivot, const Position& eye) {
-        const double kept = ClearShare(pivot, eye);
-        return {pivot.x + (eye.x - pivot.x) * kept, pivot.y + (eye.y - pivot.y) * kept, pivot.z + (eye.z - pivot.z) * kept};
+        return PartOfWay(pivot, eye, ClearShare(pivot, eye));
     }
 
     FightView::Camera CameraFrom(const Position& pivot, const Position& from, float yaw, float pitch, const std::array<double, 3>& offset) {
+        // TgPlayerCamera's m_fCollisionTraceExtent, half the side of the box its CameraTrace moves out from the player.
+        constexpr double TraceExtent = 24;
         constexpr double RadiansPerDegree = 0.017453292519943;
         const double turn = yaw * RadiansPerDegree, tilt = pitch * RadiansPerDegree;
         const double along[3] = {std::cos(tilt) * std::cos(turn), std::cos(tilt) * std::sin(turn), std::sin(tilt)};
@@ -674,7 +681,8 @@ namespace MatchLedger::Ui::Detail {
         eye.x += along[0] * offset[0] + right[0] * offset[1] + upward[0] * offset[2];
         eye.y += along[1] * offset[0] + right[1] * offset[1] + upward[1] * offset[2];
         eye.z += along[2] * offset[0] + right[2] * offset[1] + upward[2] * offset[2];
-        return FightView::ThroughEyes(ClearOfWalls(pivot, eye), yaw, pitch);
+        const auto world = ShotFlight::CameraCollision();
+        return FightView::ThroughEyes(world ? PartOfWay(pivot, eye, world->SweepBox(pivot, eye, TraceExtent)) : eye, yaw, pitch);
     }
 
     OutOfEyes BehindEyes(const FightEyes& eyes, const CameraOut& out, const ChampionAssets::Mount* mount, float mountArrived) {

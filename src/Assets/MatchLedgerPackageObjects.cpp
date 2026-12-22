@@ -389,6 +389,76 @@ namespace MatchLedger::PackageObjects {
         return mesh;
     }
 
+    std::int32_t ReadBodySetupIndex(const Package& package, const Export& entry, std::span<const std::uint8_t> data) {
+        Reader reader(data);
+        if (!OpenObject(entry, false, reader) || !ReadProperties(package, reader, [](const Property&) {})) return 0;
+        reader.Skip(7 * 4); // bounds
+        return reader.Read<std::int32_t>();
+    }
+
+    std::vector<std::array<float, 9>> ReadBodySetup(const Package& package, const Export& entry, std::span<const std::uint8_t> data) {
+        std::vector<std::array<float, 9>> triangles;
+        std::vector<std::array<float, 3>> corners;
+        const auto addTriangle = [&](std::size_t a, std::size_t b, std::size_t c) {
+            if ((std::max)({a, b, c}) >= corners.size()) return;
+            std::array<float, 9>& triangle = triangles.emplace_back();
+            std::copy_n(corners[a].begin(), 3, triangle.begin());
+            std::copy_n(corners[b].begin(), 3, triangle.begin() + 3);
+            std::copy_n(corners[c].begin(), 3, triangle.begin() + 6);
+        };
+
+        std::vector<std::array<std::uint32_t, 3>> hullSides;
+        const auto readHull = [&](const Property& property) {
+            Reader value(property.value);
+            const std::size_t count = value.ReadSize();
+            if (property.name == "vertexdata") {
+                for (std::size_t i = 0; i < count && value.Remaining() >= sizeof(corners[0]); ++i)
+                    corners.push_back(value.Read<std::array<float, 3>>());
+            } else if (property.name == "facetridata") {
+                for (std::size_t i = 0; i < count / 3 && value.Remaining() >= sizeof(hullSides[0]); ++i)
+                    hullSides.push_back(value.Read<std::array<std::uint32_t, 3>>());
+            }
+        };
+        const auto addHull = [&] {
+            for (const auto& side : hullSides)
+                addTriangle(side[0], side[1], side[2]);
+            corners.clear();
+            hullSides.clear();
+        };
+
+        std::array<float, 16> boxPlace{}; // Row vectors.
+        std::array<float, 3> boxSize{};
+        const auto readBox = [&](const Property& property) {
+            if (property.name == "tm" && property.value.size() == sizeof(boxPlace)) std::memcpy(&boxPlace, property.value.data(), sizeof(boxPlace));
+            if (property.name.size() == 1 && property.name[0] >= 'x' && property.name[0] <= 'z' && property.value.size() == 4) std::memcpy(&boxSize[static_cast<std::size_t>(property.name[0] - 'x')], property.value.data(), 4);
+        };
+        const auto addBox = [&] {
+            for (int corner = 0; corner < 8; ++corner) {
+                auto& at = corners.emplace_back();
+                for (std::size_t c = 0; c < 3; ++c) {
+                    at[c] = boxPlace[12 + c];
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                        at[c] += boxPlace[axis * 4 + c] * boxSize[axis] * (corner >> axis & 1 ? 0.5f : -0.5f);
+                }
+            }
+            for (const std::array<std::size_t, 4> side : {std::array<std::size_t, 4>{0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3}}) {
+                addTriangle(side[0], side[1], side[2]);
+                addTriangle(side[0], side[2], side[3]);
+            }
+            corners.clear();
+        };
+
+        ReadObjectProperties(package, entry, data, [&](const Property& property) {
+            if (property.name != "agggeom") return;
+            Reader shapes(property.value);
+            ReadProperties(package, shapes, [&](const Property& list) {
+                if (list.name == "convexelems") ReadList(package, list, readHull, addHull);
+                if (list.name == "boxelems") ReadList(package, list, readBox, addBox);
+            });
+        });
+        return triangles;
+    }
+
     std::optional<Component> ReadComponent(const Package& package, const Export& entry, Bytes data) {
         Component component;
         component.data = std::move(data);
