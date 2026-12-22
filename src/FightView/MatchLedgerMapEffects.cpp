@@ -4,6 +4,7 @@
 #include <cmath>
 #include <mutex>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include "Support/MatchLedgerMath.h"
@@ -30,6 +31,33 @@ namespace MatchLedger::MapEffects {
             float farthest = 0; // Past this distance from the eye every emitter is culled; 0 for none culled so.
         };
 
+        // The last time an emitter ran, on the match's clock.
+        struct Run {
+            float from = -SettledFor;
+            std::optional<float> until;
+            int team = 0; // Whose, where the match decides it.
+        };
+
+        // None for one the map's gates have not switched on yet.
+        std::optional<Run> LastRun(const MapLook::Emitter& emitter, std::span<const Playback::GateChange> gates, float clock) {
+            if (emitter.runs == MapLook::Runs::Always) return Run{};
+            const bool whileOpen = emitter.runs == MapLook::Runs::GateOpen;
+            std::optional<Run> run;
+            if (!whileOpen) run.emplace();
+            for (const auto& change : gates) {
+                if (change.at > clock) break;
+                if (change.kind != emitter.gate) continue;
+                if (change.open == whileOpen) {
+                    run = Run{(std::max)(change.at, -SettledFor), std::nullopt, change.team};
+                } else if (run && change.at > run->from) {
+                    run->until = change.at;
+                } else {
+                    run.reset();
+                }
+            }
+            return run;
+        }
+
         std::mutex mutex;
         std::string usedMap;
         std::vector<Placed> placed;
@@ -46,6 +74,8 @@ namespace MatchLedger::MapEffects {
             Effects::Frame frame;
             placement.at = {};
             placement.scale = 1;
+            placement.stretch = {1, 1, 1};
+            placement.activeFor = UntilItGoes;
             for (const float moment : Moments) {
                 placement.age = SettledFor + moment;
                 frame.Clear();
@@ -99,7 +129,7 @@ namespace MatchLedger::MapEffects {
         Effects::Request(systems, GameFiles::Priority::Idle);
     }
 
-    void Place(const std::string& map, const FightView::Camera& camera, double clock, int viewersTeam, bool mayLoad, std::vector<Effects::Placement>& out) {
+    void Place(const std::string& map, const FightView::Camera& camera, double clock, std::span<const Playback::GateChange> gates, int viewersTeam, bool mayLoad, std::vector<Effects::Placement>& out) {
         std::scoped_lock lock(mutex);
         if (map != usedMap || placed.empty()) return;
         const Position eyeAt = FightView::EyeOf(camera);
@@ -117,27 +147,33 @@ namespace MatchLedger::MapEffects {
             const float distance = Distance(at, eye);
             const auto known = extents.find(each.system);
             if (known != extents.end() && known->second.farthest > 0 && distance > known->second.farthest) continue;
-            const float reach = (known != extents.end() ? known->second.reach : UnknownReach) * emitter.scale;
+            const float reach = (known != extents.end() ? known->second.reach : UnknownReach) * emitter.scale * *std::max_element(emitter.stretch.begin(), emitter.stretch.end());
             if (distance > reach) {
                 if (reach < distance * SmallestShare) continue;
                 const float along = ((at.x - eye.x) * forward.x + (at.y - eye.y) * forward.y + (at.z - eye.z) * forward.z) / distance;
                 if (std::acos(std::clamp(along, -1.0f, 1.0f)) > corner + std::asin(reach / distance)) continue;
             }
-            Effects::Placement placement;
-            placement.system = each.system;
-            placement.at = at;
-            placement.forward = {emitter.forward[0], emitter.forward[1], emitter.forward[2]};
-            placement.age = static_cast<float>(clock) + SettledFor;
-            placement.activeFor = UntilItGoes;
-            placement.scale = emitter.scale;
-            placement.seed = static_cast<std::uint32_t>(index) * 2654435761u ^ 0x6d2b79f5u;
-            placement.relation = emitter.taskForce && viewersTeam > 0 && emitter.taskForce != viewersTeam ? Effects::Relation::Enemy : Effects::Relation::Friendly;
             const auto loaded = Effects::Read(each.system);
             if (loaded.status == Effects::Status::Missing) continue;
             if (loaded.status == Effects::Status::Loading && mayLoad) {
                 const Effects::Placed asked{each.system, 1};
                 Effects::Request(std::span(&asked, 1));
             }
+            const auto run = LastRun(emitter, gates, static_cast<float>(clock));
+            if (!run) continue;
+            Effects::Placement placement;
+            placement.system = each.system;
+            placement.at = at;
+            placement.forward = {emitter.forward[0], emitter.forward[1], emitter.forward[2]};
+            placement.up = {emitter.up[0], emitter.up[1], emitter.up[2]};
+            placement.age = static_cast<float>(clock) - run->from;
+            placement.activeFor = run->until ? *run->until - run->from : UntilItGoes;
+            if (run->until && loaded.system && Effects::Over(*loaded.system, placement.age, placement.activeFor)) continue;
+            placement.scale = emitter.scale;
+            placement.stretch = {emitter.stretch[0], emitter.stretch[1], emitter.stretch[2]};
+            placement.seed = static_cast<std::uint32_t>(index) * 2654435761u ^ 0x6d2b79f5u;
+            const int team = run->team ? run->team : emitter.taskForce;
+            placement.relation = team && viewersTeam > 0 && team != viewersTeam ? Effects::Relation::Enemy : Effects::Relation::Friendly;
             if (loaded.system && known == extents.end()) extents.emplace(each.system, ExtentOf(*loaded.system, placement));
             placement.fromEye = distance;
             out.push_back(placement);

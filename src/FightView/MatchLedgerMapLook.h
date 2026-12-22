@@ -168,13 +168,26 @@ namespace MatchLedger::MapLook {
     // kept from call to call so that a redraw's many blocks allocate nothing.
     void LiveConstants(const LiveBlock& live, float seconds, int status, float percent, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& constants);
 
-    // A particle system the map places with an emitter actor, which the game starts as the level loads. Those that wait for
-    // gameplay to start them, as a payload's explosion does, are left out.
+    // When an emitter runs: always, or as a spawn gate switches it (TgSpawnGate.Activate and Deactivate), its curtain
+    // while the gate is shut and its team's mark while it is open.
+    enum class Runs : std::uint8_t {
+        Always,
+        GateShut,
+        GateOpen
+    };
+
+    // A particle system the map places with an emitter actor, which the game starts as the level loads or a spawn gate
+    // switches. Those that wait for other gameplay to start them, as a payload's explosion does, are left out.
     struct Emitter {
         std::string system; // The system's object path, as Effects names systems.
-        std::array<float, 3> at{}, forward{1, 0, 0};
-        float scale = 1;
-        int taskForce = 0; // A team-coloured emitter's team (TgEmitter_TeamColor.nTaskForce), else 0.
+        std::array<float, 3> at{};
+        std::array<float, 3> forward{1, 0, 0};
+        std::array<float, 3> up{0, 0, 1};
+        float scale = 1;                       // The mean of its three axes'.
+        std::array<float, 3> stretch{1, 1, 1}; // Each axis' own share of it.
+        int taskForce = 0;                     // A team-coloured emitter's team (TgEmitter_TeamColor.nTaskForce), else 0.
+        Runs runs = Runs::Always;
+        std::uint8_t gate = 0; // Its gate's TgSpawnGate.ESpawnGateType.
     };
 
     // An InterpActor, which the map's Kismet can move or hide (MapScript): its draws are baked where its level puts it.

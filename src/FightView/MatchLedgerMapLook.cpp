@@ -232,8 +232,28 @@ namespace MatchLedger::MapLook {
                         worldInfos_.push_back({&level, i});
                     } else if (className == "exponentialheightfogcomponent") {
                         fogs_.push_back({&level, i});
+                    } else if (className == "tgspawngate") {
+                        ReadGate(level, i);
                     }
                 }
+            }
+
+            void ReadGate(LevelPackage& level, std::size_t index) {
+                const auto data = level.package.ExportData(index);
+                if (!data) return;
+                std::int32_t curtain = 0, mark = 0;
+                std::uint8_t kind = 0;
+                Objects::ReadActorProperties(level.package, level.package.exports[index], *data, [&](const Objects::Property& property) {
+                    if (property.name == "m_standardemitter" && property.value.size() == sizeof(curtain)) std::memcpy(&curtain, property.value.data(), sizeof(curtain));
+                    if (property.name == "m_teamcoloredemitter" && property.value.size() == sizeof(mark)) std::memcpy(&mark, property.value.data(), sizeof(mark));
+                    if (property.name == "m_espawngatetype") {
+                        GamePackage::Reader value(property.value);
+                        const std::string name = level.package.ReadName(value);
+                        kind = name == "spgt_attackers" ? 1 : name == "spgt_defenders" ? 2 : 0;
+                    }
+                });
+                if (curtain > 0) gated_[{&level, static_cast<std::size_t>(curtain) - 1}] = {Runs::GateShut, kind};
+                if (mark > 0) gated_[{&level, static_cast<std::size_t>(mark) - 1}] = {Runs::GateOpen, kind};
             }
 
             void OpenLevels(const Json& levels) {
@@ -478,6 +498,8 @@ namespace MatchLedger::MapLook {
                 Emitter emitter;
                 emitter.system = Text::Lower(system->get<std::string>());
                 if (emitter.system.starts_with("fx_npc_")) return;
+                const std::size_t actorIndex = actor.value("export", level.package.exports.size());
+                if (const auto gate = gated_.find({&level, actorIndex}); gate != gated_.end()) std::tie(emitter.runs, emitter.gate) = gate->second;
                 bool starts = true, hidden = false;
                 int detailMode = 0;
                 const auto readFlags = [&](const Objects::Property& property) {
@@ -488,24 +510,22 @@ namespace MatchLedger::MapLook {
                 const std::size_t componentIndex = component->get<std::size_t>();
                 if (componentIndex < level.package.exports.size())
                     if (const auto data = level.package.ExportData(componentIndex)) Objects::ReadComponentProperties(level.package, level.package.exports[componentIndex], *data, readFlags);
-                if (!starts || hidden || detailMode > limits_.detailMode) return;
+                if ((!starts && emitter.runs == Runs::Always) || hidden || detailMode > limits_.detailMode) return;
                 const auto partWorld = ReadMatrix(*matrix);
                 if (!partWorld) return;
                 const Placement placement = MakePlacement(Multiply(*partWorld, actorWorld));
                 constexpr float Origin[3] = {0, 0, 0};
                 emitter.at = placement.Apply(Origin);
-                float lengths = 0;
-                for (int axis = 0; axis < 3; ++axis)
-                    lengths += static_cast<float>(std::sqrt(placement.linear[0][axis] * placement.linear[0][axis] + placement.linear[1][axis] * placement.linear[1][axis] + placement.linear[2][axis] * placement.linear[2][axis]));
-                emitter.scale = lengths / 3;
+                const auto lengthOf = [&](std::size_t axis) { return static_cast<float>(std::hypot(placement.linear[0][axis], placement.linear[1][axis], placement.linear[2][axis])); };
+                const std::array<float, 3> lengths{lengthOf(0), lengthOf(1), lengthOf(2)};
+                emitter.scale = (lengths[0] + lengths[1] + lengths[2]) / 3;
                 if (emitter.scale <= 0) return;
-                const float forwardLength = static_cast<float>(std::sqrt(placement.linear[0][0] * placement.linear[0][0] + placement.linear[1][0] * placement.linear[1][0] + placement.linear[2][0] * placement.linear[2][0]));
-                if (forwardLength > 0)
-                    for (int c = 0; c < 3; ++c)
-                        emitter.forward[static_cast<std::size_t>(c)] = static_cast<float>(placement.linear[c][0]) / forwardLength;
-                const auto actorExport = actor.find("export");
-                if (actor.value("class", std::string()) == "tgemitter_teamcolor" && actorExport != actor.end() && actorExport->is_number_unsigned() && actorExport->get<std::size_t>() < level.package.exports.size()) {
-                    const std::size_t actorIndex = actorExport->get<std::size_t>();
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                    emitter.stretch[axis] = lengths[axis] / emitter.scale;
+                    if (lengths[0] > 0) emitter.forward[axis] = static_cast<float>(placement.linear[axis][0]) / lengths[0];
+                    if (lengths[2] > 0) emitter.up[axis] = static_cast<float>(placement.linear[axis][2]) / lengths[2];
+                }
+                if (actor.value("class", std::string()) == "tgemitter_teamcolor" && actorIndex < level.package.exports.size()) {
                     if (const auto data = level.package.ExportData(actorIndex))
                         Objects::ReadActorProperties(level.package, level.package.exports[actorIndex], *data, [&emitter](const Objects::Property& property) {
                             if (property.name == "ntaskforce" && property.value.size() == sizeof(std::int32_t)) std::memcpy(&emitter.taskForce, property.value.data(), sizeof(std::int32_t));
@@ -1066,6 +1086,7 @@ namespace MatchLedger::MapLook {
             std::unordered_map<std::string, LevelPackage*> packageAt_;
             std::unordered_map<std::string, ObjectRef> materialsByName_, texturesByName_;
             std::vector<ObjectRef> caches_, worldInfos_, fogs_;
+            std::map<ObjectRef, std::pair<Runs, std::uint8_t>> gated_; // The emitters spawn gates switch, with the gate's type.
             ObjectRef lookupTable_;
             Shaders::MaterialMaps maps_;
             std::map<ObjectRef, LoadedMesh> meshes_;

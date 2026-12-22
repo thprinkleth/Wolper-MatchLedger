@@ -3008,6 +3008,20 @@ namespace MatchLedger::Ui::Detail {
             return earlier;
         }
 
+        // The spawn gates over the whole recording, looked for again only as a recording still being made grows.
+        std::span<const Playback::GateChange> GateChangesOf(const Snapshot& s) {
+            static std::weak_ptr<const Streams> foundIn;
+            static std::size_t foundUpTo = 0;
+            static std::vector<Playback::GateChange> changes;
+            if (!s.streams) return {};
+            const auto objective = s.streams->Objective().View();
+            if (foundIn.lock() == s.streams && foundUpTo == objective.size()) return changes;
+            changes = Playback::GateChanges(objective);
+            foundIn = s.streams;
+            foundUpTo = objective.size();
+            return changes;
+        }
+
     } // namespace
 
     std::optional<FightView::Camera> OwnEyesCamera(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock) {
@@ -3279,7 +3293,7 @@ namespace MatchLedger::Ui::Detail {
         picture.shots = std::move(fired.shapes);
         picture.effects = std::move(fired.effects);
         picture.effects.insert(picture.effects.end(), pawnEffects.begin(), pawnEffects.end());
-        MapEffects::Place(s.map, picture.camera, clock, viewersTeam, mayLoad, picture.effects);
+        MapEffects::Place(s.map, picture.camera, clock, GateChangesOf(s), viewersTeam, mayLoad, picture.effects);
         PlaceDeathEffects(s, dying, viewersTeam, picture, mayLoad);
         if (picture.hands) PlaceHandEffects(s, *viewer, tracks, picture, mayLoad);
         if (ownEyes) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);

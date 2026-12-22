@@ -62,7 +62,8 @@ namespace MatchLedger::Effects {
             return length > 1e-6f ? a * (1 / length) : otherwise;
         }
 
-        // An emitter's axes: x along where it faces or flies, y to its right and z up, as the game's rotations make them.
+        // An emitter's axes: x along where it faces or flies, y to its right and z up, as the game's rotations make them, each
+        // as long as the placement stretches it.
         struct Basis {
             Vec3 at, x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1}, velocity;
             Vec3 ToWorld(Vec3 local) const {
@@ -70,7 +71,11 @@ namespace MatchLedger::Effects {
             }
 
             Vec3 ToLocal(Vec3 world) const {
-                return {Dot(world, x), Dot(world, y), Dot(world, z)};
+                const auto along = [&](Vec3 axis) {
+                    const float squared = Dot(axis, axis);
+                    return squared > 0 ? Dot(world, axis) / squared : 0;
+                };
+                return {along(x), along(y), along(z)};
             }
         };
 
@@ -99,7 +104,13 @@ namespace MatchLedger::Effects {
                 basis.velocity = Of(then.velocity);
                 return basis;
             }
-            if (!placement.flight) return Along(placement.at, placement.forward, placement.up);
+            if (!placement.flight) {
+                Basis basis = Along(placement.at, placement.forward, placement.up);
+                basis.x = basis.x * placement.stretch.x;
+                basis.y = basis.y * placement.stretch.y;
+                basis.z = basis.z * placement.stretch.z;
+                return basis;
+            }
             const ShotFlight::Flight& flight = *placement.flight;
             time += placement.flightFrom;
             const float clamped = std::clamp(time, 0.0f, flight.ends);
@@ -298,7 +309,9 @@ namespace MatchLedger::Effects {
             particle.at = at;
             particle.velocity = velocityNow;
 
-            const Vec3 base = VectorAt(emitter.startSize, loopTime, random.Next(), {1, 1, 1}) * scale;
+            Vec3 base = VectorAt(emitter.startSize, loopTime, random.Next(), {1, 1, 1}) * scale;
+            // A mesh takes the stretch from the axes it stands in.
+            if (emitter.kind != Kind::Mesh) base = Times(base, placement.stretch);
             Vec3 size = base;
             Vec3 color = VectorAt(emitter.startColor, loopTime, random.Next(), {1, 1, 1});
             float alpha = FloatAt(emitter.startAlpha, loopTime, random.Next(), 1);
@@ -898,7 +911,7 @@ namespace MatchLedger::Effects {
                             sprite.axis = particle->velocity;
                         } else if (emitter.facing == Facing::LockedFacing || emitter.facing == Facing::LockedRoll) {
                             const Vec3 axes[3] = {here.x, here.y, here.z};
-                            sprite.axis = axes[emitter.lockAxis] * emitter.lockSign;
+                            sprite.axis = Normal(axes[emitter.lockAxis], {0, 0, 1}) * emitter.lockSign;
                         }
                         frame.sprites.push_back(sprite);
                         break;

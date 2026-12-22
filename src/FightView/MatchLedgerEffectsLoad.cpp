@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerGlb.h"
 #include "Support/MatchLedgerText.h"
 #include "Support/MatchLedgerUpkQuery.h"
@@ -960,6 +961,11 @@ namespace MatchLedger::Effects::Detail {
             return whole;
         }
 
+        // Whether the system names emitters its package doesn't hold: the cook leaves those Startup.upk has out of the
+        // copies in maps, as with the spawn gates' curtain.
+        bool LacksEmitters(const Json& reply) {
+            return Members(Field(Properties(Child(reply, "system")), "emitters")).size() > Child(reply, "emitters").size();
+        }
     } // namespace
 
     std::optional<Files> ReadFiles(const Call& call, const std::string& asked, int particleLodBias) {
@@ -972,7 +978,7 @@ namespace MatchLedger::Effects::Detail {
             if (equals < next) set[asked.substr(at + 1, equals - at - 1)] = std::strtof(asked.c_str() + equals + 1, nullptr);
             at = next;
         }
-        const auto found = FindObject(call, name, "ParticleSystem");
+        auto found = FindObject(call, name, "ParticleSystem");
         if (!found) return std::nullopt;
         // Each package stays open until everything of this system is read: its materials are mostly copies in the same one.
         std::set<std::string> opened{found->package};
@@ -986,8 +992,18 @@ namespace MatchLedger::Effects::Detail {
         } closer{call, opened};
         // Only the level of detail the game shows up close is drawn, the first unless the player's particle detail moves
         // it on; the others would triple the answer and its materials.
-        auto reply = call("particle.system", {{"path", found->package}, {"index", found->index}, {"lods", 1}, {"lod", (std::max)(particleLodBias, 0)}});
+        const int firstLod = (std::max)(particleLodBias, 0);
+        auto reply = call("particle.system", {{"path", found->package}, {"index", found->index}, {"lods", 1}, {"lod", firstLod}});
         if (!reply.error.empty()) return std::nullopt;
+        if (LacksEmitters(reply.result)) {
+            const std::string startup = GameFiles::Utf8(Runtime::CookedFolder() / L"Startup.upk");
+            opened.insert(startup);
+            auto whole = call("particle.system", {{"path", startup}, {"object", name}, {"lods", 1}, {"lod", firstLod}});
+            if (whole.error.empty()) {
+                found->package = startup;
+                reply = std::move(whole);
+            }
+        }
         Files files{found->package, std::move(reply.result), std::move(reply.payloads), {}};
         LowerKeys(files.system, "materials");
         LowerKeys(files.system, "meshes");

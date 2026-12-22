@@ -420,7 +420,8 @@ namespace MatchLedger::Effects {
         float age = 0;          // Seconds since it started.
         float activeFor = 1e9f; // Seconds it spawns for: a projectile's until it stops.
         float scale = 1;
-        float fade = 1; // Scales every particle's colour and opacity, as a shield does with its health.
+        Vec3 stretch{1, 1, 1}; // Each of its axes' share of the scale while it stays at `at`, as an actor's DrawScale3D gives.
+        float fade = 1;        // Scales every particle's colour and opacity, as a shield does with its health.
         std::uint32_t seed = 0;
         Relation relation = Relation::Enemy;
         // Drawn over the world, as the engine's foreground group draws a camera lens effect (TgEmitter_CameraEffect).

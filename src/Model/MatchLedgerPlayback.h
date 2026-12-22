@@ -343,6 +343,33 @@ namespace MatchLedger::Playback {
     }
 
     constexpr std::uint8_t NoTeam = 0xff;
+
+    // A kind of spawn gate opening or shutting, by TgSpawnGate.ESpawnGateType: 0 both teams', and in Payload 1 the
+    // attackers' and 2 the defenders'.
+    struct GateChange {
+        float at = 0;
+        std::uint8_t kind = 0;
+        bool open = false;
+        int team = 0; // Whose gates they are, 0 for each team's own.
+    };
+
+    // Every change of a recording in order, from gates that start shut. Ones already open in its first record were before it.
+    inline std::vector<GateChange> GateChanges(std::span<const ObjectiveRecord> stream) {
+        constexpr std::array<std::uint32_t, 3> OpenBy{ObjectiveGatesOpen, ObjectiveAttackerGatesOpen, ObjectiveDefenderGatesOpen};
+        std::array<bool, OpenBy.size()> open{};
+        std::vector<GateChange> changes;
+        for (const auto& record : stream) {
+            for (std::uint8_t kind = 0; kind < OpenBy.size(); ++kind) {
+                const bool now = record.flags & (ObjectiveGatesOpen | OpenBy[kind]);
+                if (now == open[kind]) continue;
+                open[kind] = now;
+                const int attackers = kind == 0 || record.attackers == NoTeam ? 0 : record.attackers;
+                changes.push_back({&record == stream.data() ? -FLT_MAX : record.at, kind, now, kind == 2 && attackers ? 3 - attackers : attackers});
+            }
+        }
+        return changes;
+    }
+
     // Script names a capture point's state 0 inactive, 1 active and 2 about to be.
     constexpr std::uint8_t PointActive = 1, PointUnlocking = 2;
     // What the objective is about at a moment, as the game's top bar would say it.
