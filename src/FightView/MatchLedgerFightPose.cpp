@@ -587,8 +587,8 @@ namespace MatchLedger::FightPose {
                 std::optional<ChainClip> byMode;
                 ReloadShown reload;
                 if (spareUpper) {
-                    shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, index, clock);
-                    if (shown.burst && shown.clip != moves.tree.toggled.fire) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
+                    shown = LatestFire(clips, stance, moves.tree, toggle, doings, points, index, clock);
+                    if (shown.burst && !shown.toggled) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
                     reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, index, clock);
                     // The weapon does one or the other, whichever began later.
                     if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {

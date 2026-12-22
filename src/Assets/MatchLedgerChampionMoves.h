@@ -42,6 +42,7 @@ namespace MatchLedger::ChampionMoves {
         bool stunnedOnce = false;
         int climb = -1; // What the tree plays in PHYS_Custom: Koga's wall climb.
         Gait gait;
+        bool shotsByTree = false; // Its shots are TreePlays::shots, and `fire` only stands in for a mode without any.
     };
 
     // Evie's flight, whose clips the tree plays by how she moves and turns.
@@ -148,11 +149,6 @@ namespace MatchLedger::ChampionMoves {
         // usedAbility the ability's place among them, -1 for none: Strix's flashbang from his pistol while his Q has it out.
         std::string startWhileUsed, holdWhileUsed, endWhileUsed;
         int usedAbility = -1;
-        // A sequence chain's children in order, where it steps on with each play and not as a clip ends (TgAnimSequenceChain's
-        // m_bAdvanceOnReplay without m_bAdvanceOnAnimEnd): Rei's fire_initial, then fire_chain_01 to 03, then fire_initial
-        // again. Empty for any other slot.
-        std::vector<std::string> chain;
-        bool chainResets = false; // m_bResetOnRelevant: back to its first child as it becomes relevant again.
         // What the slot's own fall node plays in its place while the player is in the air and as they land, as Viktor's
         // Hustle under him. airOnly where it holds nothing on the ground (Ash's leap). A leap's take-off is its start too.
         std::string takeOff, jumpUp, jumpDown, land;
@@ -205,6 +201,47 @@ namespace MatchLedger::ChampionMoves {
         bool channel = false; // From a TgAnimNodeChannelFire, which holds its loop while the device fires.
         DurationFit fit;      // Of the start, from a fit node above it.
     };
+
+    // Which of a weapon's shots take a clip, as the nodes over it in the fire slot pick it.
+    struct ShotWhen {
+        int turn = 0, every = 1;           // Of `every` shots in a row, the one this many after the first.
+        int mode = -1;                     // The weapon's fire mode, -1 for any.
+        int leastAmmo = -1, mostAmmo = -1; // Rounds left as the shot starts, -1 for any.
+    };
+
+    // The clips of a weapon's single shots, of which each shot plays the first that takes it.
+    template<typename Clip>
+    struct ShotsOf {
+        struct Shot {
+            Clip clip{};
+            ShotWhen when;
+        };
+
+        std::vector<Shot> clips;
+        // The turns start over this many seconds after a shot (StanceResetTime), 0 for never, or once the slot has blended
+        // out (m_bResetOnRelevant).
+        float resetAfter = 0;
+        bool resetsOnceOut = false;
+        // What the shot at a turn plays, started in a mode with that many rounds left, -1 for not known. Null where none takes it.
+        const Shot* At(int turn, int mode, int ammo) const {
+            for (const Shot& shot : clips) {
+                const ShotWhen& when = shot.when;
+                if (turn % when.every != when.turn || (when.mode >= 0 && when.mode != mode)) continue;
+                if (when.leastAmmo >= 0 && (ammo < when.leastAmmo || ammo > when.mostAmmo)) continue;
+                return &shot;
+            }
+            return nullptr;
+        }
+
+        bool TakesTurns() const {
+            for (const Shot& shot : clips)
+                if (shot.when.every > 1) return true;
+            return false;
+        }
+    };
+
+    using ShotNames = ShotsOf<std::string>;
+    using Shots = ShotsOf<int>;
 
     // How the tree's device-slot node plays what a slot holds, from its ChildAnimParameters and blend times: the seconds
     // to blend in from standing and back out to it, whether a new start of the device plays the clip again from its
@@ -302,6 +339,7 @@ namespace MatchLedger::ChampionMoves {
         StanceNames stance;
         std::string intro, outro;
         SlotNames fire;
+        ShotNames shots; // As TreeSlots::shots.
         // First person: the toggles over the run and jump additives blend over this long (TgAnimNodeBlendList's
         // DefaultBlendTime where the node keeps none), and one whose switched-on branch holds only a still additive
         // leaves no run or no jump while on, as Lex's slide has no jump.
@@ -447,6 +485,7 @@ namespace MatchLedger::ChampionMoves {
         // What firing plays in each of the weapon's fire modes, when the tree picks by mode: Seven's burst, mag dump and
         // automatic fire, Vora's stages, Viktor's Burst talent. Empty when it doesn't.
         std::vector<SlotNames> fireModes;
+        ShotNames shots; // Empty for a weapon fired by holding or charging, whose clips the fire slot and fireByCharge name.
         std::vector<PostureNames> postures;
         // First person only: the speeds between which the tree's run additive (add_run_*) takes over from standing, from
         // the speed node above it (500 to 640 on Makoa's and Viktor's). None when the tree has no such node.
@@ -647,6 +686,7 @@ namespace MatchLedger::ChampionMoves {
         Stance stance;
         int intro = -1, outro = -1;
         int fire = -1;
+        Shots shots; // As TreeSlots::shots.
         DurationFit fireFit;
         // The fire is a channel's loop with no start (Viktor's and Vivian's "ads_fire"), which runs through the refires
         // while the weapon fires and stops with it.
@@ -665,9 +705,7 @@ namespace MatchLedger::ChampionMoves {
         std::array<SlotPlay, AbilitySlots> abilities; // As AbilityChains.
         DurationFit fireFit;
         bool fireLoops = false; // The fire slot's own clip is a loop, which goes on while the weapon fires.
-        // The stance's shots are the fire slot's chain (SlotNames::chain), played in turn, and not one picked for each play.
-        bool fireInTurn = false;
-        bool fireChainResets = false; // As SlotNames::chainResets.
+        Shots shots;            // As TreeSlots::shots. Third person, only where the tree picks among several.
         Reload reloads;
         Toggled toggled;
         SlotPlay support;

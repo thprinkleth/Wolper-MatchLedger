@@ -197,6 +197,7 @@ namespace MatchLedger::FightPose::Detail {
         float ends = -FLT_MAX;
         float rate = 1, blendOut = 0;
         bool loops = false;
+        bool toggled = false; // A shot made with the tree's toggles on, which plays their clip.
     };
 
     // A play of a fire clip from its start, at a rate, until it ended or the next play took over.
@@ -298,7 +299,7 @@ namespace MatchLedger::FightPose::Detail {
     // Defined in MatchLedgerFightPoseActions.cpp
     ToggleState ToggledAt(const Clips& clips, const ChampionMoves::Toggled& toggled, const Doings& doings, const TrackRecord& point, float clock);
     bool InToggledStance(const Clips& clips, const ChampionMoves::Toggled& toggled, const ToggleState& toggle);
-    Action LatestFire(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, std::span<const ChampionMoves::AbilityClips> fireModes, const ToggleState& toggle, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, std::vector<FirePlay>* plays = nullptr);
+    Action LatestFire(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, const ToggleState& toggle, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, std::vector<FirePlay>* plays = nullptr);
     void AddAction(Pose& pose, const Clips& clips, const Action& action, float clock, int startJoint);
     std::optional<ReloadEvent> LatestReload(const Doings& doings, std::span<const TrackRecord> points, int index, float clock);
     std::optional<std::pair<int, float>> ReloadClipAndRate(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state);

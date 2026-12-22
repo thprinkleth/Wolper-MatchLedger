@@ -210,14 +210,14 @@ namespace MatchLedger::FightPose {
         const bool stunShows = helpless.share >= FaintestLayer || (Helpless(*now) && stance.stunned >= 0);
         if (!stunShows) AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
         if (const int change = toggle.on ? toggled.intro : toggle.snapped ? -1 : toggled.outro; change >= 0 && toggle.since < SecondsOf(clips, change)) pose.Add({change, toggle.since});
-        Action shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, doingsIndex, doingsClock);
+        Action shown = LatestFire(clips, stance, moves.tree, toggle, doings, points, doingsIndex, doingsClock);
         // Nor a scope's shots, where the tree has no stance of its own to shoot in. A tree with no toggle at all is not switched
         // by one: Torvald's gauntlet flashes a ToggleOn at every pull, and his hands still punch. Judged by the clip, as
         // Kinessa's scope goes off and on after each shot: her scoped shot's clip hides her arms after she leaves the scope.
         const bool treeToggles = toggled.intro >= 0 || toggled.outro >= 0 || toggled.fire >= 0;
-        const bool scopedShot = shown.burst && (toggled.fire >= 0 ? shown.clip == toggled.fire : toggle.OnAt(shown.burst->last));
+        const bool scopedShot = shown.burst && (toggled.fire >= 0 ? shown.toggled : toggle.OnAt(shown.burst->last));
         if (scopedShot && treeToggles && toggled.stance.idle < 0) shown = {};
-        std::optional<ChainClip> byMode = shown.burst && shown.clip != toggled.fire ? FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, doingsClock) : std::nullopt;
+        std::optional<ChainClip> byMode = shown.burst && !shown.toggled ? FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, doingsClock) : std::nullopt;
         ReloadShown reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, doingsIndex, doingsClock);
         if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {
             shown = {};
@@ -269,7 +269,7 @@ namespace MatchLedger::FightPose {
         using ChampionMoves::HandGates;
         // A gate names the nodes of the toggle's branch the clip shown is of: Viktor's shot down the sights is none of his
         // jump gate's. A shot keeps the branch it was fired on, and an ability's clip is always the switched-off branch's.
-        const bool firedToggled = toggled.fire >= 0 ? shown.clip == toggled.fire : toggle.on;
+        const bool firedToggled = toggled.fire >= 0 ? shown.toggled : toggle.on;
         const bool ofToggledBranch = acting == TreeSlot::Fire ? firedToggled : toggle.on && (acting == TreeSlot::Idle || acting == TreeSlot::Reload);
         const unsigned actingBit = ofToggledBranch ? HandGates::Toggled(acting) : HandGates::Bit(acting);
         // Nodes of the idle slot's toggled branch hold them still while the toggle is on, as Imani's charged flame stills the jump.
@@ -340,14 +340,14 @@ namespace MatchLedger::FightPose {
     }
 
     namespace {
-        // Either viewpoint's plays, from its clips, the stance it holds now, its tree, fire modes and ability chains, facing as it does.
-        std::vector<ClipPlay> PlaysOf(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, std::span<const ChampionMoves::AbilityClips> fireModes, const ChampionMoves::AbilityChains& abilities, const Track& track, const Doings& doings, const TrackRecord& point, float clock, float facing) {
+        // Either viewpoint's plays, from its clips, the stance it holds now, its tree and ability chains, facing as it does.
+        std::vector<ClipPlay> PlaysOf(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& abilities, const Track& track, const Doings& doings, const TrackRecord& point, float clock, float facing) {
             std::vector<ClipPlay> plays;
             const auto& points = track.points;
             const int index = static_cast<int>(&point - points.data());
             const ToggleState toggle = ToggledAt(clips, tree.toggled, doings, point, clock);
             std::vector<FirePlay> fires;
-            LatestFire(clips, stance, tree, fireModes, toggle, doings, points, index, clock, &fires);
+            LatestFire(clips, stance, tree, toggle, doings, points, index, clock, &fires);
             for (const auto& fire : fires)
                 plays.push_back({fire.clip, fire.start, fire.rate, fire.ends, fire.seconds, fire.loops, fire.ends});
             if (const auto event = LatestReload(doings, points, index, clock)) {
@@ -388,13 +388,13 @@ namespace MatchLedger::FightPose {
         const TrackRecord* now = PointAt(track, time);
         if (!now) now = &points.front();
         const auto aim = FightAim::At(track, time);
-        return PlaysOf(*hands.clips, HandStanceAt(hands.moves, *now), hands.moves.tree, hands.moves.fireModes, hands.moves.abilities, track, doings, *now, static_cast<float>(time), aim ? aim->yaw : static_cast<float>(now->yaw));
+        return PlaysOf(*hands.clips, HandStanceAt(hands.moves, *now), hands.moves.tree, hands.moves.abilities, track, doings, *now, static_cast<float>(time), aim ? aim->yaw : static_cast<float>(now->yaw));
     }
 
     std::vector<ClipPlay> ModelPlays(const ChampionAssets::Model& model, const Track& track, const Doings& doings, double time) {
         const TrackRecord* now = PointAt(track, time);
         if (!now || !model.clips) return {};
-        return PlaysOf(*model.clips, StanceAt(model.moves, *now), model.moves.tree, model.moves.fireModes, model.moves.abilities, track, doings, *now, static_cast<float>(time), static_cast<float>(now->yaw));
+        return PlaysOf(*model.clips, StanceAt(model.moves, *now), model.moves.tree, model.moves.abilities, track, doings, *now, static_cast<float>(time), static_cast<float>(now->yaw));
     }
 
     std::optional<float> PlayReached(const ClipPlay& play, float at, float clock) {
