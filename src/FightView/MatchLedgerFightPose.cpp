@@ -596,7 +596,9 @@ namespace MatchLedger::FightPose {
             // yet: an ultimate's clip has none, and Imani's flame cannon leans her by a profile of its own. Where the
             // tree's aim nodes weren't read, the stance's aim clips as differences from its centre one.
             void AddAim(Pose& pose, const Moves& moves, const Stance& stance, const ChainClip& shown, float pitch) {
-                const float aimed = std::clamp(pitch / 90, -1.0f, 1.0f);
+                // Where the game's aim offsets are at their full (TgAnimNodeAimOffset.GetAim).
+                constexpr float FullPitch = 17920 * 360.0f / 65536;
+                const float aimed = std::clamp(pitch / FullPitch, -1.0f, 1.0f);
                 if (!moves.aimsRead) {
                     const int aim = pitch >= 0 ? stance.aimUp : stance.aimDown;
                     if (stance.aimCentre >= 0 && aim >= 0) pose.Add({aim, 0, std::abs(aimed), moves.upperBody, stance.aimCentre});
