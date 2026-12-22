@@ -280,14 +280,23 @@ namespace MatchLedger::Ui::Detail {
         return walker;
     }
 
-    std::optional<FightWalker> AimingBodyAt(const FightPose::Track& track, float clock) {
-        auto walker = BodyAt(track, clock);
-        const auto aim = walker ? FightAim::At(track, clock) : std::nullopt;
-        if (aim) {
-            walker->yaw = aim->yaw;
-            walker->pitch = aim->pitch;
+    namespace {
+        std::optional<FightWalker> Turned(std::optional<FightWalker> walker, const std::optional<FightAim::Aim>& toward) {
+            if (walker && toward) {
+                walker->yaw = toward->yaw;
+                walker->pitch = toward->pitch;
+            }
+            return walker;
         }
-        return walker;
+
+    } // namespace
+
+    std::optional<FightWalker> AimingBodyAt(const FightPose::Track& track, float clock) {
+        return Turned(BodyAt(track, clock), FightAim::At(track, clock));
+    }
+
+    std::optional<FightWalker> FacingBodyAt(const FightPose::Track& track, float clock) {
+        return Turned(BodyAt(track, clock), FightAim::FacingAt(track, clock));
     }
 
     namespace {
@@ -299,7 +308,8 @@ namespace MatchLedger::Ui::Detail {
                 const auto player = s.players.find(id);
                 if (player == s.players.end() || HiddenWhileFightRuns(s, fight, player->second)) continue;
                 const auto clock = static_cast<float>(id == watching ? moment : moment - othersEarlier);
-                auto walker = AimingBodyAt(track, clock);
+                // Players see their own body turn with their view.
+                auto walker = id == watching ? AimingBodyAt(track, clock) : FacingBodyAt(track, clock);
                 if (!walker) continue;
                 for (const auto& point : Window(track.points, clock - TrailSeconds, clock))
                     walker->trail.push_back({point.x, point.y, point.z});
@@ -744,7 +754,7 @@ namespace MatchLedger::Ui::Detail {
             const auto found = model && model->clips ? model->sockets.find(socket) : ChampionAssets::MeshSockets::const_iterator();
             if (!model || !model->clips || found == model->sockets.end()) return std::nullopt;
             return KeptSocket({model.get(), track.points.data(), static_cast<float>(moment), 0.0f, socket}, keep, [&]() -> std::optional<Position> {
-                const auto body = AimingBodyAt(track, static_cast<float>(moment));
+                const auto body = FacingBodyAt(track, static_cast<float>(moment));
                 if (!body) return std::nullopt;
                 const auto stand = FightPose::Choose(*model, track, DoingsOf(s, player.id), player.id, moment + ActionsLead(s, player.id), body->yaw, body->pitch);
                 const auto placed = stand.pose.count ? SocketOnModel(*model, *model->clips, stand.pose, body->at, stand.yaw, found->second) : std::nullopt;

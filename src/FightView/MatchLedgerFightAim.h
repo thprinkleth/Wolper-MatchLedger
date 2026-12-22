@@ -23,4 +23,6 @@ namespace MatchLedger::FightAim {
     // Their aim as the recording kept it and no more, neither evened out nor set right by their shots: one look-up,
     // for a camera that follows them from outside and averages many of these.
     std::optional<Aim> KeptAt(const FightPose::Track& track, double time);
+    // The way their body faces, which the game turns after their aim for everyone but themselves. Nothing as with At.
+    std::optional<Aim> FacingAt(const FightPose::Track& track, double time);
 } // namespace MatchLedger::FightAim

@@ -296,6 +296,30 @@ namespace MatchLedger::FightAim {
         return PointsAim(track.points, track.own ? time : time + SmoothedLate);
     }
 
+    std::optional<Aim> FacingAt(const FightPose::Track& track, double time) {
+        if (track.own) return Recorded(track, time);
+        const auto& aims = track.aims;
+        // The points hold the pawn's own turn.
+        if (aims.empty() || aims.front().at > time) return PointsAim(track.points, time);
+
+        // TgPawn's m_RotationInterpRate. By then nothing is left of where they faced before.
+        constexpr double TurnRate = 15, LookBack = 0.5;
+        constexpr double PerUnit = 360.0 / AimUnitsPerTurn;
+        const auto first = std::upper_bound(aims.begin(), aims.end(), time - LookBack, [](double at, const AimRecord& aim) { return at < aim.at; });
+        auto aim = first == aims.begin() ? first : std::prev(first);
+        double at = (std::max)(time - LookBack, static_cast<double>(aim->at));
+        double yaw = aim->yaw * PerUnit, pitch = aim->pitch * PerUnit;
+        for (; aim != aims.end() && aim->at <= time; ++aim) {
+            const auto next = std::next(aim);
+            const double until = next == aims.end() ? time : (std::min)(time, static_cast<double>(next->at));
+            const double share = 1 - std::exp(-TurnRate * (std::max)(0.0, until - at));
+            yaw += std::remainder(aim->yaw * PerUnit - yaw, 360.0) * share;
+            pitch += (aim->pitch * PerUnit - pitch) * share;
+            at = until;
+        }
+        return Aim{static_cast<float>(yaw), static_cast<float>(pitch)};
+    }
+
     std::optional<Aim> At(const FightPose::Track& track, double time) {
         const auto recorded = Recorded(track, time);
         if (!recorded) return std::nullopt;

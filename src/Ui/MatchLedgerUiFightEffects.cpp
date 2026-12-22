@@ -1135,7 +1135,7 @@ namespace MatchLedger::Ui::Detail {
             const auto found = mount.sockets.find(socket);
             if (found == mount.sockets.end()) return std::nullopt;
             return KeptSpot({&mount, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<SocketSpot> {
-                const auto body = AimingBodyAt(track, moment);
+                const auto body = FacingBodyAt(track, moment);
                 const auto riding = body ? FightPose::Ride(mount, track, player, moment, body->yaw) : std::nullopt;
                 if (!riding) return std::nullopt;
                 return SocketOnBody(*mount.clips, riding->mount, body->at, riding->yaw, mount.scale, FeetOf(model), found->second);
@@ -1146,7 +1146,7 @@ namespace MatchLedger::Ui::Detail {
             const auto found = model.sockets.find(socket);
             if (found == model.sockets.end()) return std::nullopt;
             return KeptSpot({&model, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<SocketSpot> {
-                const auto body = AimingBodyAt(track, moment);
+                const auto body = FacingBodyAt(track, moment);
                 if (!body) return std::nullopt;
                 const auto stand = FightPose::Choose(model, track, DoingsOf(s, player), player, moment, body->yaw, body->pitch);
                 return stand.pose.count ? SocketOnModel(model, *model.clips, stand.pose, body->at, stand.yaw, found->second) : std::nullopt;
@@ -1739,7 +1739,7 @@ namespace MatchLedger::Ui::Detail {
         };
 
         const auto besideOwner = [&](const FightPose::Track& track, const PieceRecord& frame, float scale) -> std::optional<Beside> {
-            const auto body = AimingBodyAt(track, frame.at);
+            const auto body = FacingBodyAt(track, frame.at);
             if (!body) return std::nullopt;
             const MeshPlace mesh = placeOf(frame, scale);
             const double dx = mesh.x - body->at.x, dy = mesh.y - body->at.y, turn = body->yaw * Radians;
@@ -1780,7 +1780,7 @@ namespace MatchLedger::Ui::Detail {
             const PieceRecord* pose = meshedFrom(first);
             if (!pose || track == tracks.end()) return std::nullopt;
             const auto then = besideOwner(track->second, *pose, scale);
-            const auto now = AimingBodyAt(track->second, clock);
+            const auto now = owner->id == picture.watching ? AimingBodyAt(track->second, clock) : FacingBodyAt(track->second, clock);
             if (!then || !now) return std::nullopt;
             if (std::hypot(then->at.x, then->at.y, then->at.z) > CarriedWithin) return std::nullopt;
             const auto look = ChampionAssets::ReadDeployable(entry.type);
