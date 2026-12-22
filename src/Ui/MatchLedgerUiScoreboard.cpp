@@ -65,18 +65,6 @@ namespace MatchLedger::Ui::Detail {
             }
         };
 
-        float NameWidth(const std::array<std::vector<const Player*>, 2>& teams) {
-            float widest = 0;
-            for (const auto& team : teams) {
-                for (const Player* p : team) {
-                    float width = TextWidth(PlayerName(*p), true) + 2;
-                    if (p->local) width += TextWidth("you", false, 0.92f) + Px(8);
-                    widest = (std::max)(widest, width);
-                }
-            }
-            return std::clamp(widest, Px(100), Px(220));
-        }
-
         Layout ScoreboardLayout(const std::array<std::vector<const Player*>, 2>& teams, float width) {
             Layout layout;
             const float line = ImGui::GetTextLineHeight();

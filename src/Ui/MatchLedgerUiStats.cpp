@@ -1,17 +1,22 @@
 #include "Ui/MatchLedgerUiCommon.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
+
+#include "src/Overlay/UiFeedback.h"
 
 namespace MatchLedger::Ui::Detail {
 
     namespace {
         constexpr const char* Groups[] = {"Fighting", "Helping", "Staying alive", "Aim and activity"};
         constexpr int GroupCount = static_cast<int>(std::size(Groups));
+
+        constexpr float TitleScale = 0.89f;
+        constexpr float TallestRow = 48;
 
         bool Counts(const Category& c, const Player& p) {
             return !c.eligible || c.eligible(p);
@@ -53,90 +58,111 @@ namespace MatchLedger::Ui::Detail {
             return column.category->lowerIsBetter ? 1.0 - share : share;
         }
 
-        std::vector<const Player*> TeamPlayers(const Snapshot& s, int team) {
-            std::vector<const Player*> rows;
-            for (const auto& [id, p] : s.players)
-                if (p.team == team) rows.push_back(&p);
+        void SortByStat(std::vector<const Player*>& rows) {
             const auto categories = Categories();
-            if (statsSort < 0 || statsSort >= static_cast<int>(categories.size())) return rows;
+            if (statsSort < 0 || statsSort >= static_cast<int>(categories.size())) return;
             const Category& c = categories[static_cast<std::size_t>(statsSort)];
             std::stable_sort(rows.begin(), rows.end(), [&c](const Player* a, const Player* b) {
                 if (Counts(c, *a) != Counts(c, *b)) return Counts(c, *a);
                 return c.lowerIsBetter ? c.value(*a) < c.value(*b) : c.value(*a) > c.value(*b);
             });
-            return rows;
         }
 
         struct TableLayout {
             float nameWidth = 0;
             float cell = 0;
-            float padding = 0;
             float headerHeight = 0;
-            float rowHeight = 0;
             float teamHeight = 0;
+            float rowHeight = 0;
+
+            float CellLeft(float x, std::size_t index) const {
+                return x + nameWidth + cell * static_cast<float>(index);
+            }
         };
 
-        float CellLeft(const TableLayout& layout, float x, std::size_t index) {
-            return x + layout.nameWidth + layout.cell * static_cast<float>(index);
+        // A title broken at its spaces into lines no wider than `width`, where its words allow.
+        std::vector<std::string> TitleLines(std::string_view title, float width) {
+            std::vector<std::string> lines;
+            while (!title.empty()) {
+                const std::size_t space = title.find(' ');
+                const std::string word(title.substr(0, space));
+                title = space == std::string_view::npos ? std::string_view{} : title.substr(space + 1);
+                if (!lines.empty() && TextWidth(lines.back() + " " + word, true, TitleScale) <= width)
+                    lines.back() += " " + word;
+                else
+                    lines.push_back(word);
+            }
+            return lines;
         }
 
-        void HeaderRow(const std::vector<StatColumn>& columns, const TableLayout& layout, float width) {
-            const auto at = ImGui::GetCursorScreenPos();
+        float TitleRoom(float cell) {
+            return cell - Px(8);
+        }
+
+        float HeaderHeight(const std::vector<StatColumn>& columns, float cell) {
+            std::size_t lines = 1;
+            for (const StatColumn& column : columns)
+                lines = (std::max)(lines, TitleLines(column.category->title, TitleRoom(cell)).size());
+            return ImGui::GetTextLineHeight() * static_cast<float>(lines) + Px(10);
+        }
+
+        // The titles, centred over their columns, sort both teams by a stat and back.
+        void HeaderRow(const std::vector<StatColumn>& columns, const TableLayout& layout, ImVec2 at) {
+            const float line = ImGui::GetTextLineHeight();
             for (std::size_t index = 0; index < columns.size(); ++index) {
                 const StatColumn& column = columns[index];
                 const Category& c = *column.category;
                 const bool sorted = statsSort == column.index;
-                const float left = CellLeft(layout, at.x, index);
-                // Centred over the column's cells.
-                const float titleWidth = (std::min)(TextWidth(c.title, true, 0.89f) + 2 + (sorted ? Px(10) : 0.0f), layout.cell - Px(8));
+                const float left = layout.CellLeft(at.x, index);
                 ImGui::PushID(column.index);
-                if (SortHeader("##sort", {left + (layout.cell - titleWidth) * 0.5f, at.y}, {titleWidth, layout.headerHeight}, c.title, sorted, c.lowerIsBetter, false)) statsSort = sorted ? -1 : column.index;
+                ImGui::SetCursorScreenPos({left, at.y});
+                if (ImGui::InvisibleButton("##sort", {layout.cell, layout.headerHeight})) {
+                    statsSort = sorted ? -1 : column.index;
+                    UiFeedback::Play(UiFeedback::Sound::Click);
+                }
                 ImGui::PopID();
+                const bool hovered = ImGui::IsItemHovered();
+                if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
+                const auto lines = TitleLines(c.title, TitleRoom(layout.cell));
+                float y = at.y + layout.headerHeight - Px(5) - line * static_cast<float>(lines.size());
+                for (const std::string& text : lines) {
+                    CenterText(left, layout.cell, y, text, sorted || hovered ? Palette::Text : Palette::TextMuted, true, TitleScale);
+                    y += line;
+                }
+                if (sorted) SortMark({left + (layout.cell + TextWidth(lines.back(), true, TitleScale)) * 0.5f + Px(7), y - line * 0.55f}, c.lowerIsBetter);
             }
-            Hairline({at.x, at.y + layout.headerHeight}, width);
-            ImGui::SetCursorScreenPos({at.x, at.y + layout.headerHeight});
         }
 
         // The team's name, and its total under each stat that adds up.
-        void TeamRow(const Snapshot& s, int team, bool first, const std::vector<StatColumn>& columns, const TableLayout& layout) {
-            const auto at = ImGui::GetCursorScreenPos();
-            const float line = ImGui::GetTextLineHeight();
-            const float textY = at.y + (layout.teamHeight - line * 0.93f) * 0.5f + Px(1);
-            PanelLabel({at.x + layout.padding, textY + line * 0.02f}, SideName(s, first), first ? AllyColor : EnemyColor);
+        void TeamRow(const Snapshot& s, bool first, const std::vector<const Player*>& members, const std::vector<StatColumn>& columns, const TableLayout& layout, ImVec2 at) {
+            const float textY = at.y + layout.teamHeight - ImGui::GetTextLineHeight() * TitleScale - Px(5);
+            PanelLabel({at.x, textY}, SideName(s, first), first ? AllyColor : EnemyColor);
             for (std::size_t index = 0; index < columns.size(); ++index) {
                 const Category& c = *columns[index].category;
                 if (!c.sums) continue;
                 double total = 0;
-                for (const auto& [id, p] : s.players)
-                    if (p.team == team && Counts(c, p)) total += c.value(p);
-                CenterText(CellLeft(layout, at.x, index), layout.cell, textY, c.count ? Number(total) : Compact(total), Palette::TextMuted, true, 0.93f);
+                for (const Player* p : members)
+                    if (Counts(c, *p)) total += c.value(*p);
+                CenterText(layout.CellLeft(at.x, index), layout.cell, textY, c.count ? Number(total) : Compact(total), Palette::TextMuted, true, TitleScale);
             }
-            ImGui::SetCursorScreenPos({at.x, at.y + layout.teamHeight});
         }
 
-        void PlayerRow(const Player& p, std::size_t row, const std::vector<StatColumn>& columns, const TableLayout& layout, float width) {
-            const auto at = ImGui::GetCursorScreenPos();
-            const float line = ImGui::GetTextLineHeight();
-            const float textY = at.y + (layout.rowHeight - line) * 0.5f;
+        void PlayerRow(const Player& p, const std::vector<StatColumn>& columns, const TableLayout& layout, ImVec2 at, float width) {
+            TableRow(at, {width, layout.rowHeight}, p.local ? UiColor::ScaleAlpha(Palette::Fill, 0.45f) : 0);
+            const float icon = layout.rowHeight - 2;
+            Portrait(p.champion, {at.x, at.y + 1}, icon);
+            const float nameX = icon + Px(12);
+            WhoCell(p, {at.x + nameX, at.y}, layout.nameWidth - nameX, layout.rowHeight);
+
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
-            const ImVec2 end(at.x + width, at.y + layout.rowHeight);
-            const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(at, end);
-            if (hovered)
-                draw->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::BoxHover, alpha), Metrics::ControlRounding);
-            else if (row % 2 == 1)
-                draw->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::Fill, alpha * 0.3f), Metrics::ControlRounding);
-
-            const float icon = Px(26);
-            Portrait(p.champion, {at.x + layout.padding, at.y + (layout.rowHeight - icon) * 0.5f}, icon);
-            const float nameX = at.x + layout.padding + icon + Px(10);
-            WhoCell(p, {nameX, at.y}, at.x + layout.nameWidth - nameX - Px(10), layout.rowHeight);
-
-            const float inset = Px(3);
+            const float textY = at.y + std::round((layout.rowHeight - ImGui::GetTextLineHeight()) * 0.5f);
+            const float inset = Px(2);
             for (std::size_t index = 0; index < columns.size(); ++index) {
                 const StatColumn& column = columns[index];
                 const Category& c = *column.category;
-                const float left = CellLeft(layout, at.x, index);
+                const float left = layout.CellLeft(at.x, index);
                 if (!Counts(c, p)) {
                     CenterText(left, layout.cell, textY, "-", Palette::TextFaint);
                     continue;
@@ -153,73 +179,48 @@ namespace MatchLedger::Ui::Detail {
 
             ImGui::SetCursorScreenPos(at);
             ImGui::PushID(p.id);
-            if (ImGui::InvisibleButton("##open", {layout.nameWidth, layout.rowHeight})) OpenPlayer(p.id);
+            if (ImGui::InvisibleButton("##open", {width, layout.rowHeight})) OpenPlayer(p.id);
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ImGui::PopID();
-            ImGui::SetCursorScreenPos({at.x, end.y});
-        }
-
-        // The choice between the groups of stats, at the head of the table's own box. Returns the height it takes.
-        float GroupPicker(float inset, float width) {
-            const auto at = ImGui::GetCursorScreenPos();
-            float segmentWidth = 0;
-            for (const char* group : Groups)
-                segmentWidth = (std::max)(segmentWidth, TextWidth(group, true) + ImGui::GetFontSize() * 1.6f);
-            int group = statsGroup;
-            ImGui::SetCursorScreenPos({at.x + inset, at.y + Px(12)});
-            if (UiWidgets::Segmented("statsGroup", Groups, GroupCount, &group, (std::min)(width - inset * 2, segmentWidth * GroupCount))) {
-                statsGroup = group;
-                statsSort = -1;
-            }
-            const float height = ImGui::GetItemRectMax().y - at.y;
-            ImGui::SetCursorScreenPos({at.x, at.y + height});
-            ImGui::Dummy({0, 0});
-            return height;
         }
 
     } // namespace
 
     void StatsPage(const Snapshot& s) {
+        const ImVec2 at = ImGui::GetCursorScreenPos();
         const float width = ImGui::GetContentRegionAvail().x;
+        const float room = UiWidgets::PageRoom();
         statsGroup = std::clamp(statsGroup, 0, GroupCount - 1);
-        const auto boxAt = ImGui::GetCursorScreenPos();
-        const float boxHeight = BeginCardsToFoot();
-        const ImGuiWindow* menu = ImGui::GetCurrentWindow()->RootWindow;
-        const float aboveDock = (std::min)(boxHeight, menu->Pos.y + menu->Size.y - Metrics::DockHeight - boxAt.y);
-        PanelBox(boxAt, {width, boxHeight});
-        UiWidgets::PrepareSmoothScroll("stats");
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Px(8), 0});
-        const bool open = ImGui::BeginChild("stats", {width, boxHeight}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-        ImGui::PopStyleVar();
-        UiWidgets::FinishSmoothScroll();
-        if (open) {
-            TableLayout layout;
-            layout.padding = Px(10);
-            const float inner = ScrollInner();
-            const float groupsHeight = GroupPicker(layout.padding, inner);
-            const auto columns = GroupColumns(s);
-            layout.nameWidth = Px(240);
-            layout.cell = (inner - layout.nameWidth) / static_cast<float>((std::max)(std::size_t{1}, columns.size()));
-            layout.headerHeight = Px(34);
-            layout.teamHeight = Px(30);
-            // Rows shrink so everyone fits above the dock: the groups, the header, two team rows, and the end.
-            const float fixed = groupsHeight + layout.headerHeight + 2 * layout.teamHeight + Px(10) + ImGui::GetStyle().ItemSpacing.y;
-            const float fit = s.players.empty() ? Px(40) : std::floor((aboveDock - fixed) / static_cast<float>(s.players.size()));
-            layout.rowHeight = std::clamp(fit, Px(30), Px(42));
-            HeaderRow(columns, layout, inner);
-            const auto [first, second] = Sides(s);
-            for (const auto& [team, isFirst] : {std::pair{first, true}, std::pair{second, false}}) {
-                if (team < 0) continue;
-                const auto rows = TeamPlayers(s, team);
-                if (rows.empty()) continue;
-                TeamRow(s, team, isFirst, columns, layout);
-                for (std::size_t row = 0; row < rows.size(); ++row)
-                    PlayerRow(*rows[row], row, columns, layout, inner);
+        if (UiWidgets::RingWords("statsGroup", Groups, GroupCount, &statsGroup)) statsSort = -1;
+        const float groupsHeight = ImGui::GetItemRectSize().y;
+
+        const auto columns = GroupColumns(s);
+        auto teams = TeamRows(s);
+        const auto rows = static_cast<float>((std::max)(std::size_t{1}, teams[0].size() + teams[1].size()));
+        const float sides = teams[1].empty() ? 1.0f : 2.0f;
+        TableLayout layout;
+        layout.teamHeight = ImGui::GetTextLineHeight() + Px(12);
+        // With room for the tallest row's portrait, so the columns stand still as rows change their height.
+        layout.nameWidth = Px(TallestRow) + NameWidth(teams) + Px(16);
+        layout.cell = (width - layout.nameWidth) / static_cast<float>((std::max)(std::size_t{1}, columns.size()));
+        layout.headerHeight = HeaderHeight(columns, layout.cell);
+        layout.rowHeight = std::clamp(std::floor((room - groupsHeight - layout.headerHeight - layout.teamHeight * sides) / rows), Px(26), Px(TallestRow));
+
+        float y = at.y + groupsHeight;
+        HeaderRow(columns, layout, {at.x, y});
+        y += layout.headerHeight;
+        for (std::size_t side = 0; side < teams.size(); ++side) {
+            if (teams[side].empty()) continue;
+            TeamRow(s, side == 0, teams[side], columns, layout, {at.x, y});
+            y += layout.teamHeight;
+            SortByStat(teams[side]);
+            for (const Player* p : teams[side]) {
+                PlayerRow(*p, columns, layout, {at.x, y}, width);
+                y += layout.rowHeight;
             }
-            ImGui::Dummy({inner, Px(6)});
         }
-        EndScrollList(true);
-        EndPageToFoot();
+        ImGui::SetCursorScreenPos(at);
+        ImGui::Dummy({width, y - at.y});
     }
 
 } // namespace MatchLedger::Ui::Detail

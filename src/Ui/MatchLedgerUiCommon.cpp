@@ -906,19 +906,18 @@ namespace MatchLedger::Ui::Detail {
         const float textWidth = (std::min)(TextWidth(title, true, scale) + 2, size.x - arrow);
         const float textX = alignRight ? at.x + size.x - textWidth - arrow : at.x;
         TextAt({textX, y}, textWidth, title, sorted || hovered ? Palette::Text : Palette::TextMuted, true, scale);
-        if (sorted) {
-            // A small chevron after the title: down while the largest comes first.
-            const float cx = textX + textWidth + Px(5);
-            const float cy = y + line * 0.5f;
-            const float reach = Px(3);
-            const float rise = ascending ? -Px(2) : Px(2);
-            const ImVec2 points[] = {{cx - reach, cy - rise}, {cx, cy + rise}, {cx + reach, cy - rise}};
-            ImGui::GetWindowDrawList()->AddPolyline(points, 3, UiColor::ScaleAlpha(Palette::Text, ImGui::GetStyle().Alpha), ImDrawFlags_None, 1.5f);
-        }
+        if (sorted) SortMark({textX + textWidth + Px(5), y + line * 0.5f}, ascending);
         if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (hovered && help) UiWidgets::Tooltip((title + "\n" + help).c_str());
         if (pressed) UiFeedback::Play(UiFeedback::Sound::Click);
         return pressed;
+    }
+
+    void SortMark(ImVec2 center, bool ascending) {
+        const float reach = Px(3);
+        const float rise = ascending ? -Px(2) : Px(2);
+        const ImVec2 points[] = {{center.x - reach, center.y - rise}, {center.x, center.y + rise}, {center.x + reach, center.y - rise}};
+        ImGui::GetWindowDrawList()->AddPolyline(points, 3, UiColor::ScaleAlpha(Palette::Text, ImGui::GetStyle().Alpha), ImDrawFlags_None, 1.5f);
     }
 
     float ColumnGap() {
@@ -1026,6 +1025,18 @@ namespace MatchLedger::Ui::Detail {
         for (auto& row : rows)
             std::stable_sort(row.begin(), row.end(), [](const Player* a, const Player* b) { return a->local > b->local; });
         return rows;
+    }
+
+    float NameWidth(const std::array<std::vector<const Player*>, 2>& teams) {
+        float widest = 0;
+        for (const auto& team : teams) {
+            for (const Player* p : team) {
+                float width = TextWidth(PlayerName(*p), true) + 2;
+                if (p->local) width += TextWidth("you", false, 0.92f) + Px(8);
+                widest = (std::max)(widest, width);
+            }
+        }
+        return std::clamp(widest, Px(100), Px(220));
     }
 
     RosterHit Roster(const Snapshot& s, ImVec2 at, float height, float right, int focused) {

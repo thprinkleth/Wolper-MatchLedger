@@ -299,6 +299,8 @@ namespace MatchLedger::Ui::Detail {
     // A column title that sorts the table by its column when clicked, with an arrow while it does. Returns true when
     // clicked.
     bool SortHeader(const char* id, ImVec2 at, ImVec2 size, const std::string& title, bool sorted, bool ascending, bool alignRight, const char* help = nullptr);
+    // Its arrow: down while the largest comes first.
+    void SortMark(ImVec2 center, bool ascending);
     float ColumnGap();
     std::vector<Column> Columns(float x, float width, std::initializer_list<float> shares);
     bool BeginScrollCard(const char* id, ImVec2 size);
@@ -316,6 +318,8 @@ namespace MatchLedger::Ui::Detail {
     std::vector<const Player*> PlayersByTeam(const Snapshot& s);
     // Each side's players, yours first, with you at its head.
     std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s);
+    // What WhoCell needs for the longest name among them.
+    float NameWidth(const std::array<std::vector<const Player*>, 2>& teams);
 
     struct RosterHit {
         const Player* hovered = nullptr;
