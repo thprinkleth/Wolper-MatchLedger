@@ -372,7 +372,6 @@ namespace MatchLedger::Ui::Detail {
     // a throw on the render thread ends the game: someone on no team stands in.
     const Player& KnownPlayer(const Snapshot& s, int id);
     void SelectDefault(const Snapshot& s);
-    void CalibrationBody(const Snapshot& s, const Player& local, float width);
     void ScoreboardPage(const Snapshot& s);
     void PlayersPage(const Snapshot& s);
     void StatsPage(const Snapshot& s);

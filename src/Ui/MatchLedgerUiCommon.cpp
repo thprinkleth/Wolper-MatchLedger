@@ -1043,16 +1043,18 @@ namespace MatchLedger::Ui::Detail {
         auto* draw = ImGui::GetWindowDrawList();
         const float alpha = ImGui::GetStyle().Alpha;
         const auto rows = TeamRows(s);
-        const float size = (std::min)(LineIcon() + 2, height - 4);
-        const float y = at.y + (height - size) * 0.5f;
+        const float size = std::round(height - 4);
+        const float y = std::round(at.y + (height - size) * 0.5f);
+        const float gap = Px(4);
         RosterHit hit;
-        float x = at.x;
+        // The ring round the first stays inside the page's edge.
+        float x = at.x + 1;
         for (int side = 0; side < 2; ++side) {
             if (side == 1 && !rows[0].empty() && !rows[1].empty()) {
-                x += 4;
-                if (x + 12 < right) {
+                x += gap;
+                if (x + gap * 3 < right) {
                     draw->AddLine({x, at.y + 4}, {x, at.y + height - 4}, UiColor::ScaleAlpha(Palette::Divider, alpha));
-                    x += 8;
+                    x += gap * 2;
                 }
             }
             for (const Player* player : rows[side]) {
@@ -1069,7 +1071,7 @@ namespace MatchLedger::Ui::Detail {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     hit = {player, clicked};
                 }
-                x += size + 4;
+                x += size + gap;
             }
         }
         return hit;

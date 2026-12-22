@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numeric>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -21,22 +22,19 @@
 
 namespace MatchLedger::Ui::Detail {
 
-    void CalibrationBody(const Snapshot& s, const Player& local, float width) {
-        const auto& c = s.calibration;
-        if (tripSession != s.session || local.horizontalDistance < tripBase) {
-            tripSession = s.session;
-            tripBase = local.horizontalDistance;
+    namespace {
+        // A part's title, with what it doesn't say behind a "?". Returns how far under it the part starts.
+        float PartTitle(ImVec2 at, const char* title, const char* help = nullptr) {
+            constexpr float Scale = 0.89f;
+            PanelLabel(at, title);
+            if (help) {
+                ImGui::SetCursorScreenPos(at);
+                ImGui::Dummy({TextWidth(title, true, Scale), ImGui::GetTextLineHeight() * Scale});
+                UiWidgets::HelpMarker(help);
+            }
+            return ImGui::GetTextLineHeight() + Px(10);
         }
 
-        char scale[48];
-        std::snprintf(scale, sizeof(scale), "1 m = %.1f units", 1.0 / MetresPerUnit);
-        TextAt(ImGui::GetCursorScreenPos(), width, scale, Palette::TextFaint, false, 0.88f);
-        ImGui::Dummy({width, ImGui::GetTextLineHeight()});
-        Stats({{"Height", Units(c.collisionHeight)}, {"Eye height", Units(c.eyeHeight)}, {"Width", Units(c.collisionRadius * 2)}, {"Last jump", Units(c.lastJump)}, {"Run speed", Speed(c.groundSpeed)}, {"Speed now", Speed(c.speed)}, {"Trip, horizontal", Units(local.horizontalDistance - tripBase)}}, 2, width);
-        if (UiWidgets::Button("Reset trip", {width, ImGui::GetFrameHeight()})) tripBase = local.horizontalDistance;
-    }
-
-    namespace {
         struct Figure {
             std::string value;
             const char* label;
@@ -62,6 +60,20 @@ namespace MatchLedger::Ui::Detail {
             }};
         }
 
+        constexpr float FigureValueScale = 1.35f;
+        constexpr float FigureLabelScale = 0.86f;
+
+        float FigureHeight() {
+            return std::round(ImGui::GetTextLineHeight() * (FigureValueScale + FigureLabelScale));
+        }
+
+        void FigureCell(const Figure& figure, ImVec2 at, float width) {
+            const bool missing = figure.value == "--" || figure.value == "-";
+            TextAt(at, width, missing ? "-" : figure.value, missing ? Palette::TextFaint : Palette::Text, true, FigureValueScale);
+            TextAt({at.x, at.y + ImGui::GetTextLineHeight() * FigureValueScale}, width, figure.label, Palette::TextMuted, false, FigureLabelScale);
+            if (figure.help) HoverTooltip(at, {width, FigureHeight()}, figure.help);
+        }
+
         // The line under the champion: how you did with or against them before, or against your own usual.
         std::pair<std::string, ImU32> HistoryLine(const Snapshot& s, const Player& p) {
             if (p.local) return {VersusAverage(s, p), Palette::TextMuted};
@@ -72,90 +84,70 @@ namespace MatchLedger::Ui::Detail {
             return {KnownPlayerText(*person), Palette::TextMuted};
         }
 
-        constexpr float IdentPortrait = 52;
-        constexpr float FigureValueScale = 1.15f;
-        constexpr float FigureLabelScale = 0.82f;
-
-        float FigureRowHeight() {
-            const float line = ImGui::GetTextLineHeight();
-            return line * FigureValueScale + line * FigureLabelScale + Px(6);
-        }
-
-        float IdentHeight() {
-            return Px(IdentPortrait) + Px(12) + FigureRowHeight() * 3 - Px(6);
-        }
-
-        // Portrait with the name and the line about them beside it, then the nine figures in three columns.
-        void Ident(const Snapshot& s, const Player& p, ImVec2 at, float width) {
-            const float portrait = Px(IdentPortrait);
+        // Portrait with the name and the line about them beside it, then the nine figures in three columns. Returns
+        // the height.
+        float Ident(const Snapshot& s, const Player& p, ImVec2 at, float width) {
+            constexpr int FiguresInRow = 3;
+            const float portrait = Px(64);
             const float line = ImGui::GetTextLineHeight();
             TeamPortrait(s, p, at, portrait);
             const float textX = at.x + portrait + Px(12);
             const float textWidth = at.x + width - textX;
             const auto [note, noteColor] = HistoryLine(s, p);
+            constexpr float NameScale = 1.45f;
             if (note.empty()) {
-                WhoCell(p, {textX, at.y}, textWidth, portrait, 1.45f);
+                WhoCell(p, {textX, at.y}, textWidth, portrait, NameScale);
             } else {
-                const float nameHeight = line * 1.45f;
-                const float top = at.y + (portrait - nameHeight - Px(3) - line * 0.85f) * 0.5f;
-                WhoCell(p, {textX, top}, textWidth, nameHeight, 1.45f);
+                constexpr float NoteScale = 0.88f;
+                const float nameHeight = line * NameScale;
+                const float top = at.y + (portrait - nameHeight - Px(3) - line * NoteScale) * 0.5f;
+                WhoCell(p, {textX, top}, textWidth, nameHeight, NameScale);
                 const float noteY = top + nameHeight + Px(3);
-                TextAt({textX, noteY}, textWidth, note, noteColor, false, 0.85f);
-                if (TextWidth(note, false, 0.85f) > textWidth) HoverTooltip({textX, noteY}, {textWidth, line}, note);
+                TextAt({textX, noteY}, textWidth, note, noteColor, false, NoteScale);
+                if (TextWidth(note, false, NoteScale) > textWidth) HoverTooltip({textX, noteY}, {textWidth, line}, note);
             }
 
             const auto figures = Figures(s, p);
-            const float column = width / 3;
-            const float rowHeight = FigureRowHeight();
-            const float y = at.y + portrait + Px(12);
-            for (std::size_t index = 0; index < figures.size(); ++index) {
-                const Figure& figure = figures[index];
-                const ImVec2 cell(at.x + column * static_cast<float>(index % 3), y + rowHeight * static_cast<float>(index / 3));
-                const bool missing = figure.value == "--";
-                TextAt(cell, column - Px(6), missing ? "-" : figure.value, missing ? Palette::TextFaint : Palette::Text, true, FigureValueScale);
-                TextAt({cell.x, cell.y + line * FigureValueScale}, column - Px(6), figure.label, Palette::TextMuted, false, FigureLabelScale);
-                if (figure.help) HoverTooltip(cell, {column, rowHeight - Px(6)}, figure.help);
-            }
+            const float column = width / FiguresInRow;
+            const float rowStep = FigureHeight() + Px(9);
+            const float y = at.y + portrait + Px(14);
+            for (std::size_t index = 0; index < figures.size(); ++index)
+                FigureCell(figures[index], {at.x + column * static_cast<float>(index % FiguresInRow), y + rowStep * static_cast<float>(index / FiguresInRow)}, column - Px(6));
+            return y + rowStep * static_cast<float>(figures.size() / FiguresInRow) - Px(9) - at.y;
         }
-
-        struct CardSizes {
-            float talent = 0;
-            float talentColumn = 0;
-            float card = 0;
-            float cardHeight = 0;
-            float gap = 0;
-            float width = 0;
-        };
 
         constexpr float CardNameScale = 0.86f;
 
-        CardSizes CardSizesFor(float room) {
+        struct CardSizes {
+            float talentColumn = 0;
+            float card = 0;
+            float height = 0;
+            float gap = 0;
+        };
+
+        CardSizes CardSizesFor(float width) {
             CardSizes sizes;
-            sizes.gap = Px(10);
-            sizes.talentColumn = Px(80);
-            const float card = (room - sizes.talentColumn - sizes.gap * 5) / 5;
-            sizes.card = std::clamp(std::floor(card), Px(52), Px(72));
-            sizes.cardHeight = std::round(sizes.card * 84.0f / 110.0f);
-            sizes.talent = sizes.cardHeight;
-            sizes.width = sizes.talentColumn + (sizes.card + sizes.gap) * 5;
+            sizes.gap = std::clamp(std::round(width * 0.017f), Px(5), Px(11));
+            sizes.talentColumn = std::clamp(std::round(width * 0.13f), Px(48), Px(84));
+            sizes.card = std::clamp(std::floor((width - sizes.talentColumn - sizes.gap * 5) / 5), Px(36), Px(100));
+            sizes.height = std::round(sizes.card * 84.0f / 110.0f);
             return sizes;
         }
 
-        float CardsHeight(const CardSizes& sizes) {
-            return sizes.cardHeight + Px(6) + ImGui::GetTextLineHeight() * CardNameScale;
-        }
-
-        // The talent and the five cards, each with its level on the art and its name under it.
-        void Cards(const PlayerLoadout& loadout, ImVec2 at, const CardSizes& sizes) {
+        // The talent and the five cards, each with its level on the art and its name under it. Returns the height.
+        float Cards(const PlayerLoadout& loadout, ImVec2 at, float width) {
+            const CardSizes sizes = CardSizesFor(width);
             const float line = ImGui::GetTextLineHeight();
-            const float nameY = at.y + sizes.cardHeight + Px(6);
-            const float talentX = at.x + (sizes.talentColumn - sizes.talent) * 0.5f;
+            const float nameY = at.y + sizes.height + Px(6);
+            const float foot = nameY + line * CardNameScale;
+            const float talent = (std::min)(sizes.height, sizes.talentColumn);
+            const ImVec2 talentAt(at.x + (sizes.talentColumn - talent) * 0.5f, at.y + (sizes.height - talent) * 0.5f);
             if (loadout.talent > 0) {
-                LoadoutArt(loadout.talent, {talentX, at.y}, {sizes.talent, sizes.talent}, sizes.talent * 0.5f);
+                LoadoutArt(loadout.talent, talentAt, {talent, talent}, talent * 0.5f);
                 CenterText(at.x, sizes.talentColumn, nameY, LoadoutName(loadout.talent), Palette::Text, true, CardNameScale);
-                LoadoutHover(loadout.talent, 1, {at.x, at.y}, {sizes.talentColumn, nameY + line - at.y});
+                LoadoutHover(loadout.talent, 1, at, {sizes.talentColumn, foot - at.y});
             } else {
-                ImGui::GetWindowDrawList()->AddCircleFilled({talentX + sizes.talent * 0.5f, at.y + sizes.talent * 0.5f}, sizes.talent * 0.5f, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha * 0.5f));
+                ImGui::GetWindowDrawList()->AddCircleFilled({talentAt.x + talent * 0.5f, talentAt.y + talent * 0.5f}, talent * 0.5f, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha * 0.5f));
                 CenterText(at.x, sizes.talentColumn, nameY, loadout.recorded ? "No talent" : "Not recorded", Palette::TextFaint, false, CardNameScale);
             }
 
@@ -163,110 +155,114 @@ namespace MatchLedger::Ui::Detail {
             float x = at.x + sizes.talentColumn + sizes.gap;
             for (std::size_t slot = 0; slot < loadout.cards.size(); ++slot) {
                 const int card = loadout.cards[slot];
-                LoadoutTile(card, loadout.cardLevels[slot], {x, at.y}, {sizes.card, sizes.cardHeight}, Px(6));
+                LoadoutTile(card, loadout.cardLevels[slot], {x, at.y}, {sizes.card, sizes.height}, Px(6));
                 if (card > 0) {
                     TextAt({x, nameY}, sizes.card + sizes.gap - Px(4), LoadoutName(card), Palette::TextMuted, false, CardNameScale);
-                    LoadoutHover(card, loadout.cardLevels[slot], {x, at.y}, {sizes.card, nameY + line - at.y});
+                    LoadoutHover(card, loadout.cardLevels[slot], {x, at.y}, {sizes.card, foot - at.y});
                 }
                 x += sizes.card + sizes.gap;
             }
+            return foot - at.y;
         }
 
-        float ItemRowHeight() {
-            const float line = ImGui::GetTextLineHeight();
-            return (std::max)(Px(36), line * 0.93f + Px(3) + line * 0.85f);
-        }
-
-        float ItemsHeight(const PlayerLoadout& loadout, int columns) {
-            if (loadout.items.empty()) return ImGui::GetTextLineHeight();
-            const int rows = (static_cast<int>(loadout.items.size()) + columns - 1) / columns;
-            return static_cast<float>(rows) * (ItemRowHeight() + Px(8)) - Px(8);
-        }
-
-        // The items held at the end, each one's level on its icon and the times it reached each level under its name, in
-        // `columns` of `width` each.
-        void Items(const PlayerLoadout& loadout, ImVec2 at, float width, int columns, float columnGap) {
+        // The items held at the end, each one's level on its icon and the times it reached each level under its name.
+        // Returns the height.
+        float Items(const PlayerLoadout& loadout, ImVec2 at, float width, int columns) {
+            constexpr float NameScale = 0.93f;
+            constexpr float TimesScale = 0.85f;
             const float line = ImGui::GetTextLineHeight();
             if (loadout.items.empty()) {
-                TextAt(at, width, loadout.recorded ? "No items bought" : "", Palette::TextMuted, false, 0.93f);
-                return;
+                TextAt(at, width, loadout.recorded ? "No items bought" : "", Palette::TextMuted, false, NameScale);
+                return line;
             }
             const float icon = Px(36);
-            const float rowStep = ItemRowHeight() + Px(8);
+            const float gap = Px(14);
+            const float rowGap = Px(10);
+            const float column = std::floor((width - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns));
+            const float textGap = Px(3);
+            const float textHeight = line * (NameScale + TimesScale) + textGap;
+            const float rowHeight = (std::max)(icon, textHeight);
             for (std::size_t slot = 0; slot < loadout.items.size(); ++slot) {
                 const ItemBought& bought = loadout.items[slot];
-                const float x = at.x + static_cast<float>(slot % columns) * (width + columnGap);
-                const float y = at.y + static_cast<float>(slot / columns) * rowStep;
+                const float x = at.x + static_cast<float>(slot % columns) * (column + gap);
+                const float y = at.y + static_cast<float>(slot / columns) * (rowHeight + rowGap);
                 std::string times;
                 for (const double reached : bought.reached)
                     if (reached >= 0) times += (times.empty() ? "" : "  ") + Duration(reached);
-                LoadoutTile(bought.item, bought.level, {x, y}, {icon, icon}, Px(6));
+                LoadoutTile(bought.item, bought.level, {x, y + (rowHeight - icon) * 0.5f}, {icon, icon}, Px(6));
                 const float textX = x + icon + Px(10);
-                const float textTop = y + (icon - line * 0.93f - Px(3) - line * 0.85f) * 0.5f;
-                TextAt({textX, textTop}, x + width - textX, LoadoutName(bought.item), Palette::Text, true, 0.93f);
-                TextAt({textX, textTop + line * 0.93f + Px(3)}, x + width - textX, times, Palette::TextMuted, false, 0.85f);
-                LoadoutHover(bought.item, bought.level, {x, y}, {width, icon});
+                const float textY = y + (rowHeight - textHeight) * 0.5f;
+                TextAt({textX, textY}, x + column - textX, LoadoutName(bought.item), Palette::Text, true, NameScale);
+                TextAt({textX, textY + line * NameScale + textGap}, x + column - textX, times, Palette::TextMuted, false, TimesScale);
+                LoadoutHover(bought.item, bought.level, {x, y}, {column, rowHeight});
             }
+            const int rows = (static_cast<int>(loadout.items.size()) + columns - 1) / columns;
+            return static_cast<float>(rows) * (rowHeight + rowGap) - rowGap;
         }
 
-        // The lives strip is as tall as a button and the killers' portraits over it.
+        float KillerPortrait() {
+            return Px(24);
+        }
+
+        float LifeBarHeight() {
+            return Px(18);
+        }
+
         float LivesHeight() {
-            return ImGui::GetFrameHeight() + Px(16);
+            return KillerPortrait() + Px(4) + LifeBarHeight();
         }
 
-        // Each life as a bar at its time in the match with its kills, and who ended it, after the label. Its bar is
-        // level with the middle of a button at the strip's foot.
+        // Each life as a bar at its time in the match with its kills, and who ended it over the bar's end.
         void Lives(const Snapshot& s, const Player& p, ImVec2 at, float fullWidth) {
+            constexpr float KillsScale = 0.85f;
             const float line = ImGui::GetTextLineHeight();
-            const float barHeight = Px(14);
-            const float barCenter = at.y + LivesHeight() - ImGui::GetFrameHeight() * 0.5f;
-            const float barY = barCenter - barHeight * 0.5f;
+            const float barHeight = LifeBarHeight();
+            const float barY = at.y + LivesHeight() - barHeight;
             const float labelWidth = TextWidth("Lives", true, 0.89f) + Px(14);
-            PanelLabel({at.x, barCenter - line * 0.89f * 0.5f}, "Lives");
+            PanelLabel({at.x, barY + (barHeight - line * 0.89f) * 0.5f}, "Lives");
             if (p.lives.empty() || s.seconds <= 0) return;
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
-            const float killer = Px(18);
+            const float killer = KillerPortrait();
             const float left = at.x + labelWidth;
             const float width = fullWidth - labelWidth;
             const auto xOf = [&](double seconds) { return left + width * static_cast<float>(std::clamp(seconds / s.seconds, 0.0, 1.0)); };
-            const ImVec2 cursor = ImGui::GetCursorScreenPos();
             for (std::size_t index = 0; index < p.lives.size(); ++index) {
                 const auto& life = p.lives[index];
                 const float from = xOf(life.start);
                 const float to = (std::max)(from + Px(3), xOf(life.end));
                 draw->AddRectFilled({from, barY}, {to, barY + barHeight}, UiColor::ScaleAlpha(Palette::Raised, alpha), Px(3));
                 const std::string kills = Counted(static_cast<std::uint64_t>(life.kills), "kill", "kills");
-                if (life.kills > 0 && to - from > TextWidth(kills, true, 0.78f) + Px(10)) TextAt({from + Px(5), barY + (barHeight - ImGui::GetTextLineHeight() * 0.78f) * 0.5f}, to - from - Px(5), kills, Palette::Text, true, 0.78f);
+                if (life.kills > 0 && to - from > TextWidth(kills, true, KillsScale) + Px(10)) TextAt({from + Px(6), barY + (barHeight - line * KillsScale) * 0.5f}, to - from - Px(6), kills, Palette::Text, true, KillsScale);
                 HoverTooltip({from, barY}, {to - from, barHeight}, "Life " + std::to_string(index + 1) + ", " + Duration(life.start) + " to " + Duration(life.end) + ", " + kills);
 
                 const bool died = life.end < s.seconds - 2;
                 if (!died) continue;
-                draw->AddRectFilled({to - Px(1), barY - Px(3)}, {to + Px(1), barY + barHeight + Px(2)}, UiColor::ScaleAlpha(Palette::Danger, alpha), 1);
-                if (const Player* by = PlayerById(s, life.killer)) {
-                    const ImVec2 portraitAt(to - killer * 0.5f, barY - Px(4) - killer);
-                    Portrait(by->champion, portraitAt, killer);
-                    ImGui::SetCursorScreenPos(portraitAt);
-                    // The kill itself, which a life's end can follow by a moment.
-                    const auto killedAt = [&] {
-                        double at = life.end;
-                        for (const auto& kill : s.killLog)
-                            if (kill.victim == p.id && kill.killer == by->id && kill.at <= life.end && life.end - kill.at < 5) at = kill.at;
-                        return at;
-                    };
-                    ImGui::PushID(static_cast<int>(index));
-                    if (ImGui::InvisibleButton("##killer", {killer, killer})) WatchDeath(s, killedAt(), by->id);
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        const bool exports = ClipExport::Offered() && !ClipExport::Unavailable(s);
-                        const std::string tooltip = "Killed by " + PlayerName(*by) + " at " + Duration(killedAt()) + "\nClick for the killcam." + (exports ? "\nRight-click to save it as a clip." : "");
-                        UiWidgets::Tooltip(tooltip.c_str());
-                        if (exports && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ExportDeath(s, killedAt(), by->id);
-                    }
-                    ImGui::PopID();
+                draw->AddRectFilled({to - Px(1), barY - Px(3)}, {to + Px(1), barY + barHeight}, UiColor::ScaleAlpha(Palette::Danger, alpha), 1);
+                const Player* by = PlayerById(s, life.killer);
+                if (!by) continue;
+                const ImVec2 portraitAt((std::min)(to - killer * 0.5f, left + width - killer), at.y);
+                Portrait(by->champion, portraitAt, killer);
+                ImGui::SetCursorScreenPos(portraitAt);
+                // The kill itself, which a life's end can follow by a moment.
+                const auto killedAt = [&] {
+                    double moment = life.end;
+                    for (const auto& kill : s.killLog)
+                        if (kill.victim == p.id && kill.killer == by->id && kill.at <= life.end && life.end - kill.at < 5) moment = kill.at;
+                    return moment;
+                };
+                ImGui::PushID(static_cast<int>(index));
+                if (ImGui::InvisibleButton("##killer", {killer, killer})) WatchDeath(s, killedAt(), by->id);
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    draw->AddRect({portraitAt.x - 1, portraitAt.y - 1}, {portraitAt.x + killer + 1, portraitAt.y + killer + 1}, UiColor::ScaleAlpha(Palette::Text, alpha), PortraitRounding(killer) + 1, 0, 1.5f);
+                    const bool exports = ClipExport::Offered() && !ClipExport::Unavailable(s);
+                    const std::string tooltip = "Killed by " + PlayerName(*by) + " at " + Duration(killedAt()) + "\nClick for the killcam." + (exports ? "\nRight-click to save it as a clip." : "");
+                    UiWidgets::Tooltip(tooltip.c_str());
+                    if (exports && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ExportDeath(s, killedAt(), by->id);
                 }
+                ImGui::PopID();
             }
-            ImGui::SetCursorScreenPos(cursor);
         }
 
         // Shortens the name until the button's label fits.
@@ -282,79 +278,52 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // Report and Watch as, ending at `right`. Returns their left edge.
-        float Actions(const Snapshot& s, const Player& p, float right, float y, float room) {
-            const float frame = ImGui::GetFrameHeight();
+        float Actions(const Snapshot& s, const Player& p, float right, float y, float height, float room) {
             const float gap = Px(10);
             const float watchRoom = (std::min)(Px(230), room);
             const std::string label = WatchLabel(p, watchRoom);
             const float watchWidth = (std::min)(watchRoom, TextWidth(label, true) + ImGui::GetFontSize() * 1.6f);
             ImGui::SetCursorScreenPos({right - watchWidth, y});
-            if (UiWidgets::Button(label.c_str(), {watchWidth, frame}, UiWidgets::ButtonKind::Primary)) WatchAs(s, p.id);
+            if (UiWidgets::Button(label.c_str(), {watchWidth, height}, UiWidgets::ButtonKind::Primary)) WatchAs(s, p.id);
             float left = right - watchWidth;
-            if (const float report = ReportButton(p, left - gap, y, frame)) left -= gap + report;
+            if (const float report = ReportButton(p, left - gap, y, height)) left -= gap + report;
             return left;
         }
 
-        float Hero(const Snapshot& s, const Player& p, float width) {
-            const auto at = ImGui::GetCursorScreenPos();
-            const float padX = Px(18);
-            const float padTop = Px(16);
-            const float padBottom = Px(14);
-            const float columnGap = Px(28);
-            const float rowGap = Px(10);
-            const float inner = width - padX * 2;
-            const float identWidth = Px(268);
-            const float itemsWidth = Px(150);
-            const float itemGap = Px(16);
-            const float barHeight = ImGui::GetFrameHeight();
-            const float barGap = Px(14);
-            const PlayerLoadout& loadout = LoadoutOf(s, p);
-            // Along the top, everyone in the match to pick from and the buttons, as on Replay's card. The items stand
-            // at the right edge in two columns, so they are no taller than the cards; as the menu narrows in one, then
-            // under the cards, then the cards, items and lives go under the figures.
-            const float smallest = CardSizesFor(0).width;
-            const bool stacked = inner - identWidth - columnGap < smallest;
-            const float beside = stacked ? inner : inner - identWidth - columnGap;
-            const auto itemsBlock = [&](int columns) { return itemsWidth * static_cast<float>(columns) + itemGap * static_cast<float>(columns - 1); };
-            int itemColumns = 0;
-            for (const int columns : {2, 1}) {
-                if (stacked || beside - itemsBlock(columns) - columnGap < smallest) continue;
-                itemColumns = columns;
-                break;
-            }
-            const bool itemsBeside = itemColumns > 0;
-            const float cardsRoom = itemsBeside ? beside - itemsBlock(itemColumns) - columnGap : beside;
-            const CardSizes sizes = CardSizesFor(cardsRoom);
-            if (!itemsBeside) itemColumns = (std::max)(1, static_cast<int>((beside + itemGap) / (itemsWidth + itemGap)));
-
-            // Measured first, so the box is drawn under everything.
-            const float cardsHeight = CardsHeight(sizes);
-            const float itemsHeight = ItemsHeight(loadout, itemColumns);
-            const float loadoutHeight = itemsBeside ? (std::max)({cardsHeight, itemsHeight, ImGui::GetFrameHeight()}) : cardsHeight + rowGap + itemsHeight;
-            const float livesHeight = LivesHeight();
-            const float identHeight = IdentHeight();
-            const float besideHeight = loadoutHeight + rowGap + livesHeight;
-            const float height = padTop + barHeight + barGap + (stacked ? identHeight + rowGap + besideHeight : (std::max)(identHeight, besideHeight)) + padBottom;
-            PanelBox(at, {width, height});
-
-            const float left = at.x + padX;
-            const float actionsLeft = Actions(s, p, left + inner, at.y + padTop, inner * 0.5f);
-            const RosterHit roster = Roster(s, {left, at.y + padTop}, barHeight, actionsLeft - columnGap, p.id);
+        // Everyone in the match to pick from, and what can be done with the one picked. Returns the height.
+        float Switcher(const Snapshot& s, const Player& p, ImVec2 at, float width) {
+            const float height = Px(30);
+            const float button = ImGui::GetFrameHeight();
+            const float actionsLeft = Actions(s, p, at.x + width, at.y + std::round((height - button) * 0.5f), button, width * 0.5f);
+            const RosterHit roster = Roster(s, at, height, actionsLeft - Px(20), p.id);
             if (const Player* other = roster.hovered) {
                 UiWidgets::Tooltip((PlayerName(*other) + "  (" + ChampionName(*other) + ")").c_str());
                 if (roster.clicked) SelectPlayer(*other);
             }
-
-            const float top = at.y + padTop + barHeight + barGap;
-            Ident(s, p, {left, top}, identWidth);
-            const float cardsX = stacked ? left : left + identWidth + columnGap;
-            const float cardsY = stacked ? top + identHeight + rowGap : top;
-            Cards(loadout, {cardsX, cardsY}, sizes);
-            const float itemsX = itemsBeside ? left + inner - itemsBlock(itemColumns) : cardsX;
-            Items(loadout, {itemsX, itemsBeside ? cardsY : cardsY + cardsHeight + rowGap}, itemsWidth, itemColumns, itemGap);
-            Lives(s, p, {cardsX, at.y + height - padBottom - livesHeight}, left + inner - cardsX);
-            ImGui::SetCursorScreenPos({at.x, at.y + height});
             return height;
+        }
+
+        // Who they are with their figures in the page's first column, and beside it what they played with and their
+        // lives, whose foot is level with the figures'. Returns the height.
+        float Hero(const Snapshot& s, const Player& p, ImVec2 at, float width, const UiWidgets::Grid& grid) {
+            const PlayerLoadout& loadout = LoadoutOf(s, p);
+            const bool beside = grid.columns > 1;
+            const float identHeight = Ident(s, p, at, grid.column);
+            const ImVec2 rest = beside ? ImVec2(at.x + grid.column + grid.gap, at.y) : ImVec2(at.x, at.y + identHeight + Px(18));
+            const float restWidth = at.x + width - rest.x;
+            float height;
+            if (grid.columns >= 4) {
+                const float itemsX = at.x + (grid.column + grid.gap) * static_cast<float>(grid.columns - 1);
+                height = Cards(loadout, rest, itemsX - grid.gap - rest.x);
+                height = (std::max)(height, Items(loadout, {itemsX, rest.y}, grid.column, 2));
+            } else {
+                height = Cards(loadout, rest, restWidth) + Px(12);
+                height += Items(loadout, {rest.x, rest.y + height}, restWidth, restWidth >= Px(520) ? 4 : 2);
+            }
+            height += Px(10);
+            const float livesY = beside ? (std::max)(rest.y + height, at.y + identHeight - LivesHeight()) : rest.y + height;
+            Lives(s, p, {rest.x, livesY}, restWidth);
+            return livesY + LivesHeight() - at.y;
         }
 
         // The device the loadout holds in an equip slot, 0 for a slot it doesn't keep.
@@ -369,7 +338,7 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // The ability's HUD icon, cut to the window the HUD shows it through, in a rim of its colour that ties it to its
-        // part of a bar. Without an icon, the colour alone.
+        // part of a bar or ring. Without an icon, the colour alone.
         void AbilityIcon(int device, ImU32 color, ImVec2 at, float size) {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
@@ -393,28 +362,221 @@ namespace MatchLedger::Ui::Detail {
             double unsure;
             double couldAdd;
             ImU32 color;
+            std::uint64_t uses = 0;
         };
+
+        std::string ShareText(double amount, double total) {
+            const double percent = 100.0 * amount / total;
+            return percent > 0 && percent < 0.5 ? "<1%" : Percent(percent);
+        }
+
+        constexpr float RingLabelScale = 0.93f;
+
+        // Clockwise from the top.
+        ImVec2 Direction(float angle) {
+            return {std::sin(angle), -std::cos(angle)};
+        }
+
+        // Turns the labels on from their parts' middles until each is `apart` from the next. They are few enough that
+        // there is always room.
+        void SpreadAngles(std::vector<float>& angles, float apart) {
+            constexpr int Passes = 32;
+            constexpr float Turn = IM_PI * 2;
+            const std::size_t count = angles.size();
+            if (count < 2) return;
+            apart = (std::min)(apart, Turn / static_cast<float>(count));
+            for (int pass = 0; pass < Passes; ++pass) {
+                for (std::size_t index = 0; index < count; ++index) {
+                    const bool last = index + 1 == count;
+                    float& here = angles[index];
+                    float& next = angles[last ? 0 : index + 1];
+                    const float missing = apart - (next + (last ? Turn : 0.0f) - here);
+                    if (missing <= 0) continue;
+                    here -= missing * 0.5f;
+                    next += missing * 0.5f;
+                }
+            }
+        }
+
+        // The total in the ring's middle, or the part pointed at.
+        void RingMiddle(ImVec2 center, float room, double total, const Source* lit) {
+            constexpr float AmountScale = 1.55f;
+            constexpr float NoteScale = 0.88f;
+            const float line = ImGui::GetTextLineHeight();
+            const float left = center.x - room * 0.5f;
+            const float top = std::round(center.y - line * (AmountScale + NoteScale) * 0.5f);
+            CenterText(left, room, top, Number(lit ? lit->amount : total), Palette::Text, true, AmountScale);
+            std::string note = "in hits";
+            if (lit) {
+                CenterText(left + room * 0.08f, room * 0.84f, top - line * NoteScale, lit->name, Palette::TextMuted, false, NoteScale);
+                note = ShareText(lit->amount, total);
+                if (lit->uses > 0) note += ", " + Counted(lit->uses, "use", "uses");
+            }
+            CenterText(left, room, top + line * AmountScale, note, Palette::TextMuted, false, NoteScale);
+        }
+
+        // The damage as one ring in the middle of `size`, a part for each ability with its icon and amount around it and
+        // its share on it. Pointing at a part or its icon puts its numbers in the middle.
+        void DamageRing(const std::vector<Source>& sources, double total, ImVec2 at, ImVec2 size) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float line = ImGui::GetTextLineHeight();
+            const ImVec2 center(std::round(at.x + size.x * 0.5f), std::round(at.y + size.y * 0.5f));
+            const float icon = Px(28);
+            const float thickness = Px(25);
+            const float labelGap = Px(7);
+            ImVec2 label(icon, icon + Px(2) + line * RingLabelScale);
+            for (const Source& source : sources)
+                label.x = (std::max)(label.x, TextWidth(source.device > 0 ? Number(source.amount) : source.name, true, RingLabelScale) + 2);
+            const float outer = std::floor((std::min)(size.x * 0.5f - label.x, size.y * 0.5f - label.y) - labelGap);
+            const float radius = outer - thickness * 0.5f;
+            const float middle = (outer - thickness) * 1.8f;
+            if (sources.empty()) {
+                draw->AddCircle(center, radius, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha), 0, thickness);
+                RingMiddle(center, middle, 0, nullptr);
+                return;
+            }
+
+            std::vector<UiWidgets::RingShare> shares;
+            std::vector<float> middles;
+            double before = 0;
+            for (const Source& source : sources) {
+                shares.push_back({static_cast<float>(source.amount), source.color});
+                middles.push_back(static_cast<float>((before + source.amount * 0.5) / total) * IM_PI * 2);
+                before += source.amount;
+            }
+            std::vector<float> angles = middles;
+            const float nearest = outer + labelGap + (std::min)(label.x, label.y) * 0.5f;
+            const float diagonal = std::sqrt(label.x * label.x + label.y * label.y);
+            SpreadAngles(angles, 2 * std::asin((std::min)(1.0f, diagonal / (2 * nearest))));
+
+            // The icons first, as the ring's square reaches under the ones at its corners.
+            int lit = -1;
+            std::vector<ImVec2> corners;
+            for (std::size_t index = 0; index < sources.size(); ++index) {
+                const ImVec2 toward = Direction(angles[index]);
+                const float reach = outer + labelGap + std::fabs(toward.x) * label.x * 0.5f + std::fabs(toward.y) * label.y * 0.5f;
+                corners.push_back({std::round(center.x + toward.x * reach - label.x * 0.5f), std::round(center.y + toward.y * reach - label.y * 0.5f)});
+                ImGui::PushID(static_cast<int>(index));
+                ImGui::SetCursorScreenPos(corners.back());
+                ImGui::InvisibleButton("##ability", label);
+                if (ImGui::IsItemHovered()) lit = static_cast<int>(index);
+                ImGui::PopID();
+            }
+            ImGui::SetCursorScreenPos({center.x - outer, center.y - outer});
+            ImGui::InvisibleButton("##ring", {outer * 2, outer * 2});
+            const int count = static_cast<int>(shares.size());
+            if (ImGui::IsItemHovered()) lit = UiWidgets::RingShareAt(ImGui::GetMousePos(), center, radius, thickness, shares.data(), count);
+
+            // One share alone would show a seam where it meets itself.
+            if (count == 1)
+                draw->AddCircle(center, radius, UiColor::ScaleAlpha(shares.front().color, ImGui::GetStyle().Alpha), 0, thickness);
+            else
+                UiWidgets::DrawRingShares(draw, center, radius, thickness, shares.data(), count, lit);
+            for (std::size_t index = 0; index < sources.size(); ++index) {
+                const Source& source = sources[index];
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * (lit < 0 || lit == static_cast<int>(index) ? 1.0f : 0.35f));
+                const ImVec2 corner = corners[index];
+                float amountY = corner.y + icon + Px(2);
+                if (source.device > 0) {
+                    AbilityIcon(source.device, source.color, {std::round(corner.x + (label.x - icon) * 0.5f), corner.y}, icon);
+                } else {
+                    amountY = corner.y + label.y * 0.5f;
+                    CenterText(corner.x, label.x, amountY - line * RingLabelScale, source.name, Palette::TextMuted, false, RingLabelScale);
+                }
+                CenterText(corner.x, label.x, amountY, Number(source.amount), Palette::Text, true, RingLabelScale);
+
+                constexpr float ShareScale = 0.82f;
+                const std::string share = ShareText(source.amount, total);
+                const float shareWidth = TextWidth(share, true, ShareScale);
+                if (shares[index].amount / static_cast<float>(total) * radius * IM_PI * 2 > shareWidth + Px(10)) {
+                    const ImVec2 toward = Direction(middles[index]);
+                    const ImVec2 on(center.x + toward.x * radius, center.y + toward.y * radius);
+                    CenterText(on.x - shareWidth, shareWidth * 2, on.y - line * ShareScale * 0.5f, share, source.color == OtherSourceColor ? Palette::Text : Palette::WindowBg, true, ShareScale);
+                }
+                ImGui::PopStyleVar();
+            }
+            RingMiddle(center, middle, total, lit >= 0 ? &sources[static_cast<std::size_t>(lit)] : nullptr);
+        }
+
+        float UsesHeight() {
+            return Px(22);
+        }
+
+        // Uses of each ability by its icon.
+        void Uses(const PlayerLoadout& loadout, const Player& p, ImVec2 at, float width) {
+            constexpr float Scale = 0.93f;
+            const float line = ImGui::GetTextLineHeight();
+            const float icon = UsesHeight();
+            const float textGap = Px(5);
+            const float textY = at.y + (icon - line * Scale) * 0.5f;
+            const float labelWidth = TextWidth("Uses", false, Scale) + Px(10);
+            float taken = labelWidth;
+            float used = 0;
+            for (const SourceSlot& slot : DamageSourceSlots) {
+                const auto count = p.abilityUses[static_cast<std::size_t>(slot.slot)];
+                if (count <= 0) continue;
+                taken += icon + textGap + TextWidth(Number(static_cast<double>(count)), true, Scale) + 1;
+                ++used;
+            }
+            const float gap = (std::min)(Px(16), (width - taken) / (std::max)(1.0f, used - 1));
+            TextAt({at.x, textY}, labelWidth, "Uses", Palette::TextMuted, false, Scale);
+            float x = at.x + labelWidth;
+            for (const SourceSlot& slot : DamageSourceSlots) {
+                const auto count = p.abilityUses[static_cast<std::size_t>(slot.slot)];
+                if (count <= 0) continue;
+                const int device = SlotDevice(loadout, slot.slot);
+                const std::string text = Number(static_cast<double>(count));
+                const float textWidth = TextWidth(text, true, Scale) + 1;
+                AbilityIcon(device, slot.color, {x, at.y}, icon);
+                TextAt({x + icon + textGap, textY}, textWidth, text, Palette::Text, true, Scale);
+                HoverTooltip({x, at.y}, {icon + textGap + textWidth, icon}, SourceName(slot, device));
+                x += icon + textGap + textWidth + gap;
+            }
+        }
+
+        void DamagePart(const Snapshot& s, const Player& p, ImVec2 at, ImVec2 size) {
+            const PlayerLoadout& loadout = LoadoutOf(s, p);
+            std::vector<Source> sources;
+            double named = 0;
+            bool used = false;
+            for (const SourceSlot& slot : DamageSourceSlots) {
+                const auto index = static_cast<std::size_t>(slot.slot);
+                const int device = SlotDevice(loadout, slot.slot);
+                const double amount = p.damageByAbility[index];
+                named += amount;
+                used = used || p.abilityUses[index] > 0;
+                if (amount > 0) sources.push_back({SourceName(slot, device), device, amount, 0, 0, slot.color, static_cast<std::uint64_t>(p.abilityUses[index])});
+            }
+            const double total = (std::max)(named, std::accumulate(p.damageByAbility.begin(), p.damageByAbility.end(), 0.0));
+            // What is left over from adding up is rounding, not damage.
+            if (total - named >= 0.5) sources.push_back({"Other", 0, total - named, 0, 0, OtherSourceColor});
+
+            const float title = PartTitle(at, "Damage by ability", "The hits added up. The scoreboard counts some damage differently, so its number can be another.");
+            const float foot = used ? UsesHeight() + Px(8) : 0.0f;
+            DamageRing(sources, total, {at.x, at.y + title}, {size.x, size.y - title - foot});
+            if (used) Uses(loadout, p, {at.x, at.y + size.y - UsesHeight()}, size.x);
+        }
 
         // A bar split by source, and under it a row per source that starts below its part of the bar, as far as the row
         // fits. Healing's ranges fade the part of a source that could be another's, and show its share as a range.
-        void SourceBreakdown(std::vector<Source> sources, double total, float width) {
+        // Returns the height.
+        float SourceBar(std::vector<Source> sources, double total, ImVec2 at, float width) {
+            const float line = ImGui::GetTextLineHeight();
             std::erase_if(sources, [](const Source& source) { return source.amount <= 0; });
             if (total <= 0 || sources.empty()) {
-                TextAt(ImGui::GetCursorScreenPos(), width, "None", Palette::TextMuted, false, 0.93f);
-                ImGui::Dummy({width, ImGui::GetTextLineHeight()});
-                return;
+                TextAt(at, width, "None", Palette::TextMuted, false, 0.93f);
+                return line;
             }
             const auto share = [total](const Source& source) {
                 const long low = std::lround(100.0 * (source.amount - source.unsure) / total);
                 const long high = (std::min)(100L, std::lround(100.0 * (source.amount + source.couldAdd) / total));
                 // A range narrower than 2 points reads as the single share.
-                return high - low >= 2 ? std::to_string(low) + "-" + std::to_string(high) + "%" : Percent(100.0 * source.amount / total);
+                return high - low >= 2 ? std::to_string(low) + "-" + std::to_string(high) + "%" : ShareText(source.amount, total);
             };
 
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
-            auto at = ImGui::GetCursorScreenPos();
-            const float barHeight = Px(10);
+            const float barHeight = Px(12);
             const float gap = 2;
             const float usable = width - gap * static_cast<float>(sources.size() - 1);
             float x = at.x;
@@ -426,11 +588,10 @@ namespace MatchLedger::Ui::Detail {
                 x += part + gap;
             }
 
-            const float line = ImGui::GetTextLineHeight();
             const float icon = Px(22);
             const float rowHeight = Px(30);
             const float labelGap = Px(14);
-            const float top = at.y + barHeight + Px(8);
+            const float top = at.y + barHeight + Px(6);
             // Where each row of labels ends; a label takes the first row it fits in after the labels already there.
             std::vector<float> rowEnds;
             x = at.x;
@@ -450,6 +611,7 @@ namespace MatchLedger::Ui::Detail {
                 const float centre = top + static_cast<float>(row - rowEnds.begin()) * rowHeight + rowHeight * 0.5f;
                 const float textY = centre - line * 0.5f;
                 AbilityIcon(source.device, source.color, {left, centre - icon * 0.5f}, icon);
+                if (!named) HoverTooltip({left, centre - icon * 0.5f}, {fixed, icon}, source.name);
                 float textX = left + icon + Px(8);
                 if (named) TextAt({textX, textY}, nameWidth - Px(12), source.name, Palette::Text, false, 0.96f);
                 textX += nameWidth;
@@ -458,61 +620,7 @@ namespace MatchLedger::Ui::Detail {
                 TextAt({textX, textY}, shareWidth, shareText, Palette::TextFaint, false, 0.96f);
                 x += usable * static_cast<float>(source.amount / total) + gap;
             }
-            ImGui::SetCursorScreenPos({at.x, top + static_cast<float>(rowEnds.size()) * rowHeight});
-            ImGui::Dummy({width, 0});
-        }
-
-        void DamageBody(const Snapshot& s, const Player& p, float width) {
-            const PlayerLoadout& loadout = LoadoutOf(s, p);
-            std::vector<Source> sources;
-            double named = 0;
-            for (const SourceSlot& slot : DamageSourceSlots) {
-                const double amount = p.damageByAbility[static_cast<std::size_t>(slot.slot)];
-                const int device = SlotDevice(loadout, slot.slot);
-                sources.push_back({SourceName(slot, device), device, amount, 0, 0, slot.color});
-                named += amount;
-            }
-            const double total = (std::max)(named, std::accumulate(p.damageByAbility.begin(), p.damageByAbility.end(), 0.0));
-            sources.push_back({"Other", 0, total - named, 0, 0, OtherSourceColor});
-            SourceBreakdown(std::move(sources), total, width);
-
-            const bool used = std::any_of(DamageSourceSlots.begin(), DamageSourceSlots.end(), [&p](const SourceSlot& slot) { return p.abilityUses[static_cast<std::size_t>(slot.slot)] > 0; });
-            if (used) {
-                ImGui::Dummy({width, Px(8)});
-                Hairline(ImGui::GetCursorScreenPos(), width);
-                ImGui::Dummy({width, Px(10)});
-                // Uses of each ability by its icon, wrapping like words.
-                const auto at = ImGui::GetCursorScreenPos();
-                const float line = ImGui::GetTextLineHeight();
-                const float icon = Px(20);
-                const float rowHeight = Px(24);
-                const float textY = (rowHeight - line) * 0.5f;
-                const float labelWidth = TextWidth("Uses", false, 0.93f) + Px(6);
-                TextAt({at.x, at.y + textY}, labelWidth, "Uses", Palette::TextMuted, false, 0.93f);
-                float x = at.x + labelWidth;
-                float y = at.y;
-                for (const SourceSlot& slot : DamageSourceSlots) {
-                    const auto count = p.abilityUses[static_cast<std::size_t>(slot.slot)];
-                    if (count <= 0) continue;
-                    const std::string text = Number(static_cast<double>(count));
-                    const float textWidth = TextWidth(text, true, 0.93f) + 1;
-                    if (x + icon + Px(6) + textWidth > at.x + width) {
-                        x = at.x;
-                        y += rowHeight + Px(6);
-                    }
-                    AbilityIcon(SlotDevice(loadout, slot.slot), slot.color, {x, y + (rowHeight - icon) * 0.5f}, icon);
-                    TextAt({x + icon + Px(6), y + textY}, textWidth, text, Palette::Text, true, 0.93f);
-                    x += icon + Px(6) + textWidth + Px(16);
-                }
-                ImGui::SetCursorScreenPos({at.x, y + rowHeight});
-                ImGui::Dummy({width, 0});
-            }
-
-            if (p.local && !archived && s.practice && s.calibration.valid) {
-                ImGui::Dummy({width, Px(12)});
-                UiWidgets::SubHeader("Calibration");
-                CalibrationBody(s, p, width);
-            }
+            return top + static_cast<float>(rowEnds.size()) * rowHeight - at.y;
         }
 
         bool HealsOthers(const Player& p) {
@@ -521,7 +629,8 @@ namespace MatchLedger::Ui::Detail {
 
         constexpr const char* HealingHelp = "Healing on teammates, as the scoreboard counts it. The game doesn't say which ability a heal came from. Each heal is put to what the healer used just before it. Where two abilities fit a heal about as well, their shares show as ranges and the bar fades the part that could be either. Heals that fit none of them are Other.";
 
-        void HealingBody(const Snapshot& s, const Player& p, float width) {
+        // The healing by source and whom it went to, whose rows spread over a height that is left. Returns the height.
+        float HealingPart(const Snapshot& s, const Player& p, ImVec2 at, float width, float height) {
             const auto& healing = p.healingBySource;
             const PlayerLoadout& loadout = LoadoutOf(s, p);
             std::vector<Source> sources;
@@ -536,29 +645,33 @@ namespace MatchLedger::Ui::Detail {
             const double total = (std::max)(named, p.healingDone - p.selfHealing);
             // Less than a hundredth left over is rounding, not a source.
             if (total - named > total * 0.01) sources.push_back({"Other", 0, total - named, 0, 0, OtherSourceColor});
-            SourceBreakdown(std::move(sources), total, width);
 
+            float y = at.y + PartTitle(at, "Healing", HealingHelp);
+            y += SourceBar(std::move(sources), total, {at.x, y}, width);
             const auto recipients = Recipients(s, p);
-            if (!recipients.empty()) {
-                ImGui::Dummy({width, Px(8)});
-                Hairline(ImGui::GetCursorScreenPos(), width);
-                ImGui::Dummy({width, Px(4)});
-                const float rowHeight = Px(28);
-                const float icon = Px(22);
-                const float nameWidth = Px(110);
-                const float valueWidth = Px(56);
-                const double top = recipients.front().healing;
-                for (const Recipient& recipient : recipients) {
-                    const auto at = ImGui::GetCursorScreenPos();
-                    const float textY = at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
-                    Portrait(recipient.player->champion, {at.x, at.y + (rowHeight - icon) * 0.5f}, icon);
-                    TextAt({at.x + icon + Px(10), textY}, nameWidth, PlayerName(*recipient.player), Palette::Text, false, 0.96f);
-                    const float barX = at.x + icon + nameWidth + Px(20);
-                    Bar({barX, at.y + (rowHeight - Px(6)) * 0.5f}, at.x + width - valueWidth - Px(10) - barX, recipient.healing, top, Palette::TextMuted, Px(6));
-                    RightText(at.x + width, textY, Number(recipient.healing), Palette::Text, false, 0.96f);
-                    ImGui::Dummy({width, rowHeight});
-                }
+            if (recipients.empty()) return y - at.y;
+
+            y += Px(6);
+            const float line = ImGui::GetTextLineHeight();
+            const float rowHeight = std::clamp(std::floor((at.y + height - y) / static_cast<float>(recipients.size())), Px(28), Px(44));
+            const float icon = Px(22);
+            const float valueWidth = Px(52);
+            float nameWidth = 0;
+            for (const Recipient& recipient : recipients)
+                nameWidth = (std::max)(nameWidth, TextWidth(PlayerName(*recipient.player), false, 0.96f) + 2);
+            nameWidth = (std::min)(nameWidth, width * 0.4f);
+            const double most = recipients.front().healing;
+            for (const Recipient& recipient : recipients) {
+                Hairline({at.x, y}, width);
+                const float textY = y + (rowHeight - line) * 0.5f;
+                Portrait(recipient.player->champion, {at.x, y + (rowHeight - icon) * 0.5f}, icon);
+                TextAt({at.x + icon + Px(10), textY}, nameWidth, PlayerName(*recipient.player), Palette::Text, false, 0.96f);
+                const float barX = at.x + icon + nameWidth + Px(22);
+                Bar({barX, y + (rowHeight - Px(6)) * 0.5f}, at.x + width - valueWidth - Px(10) - barX, recipient.healing, most, Palette::TextMuted, Px(6));
+                RightText(at.x + width, textY, Number(recipient.healing), Palette::Text, false, 0.96f);
+                y += rowHeight;
             }
+            return y - at.y;
         }
 
         struct AbilityPart {
@@ -615,26 +728,85 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        constexpr float AbilityHeaderHeight = 22;
-        constexpr float AbilityLineHeight = 26;
+        // An opponent's row, with both sides' damage by ability.
+        struct Exchange {
+            Matchup matchup;
+            AbilityParts dealt;
+            AbilityParts taken;
+            // The lines the row opens into, one per slot either side hit with. None for a save with no recording.
+            int lines = 0;
+        };
 
-        float AbilityLinesHeight(const AbilityParts& dealt, const AbilityParts& taken) {
-            float height = Px(AbilityHeaderHeight);
-            for (std::size_t index = 0; index < dealt.size(); ++index)
-                if (dealt[index].damage > 0 || taken[index].damage > 0) height += Px(AbilityLineHeight);
-            return height;
+        std::vector<Exchange> Exchanges(const Snapshot& s, const Player& p) {
+            std::vector<Exchange> exchanges;
+            const PlayerLoadout& own = LoadoutOf(s, p);
+            for (const Matchup& matchup : Matchups(s, p)) {
+                Exchange& exchange = exchanges.emplace_back(Exchange{matchup, PartsOf(matchup.dealt, own), PartsOf(matchup.taken, LoadoutOf(s, *matchup.opponent))});
+                for (std::size_t index = 0; index < exchange.dealt.size(); ++index)
+                    if (exchange.dealt[index].damage > 0 || exchange.taken[index].damage > 0) ++exchange.lines;
+            }
+            std::stable_sort(exchanges.begin(), exchanges.end(), [](const Exchange& a, const Exchange& b) { return a.matchup.opponent->id < b.matchup.opponent->id; });
+            return exchanges;
+        }
+
+        // The table's columns on screen. Taken grows from the middle to the left and dealt to the right, on one scale,
+        // each with its amount at its outer edge.
+        struct ExchangeColumns {
+            float left = 0;
+            float portrait = 0;
+            float name = 0;
+            float nameWidth = 0;
+            float takenRight = 0;
+            float middle = 0;
+            float gap = 0;
+            float dealtRight = 0;
+            float amountWidth = 0;
+            float killsRight = 0;
+            float hitRight = 0;
+            // Each side's top ability at the tip of its bar.
+            float tipIcon = 0;
+            float tipGap = 0;
+
+            float Span() const {
+                return (std::max)(0.0f, middle - takenRight - gap - tipIcon - tipGap);
+            }
+        };
+
+        constexpr float ExchangeScale = 0.96f;
+        constexpr float ExchangeIcon = 22;
+        constexpr float ArrowWidth = 12;
+
+        ExchangeColumns ColumnsFor(const std::vector<Exchange>& exchanges, float left, float width) {
+            ExchangeColumns columns;
+            const float gap = Px(12);
+            columns.left = left;
+            columns.gap = Px(10);
+            columns.portrait = left + Px(ArrowWidth) + Px(8);
+            columns.name = columns.portrait + Px(ExchangeIcon) + Px(10);
+            columns.amountWidth = TextWidth("Taken", true, 0.89f);
+            bool byAbility = false;
+            for (const Exchange& exchange : exchanges) {
+                columns.nameWidth = (std::max)(columns.nameWidth, TextWidth(PlayerName(*exchange.matchup.opponent), false, ExchangeScale) + 2);
+                columns.amountWidth = (std::max)({columns.amountWidth, TextWidth(Number(exchange.matchup.dealt.damage), true, ExchangeScale), TextWidth(Number(exchange.matchup.taken.damage), true, ExchangeScale)});
+                byAbility = byAbility || exchange.lines > 0;
+            }
+            columns.nameWidth = std::clamp(columns.nameWidth, Px(90), width * 0.24f);
+            columns.hitRight = left + width;
+            columns.killsRight = columns.hitRight - Px(44) - gap;
+            columns.dealtRight = columns.killsRight - Px(44) - gap;
+            columns.takenRight = columns.name + columns.nameWidth + gap + columns.amountWidth;
+            columns.middle = std::round((columns.takenRight - columns.amountWidth + columns.dealtRight - columns.gap) * 0.5f);
+            columns.tipIcon = byAbility ? Px(22) : 0.0f;
+            columns.tipGap = byAbility ? Px(8) : 0.0f;
+            return columns;
         }
 
         // Where a row draws its bars, which an opening row's ability bars morph out of.
         struct RowBars {
-            float middle = 0;
-            float gap = 0;
             float y = 0;
             float height = 0;
             float taken = 0;
             float dealt = 0;
-            float tipIcon = 0;
-            float tipGap = 0;
         };
 
         using PartSpans = std::array<ImVec2, std::tuple_size_v<AbilityParts>>;
@@ -652,55 +824,36 @@ namespace MatchLedger::Ui::Detail {
             return spans;
         }
 
-        // An open row's abilities, mirrored about the panel's middle as the row's bars are: theirs on you to the left
-        // and yours on them to the right, a line per slot either side hit with. Both icons stand by the middle, the bars
-        // run outward on one scale, and the totals and damage line up at the outer edges. As `progress` goes from 0 to
-        // 1, everything comes down out of the row: each part of the row's bars slides and stretches into its line's
-        // bar, every icon grows out of the one at its side's bar tip into its line with its damage alongside, and the
-        // header follows.
-        void AbilityLines(float axis, float top, float side, const RowBars& bars, const Matchup& row, const AbilityParts& dealt, const AbilityParts& taken, float progress) {
+        // An open row's abilities, mirrored about the bars' middle as the row's bars are: theirs on you to the left and
+        // yours on them to the right, a line per slot either side hit with. Both icons stand by the middle, the bars run
+        // outward on one scale, and the amounts line up under the row's own. As `progress` goes from 0 to 1, everything
+        // comes down out of the row: each part of the row's bars slides and stretches into its line's bar, and every
+        // icon grows out of the one at its side's bar tip into its line with its damage alongside.
+        void AbilityLines(const ExchangeColumns& columns, const RowBars& bars, const Exchange& exchange, float top, float lineHeight, float progress) {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
-            const float line = ImGui::GetTextLineHeight();
+            const float text = ImGui::GetTextLineHeight() * ExchangeScale;
             const float icon = Px(20);
-            const float headerHeight = Px(AbilityHeaderHeight);
-            const float rowHeight = Px(AbilityLineHeight);
             const float gap = Px(8);
-            const float inner = Px(12);
+            const float inner = Px(7);
             const float barHeight = Px(6);
-            const float textScale = 0.93f;
-            const float captionScale = 0.86f;
-            double largest = 0;
-            float amountWidth = (std::max)(TextWidth(Number(row.dealt.damage), true, textScale), TextWidth(Number(row.taken.damage), true, textScale));
-            for (std::size_t index = 0; index < dealt.size(); ++index) {
-                largest = (std::max)({largest, dealt[index].damage, taken[index].damage});
-                amountWidth = (std::max)({amountWidth, TextWidth(Number(dealt[index].damage), false, textScale), TextWidth(Number(taken[index].damage), false, textScale)});
-            }
-            const float barWidth = (std::max)(0.0f, side - inner - icon - gap - gap - amountWidth);
-            const float takenRight = axis - side + amountWidth;
-            const float dealtRight = axis + side;
+            const float axis = columns.middle + columns.gap * 0.5f;
+            const float barWidth = (std::max)(0.0f, axis - inner - icon - gap - gap - columns.takenRight);
             const float barsCentre = bars.y + bars.height * 0.5f;
-            // Words and numbers come once the bars are most of the way there.
+            double largest = 0;
+            for (std::size_t index = 0; index < exchange.dealt.size(); ++index)
+                largest = (std::max)({largest, exchange.dealt[index].damage, exchange.taken[index].damage});
+            // Numbers come once the bars are most of the way there.
             const float late = UiColor::Clamp01((progress - 0.55f) / 0.45f);
             // A moving bar or icon shows only once it has come clear of the row's bars and tip icons, which it would
             // otherwise double.
-            const float rowReach = (std::max)(bars.height, bars.tipIcon) * 0.5f;
+            const float rowReach = (std::max)(bars.height, columns.tipIcon) * 0.5f;
             const auto clear = [&](float y, float size) { return Math::Smoothstep((y - size * 0.5f - rowReach - barsCentre) / Px(10)); };
-
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha * late);
-            const float headerCentre = ImLerp(barsCentre, top + headerHeight * 0.5f, progress);
-            const float captionY = headerCentre - line * captionScale * 0.5f;
-            const float totalY = headerCentre - line * textScale * 0.5f;
-            RightText(axis - inner, captionY, "Taken", Palette::TextMuted, false, captionScale);
-            TextAt({axis + inner, captionY}, side, "Dealt", Palette::TextMuted, false, captionScale);
-            RightText(takenRight, totalY, Number(row.taken.damage), row.taken.damage > 0 ? Palette::Text : Palette::TextFaint, true, textScale);
-            RightText(dealtRight, totalY, Number(row.dealt.damage), row.dealt.damage > 0 ? Palette::Text : Palette::TextFaint, true, textScale);
-            ImGui::PopStyleVar();
 
             const auto half = [&](const AbilityParts& parts, std::size_t index, const PartSpans& spans, bool toLeft, float centre) {
                 const AbilityPart& part = parts[index];
                 const float sign = toLeft ? -1.0f : 1.0f;
-                const float rowStart = toLeft ? bars.middle : bars.middle + bars.gap;
+                const float rowStart = toLeft ? columns.middle : columns.middle + columns.gap;
                 const float iconX = toLeft ? axis - inner - icon : axis + inner;
                 const float barStart = toLeft ? iconX - gap : iconX + icon + gap;
                 if (part.damage > 0) {
@@ -715,9 +868,9 @@ namespace MatchLedger::Ui::Detail {
 
                 // Every icon grows out of its side's tip icon, the top ability's. It grows no faster than the lines
                 // spread apart, so no two overlap on the way.
-                const bool hasTip = bars.tipIcon > 0 && TotalOf(parts) > 0;
+                const bool hasTip = columns.tipIcon > 0 && TotalOf(parts) > 0;
                 const float sideLength = toLeft ? bars.taken : bars.dealt;
-                const ImVec2 from(rowStart + sign * (hasTip ? sideLength + bars.tipGap + bars.tipIcon * 0.5f : 0.0f), barsCentre);
+                const ImVec2 from(rowStart + sign * (hasTip ? sideLength + columns.tipGap + columns.tipIcon * 0.5f : 0.0f), barsCentre);
                 const ImVec2 at = ImLerp(from, ImVec2(iconX + icon * 0.5f, centre), progress);
                 const float size = icon * progress;
                 ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha * clear(at.y, size) * (part.damage > 0 ? 1.0f : 0.3f));
@@ -726,18 +879,18 @@ namespace MatchLedger::Ui::Detail {
 
                 if (part.damage <= 0) return;
                 ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha * late);
-                RightText(toLeft ? takenRight : dealtRight, at.y - line * textScale * 0.5f, Number(part.damage), Palette::Text, false, textScale);
+                RightText(toLeft ? columns.takenRight : columns.dealtRight, at.y - text * 0.5f, Number(part.damage), Palette::TextMuted, false, ExchangeScale);
                 ImGui::PopStyleVar();
             };
-            const PartSpans takenSpans = SpansOf(taken, bars.taken);
-            const PartSpans dealtSpans = SpansOf(dealt, bars.dealt);
-            float y = top + headerHeight;
-            for (std::size_t index = 0; index < dealt.size(); ++index) {
-                if (dealt[index].damage <= 0 && taken[index].damage <= 0) continue;
-                const float centre = y + rowHeight * 0.5f;
-                half(taken, index, takenSpans, true, centre);
-                half(dealt, index, dealtSpans, false, centre);
-                y += rowHeight;
+            const PartSpans takenSpans = SpansOf(exchange.taken, bars.taken);
+            const PartSpans dealtSpans = SpansOf(exchange.dealt, bars.dealt);
+            float y = top;
+            for (std::size_t index = 0; index < exchange.dealt.size(); ++index) {
+                if (exchange.dealt[index].damage <= 0 && exchange.taken[index].damage <= 0) continue;
+                const float centre = y + lineHeight * 0.5f;
+                half(exchange.taken, index, takenSpans, true, centre);
+                half(exchange.dealt, index, dealtSpans, false, centre);
+                y += lineHeight;
             }
         }
 
@@ -771,16 +924,29 @@ namespace MatchLedger::Ui::Detail {
             return morph.from + (morph.to - morph.from) * CubicBezier(0.05f, 0.7f, 0.1f, 1.0f, t);
         }
 
-        // The opponent whose row is open onto its abilities, and each row opening or closing.
-        int openOpponent = -1;
+        // The opponent whose row is open onto its abilities. Until one is opened by hand, it is the one they traded the
+        // most damage with; one closed by hand leaves every row shut.
+        constexpr int MostTraded = 0;
+        constexpr int NoOpponent = -1;
+        int openOpponent = MostTraded;
+        // Each row opening or closing, and whose opponents they are.
         std::unordered_map<int, Morph> morphs;
+        int morphsOf = 0;
+
+        int OpenRow(const std::vector<Exchange>& exchanges) {
+            const auto opens = [](const Exchange& exchange) { return exchange.lines > 0; };
+            const bool chosen = std::any_of(exchanges.begin(), exchanges.end(), [&](const Exchange& exchange) { return opens(exchange) && exchange.matchup.opponent->id == openOpponent; });
+            if (openOpponent == NoOpponent || chosen) return openOpponent;
+            const auto traded = [&](const Exchange& exchange) { return opens(exchange) ? exchange.matchup.dealt.damage + exchange.matchup.taken.damage : -1.0; };
+            const auto most = std::max_element(exchanges.begin(), exchanges.end(), [&](const Exchange& a, const Exchange& b) { return traded(a) < traded(b); });
+            return most == exchanges.end() || !opens(*most) ? NoOpponent : most->matchup.opponent->id;
+        }
 
         // How far open a row is, from 0 to 1, on its way toward open or shut.
-        float OpenProgress(int opponent) {
-            const bool open = opponent == openOpponent;
+        float OpenProgress(int opponent, bool open) {
             const float target = open ? 1.0f : 0.0f;
             const double now = ImGui::GetTime();
-            // Started a frame back, so the frame of the click already moves.
+            // Started a frame back, so the first frame already moves.
             const double start = now - OverlayMenuTheme::FrameDelta();
             auto found = morphs.find(opponent);
             if (found == morphs.end()) {
@@ -797,170 +963,214 @@ namespace MatchLedger::Ui::Detail {
             return progress;
         }
 
-        void OpponentsBody(const Snapshot& s, const Player& p, float width) {
-            auto rows = Matchups(s, p);
-            std::stable_sort(rows.begin(), rows.end(), [](const Matchup& a, const Matchup& b) { return a.opponent->id < b.opponent->id; });
-            const float line = ImGui::GetTextLineHeight();
-            const float icon = Px(22);
-            const float nameWidth = Px(120);
-            const float killsWidth = Px(44);
-            const float hitWidth = Px(44);
-            const float chevronWidth = Px(12);
-            const float gap = Px(10);
-            // The arrow that opens a row stands before its portrait.
-            const float iconLeft = chevronWidth + Px(8);
-            const float barsLeft = iconLeft + icon + gap + nameWidth + gap;
-            const float hitRight = width;
-            const float killsRight = hitRight - hitWidth - gap;
-            const float barsWidth = killsRight - killsWidth - gap - barsLeft;
-            const float half = (std::max)(0.0f, (barsWidth - gap) * 0.5f);
+        // Points at the row while it is shut and turns down as it opens.
+        void DisclosureArrow(ImVec2 center, float progress, ImU32 color) {
+            const float turn = (progress - 1) * IM_PI * 0.5f;
+            const float cosine = std::cos(turn);
+            const float sine = std::sin(turn);
+            ImVec2 points[] = {{-Px(4.5f), -Px(2.5f)}, {0.0f, Px(2.5f)}, {Px(4.5f), -Px(2.5f)}};
+            for (ImVec2& point : points)
+                point = {center.x + point.x * cosine - point.y * sine, center.y + point.x * sine + point.y * cosine};
+            ImGui::GetWindowDrawList()->AddPolyline(points, 3, UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha), ImDrawFlags_None, 1.6f);
+        }
 
-            const PlayerLoadout& own = LoadoutOf(s, p);
-            std::vector<std::pair<AbilityParts, AbilityParts>> parts;
-            parts.reserve(rows.size());
-            bool byAbility = false;
-            for (const Matchup& row : rows) {
-                parts.emplace_back(PartsOf(row.dealt, own), PartsOf(row.taken, LoadoutOf(s, *row.opponent)));
-                byAbility = byAbility || TotalOf(parts.back().first) > 0 || TotalOf(parts.back().second) > 0;
-            }
-            // Each side's top ability stands at the tip of its bar.
-            const float abilityIcon = byAbility ? Px(22) : 0.0f;
-            const float abilityGap = byAbility ? Px(8) : 0.0f;
-            const float span = (std::max)(0.0f, half - abilityIcon - abilityGap);
-
-            const auto header = ImGui::GetCursorScreenPos();
-            RightText(header.x + barsLeft + half, header.y, "Taken", Palette::TextFaint, false, 0.89f);
-            TextAt({header.x + barsLeft + half + gap, header.y}, half, "Dealt", Palette::TextFaint, false, 0.89f);
-            RightText(header.x + killsRight, header.y, "Kills", Palette::TextFaint, false, 0.89f);
-            RightText(header.x + hitRight, header.y, "Hit", Palette::TextFaint, false, 0.89f);
-            ImGui::Dummy({width, line + Px(2)});
-            if (rows.empty()) {
-                TextAt(ImGui::GetCursorScreenPos(), width, "No opponents recorded yet.", Palette::TextMuted, false, 0.93f);
-                ImGui::Dummy({width, line});
-            }
-
-            double largest = 1;
-            for (const Matchup& row : rows)
-                largest = (std::max)({largest, row.dealt.damage, row.taken.damage});
-            auto* draw = ImGui::GetWindowDrawList();
-            const float alpha = ImGui::GetStyle().Alpha;
-            const float barHeight = Px(8);
-            const float rowHeight = byAbility ? Px(34) : Px(30);
-            const float spacing = ImGui::GetStyle().ItemSpacing.y;
-            for (std::size_t index = 0; index < rows.size(); ++index) {
-                const Matchup& row = rows[index];
-                const auto at = ImGui::GetCursorScreenPos();
-                const Player& other = *row.opponent;
-                const auto& [dealtParts, takenParts] = parts[index];
-                const bool split = TotalOf(dealtParts) > 0 || TotalOf(takenParts) > 0;
-                // The click is taken before the row is drawn, so the row starts to open in the frame it was clicked.
-                bool hovered = false;
-                if (split) {
-                    ImGui::PushID(other.id);
-                    if (ImGui::InvisibleButton("##abilities", {width, rowHeight})) {
-                        openOpponent = openOpponent == other.id ? -1 : other.id;
-                        UiFeedback::Play(UiFeedback::Sound::Click);
-                    }
-                    hovered = ImGui::IsItemHovered();
-                    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    ImGui::PopID();
-                } else {
-                    ImGui::Dummy({width, rowHeight});
-                }
-                const float progress = split ? OpenProgress(other.id) : 0.0f;
-                const float openHeight = progress > 0 ? AbilityLinesHeight(dealtParts, takenParts) + Px(10) : 0.0f;
-                // The row's box grows with the morph and pushes the rows below along with it.
-                const ImVec2 boxMin(at.x - Px(8), at.y);
-                const ImVec2 boxMax(at.x + width + Px(8), at.y + rowHeight + (spacing + openHeight) * progress);
-                const float boxAlpha = (std::max)(hovered ? 1.0f : 0.0f, progress);
-                if (boxAlpha > 0) draw->AddRectFilled(boxMin, boxMax, UiColor::ScaleAlpha(Palette::BoxHover, alpha * boxAlpha), Px(7));
-                const float centre = at.y + rowHeight * 0.5f;
-                const float barY = centre - barHeight * 0.5f;
-                const float textY = centre - line * 0.5f;
-                Portrait(other.champion, {at.x + iconLeft, centre - icon * 0.5f}, icon);
-                TextAt({at.x + iconLeft + icon + gap, textY}, nameWidth, PlayerName(other), Palette::Text, false, 0.96f);
-                const float middle = at.x + barsLeft + half;
-                const float taken = span * static_cast<float>(row.taken.damage / largest);
-                const float dealt = span * static_cast<float>(row.dealt.damage / largest);
-                // Without a split, as for a save with no recording, each side in its team's colour.
-                if (TotalOf(takenParts) > 0) {
-                    SplitBar(takenParts, middle, barY, taken, barHeight, barHeight * 0.5f, true);
-                    AbilityIcon(TopPart(takenParts).device, TopPart(takenParts).color, {middle - taken - abilityGap - abilityIcon, centre - abilityIcon * 0.5f}, abilityIcon);
-                } else if (taken > 0) {
-                    draw->AddRectFilled({middle - taken, barY}, {middle, barY + barHeight}, UiColor::ScaleAlpha(TeamColor(s, other), alpha * 0.7f), barHeight * 0.5f, ImDrawFlags_RoundCornersLeft);
-                }
-                if (TotalOf(dealtParts) > 0) {
-                    SplitBar(dealtParts, middle + gap, barY, dealt, barHeight, barHeight * 0.5f, false);
-                    AbilityIcon(TopPart(dealtParts).device, TopPart(dealtParts).color, {middle + gap + dealt + abilityGap, centre - abilityIcon * 0.5f}, abilityIcon);
-                } else if (dealt > 0) {
-                    draw->AddRectFilled({middle + gap, barY}, {middle + gap + dealt, barY + barHeight}, UiColor::ScaleAlpha(TeamColor(s, p), alpha * 0.8f), barHeight * 0.5f, ImDrawFlags_RoundCornersRight);
-                }
-                RightText(at.x + killsRight, textY, std::to_string(row.dealt.kills) + " : " + std::to_string(row.taken.kills), Palette::Text, false, 0.96f);
-                // A projectile hit rate only exists in total, not per opponent.
-                const bool hasRate = !p.ProjectileWeapon() && row.dealt.aim.shots >= 10;
-                RightText(at.x + hitRight, textY, hasRate ? Rate(row.dealt.aim.hits, row.dealt.aim.shots) : "-", hasRate ? Palette::Text : Palette::TextFaint, false, 0.96f);
-                if (split) {
-                    // Points at the row while it is shut and turns down as it opens.
-                    const ImVec2 mark(at.x + chevronWidth * 0.5f, centre);
-                    const float turn = (progress - 1) * IM_PI * 0.5f;
-                    const float cosine = std::cos(turn);
-                    const float sine = std::sin(turn);
-                    ImVec2 points[] = {{-Px(4.5f), -Px(2.5f)}, {0.0f, Px(2.5f)}, {Px(4.5f), -Px(2.5f)}};
-                    for (ImVec2& point : points)
-                        point = {mark.x + point.x * cosine - point.y * sine, mark.y + point.x * sine + point.y * cosine};
-                    draw->AddPolyline(points, 3, UiColor::ScaleAlpha(hovered || progress > 0 ? Palette::Text : Palette::TextMuted, alpha), ImDrawFlags_None, 1.6f);
-                }
-                if (progress > 0) {
-                    const RowBars bars{middle, gap, barY, barHeight, taken, dealt, abilityIcon, abilityGap};
-                    // Centred in the panel, so the open part keeps even margins though the row's bars sit right of it.
-                    const float axis = at.x + width * 0.5f;
-                    draw->PushClipRect(boxMin, boxMax, true);
-                    AbilityLines(axis, ImGui::GetCursorScreenPos().y, (std::min)(Px(240), width * 0.5f - Px(8)), bars, row, dealtParts, takenParts, progress);
-                    draw->PopClipRect();
-                    // No spacing after it, so at 0 the rows below stand where they do with the row shut.
-                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 0.0f});
-                    ImGui::Dummy({width, (openHeight + spacing) * progress});
-                    ImGui::PopStyleVar();
-                }
+        // One side's bar in its row, with its top ability at the tip. Without a split, as for a save with no recording,
+        // in its team's colour.
+        void SideBar(const AbilityParts& parts, const ExchangeColumns& columns, const RowBars& bars, ImU32 teamColor, bool toLeft) {
+            const float length = toLeft ? bars.taken : bars.dealt;
+            const float start = toLeft ? columns.middle : columns.middle + columns.gap;
+            if (TotalOf(parts) > 0) {
+                SplitBar(parts, start, bars.y, length, bars.height, bars.height * 0.5f, toLeft);
+                const AbilityPart& top = TopPart(parts);
+                const float iconX = toLeft ? start - length - columns.tipGap - columns.tipIcon : start + length + columns.tipGap;
+                AbilityIcon(top.device, top.color, {iconX, bars.y + (bars.height - columns.tipIcon) * 0.5f}, columns.tipIcon);
+            } else if (length > 0) {
+                const float left = toLeft ? start - length : start;
+                ImGui::GetWindowDrawList()->AddRectFilled({left, bars.y}, {left + length, bars.y + bars.height}, UiColor::ScaleAlpha(teamColor, ImGui::GetStyle().Alpha * 0.8f), bars.height * 0.5f, toLeft ? ImDrawFlags_RoundCornersLeft : ImDrawFlags_RoundCornersRight);
             }
         }
 
-        // Damage, healing for those who heal, and each opponent side by side, all as tall as the tallest of them.
-        void Panels(const Snapshot& s, const Player& p, float width) {
-            const auto at = ImGui::GetCursorScreenPos();
-            const bool healing = HealsOthers(p);
-            const auto columns = healing ? Columns(at.x, width, {0.31f, 0.31f, 0.38f}) : Columns(at.x, width, {0.42f, 0.58f});
+        // How tall the table's rows are, and an open one's lines and the room they stand in the middle of. That room is
+        // the same whichever row is open, so the table keeps its height as one closes and another opens.
+        struct ExchangeHeights {
+            float row = 0;
+            float line = 0;
+            float open = 0;
+        };
+
+        // `room` is the height for all of them, or zero for as tall as they like to be.
+        ExchangeHeights HeightsFor(const std::vector<Exchange>& exchanges, float room) {
+            const float rows = static_cast<float>(exchanges.size());
+            const auto most = std::max_element(exchanges.begin(), exchanges.end(), [](const Exchange& a, const Exchange& b) { return a.lines < b.lines; });
+            const float lines = static_cast<float>(most->lines);
+            if (room <= 0) room = Px(34) * rows + Px(26) * lines + Px(8);
+            ExchangeHeights heights;
+            if (lines <= 0) {
+                heights.row = std::clamp(std::floor(room / rows), Px(28), Px(44));
+                return heights;
+            }
+            const float padding = Px(8);
+            heights.line = std::clamp(std::floor((room - padding - Px(32) * rows) / lines), Px(23), Px(28));
+            heights.row = std::clamp(std::floor((room - padding - heights.line * lines) / rows), Px(28), Px(44));
+            heights.open = std::clamp(room - heights.row * rows, heights.line * lines + padding, heights.line * lines + Px(28));
+            return heights;
+        }
+
+        // An opponent's own line in the table. Returns where its bars are, for its abilities to come out of.
+        RowBars ExchangeRow(const Snapshot& s, const Player& p, const Exchange& exchange, const ExchangeColumns& columns, ImVec2 at, ImVec2 size, double largest, float progress) {
+            const Matchup& row = exchange.matchup;
+            const Player& other = *row.opponent;
+            const bool hovered = TableRow(at, size);
+            const float centre = at.y + size.y * 0.5f;
+            const float textY = centre - ImGui::GetTextLineHeight() * ExchangeScale * 0.5f;
+            const float icon = Px(ExchangeIcon);
+            if (exchange.lines > 0) DisclosureArrow({at.x + Px(ArrowWidth) * 0.5f, centre}, progress, hovered || progress > 0 ? Palette::Text : Palette::TextMuted);
+            Portrait(other.champion, {columns.portrait, std::round(centre - icon * 0.5f)}, icon);
+            TextAt({columns.name, textY}, columns.nameWidth, PlayerName(other), Palette::Text, false, ExchangeScale);
+            RightText(columns.takenRight, textY, Number(row.taken.damage), row.taken.damage > 0 ? Palette::Text : Palette::TextFaint, true, ExchangeScale);
+            RightText(columns.dealtRight, textY, Number(row.dealt.damage), row.dealt.damage > 0 ? Palette::Text : Palette::TextFaint, true, ExchangeScale);
+
+            const float barHeight = Px(8);
+            const float span = columns.Span();
+            const RowBars bars{std::round(centre - barHeight * 0.5f), barHeight, span * static_cast<float>(row.taken.damage / largest), span * static_cast<float>(row.dealt.damage / largest)};
+            SideBar(exchange.taken, columns, bars, TeamColor(s, other), true);
+            SideBar(exchange.dealt, columns, bars, TeamColor(s, p), false);
+
+            RightText(columns.killsRight, textY, std::to_string(row.dealt.kills) + " : " + std::to_string(row.taken.kills), Palette::Text, false, ExchangeScale);
+            // A projectile hit rate only exists in total, not per opponent.
+            const bool hasRate = !p.ProjectileWeapon() && row.dealt.aim.shots >= 10;
+            RightText(columns.hitRight, textY, hasRate ? Rate(row.dealt.aim.hits, row.dealt.aim.shots) : "-", hasRate ? Palette::Text : Palette::TextFaint, false, ExchangeScale);
+            return bars;
+        }
+
+        // What each opponent did to them and they to each opponent. Returns the height.
+        float OpponentsPart(const Snapshot& s, const Player& p, ImVec2 at, float width, float height) {
+            constexpr float HeaderScale = 0.89f;
+            const auto exchanges = Exchanges(s, p);
+            const float title = PartTitle(at, "Against each opponent");
+            float y = at.y + title;
+            if (exchanges.empty()) {
+                TextAt({at.x, y}, width, "No opponents recorded yet.", Palette::TextMuted, false, 0.93f);
+                return title + ImGui::GetTextLineHeight();
+            }
+
+            const ExchangeColumns columns = ColumnsFor(exchanges, at.x, width);
+            RightText(columns.takenRight, at.y, "Taken", Palette::TextMuted, true, HeaderScale);
+            RightText(columns.dealtRight, at.y, "Dealt", Palette::TextMuted, true, HeaderScale);
+            RightText(columns.killsRight, at.y, "Kills", Palette::TextMuted, true, HeaderScale);
+            RightText(columns.hitRight, at.y, "Hit", Palette::TextMuted, true, HeaderScale);
+
+            const ExchangeHeights heights = HeightsFor(exchanges, height - title);
+            double largest = 1;
+            for (const Exchange& exchange : exchanges)
+                largest = (std::max)({largest, exchange.matchup.dealt.damage, exchange.matchup.taken.damage});
+
+            const int open = OpenRow(exchanges);
+            // Another player's rows come as they stand.
+            if (std::exchange(morphsOf, p.id) != p.id) {
+                morphs.clear();
+                if (open != NoOpponent) morphs[open] = {1.0f, 1.0f, 0.0};
+            }
+
             auto* draw = ImGui::GetWindowDrawList();
-            // The boxes go under the panels, and their height is only known once every panel is drawn.
-            draw->ChannelsSplit(2);
-            draw->ChannelsSetCurrent(1);
-            float tallest = PanelContent({columns[0].x, at.y}, columns[0].width, "Damage by ability", nullptr, [&](float inner) { DamageBody(s, p, inner); });
-            if (healing) tallest = (std::max)(tallest, PanelContent({columns[1].x, at.y}, columns[1].width, "Healing", HealingHelp, [&](float inner) { HealingBody(s, p, inner); }));
-            tallest = (std::max)(tallest, PanelContent({columns.back().x, at.y}, columns.back().width, "Against each opponent", nullptr, [&](float inner) { OpponentsBody(s, p, inner); }));
-            draw->ChannelsSetCurrent(0);
-            for (const Column& column : columns)
-                PanelBox({column.x, at.y}, {column.width, tallest});
-            draw->ChannelsMerge();
-            ImGui::SetCursorScreenPos({at.x, at.y + tallest});
-            ImGui::Dummy({width, 0});
+            int clicked = MostTraded;
+            for (const Exchange& exchange : exchanges) {
+                const int id = exchange.matchup.opponent->id;
+                const bool opens = exchange.lines > 0;
+                const float progress = opens ? OpenProgress(id, id == open) : 0.0f;
+                if (opens) {
+                    ImGui::PushID(id);
+                    ImGui::SetCursorScreenPos({at.x, y});
+                    if (ImGui::InvisibleButton("##abilities", {width, heights.row})) clicked = id;
+                    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::PopID();
+                }
+                const RowBars bars = ExchangeRow(s, p, exchange, columns, {at.x, y}, {width, heights.row}, largest, progress);
+                const float rowTop = y;
+                y += heights.row;
+                if (progress <= 0) continue;
+
+                const float linesTop = y + (heights.open - heights.line * static_cast<float>(exchange.lines)) * 0.5f;
+                draw->PushClipRect({at.x, rowTop}, {at.x + width, y + heights.open * progress}, true);
+                AbilityLines(columns, bars, exchange, linesTop, heights.line, progress);
+                draw->PopClipRect();
+                y += heights.open * progress;
+            }
+            if (clicked != MostTraded) {
+                openOpponent = clicked == open ? NoOpponent : clicked;
+                UiFeedback::Play(UiFeedback::Sound::Click);
+            }
+            return y - at.y;
+        }
+
+        // Your own measures while alone in the shooting range. Returns the height.
+        float CalibrationPart(const Snapshot& s, const Player& local, ImVec2 at, float width) {
+            const auto& c = s.calibration;
+            if (tripSession != s.session || local.horizontalDistance < tripBase) {
+                tripSession = s.session;
+                tripBase = local.horizontalDistance;
+            }
+
+            constexpr const char* Reset = "Reset trip";
+            ImGui::SetCursorScreenPos(at);
+            UiWidgets::BeginRegion(at, width);
+            UiWidgets::TitleLine("Calibration", UiWidgets::SmallButtonWidth(Reset));
+            if (UiWidgets::SmallButton(Reset)) tripBase = local.horizontalDistance;
+            UiWidgets::EndRegion();
+            char scale[32];
+            std::snprintf(scale, sizeof(scale), "%.1f units", 1.0 / MetresPerUnit);
+            const Figure figures[] = {
+                {scale, "One metre"}, {Units(c.collisionHeight), "Height"}, {Units(c.eyeHeight), "Eye height"}, {Units(c.collisionRadius * 2), "Width"}, {Units(c.lastJump), "Last jump"}, {Speed(c.groundSpeed), "Run speed"}, {Speed(c.speed), "Speed now"}, {Units(local.horizontalDistance - tripBase), "Trip, horizontal"},
+            };
+            constexpr int Count = static_cast<int>(std::size(figures));
+            const int perRow = width >= Px(900) ? Count : Count / 2;
+            const float column = width / static_cast<float>(perRow);
+            const float rowStep = FigureHeight() + Px(9);
+            const float top = at.y + UiWidgets::TitleLineHeight() + Px(6);
+            for (int index = 0; index < Count; ++index)
+                FigureCell(figures[index], {at.x + column * static_cast<float>(index % perRow), top + rowStep * static_cast<float>(index / perRow)}, column - Px(6));
+            return top + rowStep * static_cast<float>((Count + perRow - 1) / perRow) - Px(9) - at.y;
         }
 
     } // namespace
 
     void PlayersPage(const Snapshot& s) {
-        if (BeginPageScroll("players")) {
-            static int shown = 0;
-            const Player& p = KnownPlayer(s, selected);
-            if (shown != p.id) {
-                shown = p.id;
-                ImGui::SetScrollY(0);
-            }
-            const float inner = ScrollInner();
-            Hero(s, p, inner);
-            ImGui::Dummy({inner, Px(12)});
-            Panels(s, p, inner);
+        const Player& p = KnownPlayer(s, selected);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float gap = Px(20);
+        const UiWidgets::Grid grid = UiWidgets::PageGrid();
+        const float foot = at.y + UiWidgets::PageRoom();
+        const auto columnAt = [&](int column) { return at.x + (grid.column + grid.gap) * static_cast<float>(column); };
+        float y = at.y + Switcher(s, p, at, width) + Px(14);
+        y += Hero(s, p, {at.x, y}, width, grid) + gap;
+
+        // The ring in the first column, the opponents beside it as far as healing, which takes the fourth. In a
+        // narrower menu they come one under the other, the ring still beside one of them.
+        const bool healing = HealsOthers(p);
+        const bool healingBeside = healing && (grid.columns == 2 || grid.columns >= 4);
+        const bool opponentsBeside = grid.columns >= 3;
+        const bool calibrates = p.local && !archived && s.practice && s.calibration.valid;
+        const float height = (std::max)(foot - y, Px(285));
+        DamagePart(s, p, {at.x, y}, {healingBeside || opponentsBeside ? grid.column : width, height});
+        float bottom = y + height;
+        if (healingBeside) bottom = (std::max)(bottom, y + HealingPart(s, p, {columnAt(grid.columns - 1), y}, grid.column, height));
+        if (opponentsBeside) bottom = (std::max)(bottom, y + OpponentsPart(s, p, {columnAt(1), y}, grid.Span(grid.columns - (healingBeside ? 2 : 1)), height));
+        y = bottom;
+        if (healing && !healingBeside) {
+            y += gap;
+            y += HealingPart(s, p, {at.x, y}, width, 0);
         }
-        EndPageScroll();
+        if (!opponentsBeside) {
+            y += gap;
+            y += OpponentsPart(s, p, {at.x, y}, width, 0);
+        }
+        if (calibrates) {
+            y += gap;
+            y += CalibrationPart(s, p, {at.x, y}, width);
+        }
+        ImGui::SetCursorScreenPos(at);
+        ImGui::Dummy({width, y - at.y});
     }
 
 } // namespace MatchLedger::Ui::Detail
