@@ -217,6 +217,8 @@ namespace MatchLedger::Ui::Detail {
     float ReportButton(const Player& p, float right, float y, float height, float width = 0);
     // Wide enough for every label the button can have, for rows that keep its room.
     float ReportButtonWidth();
+    // The same as a flag in a player's line, there while the line is hovered, the player is flagged or was reported.
+    void ReportFlag(const Player& p, ImVec2 at, float size, bool rowHovered);
     bool ReportOffered(const Player& p);
     // Draws the sheet a report by hand opens, after the page.
     void ReportSheet();
@@ -224,6 +226,8 @@ namespace MatchLedger::Ui::Detail {
     void RightText(float right, float y, const std::string& text, ImU32 color, bool strong = false, float scale = 1.0f);
     void CenterText(float left, float width, float y, const std::string& text, ImU32 color, bool strong = false, float scale = 1.0f);
     void Hairline(ImVec2 at, float width);
+    // A line of a table: a hairline over it, `ground` behind it, and lit while hovered, which it returns.
+    bool TableRow(ImVec2 at, ImVec2 size, ImU32 ground = 0);
     void HoverTooltip(ImVec2 at, ImVec2 size, const std::string& text);
     float PillHeight(float scale = 0.82f);
     float PillWidth(const std::string& label, bool strong = false, float scale = 0.82f, bool withDot = false);

@@ -307,30 +307,93 @@ namespace MatchLedger::Ui::Detail {
         return TextWidth("Limit reached", true) + ImGui::GetFontSize() * 1.8f;
     }
 
+    namespace {
+        struct ReportStep {
+            Reports::State state = Reports::State::None;
+            bool flagged = false;
+            bool watched = false;
+
+            bool Ready() const {
+                return watched && (state == Reports::State::None || state == Reports::State::Failed);
+            }
+
+            const char* Label() const {
+                switch (state) {
+                    case Reports::State::Sending:
+                        return "Sending";
+                    case Reports::State::Sent:
+                        return "Reported";
+                    case Reports::State::Limited:
+                        return "Limit reached";
+                    case Reports::State::Failed:
+                        return "Try again";
+                    default:
+                        return "Report";
+                }
+            }
+        };
+
+        // Only for a player ReportOffered() is true for.
+        ReportStep StepOfReport(const Player& p) {
+            const auto& match = archived ? archived : liveMatch;
+            const bool flagged = Flagged(p);
+            return {Reports::StateOf(*match, p.id), flagged, flagged || Reports::ReplayWatched(match->matchId)};
+        }
+
+        void StartReport(const Player& p) {
+            const auto& match = archived ? archived : liveMatch;
+            if (Flagged(p)) {
+                Reports::ReportPlayer(match, p.id);
+                return;
+            }
+            reportDraft = ReportDraft{match, p.id, PlayerName(p)};
+            ImGui::OpenPopupEx(ReportSheetId);
+        }
+    } // namespace
+
     float ReportButton(const Player& p, float right, float y, float height, float width) {
         if (!ReportOffered(p)) return 0;
-        const auto& match = archived ? archived : liveMatch;
-        const bool flagged = Flagged(p);
-        const bool watched = flagged || Reports::ReplayWatched(match->matchId);
-        const auto state = Reports::StateOf(*match, p.id);
-        const bool idle = state == Reports::State::None || state == Reports::State::Failed;
-        const char* const label = state == Reports::State::Sending ? "Sending" : state == Reports::State::Sent ? "Reported" : state == Reports::State::Limited ? "Limit reached" : state == Reports::State::Failed ? "Try again" : "Report";
-        if (width <= 0) width = TextWidth(label, true) + ImGui::GetFontSize() * 1.8f;
+        const ReportStep report = StepOfReport(p);
+        if (width <= 0) width = TextWidth(report.Label(), true) + ImGui::GetFontSize() * 1.8f;
         ImGui::SetCursorScreenPos({right - width, y});
         ImGui::PushID(p.id);
-        ImGui::BeginDisabled(!idle || !watched);
-        if (UiWidgets::Button(label, {width, height})) {
-            if (flagged)
-                Reports::ReportPlayer(match, p.id);
-            else {
-                reportDraft = ReportDraft{match, p.id, PlayerName(p)};
-                ImGui::OpenPopupEx(ReportSheetId);
-            }
-        }
+        ImGui::BeginDisabled(!report.Ready());
+        if (UiWidgets::Button(report.Label(), {width, height})) StartReport(p);
         ImGui::EndDisabled();
         ImGui::PopID();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(ReportTooltip(state, flagged, watched));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(ReportTooltip(report.state, report.flagged, report.watched));
         return width;
+    }
+
+    void ReportFlag(const Player& p, ImVec2 at, float size, bool rowHovered) {
+        if (!ReportOffered(p)) return;
+        const ReportStep report = StepOfReport(p);
+        const bool sent = report.state == Reports::State::Sending || report.state == Reports::State::Sent;
+        if (!rowHovered && !report.flagged && !sent) return;
+
+        ImGui::SetCursorScreenPos(at);
+        ImGui::PushID(p.id);
+        ImGui::BeginDisabled(!report.Ready());
+        const bool pressed = ImGui::InvisibleButton("##reportFlag", {size, size});
+        const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+        ImGui::EndDisabled();
+        ImGui::PopID();
+
+        auto* draw = ImGui::GetWindowDrawList();
+        const float alpha = ImGui::GetStyle().Alpha * (report.Ready() || sent ? 1.0f : 0.45f);
+        const ImU32 color = UiColor::ScaleAlpha(report.flagged ? DetectionColor(p.combat.detection) : hovered || sent ? Palette::Text : Palette::TextMuted, alpha);
+        if (hovered && report.Ready()) draw->AddRectFilled(at, {at.x + size, at.y + size}, UiColor::ScaleAlpha(Palette::Fill, alpha), Metrics::ControlRounding);
+        const ImVec2 pole(at.x + std::round(size * 0.32f), at.y + std::round(size * 0.24f));
+        const float foot = at.y + std::round(size * 0.78f);
+        const ImVec2 cloth[] = {pole, {at.x + size * 0.76f, pole.y + size * 0.17f}, {pole.x, pole.y + size * 0.34f}};
+        if (sent) draw->AddConvexPolyFilled(cloth, 3, color);
+        draw->AddPolyline(cloth, 3, color, ImDrawFlags_Closed, 1.4f);
+        draw->AddLine(pole, {pole.x, foot}, color, 1.6f);
+
+        if (hovered) UiWidgets::Tooltip((std::string(report.Label()) + "\n" + ReportTooltip(report.state, report.flagged, report.watched)).c_str());
+        if (!pressed) return;
+        UiFeedback::Play(UiFeedback::Sound::Click);
+        StartReport(p);
     }
 
     // A report by hand asks the reporter what they saw and whether they are sure, in a sheet over the page.
@@ -486,6 +549,13 @@ namespace MatchLedger::Ui::Detail {
 
     void Hairline(ImVec2 at, float width) {
         ImGui::GetWindowDrawList()->AddLine(at, {at.x + width, at.y}, UiColor::ScaleAlpha(Palette::Divider, ImGui::GetStyle().Alpha));
+    }
+
+    bool TableRow(ImVec2 at, ImVec2 size, ImU32 ground) {
+        const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(at, {at.x + size.x, at.y + size.y});
+        if (const ImU32 color = hovered ? Palette::BoxHover : ground) ImGui::GetWindowDrawList()->AddRectFilled({at.x, at.y + 1}, {at.x + size.x, at.y + size.y - 1}, UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha), Metrics::ControlRounding);
+        Hairline(at, size.x);
+        return hovered;
     }
 
     void HoverTooltip(ImVec2 at, ImVec2 size, const std::string& text) {
