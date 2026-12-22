@@ -56,10 +56,9 @@ namespace MatchLedger::FightView::Detail {
     // The pawn's collision cylinder, in map metres.
     inline constexpr float CapsuleRadius = 0.35f, CapsuleHalfHeight = 0.68f;
     inline constexpr std::uint64_t IdleReleaseMs = 30000;
-    // Past any overlay frame drawn again without being rebuilt, which still names the last picture's texture.
-    inline constexpr std::uint64_t ShownLatelyMs = 100;
-    // Past a hitch between two frames of a picture still loading, which a readied map would otherwise cancel.
-    inline constexpr std::uint64_t OtherMapDrawnLatelyMs = 1000;
+    // Past a hitch between two frames of a picture still loading, and any overlay frame drawn again without being
+    // rebuilt, which still names the last picture's texture.
+    inline constexpr std::uint64_t DrawnLatelyMs = 1000;
     inline constexpr auto MapUploadBudget = std::chrono::microseconds(1500);
     // Finer than the map's budget: a champion is ten pieces at most, and the capsule can wait.
     inline constexpr auto ModelUploadBudget = std::chrono::milliseconds(1);
@@ -514,7 +513,7 @@ namespace MatchLedger::FightView::Detail {
         bool readiedAsked_ = false, readiedAllThere_ = false;
         std::size_t rehearsed_ = 0;
         bool rehearsalInTarget_ = false;
-        std::uint64_t lastShown_ = 0;
+        std::uint64_t lastDrawn_ = 0;
         ComPtr<ID3D11VertexShader> mapVs_, actorVs_, skinVs_, skinFaintVs_, ringVs_, sightVs_, propVs_;
         ComPtr<ID3D11PixelShader> mapPs_, cutoutPs_, greyPs_, actorPs_, hiddenActorPs_, propImagePs_, propFlatPs_, pieceTintPs_, pieceFaintPs_;
         std::map<const ChampionAssets::PieceMesh*, GpuPiece> pieceMeshes_;

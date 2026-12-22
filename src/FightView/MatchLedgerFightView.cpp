@@ -268,7 +268,7 @@ namespace MatchLedger::FightView {
         Frame Renderer::Draw(const std::string& map, double clock, const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, ImVec2 size, ImU32 background, const Hands* hands, std::span<const Sight> sights, std::span<const PointLight> lights,
                              std::span<const PointState> points, std::span<const MoverState> movers) {
             Frame frame;
-            lastUsed_ = Platform::TickMs();
+            lastUsed_ = lastDrawn_ = Platform::TickMs();
             FightProbe::viewLoading = true;
             ReadSights();
             if (!EnsureDevice()) {
@@ -337,7 +337,6 @@ namespace MatchLedger::FightView {
             frame.status = Status::Ready;
             frame.texture = D3D11Util::TextureIdOf(greyedShown_ ? greyedView_.Get() : focusedShown_ ? focused_.view.Get() : shownView_.Get());
             if (modelsShown_ && lastCamera_.modelsApart) frame.models = D3D11Util::TextureIdOf(modelsView_.Get());
-            lastShown_ = lastUsed_;
             readiedAllThere_ = false;
             return frame;
         }
@@ -395,11 +394,10 @@ namespace MatchLedger::FightView {
 
         void Renderer::MakeReadiedReady() {
             if (readied_.map.empty() || readiedAllThere_) return;
-            // The view holds one map: preparing this one while a picture of another is drawn, as a saved match opened
-            // during a match, would cancel both loads every frame.
-            const std::uint64_t now = Platform::TickMs();
-            const bool otherMapDrawn = !requestedMap_.empty() && requestedMap_ != readied_.map && now - lastUsed_ < OtherMapDrawnLatelyMs;
-            if (now - lastShown_ < ShownLatelyMs || otherMapDrawn || !EnsureDevice()) return;
+            // The view holds one map and one size of targets, and a view that is drawn loads what it shows itself. Readying
+            // beside it would cancel both loads every frame where the maps differ, and where the sizes do, as the Replay
+            // page's panel and a match loaded ahead, each would drop the targets the other is having made for good.
+            if (Platform::TickMs() - lastDrawn_ < DrawnLatelyMs || !EnsureDevice()) return;
             ApplyQuality();
             const StageProbe::Scope stages(context_.Get(), "readied");
             Frame frame;
