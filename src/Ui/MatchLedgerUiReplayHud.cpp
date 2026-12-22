@@ -653,7 +653,7 @@ namespace MatchLedger::Ui::Detail {
                 draw->AddCallback(HudArt::AddBlend, nullptr);
                 for (const auto& glow : Playback::StreakGlowsAt(static_cast<std::uint64_t>(tile.player), tile.streak.kills, static_cast<float>(clock)))
                     over(HudArt::Get(HudArt::Piece::StreakGlow), glow);
-                draw->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+                draw->AddCallback(HudArt::EndAddBlend, nullptr);
             } else {
                 const float alpha = ImGui::GetStyle().Alpha;
                 draw->AddCircleFilled(hollow, 16 * scale, UiColor::ScaleAlpha(FlameYellow, alpha));

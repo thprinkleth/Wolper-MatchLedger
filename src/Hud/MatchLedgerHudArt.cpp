@@ -260,6 +260,7 @@ namespace MatchLedger::HudArt {
             std::map<Key, Uploaded> uploaded;
             std::array<std::optional<std::vector<MovieLayer>>, ArtCount> uploadedArt;
             ComPtr<ID3D11BlendState> addBlend;
+            ComPtr<ID3D11BlendState> blendBefore; // Set from AddBlend to EndAddBlend.
         };
 
         // Intentionally leaked: background worker jobs may outlive static destructors.
@@ -779,14 +780,26 @@ namespace MatchLedger::HudArt {
 
     void AddBlend(const ImDrawList*, const ImDrawCmd*) {
 #ifdef _WIN32
-        ID3D11Device* device = CurrentDevice();
-        if (!device) return;
-
+        // Not CurrentDevice: another module's renderer may run this, when ImGui has no context in this one. The pictures
+        // drawn around it have already brought the device up to date.
         State& state = Shared();
-        if (!state.addBlend && !D3D11Util::CreateColorBlendState(device, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ONE, state.addBlend)) return;
+        if (!state.device) return;
+        if (!state.addBlend && !D3D11Util::CreateColorBlendState(state.device, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ONE, state.addBlend)) return;
         ComPtr<ID3D11DeviceContext> context;
-        device->GetImmediateContext(&context);
+        state.device->GetImmediateContext(&context);
+        context->OMGetBlendState(state.blendBefore.ReleaseAndGetAddressOf(), nullptr, nullptr);
         context->OMSetBlendState(state.addBlend.Get(), nullptr, 0xffffffff);
+#endif
+    }
+
+    void EndAddBlend(const ImDrawList*, const ImDrawCmd*) {
+#ifdef _WIN32
+        State& state = Shared();
+        if (!state.blendBefore) return;
+        ComPtr<ID3D11DeviceContext> context;
+        state.device->GetImmediateContext(&context);
+        context->OMSetBlendState(state.blendBefore.Get(), nullptr, 0xffffffff);
+        state.blendBefore.Reset();
 #endif
     }
 
