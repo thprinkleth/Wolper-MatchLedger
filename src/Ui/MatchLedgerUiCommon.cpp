@@ -637,7 +637,9 @@ namespace MatchLedger::Ui::Detail {
     void ChampionCell(const std::string& champion, const std::string& name, ImVec2 at, float width, float rowHeight, ImU32 color) {
         const float icon = (std::min)(LineIcon(), rowHeight - 2);
         Portrait(champion, {at.x, at.y + (rowHeight - icon) * 0.5f}, icon);
-        TextAt({at.x + icon + IconGap, at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f}, width - icon - IconGap, name, color, true);
+        const float room = width - icon - IconGap;
+        TextAt({at.x + icon + IconGap, at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f}, room, name, color, true);
+        if (TextWidth(name, true) > room) HoverTooltip(at, {width, rowHeight}, name);
     }
 
     void PlayerTooltip(const Snapshot& s, const Player& p, bool inView) {
@@ -899,6 +901,27 @@ namespace MatchLedger::Ui::Detail {
         }
         UiWidgets::ScrollAffordance(covered, Palette::BoxBg);
         ImGui::EndChild();
+    }
+
+    bool BeginScrollList(const char* id, float height) {
+        UiWidgets::PrepareSmoothScroll(id);
+        const bool open = ImGui::BeginChild(id, {ImGui::GetContentRegionAvail().x, height}, 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        UiWidgets::FinishSmoothScroll();
+        return open;
+    }
+
+    void EndScrollList() {
+        UiWidgets::ScrollAffordance();
+        ImGui::EndChild();
+    }
+
+    float RingSwitchAt(ImVec2 at, float height, const char* label, bool* value, const char* help) {
+        const float width = UiWidgets::RingIndent() + std::ceil(TextWidth(label)) + 1;
+        const float ringRow = std::round(ImGui::GetFontSize() * 1.7f);
+        UiWidgets::BeginRegion({at.x, at.y + std::round((height - ringRow) * 0.5f)}, width);
+        UiWidgets::RingSwitch(label, value, help);
+        UiWidgets::EndRegion();
+        return width;
     }
 
     float HeightLeft(float top, float pageHeight) {

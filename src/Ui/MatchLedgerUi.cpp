@@ -23,31 +23,61 @@ namespace MatchLedger::Ui {
     namespace Detail {
 
         namespace {
-            constexpr const char* PageNames[PageCount] = {"Scoreboard", "Players", "Stats", "Plays", "Cheat check", "Replay", "History", "Your record", "Streaming", "Settings"};
-            // For a menu too narrow for the full names.
-            constexpr const char* ShortPageNames[PageCount] = {"Scoreboard", "Players", "Stats", "Plays", "Cheat check", "Replay", "History", "Record", "Streaming", "Settings"};
-
-            constexpr int MatchPageCount = Replay + 1;
-            // The pages about every match and the product, after the match's own.
+            const char* PageName(int view) {
+                switch (view) {
+                    case History:
+                        return "History";
+                    case Record:
+                        return "Your record";
+                    case Scoreboard:
+                        return "Scoreboard";
+                    case Players:
+                        return "Players";
+                    case AllStats:
+                        return "Stats";
+                    case Plays:
+                        return "Plays";
+                    case CheatCheck:
+                        return "Cheat check";
+                    case Replay:
+                        return "Replay";
 #ifdef _WIN32
-            constexpr int OtherPages[] = {History, Record, Streaming, Options};
-#else
-            constexpr int OtherPages[] = {History, Record, Options};
+                    case Streaming:
+                        return "Streaming";
 #endif
-            constexpr int OtherPageCount = static_cast<int>(std::size(OtherPages));
-
-            bool AboutMatch() {
-                return page < MatchPageCount;
+                    default:
+                        return "Settings";
+                }
             }
 
-            // The line under the headline: which match the pages show and when it was played, or what History holds.
-            std::string HeaderDetail(const Snapshot* s, bool recording) {
-                if (!AboutMatch()) return page == History && archive->loaded ? Counted(archive->matches.size(), "saved match", "saved matches") : std::string{};
-                if (!s) return recording ? "Recording starts when a match begins" : "Recording is off";
-                std::string detail = archived ? (archivedPath.empty() ? "Live stream" : "Saved match") : s->active ? "Live" : "Last match";
-                if (!recording && !archived) detail = "Recording is off  /  " + detail;
-                if (!s->active && s->finishedAt > 0) detail += "  /  " + Date(s->finishedAt);
-                detail += "  /  " + Duration(s->seconds);
+            bool AboutMatch(int view) {
+                return view >= Scoreboard && view <= Replay;
+            }
+
+            bool AboutMatch() {
+                return AboutMatch(page);
+            }
+
+            bool HasLive() {
+                return liveMatch && !liveMatch->players.empty();
+            }
+
+            // The views of the chosen match stand between the list it is chosen from and the product's own.
+            void Header(bool hasMatch) {
+                UiWidgets::HeaderView views[PageCount];
+                for (int index = 0; index < PageCount; ++index)
+                    views[index] = {PageName(index), index == Scoreboard || index == Replay + 1, hasMatch || !AboutMatch(index)};
+                UiWidgets::PageHeader("Match Ledger", views, PageCount, &page);
+            }
+
+            std::string MatchDetail(const Snapshot& s, bool recording) {
+                std::string detail;
+                const auto add = [&detail](const std::string& part) { detail += (detail.empty() ? "" : "  \xC2\xB7  ") + part; };
+                if (!recording && !archived) add("Recording is off");
+                if (archived && archivedPath.empty()) add("Live stream");
+                if (!archived && !s.active) add("Last match");
+                if (!s.active && s.finishedAt > 0) add(Date(s.finishedAt));
+                add(Duration(s.seconds));
                 return detail;
             }
 
@@ -76,134 +106,89 @@ namespace MatchLedger::Ui {
                 return pressed;
             }
 
-            void ViewRows(float width, float y) {
-                const float font = ImGui::GetFontSize();
-                const float frame = ImGui::GetFrameHeight();
-                const float x = ImGui::GetCursorScreenPos().x;
-                const float padding = font * 1.6f;
-                const float gap = font * 2;
-                const float room = width - gap;
-                const char* matchLabels[MatchPageCount] = {};
-                const char* otherLabels[OtherPageCount] = {};
-                float matchWidth = 0;
-                float otherWidth = 0;
-                const auto measure = [&](const char* const* names) {
-                    float matchWidest = 0;
-                    for (int index = 0; index < MatchPageCount; ++index) {
-                        matchLabels[index] = names[index];
-                        matchWidest = (std::max)(matchWidest, TextWidth(names[index], true));
-                    }
-                    float otherWidest = 0;
-                    for (int index = 0; index < OtherPageCount; ++index) {
-                        otherLabels[index] = names[OtherPages[index]];
-                        otherWidest = (std::max)(otherWidest, TextWidth(otherLabels[index], true));
-                    }
-                    matchWidth = (matchWidest + padding) * MatchPageCount;
-                    otherWidth = (otherWidest + padding) * OtherPageCount;
-                };
-                measure(PageNames);
-                if (matchWidth + otherWidth > room) measure(ShortPageNames);
-                // Both shrink alike, their text with them, when the menu is too narrow even for the short names.
-                float scale = 1;
-                if (matchWidth + otherWidth > room) {
-                    scale = room / (matchWidth + otherWidth);
-                    matchWidth *= scale;
-                    otherWidth *= scale;
-                }
+            enum class MatchStep {
+                None,
+                Older,
+                Newer,
+                Leave
+            };
 
-                ImGui::PushFont(nullptr, font * (std::max)(0.75f, scale));
-                ImGui::SetCursorScreenPos({x, y});
-                int matchChoice = AboutMatch() ? page : -1;
-                if (UiWidgets::Segmented("page", matchLabels, MatchPageCount, &matchChoice, matchWidth, frame)) page = matchChoice;
-                ImGui::SetCursorScreenPos({x + width - otherWidth, y});
-                const auto shownOther = std::find(std::begin(OtherPages), std::end(OtherPages), page);
-                int otherChoice = shownOther != std::end(OtherPages) ? static_cast<int>(shownOther - std::begin(OtherPages)) : -1;
-                if (UiWidgets::Segmented("otherPage", otherLabels, OtherPageCount, &otherChoice, otherWidth, frame)) page = OtherPages[otherChoice];
-                ImGui::PopFont();
+            // At the line's right end, the arrows outermost: they stay where they are as Close match comes and goes.
+            // Moves `right` to the buttons' left edge.
+            MatchStep MatchButtons(float y, float& right) {
+                const float size = UiWidgets::TitleLineHeight();
+                const float gap = std::round(ImGui::GetFontSize() * 0.6f);
+                MatchStep step = MatchStep::None;
+                right -= size;
+                if (StepButton("##newer", false, {right, y}, size, NeighbourMatch(-1))) step = MatchStep::Newer;
+                right -= size;
+                if (StepButton("##older", true, {right, y}, size, NeighbourMatch(1))) step = MatchStep::Older;
+                if (!archived) return step;
+
+                const char* label = !HasLive() ? "Close match" : liveMatch->active ? "Back to live" : "Back to last match";
+                right -= gap + UiWidgets::SmallButtonWidth(label);
+                ImGui::SetCursorScreenPos({right, y});
+                if (UiWidgets::SmallButton(label)) step = MatchStep::Leave;
+                return step;
             }
 
-            // The match's map with its result and score, or the page's name, then the views.
-            void Header(const Snapshot* s, bool recording) {
+            // Its result and score, or that it is being played. Returns the right edge.
+            float MatchOutcome(const Snapshot& s, float x, float right, float y, float textY) {
+                const std::string score = Score(s);
+                if (s.active) {
+                    constexpr float PillScale = 0.85f;
+                    const std::string label = score.empty() ? "Live" : "Live  " + score;
+                    const float pulse = ReduceMotion() ? 1.0f : 0.55f + 0.45f * std::sin(static_cast<float>(ImGui::GetTime()) * 3.4f);
+                    const float height = UiWidgets::TitleLineHeight();
+                    if (x + PillWidth(label, true, PillScale, true) > right) return x;
+                    return x + DrawPill({x, y + std::round((height - PillHeight(PillScale)) * 0.5f)}, label, Palette::Success, Palette::Success, 0.16f, true, PillScale, Palette::Success, pulse);
+                }
+
+                const auto result = MatchResult(s);
+                const char* const label = result == Result::Win ? "Victory" : result == Result::Loss ? "Defeat" : "No result";
+                const float labelWidth = TextWidth(label, true) + 2;
+                if (x + labelWidth > right) return x;
+                TextAt({x, textY}, labelWidth, label, result == Result::Unknown ? Palette::TextMuted : ResultColor(result), true);
+                x += labelWidth;
+                if (result == Result::Unknown || score.empty()) return x;
+
+                x += std::round(ImGui::GetFontSize() * 0.5f);
+                const float scoreWidth = TextWidth(score, true) + 2;
+                if (x + scoreWidth > right) return x;
+                TextAt({x, textY}, scoreWidth, score, Palette::Text, true);
+                return x + scoreWidth;
+            }
+
+            // Which match the views under it are about, and the way to its neighbours and out of it.
+            void MatchLine(const Snapshot& s, bool recording) {
+                constexpr float MapScale = 1.2f;
+                const ImVec2 at = ImGui::GetCursorScreenPos();
                 const float width = ImGui::GetContentRegionAvail().x;
                 const float font = ImGui::GetFontSize();
-                const float line = ImGui::GetTextLineHeight();
-                const float frame = ImGui::GetFrameHeight();
-                const float gap = ImGui::GetStyle().ItemSpacing.x;
-                const auto at = ImGui::GetCursorScreenPos();
-                const float identity = std::round(font * 3.4f);
-                const float titleY = at.y + std::round(font * 0.25f);
+                const float height = UiWidgets::TitleLineHeight();
+                const float gap = std::round(font * 0.9f);
+                float right = at.x + width;
+                const MatchStep step = MatchButtons(at.y, right);
+                right -= gap;
 
-                // The views come first, so the buttons below follow the page chosen this frame rather than the one
-                // before it.
+                // One baseline for the two sizes.
+                const float mapY = std::round(at.y + (height - font * MapScale) * 0.5f);
+                const float textY = std::round(mapY + font * (MapScale - 1.0f) * 0.8f);
+                const std::string map = MapName(s);
+                const float mapWidth = (std::min)(right - at.x, TextWidth(map, true, MapScale) + 2);
+                TextAt({at.x, mapY}, mapWidth, map, Palette::Text, true, MapScale);
+                const float x = MatchOutcome(s, at.x + mapWidth + gap, right, at.y, textY) + gap;
+                TextAt({x, textY}, right - x, MatchDetail(s, recording), Palette::TextMuted);
                 ImGui::SetCursorScreenPos(at);
-                ViewRows(width, at.y + identity);
-                const bool aboutMatch = AboutMatch();
-                const bool hasMatch = s && !s->players.empty();
-                const bool isArchived = archived != nullptr;
-                const bool hasLive = liveMatch && !liveMatch->players.empty();
+                ImGui::Dummy({width, height + std::round(font * 0.4f)});
 
-                // Right: back to the live match, then the steps through the saved ones.
-                float actionsX = at.x + width;
-                const float buttonY = at.y + (identity - frame) * 0.5f;
-                if (aboutMatch && (hasMatch || isArchived)) {
-                    const Archive::MatchRow* older = NeighbourMatch(1);
-                    const Archive::MatchRow* newer = NeighbourMatch(-1);
-                    actionsX -= frame;
-                    if (StepButton("##newer", false, {actionsX, buttonY}, frame, newer)) OpenNeighbourMatch(-1);
-                    actionsX -= frame + 2;
-                    if (StepButton("##older", true, {actionsX, buttonY}, frame, older)) OpenNeighbourMatch(1);
-                    actionsX -= gap;
+                // Last, as each of them lets go of the match drawn above.
+                if (step == MatchStep::Older || step == MatchStep::Newer) {
+                    OpenNeighbourMatch(step == MatchStep::Older ? 1 : -1);
+                } else if (step == MatchStep::Leave) {
+                    if (!HasLive()) page = History;
+                    ShowLive(liveMatch);
                 }
-                if (isArchived) {
-                    const char* returnLabel = hasLive ? (liveMatch->active ? "Back to live" : "Back to last match") : "Close match";
-                    const float returnWidth = TextWidth(returnLabel, true) + font * 1.6f;
-                    actionsX -= returnWidth;
-                    ImGui::SetCursorScreenPos({actionsX, buttonY});
-                    if (UiWidgets::Button(returnLabel, {returnWidth, frame})) {
-                        ShowLive(liveMatch);
-                        // Back to a match's own page, or to the saved ones where there is no other match to show.
-                        if (!hasLive)
-                            page = History;
-                        else if (!aboutMatch)
-                            page = Scoreboard;
-                    }
-                    if (ImGui::IsItemHovered()) UiWidgets::Tooltip(hasLive ? (liveMatch->active ? "Leave the saved match and return to the live match." : "Leave the saved match and return to the most recent match.") : "Close the saved match.");
-                    actionsX -= gap;
-                }
-
-                const float titleRight = (std::max)(at.x + font * 8, actionsX - font);
-                const float titleRoom = titleRight - at.x;
-                const std::string titleText = !aboutMatch ? PageNames[page] : hasMatch ? MapName(*s) : "Match Ledger";
-                const float titleWidth = (std::min)(titleRoom, TextWidth(titleText, true, 1.3f) + 2);
-                TextAt({at.x, titleY}, titleWidth, titleText, Palette::Text, true, 1.3f);
-                float afterTitle = at.x + titleWidth + font * 0.75f;
-                // On the title's baseline.
-                const float resultY = titleY + line * 0.16f;
-                const float pillY = titleY + (line * 1.3f - PillHeight(0.80f)) * 0.5f;
-                const float pulse = OverlayMenuTheme::ReduceMotion() ? 1.0f : 0.55f + 0.45f * std::sin(static_cast<float>(ImGui::GetTime()) * 3.4f);
-                if (aboutMatch && hasMatch && s->active) {
-                    std::string live = "Live";
-                    if (const auto score = Score(*s); !score.empty()) live += "  " + score;
-                    if (afterTitle + PillWidth(live, true, 0.80f, true) <= titleRight) DrawPill({afterTitle, pillY}, live, Palette::Success, Palette::Success, 0.16f, true, 0.80f, Palette::Success, pulse);
-                } else if (aboutMatch && hasMatch) {
-                    const auto result = MatchResult(*s);
-                    const char* label = result == Result::Win ? "Victory" : result == Result::Loss ? "Defeat" : "No result";
-                    const float labelWidth = TextWidth(label, true, 1.1f) + 2;
-                    if (afterTitle + labelWidth <= titleRight) {
-                        TextAt({afterTitle, resultY}, labelWidth, label, result == Result::Unknown ? Palette::TextMuted : ResultColor(result), true, 1.1f);
-                        afterTitle += labelWidth + font * 0.6f;
-                    }
-                    if (const auto score = Score(*s); result != Result::Unknown && !score.empty()) {
-                        const float scoreWidth = TextWidth(score, false, 1.1f) + 2;
-                        if (afterTitle + scoreWidth <= titleRight) TextAt({afterTitle, resultY}, scoreWidth, score, Palette::TextMuted, false, 1.1f);
-                    }
-                } else if (aboutMatch && recording) {
-                    if (afterTitle + PillWidth("Recording", true, 0.80f, true) <= titleRight) DrawPill({afterTitle, pillY}, "Recording", Palette::Success, Palette::Success, 0.14f, true, 0.80f, Palette::Success, pulse);
-                }
-                TextAt({at.x, titleY + line * 1.5f}, titleRoom, HeaderDetail(s, recording), Palette::TextMuted, false, 0.85f);
-                ImGui::SetCursorScreenPos({at.x, at.y + identity + frame + std::round(font * 0.4f)});
-                Hairline(ImGui::GetCursorScreenPos(), width);
-                ImGui::Dummy({width, 2});
             }
 
         } // namespace
@@ -305,9 +290,9 @@ namespace MatchLedger::Ui {
         static bool firstPageChosen = false;
         if (!std::exchange(firstPageChosen, true) && !hasLive && !archived) page = History;
 
-        // The menu's search reads the settings alone, and opens them for a result.
-        UiWidgets::SearchViews(PageNames, PageCount, &page);
+        Header(archived || hasLive);
         bool recording = Runtime::Recording();
+        // The menu's search reads the settings alone.
         if (UiWidgets::ReadingForSearch()) {
             if (page == Options) OptionsPage(&recording);
 #ifdef _WIN32
@@ -322,7 +307,8 @@ namespace MatchLedger::Ui {
         if (archived) PlayOfTheGame::Request(archived);
         if (s) SelectDefault(*s);
 
-        Header(s, recording);
+        // Stepping to another match changes it, and closing it the page.
+        if (s && !s->players.empty() && AboutMatch()) MatchLine(*s, recording);
         s = shownMatch;
         if (previousPage != page) {
             ImGui::SetScrollY(0);
@@ -344,9 +330,9 @@ namespace MatchLedger::Ui {
         } else if (page == Options) {
             OptionsPage(&recording);
         } else if (!showsMatch && !recording) {
-            UiWidgets::Notice(UiWidgets::Tone::Neutral, "Recording is off", "Turn on Record matches in Settings. Saved matches are in History.");
+            if (UiWidgets::EmptyState("Recording is off", "Turn on Record matches to see your matches here.", "Open Settings")) page = Options;
         } else if (!showsMatch) {
-            UiWidgets::Notice(UiWidgets::Tone::Neutral, "Waiting for a match", "This page fills in when a match begins. Saved matches are in History.");
+            if (UiWidgets::EmptyState("Waiting for a match", "This page fills in when a match begins.", "Open History")) page = History;
         } else {
             // The plays are scored on the worker, for the Plays page and the replay's arrows.
             if (!archived && hasLive && (page == Plays || page == Replay)) PlayOfTheGame::Request(live);

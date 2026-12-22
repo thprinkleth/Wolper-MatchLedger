@@ -301,7 +301,12 @@ namespace MatchLedger::Ui::Detail {
     void EndScrollCard();
     bool BeginScrollList(const char* id);
     // `underDock` when the list runs on under the dock, so its last rows can scroll clear of it.
-    void EndScrollList(bool underDock = false);
+    void EndScrollList(bool underDock);
+    // Rows on the page that scroll in themselves, `height` tall. The caller keeps ScrollGutter() free where they overflow.
+    bool BeginScrollList(const char* id, float height);
+    void EndScrollList();
+    // A ring switch on a line with other controls, `height` tall and only as wide as its name. Returns that width.
+    float RingSwitchAt(ImVec2 at, float height, const char* label, bool* value, const char* help = nullptr);
     float HeightLeft(float top, float pageHeight);
     std::pair<int, int> Sides(const Snapshot& s);
     std::vector<const Player*> PlayersByTeam(const Snapshot& s);
