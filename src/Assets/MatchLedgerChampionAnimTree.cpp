@@ -53,6 +53,37 @@ namespace MatchLedger::ChampionAssets::Detail {
     // TgAnimNodeBlendList's DefaultBlendTime, which a node of its class or a subclass takes where it keeps none.
     constexpr float BlendListDefaultTime = 0.25f;
 
+    std::vector<float> NumbersIn(const PackageObjects::Property* array) {
+        std::vector<float> numbers;
+        if (!array) return numbers;
+        GamePackage::Reader values(array->value);
+        const std::size_t count = values.ReadSize();
+        for (std::size_t each = 0; each < count && !values.Failed(); ++each)
+            numbers.push_back(values.Read<float>());
+        if (values.Failed()) numbers.clear();
+        return numbers;
+    }
+
+    // The seconds such a node blends over from one child to another, as its GetBlendTime finds them: the time listed for the
+    // pair, else the child's own, else its DefaultBlendTime.
+    class BlendTimes {
+    public:
+        BlendTimes(const PackageFile& file, const PackageFile::Object& node, float classDefault) : usual_(NumberIn(Field(node.properties, "defaultblendtime"), classDefault)), byChild_(NumbersIn(Field(node.properties, "childblendtimes"))) {
+            file.ForEachStruct(Field(node.properties, "specificchildblendtimes"), [this](const Members& entry) { byPair_.try_emplace({IntegerIn(Field(entry, "fromchild"), 0), IntegerIn(Field(entry, "tochild"), 0)}, NumberIn(Field(entry, "blendtime"), 0)); });
+        }
+
+        float Between(int from, int to) const {
+            if (const auto pair = byPair_.find({from, to}); pair != byPair_.end()) return pair->second;
+            const auto child = static_cast<std::size_t>(to);
+            return child < byChild_.size() && byChild_[child] >= 0 ? byChild_[child] : usual_;
+        }
+
+    private:
+        float usual_;
+        std::vector<float> byChild_;
+        std::map<std::pair<int, int>, float> byPair_;
+    };
+
     // A direction node's clips clockwise from straight ahead, and the one it plays standing when it has one.
     struct DirectionClips {
         std::array<std::string, ChampionMoves::RunDirections> run;
@@ -814,6 +845,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         return found == PostureWords.end() ? -1 : static_cast<int>(found - PostureWords.begin());
     }
 
+    // TgAnimBlendByPosture's DefaultBlendTime.
+    constexpr float PostureBlendTime = 0.2f;
+
     // The branches of the tree's posture node (TgAnimBlendByPosture) that play something of their own. Its profiles
     // name the posture of each child after the first, which is the transition's. A first-person tree keeps its
     // ultimate's in a node of its own after the stuns' (Makoa's anchor), so every node is read there.
@@ -831,31 +865,20 @@ namespace MatchLedger::ChampionAssets::Detail {
                 order.push_back(posture);
                 file.ForEachStruct(Field(profile, "m_transitionanimsets"), [&](const Members& transition) { transitions[{posture, PostureNumber(file.NameIn(Field(transition, "m_transitiontoposture")))}] = file.NameIn(Field(transition, "m_transitionanimname")); });
             });
-            // By child; one the node lists no time for takes its DefaultBlendTime, 0.2 in the class's own defaults.
-            constexpr float ClassBlend = 0.2f;
-            const float defaultBlend = NumberIn(Field(node->properties, "defaultblendtime"), ClassBlend);
-            std::vector<float> blends;
-            if (const auto* listed = Field(node->properties, "childblendtimes")) {
-                GamePackage::Reader values(listed->value);
-                const std::size_t count = values.ReadSize();
-                for (std::size_t each = 0; each < count && !values.Failed(); ++each)
-                    blends.push_back(values.Read<float>());
-                if (values.Failed()) blends.clear();
-            }
-
+            const BlendTimes blends(file, *node, PostureBlendTime);
             const auto childOf = [&](std::size_t profile) { return profile + 1 < children.size() ? children[profile + 1].index : -1; };
-            const auto blendTo = [&](std::size_t profile) { return profile + 1 < blends.size() ? blends[profile + 1] : defaultBlend; };
-            const auto defaultAt = std::find(order.begin(), order.end(), Default);
-            const int defaultChild = defaultAt == order.end() ? -1 : childOf(static_cast<std::size_t>(defaultAt - order.begin()));
-            const float blendToDefault = defaultAt == order.end() ? defaultBlend : blendTo(static_cast<std::size_t>(defaultAt - order.begin()));
+            // The default posture's place among the children, one past the last for a node that names none.
+            const auto defaultAt = static_cast<std::size_t>(std::find(order.begin(), order.end(), Default) - order.begin());
+            const int defaultChild = childOf(defaultAt);
+            const auto blendBetween = [&](std::size_t from, std::size_t to) { return blends.Between(static_cast<int>(from) + 1, static_cast<int>(to) + 1); };
             for (std::size_t profile = 0; profile < order.size(); ++profile) {
                 const int posture = order[profile], child = childOf(profile);
                 if (posture < 0 || posture == Default || posture == Mount || child < 0 || child == defaultChild) continue;
                 if (std::any_of(postures.begin(), postures.end(), [posture](const auto& known) { return known.posture == posture; })) continue;
                 ChampionMoves::PostureNames names{posture};
                 names.idle = reader.FirstClip(child).first;
-                names.blend = blendTo(profile);
-                names.blendToDefault = blendToDefault;
+                names.blend = blendBetween(defaultAt, profile);
+                names.blendToDefault = blendBetween(profile, defaultAt);
                 std::tie(names.idleAlternate, names.alternateReset) = reader.SecondStance(child);
                 // A child that holds the legs in one clip under the usual tree's upper body (TgAnimBlendPerBone over a plain
                 // clip, as the fall of someone lifted who can still shoot) runs on nothing: the runs below it are that tree's.
@@ -895,16 +918,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (posture == Stunned && stunnedChild < 0) stunnedChild = child;
             });
             if (stunnedChild < 0) continue;
-            ChampionMoves::HelplessBlend blend;
-            blend.in = blend.out = NumberIn(Field(node->properties, "defaultblendtime"), blend.in);
-            file.ForEachStruct(Field(node->properties, "specificchildblendtimes"), [&](const Members& entry) {
-                const int from = IntegerIn(Field(entry, "fromchild"), -1), to = IntegerIn(Field(entry, "tochild"), -1);
-                const float seconds = NumberIn(Field(entry, "blendtime"), -1);
-                if (seconds < 0) return;
-                if (from == defaultChild && to == stunnedChild) blend.in = seconds;
-                if (from == stunnedChild && to == defaultChild) blend.out = seconds;
-            });
-            return blend;
+            const BlendTimes blends(file, *node, PostureBlendTime);
+            return {blends.Between(defaultChild, stunnedChild), blends.Between(stunnedChild, defaultChild)};
         }
         return {};
     }
@@ -942,15 +957,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     // A speed node's constraints. AnimNodeBlendBySpeed's own defaults are 0, 180, 350 and 900, which a node that doesn't
     // list its constraints keeps.
     std::vector<float> SpeedConstraints(PackageFile& file, int index) {
-        std::vector<float> constraints;
         const auto* node = file.At(index);
-        if (const auto* listed = node ? Field(node->properties, "constraints") : nullptr) {
-            GamePackage::Reader values(listed->value);
-            const std::size_t count = values.ReadSize();
-            for (std::size_t each = 0; each < count && !values.Failed(); ++each)
-                constraints.push_back(values.Read<float>());
-            if (values.Failed()) constraints.clear();
-        }
+        std::vector<float> constraints = NumbersIn(node ? Field(node->properties, "constraints") : nullptr);
         if (constraints.empty()) constraints = {0, 180, 350, 900};
         return constraints;
     }
@@ -1506,13 +1514,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         play.fitsDuration = slot == static_cast<std::size_t>(ChampionMoves::TreeSlot::Fire);
         const auto* node = file.At(nodeIndex);
         if (!node || slot == 0) return play;
-        play.blendIn = play.blendOut = NumberIn(Field(node->properties, "defaultblendtime"), play.blendIn);
-        file.ForEachStruct(Field(node->properties, "specificchildblendtimes"), [&](const Members& each) {
-            const int from = IntegerIn(Field(each, "fromchild"), 0), to = IntegerIn(Field(each, "tochild"), 0);
-            const float seconds = NumberIn(Field(each, "blendtime"), 0);
-            if (from == 0 && to == static_cast<int>(slot)) play.blendIn = seconds;
-            if (from == static_cast<int>(slot) && to == 0) play.blendOut = seconds;
-        });
+        const BlendTimes blends(file, *node, play.blendIn);
+        play.blendIn = blends.Between(0, static_cast<int>(slot));
+        play.blendOut = blends.Between(static_cast<int>(slot), 0);
         const Members params = file.MembersOf(node->Element("m_childparams", static_cast<int>(slot) - 1));
         play.replays = FlagIn(Field(params, "breplayifactive"), play.replays);
         play.fitsDuration = FlagIn(Field(params, "bautoscalebyduration"), play.fitsDuration);
