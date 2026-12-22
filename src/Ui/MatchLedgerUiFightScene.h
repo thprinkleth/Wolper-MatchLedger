@@ -444,7 +444,6 @@ namespace MatchLedger::Ui::Detail {
     Position ClearOfWalls(const Position& pivot, const Position& eye);
     FightView::Camera CameraFrom(const Position& pivot, const Position& from, float yaw, float pitch, const std::array<double, 3>& offset);
     OutOfEyes BehindEyes(const FightEyes& eyes, const CameraOut& out, const ChampionAssets::Mount* mount, float mountArrived);
-    std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s);
     TopBar TakeTop(const Snapshot& s, const Fight& fight, double moment);
     KillNotices TakeKillNotices(const Snapshot& s, const Fight& fight, const FightPicture& picture, int viewersTeam);
     std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare = 0);

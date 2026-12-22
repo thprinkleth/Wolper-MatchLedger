@@ -70,18 +70,11 @@ namespace MatchLedger::Ui {
     // The free camera's field of view in degrees across. Through a player's eyes it stays the game's.
     float FreeFieldOfView();
     void SetFreeFieldOfView(float degrees);
-    // Whether team cards and health bars in the 3D view mark kill streaks.
-    bool ShowStreaks();
-    void SetShowStreaks(bool show);
     // Experimental: through another player's eyes, the 3D view shows everyone else where that player's game had them.
     bool AsTheySawIt();
     void SetAsTheySawIt(bool on);
-    // Whether a saved match's replay loads while its other pages are open, outside a match.
-    bool LoadReplaysAhead();
-    void SetLoadReplaysAhead(bool on);
     // Clip export (Windows): a stretch of a replay saved as a video file.
     struct ClipSettings {
-        bool offered = true;
         int size = 1;            // 0 for 720p, then 1080p, 1440p and 4K.
         int rate = 1;            // 0 for 30 frames a second, then 60 and 120.
         bool underLimit = false; // Kept below `limit`.

@@ -1234,7 +1234,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     } // namespace
 
     bool Offered() {
-        return clipExport.load(std::memory_order_relaxed) && FightView::Supported();
+        return FightView::Supported();
     }
 
     const char* Unavailable(const Snapshot& s) {
@@ -1247,7 +1247,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     }
 
     void Suggest(const Snapshot& s, double from, double to) {
-        if (clipExport.load(std::memory_order_relaxed)) suggested = {KeyOf(s), from, to, 0, {}};
+        suggested = {KeyOf(s), from, to, 0, {}};
     }
 
     void SuggestEyes(int watching) {

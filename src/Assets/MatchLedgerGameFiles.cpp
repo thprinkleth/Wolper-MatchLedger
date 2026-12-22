@@ -638,16 +638,6 @@ namespace MatchLedger::GameFiles {
                 });
             }
 
-            // Everything kept, in the background. Files this run has open go once it lets go of them.
-            static void DeleteAll() {
-#ifdef _WIN32
-                InBackground([] {
-                    std::error_code ignored;
-                    if (const auto root = CacheRoot("baked"); !root.empty()) fs::remove_all(root, ignored);
-                });
-#endif
-            }
-
         private:
             struct Header {
                 std::uint32_t magic;
@@ -721,8 +711,6 @@ namespace MatchLedger::GameFiles {
             return static_cast<bool>(out);
         }
 
-        std::atomic<bool> usesSpare{true};
-
         bool MatchIsPlayed() {
             const auto live = Runtime::Read();
             return live && live->active;
@@ -792,7 +780,7 @@ namespace MatchLedger::GameFiles {
         // about 2 GB more with each further one.
         std::size_t ReadersForNow() {
 #ifdef _WIN32
-            if (!usesSpare.load(std::memory_order_relaxed) || MatchIsPlayed()) return 1;
+            if (MatchIsPlayed()) return 1;
             constexpr double FirstLoadGb = 6.0;
             constexpr double EachMoreGb = 2.0;
             const double spareGb = FreeMemoryGb() - FirstLoadGb - MemoryLeftFreeGb;
@@ -877,7 +865,6 @@ namespace MatchLedger::GameFiles {
         };
 
         std::atomic<unsigned> passingRefusals{0};
-        std::atomic<bool> keepsLoads{true};
 
         // What the jobs call: kept answers first, then the tool. A load that finds its tables' first answers kept
         // starts the tool without them, so a read that needs them opens them and asks again. The tool's own refusals,
@@ -923,9 +910,10 @@ namespace MatchLedger::GameFiles {
             static const unsigned withSpare = std::clamp(processors * 5 / 8, outside, 20u);
             // Never destroyed, as the job threads ask it past every destructor.
             static SpareThreads& spare = *new SpareThreads;
-            if (usesSpare.load(std::memory_order_relaxed)) return spare.Now(outside, withSpare);
-#endif
+            return spare.Now(outside, withSpare);
+#else
             return outside;
+#endif
         }
 
         // Nothing ever waits for its threads: static destructors run under the C runtime's exit lock, which a job takes to
@@ -1130,27 +1118,11 @@ namespace MatchLedger::GameFiles {
     }
 
     bool FindBaked(const std::string& key, const std::function<bool(std::span<const std::uint8_t>)>& read) {
-        return KeepsLoads() && BakedStore::Shared().Find(key, read);
+        return BakedStore::Shared().Find(key, read);
     }
 
     void KeepBaked(std::string key, std::function<std::vector<std::uint8_t>(std::size_t ahead)> bytes) {
-        if (KeepsLoads()) BakedStore::Shared().Keep(std::move(key), std::move(bytes));
-    }
-
-    void KeepLoads(bool keep) {
-        if (keepsLoads.exchange(keep, std::memory_order_relaxed) && !keep) BakedStore::DeleteAll();
-    }
-
-    bool KeepsLoads() {
-        return keepsLoads.load(std::memory_order_relaxed);
-    }
-
-    void UseSpare(bool use) {
-        usesSpare.store(use, std::memory_order_relaxed);
-    }
-
-    bool UsesSpare() {
-        return usesSpare.load(std::memory_order_relaxed);
+        BakedStore::Shared().Keep(std::move(key), std::move(bytes));
     }
 
     unsigned PassingRefusals() {

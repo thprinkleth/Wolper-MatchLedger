@@ -400,7 +400,7 @@ namespace MatchLedger::Ui {
         // A saved match opened outside a match loads its replay while its other pages are read. Once its movement is in:
         // the summary it opens with has none.
         const bool playing = live && live->active;
-        const Snapshot* saved = !keptReady && !playing && archived && !archivedPath.empty() && archived->streams && loadReplaysAhead.load(std::memory_order_relaxed) && FightView::Supported() ? archived.get() : nullptr;
+        const Snapshot* saved = !keptReady && !playing && archived && !archivedPath.empty() && archived->streams && FightView::Supported() ? archived.get() : nullptr;
         if (saved) {
             static Fight whole;
             if (saved != savedWas) whole = WholeMatch(*saved);

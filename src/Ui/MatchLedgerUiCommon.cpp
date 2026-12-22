@@ -18,6 +18,7 @@
 #include "Model/MatchLedgerCombat.h"
 #include "Storage/MatchLedgerReports.h"
 #include "src/Game/ChampionNames.h"
+#include "src/Game/MapNames.h"
 #include "src/Overlay/ChampionPortraits.h"
 #include "src/Overlay/UiFeedback.h"
 #include "src/State/OverlayState.h"
@@ -159,44 +160,7 @@ namespace MatchLedger::Ui::Detail {
     }
 
     std::string DisplayMapName(std::string internal) {
-        if (internal.empty()) return "Map unknown";
-        std::transform(internal.begin(), internal.end(), internal.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        const auto strip = [&](std::string_view prefix) {
-            if (internal.starts_with(prefix)) internal.erase(0, prefix.size());
-        };
-
-        for (const std::string_view prefix : {"sga_", "sg_", "s_", "on_", "td_"})
-            strip(prefix);
-        // Versions stack, as in "stonekeep_v2_day_p".
-        for (bool stripped = true; stripped;) {
-            stripped = false;
-            for (const std::string_view suffix : {"_p", "_rework", "_rw", "_new", "_day", "_v2"}) {
-                if (!internal.ends_with(suffix)) continue;
-                internal.resize(internal.size() - suffix.size());
-                stripped = true;
-            }
-        }
-
-        static const std::pair<std::string_view, std::string_view> names[] = {
-            {"ascensionpeak", "Ascension Peak"}, {"brightmarsh", "Bright Marsh"},         {"celestialfortress", "Celestial Fortress"}, {"fishmarket", "Fish Market"}, {"frogisle", "Frog Isle"},   {"frozenguard", "Frozen Guard"}, {"icemines", "Ice Mines"},      {"jaguarfalls", "Jaguar Falls"}, {"primalcourt", "Primal Court"},
-            {"serpentbeach", "Serpent Beach"},   {"shattereddesert", "Shattered Desert"}, {"splitstonequarry", "Splitstone Quarry"},   {"stonekeep", "Stone Keep"},   {"teastwatch", "Eastwatch"}, {"timbermill", "Timber Mill"},   {"tmossgarden", "Moss Garden"}, {"tsierra", "Sierra"},           {"twaterway", "Waterway"},
-            {"wardersgate", "Warder's Gate"},    {"wardersgatev2", "Warder's Gate"},
-        };
-
-        for (const auto& [key, name] : names)
-            if (internal == key) return std::string(name);
-        std::string result;
-        bool wordStart = true;
-        for (const char c : internal) {
-            if (c == '_') {
-                result += ' ';
-                wordStart = true;
-                continue;
-            }
-            result += wordStart ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
-            wordStart = false;
-        }
-        return result.empty() ? "Map unknown" : result;
+        return MapNames::Display(std::move(internal));
     }
 
     std::string MapName(const Snapshot& s) {
@@ -653,8 +617,13 @@ namespace MatchLedger::Ui::Detail {
         RightText(right - TextWidth(rest), y, std::to_string(p.scores.kills), Palette::Text, true);
     }
 
-    void PanelBox(ImVec2 at, ImVec2 size) {
+    void PanelBox(ImVec2 at, ImVec2 size, bool rim) {
         ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + size.x, at.y + size.y}, UiColor::ScaleAlpha(Palette::BoxBg, ImGui::GetStyle().Alpha), Metrics::CardRounding);
+        if (rim) PanelRim(at, size);
+    }
+
+    void PanelRim(ImVec2 at, ImVec2 size) {
+        ImGui::GetWindowDrawList()->AddRect({at.x + 0.5f, at.y + 0.5f}, {at.x + size.x - 0.5f, at.y + size.y - 0.5f}, UiColor::ScaleAlpha(Palette::Rim, ImGui::GetStyle().Alpha), Metrics::CardRounding, 0, 1.0f);
     }
 
     void PanelLabel(ImVec2 at, const std::string& text, ImU32 color) {
@@ -954,6 +923,52 @@ namespace MatchLedger::Ui::Detail {
             ordered.push_back(&p);
         std::stable_sort(ordered.begin(), ordered.end(), [first](const Player* a, const Player* b) { return (a->team == first) != (b->team == first) ? a->team == first : a->team < b->team; });
         return ordered;
+    }
+
+    std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s) {
+        const auto [first, second] = Sides(s);
+        std::array<std::vector<const Player*>, 2> rows;
+        for (const auto& [id, p] : s.players)
+            if (p.team >= 0 && (p.team == first || p.team == second)) rows[p.team == first ? 0 : 1].push_back(&p);
+        for (auto& row : rows)
+            std::stable_sort(row.begin(), row.end(), [](const Player* a, const Player* b) { return a->local > b->local; });
+        return rows;
+    }
+
+    RosterHit Roster(const Snapshot& s, ImVec2 at, float height, float right, int focused) {
+        auto* draw = ImGui::GetWindowDrawList();
+        const float alpha = ImGui::GetStyle().Alpha;
+        const auto rows = TeamRows(s);
+        const float size = (std::min)(LineIcon() + 2, height - 4);
+        const float y = at.y + (height - size) * 0.5f;
+        RosterHit hit;
+        float x = at.x;
+        for (int side = 0; side < 2; ++side) {
+            if (side == 1 && !rows[0].empty() && !rows[1].empty()) {
+                x += 4;
+                if (x + 12 < right) {
+                    draw->AddLine({x, at.y + 4}, {x, at.y + height - 4}, UiColor::ScaleAlpha(Palette::Divider, alpha));
+                    x += 8;
+                }
+            }
+            for (const Player* player : rows[side]) {
+                if (x + size > right) break;
+                ImGui::SetCursorScreenPos({x, y});
+                ImGui::PushID(player->id);
+                const bool clicked = ImGui::InvisibleButton("##roster", {size, size});
+                const bool hovered = ImGui::IsItemHovered();
+                ImGui::PopID();
+                TeamPortrait(s, *player, {x, y}, size);
+                const bool ringed = focused == player->id;
+                if (ringed || hovered) draw->AddRect({x - 1, y - 1}, {x + size + 1, y + size + 1}, UiColor::ScaleAlpha(ringed ? Palette::AccentBright : TeamColor(s, *player), alpha), PortraitRounding(size) + 1, 0, ringed ? 1.8f : 1.2f);
+                if (hovered) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    hit = {player, clicked};
+                }
+                x += size + 4;
+            }
+        }
+        return hit;
     }
 
     namespace {

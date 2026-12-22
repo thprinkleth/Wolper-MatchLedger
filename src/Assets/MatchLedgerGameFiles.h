@@ -74,15 +74,6 @@ namespace MatchLedger::GameFiles {
     // them, a multiple of 16, for what the record says of itself. Any thread.
     bool FindBaked(const std::string& key, const std::function<bool(std::span<const std::uint8_t>)>& read);
     void KeepBaked(std::string key, std::function<std::vector<std::uint8_t>(std::size_t ahead)> bytes);
-    // The player's switch for all of that, on unless they turn it off: off, nothing is found or kept, and what was
-    // kept is deleted.
-    void KeepLoads(bool keep);
-    bool KeepsLoads();
-    // The player's switch for loading with what the PC has to spare, on unless they turn it off: outside a match, a
-    // load runs more threads while processors sit idle and more readers of the game's files while memory is free.
-    // Off, or in the browser, every load keeps to the few it always ran.
-    void UseSpare(bool use);
-    bool UsesSpare();
     // How many answers so far were refusals that pass, of a tool that had stopped or wasn't ready: they say nothing of
     // the game's files, so what a load made while this went up is not for KeepBaked.
     unsigned PassingRefusals();

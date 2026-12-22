@@ -87,6 +87,9 @@ namespace MatchLedger::Ui::Detail {
     // Your record: the column each list (champions, players, maps) is sorted by, and which way.
     inline std::array<int, 3> recordSort{1, 1, 1};
     inline std::array<bool, 3> recordAscending{};
+    // History: the column its matches are sorted by (0 the date, 1 the first figure and so on), and which way.
+    inline int historySort = 0;
+    inline bool historyAscending = false;
     // The match being played, or the last one, for the pages that can go back to it.
     inline std::shared_ptr<const Snapshot> liveMatch;
     // The next match followed from a live stream opens on Replay as it arrives.
@@ -170,14 +173,11 @@ namespace MatchLedger::Ui::Detail {
     // Degrees across the free camera's view. Photo mode starts at it and zooms in further on its own.
     inline constexpr float WidestFreeFieldOfView = 120, NarrowestFreeFieldOfView = 60, NarrowestPhotoFieldOfView = 15;
     inline std::atomic<float> freeFieldOfView{WidestFreeFieldOfView};
-    inline std::atomic<bool> showStreaks{true};
     // Experimental: through another player's eyes, everyone else where that player's game had them.
     inline std::atomic<bool> asTheySawIt{false};
-    inline std::atomic<bool> loadReplaysAhead{true};
     // A clip's stretch is being chosen on Replay, where Esc closes its menu.
     inline std::atomic<bool> clipChoosing{false};
-    // Clip export: whether it is offered, and what its menu was last set to (ClipSettings).
-    inline std::atomic<bool> clipExport{true};
+    // What the clip menu was last set to (ClipSettings).
     inline std::atomic<int> clipSize{1};
     inline std::atomic<int> clipRate{1};
     inline std::atomic<bool> clipUnderLimit{false};

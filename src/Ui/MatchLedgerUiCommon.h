@@ -245,8 +245,10 @@ namespace MatchLedger::Ui::Detail {
     void WhoCell(const Player& p, ImVec2 at, float width, float height, float scale = 1.0f);
     // Kills strong, deaths and assists after them, ending at `right`.
     void KdaText(const Player& p, float right, float y);
-    // A box of the page's background colour, as the match pages' panels are.
-    void PanelBox(ImVec2 at, ImVec2 size);
+    // The match pages' panels: a card's ground and light rim (UiWidgets::BeginCard) under content laid out by hand.
+    // Without `rim` where rows are tinted out to the box's edge; PanelRim then goes over them.
+    void PanelBox(ImVec2 at, ImVec2 size, bool rim = true);
+    void PanelRim(ImVec2 at, ImVec2 size);
     // A panel's heading, in the box's top-left corner.
     void PanelLabel(ImVec2 at, const std::string& text, ImU32 color = Palette::TextMuted);
     float PanelPadding();
@@ -303,6 +305,17 @@ namespace MatchLedger::Ui::Detail {
     float HeightLeft(float top, float pageHeight);
     std::pair<int, int> Sides(const Snapshot& s);
     std::vector<const Player*> PlayersByTeam(const Snapshot& s);
+    // Each side's players, yours first, with you at its head.
+    std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s);
+
+    struct RosterHit {
+        const Player* hovered = nullptr;
+        bool clicked = false;
+    };
+
+    // Everyone in the match as small portraits in a bar `height` tall, a line between the teams and a ring round the
+    // one `focused`, as far as fit before `right`: the way a page picks a player. The caller says what a click does.
+    RosterHit Roster(const Snapshot& s, ImVec2 at, float height, float right, int focused);
     std::string Percent(double value);
     const Category& CategoryNamed(std::string_view title);
     std::vector<const Player*> Ranked(const Snapshot& s, const Category& c, std::size_t limit, bool includeZero);

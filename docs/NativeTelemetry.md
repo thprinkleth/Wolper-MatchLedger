@@ -342,7 +342,7 @@ Added 2026-12-21, from `r_nKillstreak`, which the state stream already held, so 
 - **Overhead bars** (`UIWorldOverlay`, `0x141691500`), from 5, for anyone whose bar shows: `worldoverlay`'s `Streak` clip at the bar's right end, whose flame goes from 40 to 80% opacity and back over 47 frames under a count that stays whole.
 - **The watched player's health bar** (`UIHudPlayer`, `0x141520670`), from the first kill: the count over "STREAK", with a faint larger count and the glow `hud_i526` behind it, in over 1 s and out over 0.5 s. Nothing in this build sets `m_bDisableKillStreakUI`.
 
-ImGui has one blend, so the "add" copies go through a draw callback (`HudArt::AddBlend`), which `KillcamLayer` recognises in the lists it draws itself. The browser's renderer can't and blends them as usual. A **Kill streaks** switch under Replays turns all three off.
+ImGui has one blend, so the "add" copies go through a draw callback (`HudArt::AddBlend`), which `KillcamLayer` recognises in the lists it draws itself. The browser's renderer can't and blends them as usual.
 
 ## Abilities, emotes and outlines in the 3D view
 

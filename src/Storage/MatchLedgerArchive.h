@@ -61,6 +61,10 @@ namespace MatchLedger::Archive {
         int deaths = 0;
         int assists = 0;
         std::int64_t damage = 0;
+        std::int64_t damageTaken = 0;
+        std::int64_t healing = 0;
+        std::int64_t shielding = 0;
+        int objective = 0;
         // Players the cheat check flagged, and the worst of their findings.
         int flagged = 0;
         Detection worstFlag = Detection::Unavailable;

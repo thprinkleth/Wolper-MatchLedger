@@ -196,11 +196,12 @@ namespace MatchLedger::Ui::Detail {
 
             const float height = layout.headerHeight + layout.rowHeight * static_cast<float>(members.size()) + Px(TeamBoxEnd);
             const auto at = ImGui::GetCursorScreenPos();
-            PanelBox(at, {width, height});
+            PanelBox(at, {width, height}, false);
             TeamHeader(s, first, layout, at);
             ImGui::SetCursorScreenPos({at.x, at.y + layout.headerHeight});
             for (const Player* p : members)
                 PlayerRow(s, *p, layout, width);
+            PanelRim(at, {width, height});
             ImGui::SetCursorScreenPos({at.x, at.y + height});
             ImGui::Dummy({width, 0});
         }

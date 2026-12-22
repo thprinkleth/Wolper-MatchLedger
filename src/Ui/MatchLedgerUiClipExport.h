@@ -39,7 +39,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     };
 
 #ifdef _WIN32
-    // The setting is on and this renderer can draw the view.
+    // This renderer can draw the view.
     bool Offered();
     // Why no clip of this match can be saved now, for a tooltip. Null when one can.
     const char* Unavailable(const Snapshot& s);

@@ -1538,45 +1538,15 @@ namespace MatchLedger::Ui {
                     fightClock = play.start;
                     StartPlayIntro(s, *matchPlay, play);
                 }
-                {
-                    const auto rows = TeamRows(s);
-                    const float iconSize = (std::min)(LineIcon() + 2, barHeight - 4);
-                    const float iconY = barAt.y + (barHeight - iconSize) * 0.5f;
-                    float rx = barAt.x;
-                    for (int side = 0; side < 2; ++side) {
-                        if (side == 1 && !rows[0].empty() && !rows[1].empty()) {
-                            rx += 4;
-                            if (rx + 12 < rightX) {
-                                draw->AddLine({rx, barAt.y + 4}, {rx, barAt.y + barHeight - 4}, UiColor::ScaleAlpha(Palette::Divider, alpha));
-                                rx += 8;
-                            }
-                        }
-                        for (const auto* player : rows[side]) {
-                            if (rx + iconSize > rightX) break;
-                            const bool watchable = show3D && CanWatch(s, *fight, *player);
-                            const bool focused = fightWatching ? fightWatching == player->id : selected == player->id;
-                            ImGui::SetCursorScreenPos({rx, iconY});
-                            ImGui::PushID(player->id + 9000);
-                            const bool clicked = ImGui::InvisibleButton("##pov", {iconSize, iconSize});
-                            const bool hovered = ImGui::IsItemHovered();
-                            ImGui::PopID();
-                            TeamPortrait(s, *player, {rx, iconY}, iconSize);
-                            if (focused || hovered) {
-                                const ImU32 ring = focused ? Palette::AccentBright : TeamColor(s, *player);
-                                draw->AddRect({rx - 1, iconY - 1}, {rx + iconSize + 1, iconY + iconSize + 1}, UiColor::ScaleAlpha(ring, alpha), PortraitRounding(iconSize) + 1, 0, focused ? 1.8f : 1.2f);
-                            }
-                            if (hovered) {
-                                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                                std::string tip = PlayerName(*player) + "  (" + ChampionName(*player) + ")";
-                                if (watchable) tip += "\nClick for first-person view";
-                                UiWidgets::Tooltip(tip.c_str());
-                            }
-                            if (clicked) {
-                                SelectPlayer(*player);
-                                if (watchable) WatchPlayer(s, *fight, player->id);
-                            }
-                            rx += iconSize + 4;
-                        }
+                const RosterHit roster = Roster(s, barAt, barHeight, rightX, fightWatching ? fightWatching : selected);
+                if (const Player* player = roster.hovered) {
+                    const bool watchable = show3D && CanWatch(s, *fight, *player);
+                    std::string tip = PlayerName(*player) + "  (" + ChampionName(*player) + ")";
+                    if (watchable) tip += "\nClick for first-person view";
+                    UiWidgets::Tooltip(tip.c_str());
+                    if (roster.clicked) {
+                        SelectPlayer(*player);
+                        if (watchable) WatchPlayer(s, *fight, player->id);
                     }
                 }
 

@@ -2,7 +2,6 @@
 #include <utility>
 #include "Product/MatchLedgerQuality.h"
 #include "Product/MatchLedgerRuntime.h"
-#include "Assets/MatchLedgerGameFiles.h"
 #include "Audio/MatchLedgerSoundPlayer.h"
 #ifdef _WIN32
 #include "Storage/MatchLedgerLiveUpload.h"
@@ -56,7 +55,6 @@ namespace {
 
     MatchLedger::Ui::ClipSettings ClipSettingsFrom(const Json& json) {
         MatchLedger::Ui::ClipSettings settings;
-        settings.offered = json.value("offered", settings.offered);
         settings.size = json.value("size", settings.size);
         settings.rate = json.value("rate", settings.rate);
         settings.underLimit = json.value("underLimit", settings.underLimit);
@@ -66,7 +64,7 @@ namespace {
     }
 
     Json ClipSettingsJson(const MatchLedger::Ui::ClipSettings& settings) {
-        return {{"offered", settings.offered}, {"size", settings.size}, {"rate", settings.rate}, {"underLimit", settings.underLimit}, {"limitMiB", settings.limit}, {"hud", settings.hud}};
+        return {{"size", settings.size}, {"rate", settings.rate}, {"underLimit", settings.underLimit}, {"limitMiB", settings.limit}, {"hud", settings.hud}};
     }
 
 #ifdef _WIN32
@@ -99,11 +97,7 @@ namespace {
         MatchLedger::Ui::SetEnemiesThroughWalls(true);
         MatchLedger::Ui::SetShowRings(false);
         MatchLedger::Ui::SetFreeFieldOfView(120);
-        MatchLedger::Ui::SetShowStreaks(true);
         MatchLedger::Ui::SetAsTheySawIt(false);
-        MatchLedger::Ui::SetLoadReplaysAhead(true);
-        MatchLedger::GameFiles::KeepLoads(true);
-        MatchLedger::GameFiles::UseSpare(true);
         MatchLedger::Ui::SetClipExportSettings({});
         MatchLedger::Ui::SetSetupDone(false);
         MatchLedger::Quality::SetPreset(MatchLedger::Quality::Preset::MatchGame);
@@ -134,11 +128,7 @@ namespace {
             if (features.contains("matchLedgerEnemiesThroughWalls")) MatchLedger::Ui::SetEnemiesThroughWalls(features.at("matchLedgerEnemiesThroughWalls").get<bool>());
             if (features.contains("matchLedgerCirclesUnderPlayers")) MatchLedger::Ui::SetShowRings(features.at("matchLedgerCirclesUnderPlayers").get<bool>());
             if (features.contains("matchLedgerFreeCameraFov")) MatchLedger::Ui::SetFreeFieldOfView(features.at("matchLedgerFreeCameraFov").get<float>());
-            if (features.contains("matchLedgerKillStreaks")) MatchLedger::Ui::SetShowStreaks(features.at("matchLedgerKillStreaks").get<bool>());
             if (features.contains("matchLedgerAsTheySawIt")) MatchLedger::Ui::SetAsTheySawIt(features.at("matchLedgerAsTheySawIt").get<bool>());
-            if (features.contains("matchLedgerLoadReplaysAhead")) MatchLedger::Ui::SetLoadReplaysAhead(features.at("matchLedgerLoadReplaysAhead").get<bool>());
-            if (features.contains("matchLedgerKeepLoads")) MatchLedger::GameFiles::KeepLoads(features.at("matchLedgerKeepLoads").get<bool>());
-            if (features.contains("matchLedgerUseSpare")) MatchLedger::GameFiles::UseSpare(features.at("matchLedgerUseSpare").get<bool>());
             if (features.contains("matchLedgerClipExport") && features.at("matchLedgerClipExport").is_object()) MatchLedger::Ui::SetClipExportSettings(ClipSettingsFrom(features.at("matchLedgerClipExport")));
             if (features.contains("matchLedgerSetupDone")) MatchLedger::Ui::SetSetupDone(features.at("matchLedgerSetupDone").get<bool>());
             if (features.contains("matchLedgerViewQuality") && features.at("matchLedgerViewQuality").is_string()) MatchLedger::Quality::SetPreset(QualityFromName(features.at("matchLedgerViewQuality").get<std::string>()));
@@ -165,11 +155,7 @@ namespace {
         features["matchLedgerEnemiesThroughWalls"] = MatchLedger::Ui::EnemiesThroughWalls();
         features["matchLedgerCirclesUnderPlayers"] = MatchLedger::Ui::ShowRings();
         features["matchLedgerFreeCameraFov"] = MatchLedger::Ui::FreeFieldOfView();
-        features["matchLedgerKillStreaks"] = MatchLedger::Ui::ShowStreaks();
         features["matchLedgerAsTheySawIt"] = MatchLedger::Ui::AsTheySawIt();
-        features["matchLedgerLoadReplaysAhead"] = MatchLedger::Ui::LoadReplaysAhead();
-        features["matchLedgerKeepLoads"] = MatchLedger::GameFiles::KeepsLoads();
-        features["matchLedgerUseSpare"] = MatchLedger::GameFiles::UsesSpare();
         features["matchLedgerClipExport"] = ClipSettingsJson(MatchLedger::Ui::ClipExportSettings());
         features["matchLedgerSetupDone"] = MatchLedger::Ui::SetupDone();
         features["matchLedgerViewQuality"] = QualityName(MatchLedger::Quality::CurrentPreset());

@@ -11,7 +11,7 @@ Press **Left Alt** and choose **Match Ledger**. Recording starts on its own when
 - **Stats** – everything for every player, best in each row in bold.
 - **Replay** – Rewatch the match in the main menu, next draft or directly in the game. Also allows you to replay the current match with a 1-minute delay. **Photo mode** (or **P** in fullscreen) hides the HUD, outlines and circles for clean screenshots; scroll to zoom.
 - **Cheat check** – flags players as **Cheater** or **Suspicious**. Everything is calculated locally so take every finding with a grain of salt.
-- **History** – every saved match by day, your win rate and the players you keep meeting. Click a match to open it, or **Replay** to go straight to its replay.
+- **History** – every saved match by day, your win rate and the players you keep meeting. Click a match to open it, or a column title (K / D / A, Damage, Healing, ...) to put your best matches first.
 - **Settings** – switches for everything below.
 
 ## In-game extras

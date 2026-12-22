@@ -37,48 +37,6 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        // The players side by side, allies then enemies.
-        void Picker(const Snapshot& s, const Player& shown, float width) {
-            const auto at = ImGui::GetCursorScreenPos();
-            const float height = Px(44);
-            const float teamGap = Px(20);
-            const float gap = Px(2);
-            const auto players = PlayersByTeam(s);
-            const int firstTeam = Sides(s).first;
-            const bool split = std::any_of(players.begin(), players.end(), [firstTeam](const Player* p) { return p->team != firstTeam; }) && players.front()->team == firstTeam;
-            const float count = static_cast<float>(players.size());
-            const float pickWidth = (width - (split ? teamGap : 0) - gap * (count - 1)) / count;
-            auto* draw = ImGui::GetWindowDrawList();
-            const float alpha = ImGui::GetStyle().Alpha;
-            const float portrait = Px(34);
-            float x = at.x;
-            bool passedGap = false;
-            for (const Player* p : players) {
-                if (split && !passedGap && p->team != firstTeam) {
-                    passedGap = true;
-                    x += teamGap;
-                }
-                const ImVec2 from(x, at.y);
-                const ImVec2 to(x + pickWidth, at.y + height);
-                const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(from, to);
-                if (p->id == shown.id)
-                    draw->AddRectFilled(from, to, UiColor::ScaleAlpha(Palette::Fill, alpha), Px(10));
-                else if (hovered)
-                    draw->AddRectFilled(from, to, UiColor::ScaleAlpha(Palette::BoxHover, alpha), Px(10));
-                Portrait(p->champion, {x + Px(5), at.y + (height - portrait) * 0.5f}, portrait);
-                const float textX = x + Px(5) + portrait + Px(8);
-                const float textWidth = (std::max)(0.0f, to.x - textX - Px(6));
-                TextAt({textX, at.y + (height - ImGui::GetTextLineHeight() * 0.93f) * 0.5f}, textWidth, PlayerName(*p), TeamColor(s, *p), true, 0.93f);
-                ImGui::SetCursorScreenPos(from);
-                ImGui::PushID(p->id);
-                if (ImGui::InvisibleButton("##pick", {pickWidth, height})) SelectPlayer(*p);
-                if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::PopID();
-                x += pickWidth + gap;
-            }
-            ImGui::SetCursorScreenPos({at.x, at.y + height});
-        }
-
         struct Figure {
             std::string value;
             const char* label;
@@ -348,11 +306,12 @@ namespace MatchLedger::Ui::Detail {
             const float identWidth = Px(268);
             const float itemsWidth = Px(150);
             const float itemGap = Px(16);
-            const float actionsRoom = Px(210);
+            const float barHeight = ImGui::GetFrameHeight();
+            const float barGap = Px(14);
             const PlayerLoadout& loadout = LoadoutOf(s, p);
-            // The buttons sit beside the lives. The items stand at the right edge in two columns, so they are no
-            // taller than the cards; as the menu narrows in one, then under the cards, then the cards, items and lives
-            // go under the figures, with the buttons beside the figures.
+            // Along the top, everyone in the match to pick from and the buttons, as on Replay's card. The items stand
+            // at the right edge in two columns, so they are no taller than the cards; as the menu narrows in one, then
+            // under the cards, then the cards, items and lives go under the figures.
             const float smallest = CardSizesFor(0).width;
             const bool stacked = inner - identWidth - columnGap < smallest;
             const float beside = stacked ? inner : inner - identWidth - columnGap;
@@ -375,26 +334,25 @@ namespace MatchLedger::Ui::Detail {
             const float livesHeight = LivesHeight();
             const float identHeight = IdentHeight();
             const float besideHeight = loadoutHeight + rowGap + livesHeight;
-            const float height = padTop + (stacked ? identHeight + rowGap + besideHeight : (std::max)(identHeight, besideHeight)) + padBottom;
+            const float height = padTop + barHeight + barGap + (stacked ? identHeight + rowGap + besideHeight : (std::max)(identHeight, besideHeight)) + padBottom;
             PanelBox(at, {width, height});
 
-            const float top = at.y + padTop;
             const float left = at.x + padX;
+            const float actionsLeft = Actions(s, p, left + inner, at.y + padTop, inner * 0.5f);
+            const RosterHit roster = Roster(s, {left, at.y + padTop}, barHeight, actionsLeft - columnGap, p.id);
+            if (const Player* other = roster.hovered) {
+                UiWidgets::Tooltip((PlayerName(*other) + "  (" + ChampionName(*other) + ")").c_str());
+                if (roster.clicked) SelectPlayer(*other);
+            }
+
+            const float top = at.y + padTop + barHeight + barGap;
             Ident(s, p, {left, top}, identWidth);
             const float cardsX = stacked ? left : left + identWidth + columnGap;
             const float cardsY = stacked ? top + identHeight + rowGap : top;
             Cards(loadout, {cardsX, cardsY}, sizes);
             const float itemsX = itemsBeside ? left + inner - itemsBlock(itemColumns) : cardsX;
             Items(loadout, {itemsX, itemsBeside ? cardsY : cardsY + cardsHeight + rowGap}, itemsWidth, itemColumns, itemGap);
-            const float livesTop = at.y + height - padBottom - livesHeight;
-            if (stacked) {
-                const float actionsLeft = left + identWidth + columnGap;
-                Actions(s, p, left + inner, top, left + inner - actionsLeft);
-                Lives(s, p, {cardsX, livesTop}, left + inner - cardsX);
-            } else {
-                const float actionsLeft = Actions(s, p, left + inner, livesTop + livesHeight - ImGui::GetFrameHeight(), actionsRoom);
-                Lives(s, p, {cardsX, livesTop}, actionsLeft - columnGap - cardsX);
-            }
+            Lives(s, p, {cardsX, at.y + height - padBottom - livesHeight}, left + inner - cardsX);
             ImGui::SetCursorScreenPos({at.x, at.y + height});
             return height;
         }
@@ -849,8 +807,10 @@ namespace MatchLedger::Ui::Detail {
             const float hitWidth = Px(44);
             const float chevronWidth = Px(12);
             const float gap = Px(10);
-            const float barsLeft = icon + gap + nameWidth + gap;
-            const float hitRight = width - chevronWidth - gap;
+            // The arrow that opens a row stands before its portrait.
+            const float iconLeft = chevronWidth + Px(8);
+            const float barsLeft = iconLeft + icon + gap + nameWidth + gap;
+            const float hitRight = width;
             const float killsRight = hitRight - hitWidth - gap;
             const float barsWidth = killsRight - killsWidth - gap - barsLeft;
             const float half = (std::max)(0.0f, (barsWidth - gap) * 0.5f);
@@ -917,8 +877,8 @@ namespace MatchLedger::Ui::Detail {
                 const float centre = at.y + rowHeight * 0.5f;
                 const float barY = centre - barHeight * 0.5f;
                 const float textY = centre - line * 0.5f;
-                Portrait(other.champion, {at.x, centre - icon * 0.5f}, icon);
-                TextAt({at.x + icon + gap, textY}, nameWidth, PlayerName(other), Palette::Text, false, 0.96f);
+                Portrait(other.champion, {at.x + iconLeft, centre - icon * 0.5f}, icon);
+                TextAt({at.x + iconLeft + icon + gap, textY}, nameWidth, PlayerName(other), Palette::Text, false, 0.96f);
                 const float middle = at.x + barsLeft + half;
                 const float taken = span * static_cast<float>(row.taken.damage / largest);
                 const float dealt = span * static_cast<float>(row.dealt.damage / largest);
@@ -940,10 +900,11 @@ namespace MatchLedger::Ui::Detail {
                 const bool hasRate = !p.ProjectileWeapon() && row.dealt.aim.shots >= 10;
                 RightText(at.x + hitRight, textY, hasRate ? Rate(row.dealt.aim.hits, row.dealt.aim.shots) : "-", hasRate ? Palette::Text : Palette::TextFaint, false, 0.96f);
                 if (split) {
-                    // Points down while the row is shut and turns over to point up as it opens.
-                    const ImVec2 mark(at.x + width - chevronWidth * 0.5f, centre);
-                    const float cosine = std::cos(progress * IM_PI);
-                    const float sine = std::sin(progress * IM_PI);
+                    // Points at the row while it is shut and turns down as it opens.
+                    const ImVec2 mark(at.x + chevronWidth * 0.5f, centre);
+                    const float turn = (progress - 1) * IM_PI * 0.5f;
+                    const float cosine = std::cos(turn);
+                    const float sine = std::sin(turn);
                     ImVec2 points[] = {{-Px(4.5f), -Px(2.5f)}, {0.0f, Px(2.5f)}, {Px(4.5f), -Px(2.5f)}};
                     for (ImVec2& point : points)
                         point = {mark.x + point.x * cosine - point.y * sine, mark.y + point.x * sine + point.y * cosine};
@@ -995,11 +956,8 @@ namespace MatchLedger::Ui::Detail {
                 ImGui::SetScrollY(0);
             }
             const float inner = ScrollInner();
-            const float gap = Px(12);
-            Picker(s, p, inner);
-            ImGui::Dummy({inner, gap});
             Hero(s, p, inner);
-            ImGui::Dummy({inner, gap});
+            ImGui::Dummy({inner, Px(12)});
             Panels(s, p, inner);
         }
         EndPageScroll();

@@ -70,18 +70,46 @@ namespace MatchLedger::Ui::Detail {
 
         MatchFilter matchFilter;
 
-        // The saved matches that pass the filter and the search, kept until either or the saved matches change.
+        // Your numbers in a match, as the columns History's rows end in and sort by.
+        struct MatchFigure {
+            const char* title;
+            const char* help;
+            float fonts; // Its width in font sizes.
+            double (*value)(const Archive::MatchRow&);
+        };
+
+        // The scoreboard's figures in its order. A narrow list drops them from the end, down to FiguresKept.
+        constexpr MatchFigure MatchFigures[] = {
+            {"K / D / A", "Sorts by kills and assists per death", 5.5f, [](const Archive::MatchRow& row) { return static_cast<double>(row.kills + row.assists) / (std::max)(1, row.deaths); }},
+            {"Damage", nullptr, 5, [](const Archive::MatchRow& row) { return static_cast<double>(row.damage); }},
+            {"Taken", "Damage taken", 5, [](const Archive::MatchRow& row) { return static_cast<double>(row.damageTaken); }},
+            {"Healing", nullptr, 5, [](const Archive::MatchRow& row) { return static_cast<double>(row.healing); }},
+            {"Shielding", nullptr, 5, [](const Archive::MatchRow& row) { return static_cast<double>(row.shielding); }},
+            {"Objective", "Objective time", 5, [](const Archive::MatchRow& row) { return static_cast<double>(row.objective); }},
+        };
+        constexpr std::size_t MatchFigureCount = std::size(MatchFigures);
+        constexpr std::size_t FiguresKept = 2;
+
+        // The figure the matches are sorted by, or null while they are listed by date.
+        const MatchFigure* SortedFigure(int sort) {
+            return sort > 0 && sort <= static_cast<int>(MatchFigureCount) ? &MatchFigures[static_cast<std::size_t>(sort - 1)] : nullptr;
+        }
+
+        // The saved matches that pass the filter and the search in the order asked for, kept until any of those or the
+        // saved matches change.
         struct MatchList {
             std::shared_ptr<const Archive::Summary> from;
             MatchFilter filter;
             std::string needle;
             bool unfinished = false;
+            int sort = 0;
+            bool ascending = false;
             std::size_t deleted = 0;
             float rowHeight = 0;
             std::vector<ListedItem> items;
             std::size_t matches = 0;
             float height = 0;
-            // A new search starts at the top of what it found.
+            // A new search or order starts at the top of what it found.
             bool atTop = false;
         };
 
@@ -109,6 +137,16 @@ namespace MatchLedger::Ui::Detail {
             if (LocalDay(now - 86400, yesterday) && yesterday.tm_year == day.tm_year && yesterday.tm_yday == day.tm_yday) return "Yesterday";
             char buffer[64];
             return std::strftime(buffer, sizeof(buffer), today.tm_year == day.tm_year ? "%A, %d %B" : "%A, %d %B %Y", &day) ? buffer : "Date unknown";
+        }
+
+        // The day as a row has room for it, or empty where it is unknown.
+        std::string ShortDay(std::int64_t unix) {
+            std::tm day{};
+            if (!LocalDay(unix, day)) return {};
+            std::tm today{};
+            const bool thisYear = LocalDay(static_cast<std::int64_t>(std::time(nullptr)), today) && today.tm_year == day.tm_year;
+            char buffer[32];
+            return std::strftime(buffer, sizeof(buffer), thisYear ? "%d %b" : "%d %b %Y", &day) ? buffer : std::string{};
         }
 
         std::string ClockTime(std::int64_t unix) {
@@ -172,34 +210,63 @@ namespace MatchLedger::Ui::Detail {
 
         void BuildMatchList(float rowHeight, float dayHeight) {
             const std::string needle = Text::Lower(std::string_view(matchSearch));
-            if (matchList.from == archive && matchList.filter == matchFilter && matchList.needle == needle && matchList.unfinished == showUnfinished && matchList.deleted == deletedMatches.size() && matchList.rowHeight == rowHeight) return;
+            if (matchList.from == archive && matchList.filter == matchFilter && matchList.needle == needle && matchList.unfinished == showUnfinished && matchList.sort == historySort && matchList.ascending == historyAscending && matchList.deleted == deletedMatches.size() && matchList.rowHeight == rowHeight) return;
 
             const auto& rows = archive->matches;
             if (matchList.from != archive) {
                 std::erase_if(deletedMatches, [&rows](const fs::path& path) { return std::none_of(rows.begin(), rows.end(), [&path](const Archive::MatchRow& row) { return row.path == path; }); });
             }
-            const bool searched = matchList.filter != matchFilter || matchList.needle != needle || matchList.unfinished != showUnfinished;
-            matchList = {archive, matchFilter, needle, showUnfinished, deletedMatches.size(), rowHeight, {}, 0, 0, searched};
-            std::string day;
-            std::size_t dayItem = NoRow;
-            std::vector<int> pictures;
+            const bool searched = matchList.filter != matchFilter || matchList.needle != needle || matchList.unfinished != showUnfinished || matchList.sort != historySort || matchList.ascending != historyAscending;
+            matchList = {archive, matchFilter, needle, showUnfinished, historySort, historyAscending, deletedMatches.size(), rowHeight, {}, 0, 0, searched};
+
+            struct Found {
+                std::size_t row;
+                std::size_t player;
+            };
+            std::vector<Found> found;
             for (std::size_t index = 0; index < rows.size(); ++index) {
                 const auto& row = rows[index];
                 if (!showUnfinished && row.result == Result::Unknown) continue;
                 if (std::find(deletedMatches.begin(), deletedMatches.end(), row.path) != deletedMatches.end()) continue;
                 std::size_t player = NoRow;
-                if (!PassesFilter(row, player) || !Matches(row, needle, player)) continue;
-                if (std::string label = DayLabel(row.finishedAt); label != day) {
-                    day = label;
-                    dayItem = matchList.items.size();
-                    matchList.items.push_back({NoRow, std::move(label), matchList.height, dayHeight});
-                    matchList.height += dayHeight;
+                if (PassesFilter(row, player) && Matches(row, needle, player)) found.push_back({index, player});
+            }
+
+            // The saved matches come newest first, and those level on a figure stay so. A match watched without
+            // playing has no figures and goes last.
+            const MatchFigure* figure = SortedFigure(historySort);
+            if (figure) {
+                std::stable_sort(found.begin(), found.end(), [&rows, figure](const Found& a, const Found& b) {
+                    const Archive::MatchRow& left = rows[a.row];
+                    const Archive::MatchRow& right = rows[b.row];
+                    if (left.champion.empty() || right.champion.empty()) return !left.champion.empty() && right.champion.empty();
+                    const double leftValue = figure->value(left);
+                    const double rightValue = figure->value(right);
+                    return historyAscending ? leftValue < rightValue : leftValue > rightValue;
+                });
+            } else if (historyAscending) {
+                std::reverse(found.begin(), found.end());
+            }
+
+            std::string day;
+            std::size_t dayItem = NoRow;
+            std::vector<int> pictures;
+            for (const Found& match : found) {
+                const auto& row = rows[match.row];
+                // Days head the matches only while they are in the order they were played.
+                if (!figure) {
+                    if (std::string label = DayLabel(row.finishedAt); label != day) {
+                        day = label;
+                        dayItem = matchList.items.size();
+                        matchList.items.push_back({NoRow, std::move(label), matchList.height, dayHeight});
+                        matchList.height += dayHeight;
+                    }
+                    matchList.items[dayItem].wins += row.result == Result::Win;
+                    matchList.items[dayItem].losses += row.result == Result::Loss;
                 }
-                matchList.items[dayItem].wins += row.result == Result::Win;
-                matchList.items[dayItem].losses += row.result == Result::Loss;
                 const int picture = HudArt::MapPictureOf(row.map);
                 if (picture >= 0 && std::find(pictures.begin(), pictures.end(), picture) == pictures.end()) pictures.push_back(picture);
-                matchList.items.push_back({index, {}, matchList.height, rowHeight, player, 0, 0, picture});
+                matchList.items.push_back({match.row, {}, matchList.height, rowHeight, match.player, 0, 0, picture});
                 matchList.height += rowHeight;
                 ++matchList.matches;
             }
@@ -864,6 +931,79 @@ namespace MatchLedger::Ui::Detail {
             return width;
         }
 
+        // The figures a list shows, as indices into MatchFigures.
+        struct ShownFigures {
+            std::array<std::size_t, MatchFigureCount> index{};
+            std::size_t count = 0;
+        };
+
+        float FigureGap() {
+            return ImGui::GetFontSize();
+        }
+
+        // The first `count` figures; the one sorted by takes the last place where it would be left out.
+        ShownFigures FirstFigures(std::size_t count) {
+            ShownFigures shown;
+            shown.count = count;
+            for (std::size_t slot = 0; slot < count; ++slot)
+                shown.index[slot] = slot;
+            if (historySort > static_cast<int>(count) && SortedFigure(historySort)) shown.index[count - 1] = static_cast<std::size_t>(historySort - 1);
+            return shown;
+        }
+
+        float FiguresWidth(const ShownFigures& shown) {
+            float width = FigureGap() * static_cast<float>(shown.count - 1);
+            for (std::size_t slot = 0; slot < shown.count; ++slot)
+                width += MatchFigures[shown.index[slot]].fonts * ImGui::GetFontSize();
+            return width;
+        }
+
+        ShownFigures FiguresWithin(float room) {
+            std::size_t count = MatchFigureCount;
+            while (count > FiguresKept && FiguresWidth(FirstFigures(count)) > room)
+                --count;
+            return FirstFigures(count);
+        }
+
+        // The titles over the list, each sorting by its column: Date over the matches, then the figures, which end
+        // at `right`. Figures come largest first and matches newest first; the same title again turns that round.
+        void MatchHeader(ImVec2 at, float right, const ShownFigures& figures) {
+            const float font = ImGui::GetFontSize();
+            const float height = ImGui::GetTextLineHeight() + Px(10);
+            const auto sortBy = [](int sort) {
+                historyAscending = historySort == sort && !historyAscending;
+                historySort = sort;
+            };
+            if (SortHeader("##byDate", {at.x + 8, at.y}, {font * 4, height}, "Date", !SortedFigure(historySort), historyAscending, false)) sortBy(0);
+            for (std::size_t slot = figures.count; slot-- > 0;) {
+                const MatchFigure& figure = MatchFigures[figures.index[slot]];
+                const int sort = static_cast<int>(figures.index[slot]) + 1;
+                const float width = figure.fonts * font;
+                ImGui::PushID(sort);
+                if (SortHeader("##byFigure", {right - width, at.y}, {width, height}, figure.title, historySort == sort, historyAscending, true, figure.help)) sortBy(sort);
+                ImGui::PopID();
+                right -= width + FigureGap();
+            }
+            ImGui::SetCursorScreenPos({at.x, at.y + height});
+        }
+
+        // Your figures in a match under their titles, written as the scoreboard writes them. The one sorted by is strong.
+        void FigureCells(const Archive::MatchRow& row, const ShownFigures& figures, float right, float y) {
+            for (std::size_t slot = figures.count; slot-- > 0;) {
+                const std::size_t index = figures.index[slot];
+                const bool sorted = historySort == static_cast<int>(index) + 1;
+                if (index == 0) {
+                    const std::string rest = " / " + std::to_string(row.deaths) + " / " + std::to_string(row.assists);
+                    RightText(right, y, rest, sorted ? Palette::Text : Palette::TextMuted, sorted);
+                    RightText(right - TextWidth(rest, sorted), y, std::to_string(row.kills), Palette::Text, true);
+                } else {
+                    const double value = MatchFigures[index].value(row);
+                    RightText(right, y, Number(value), value > 0 ? Palette::Text : Palette::TextFaint, sorted);
+                }
+                right -= MatchFigures[index].fonts * ImGui::GetFontSize() + FigureGap();
+            }
+        }
+
         void SavedMatchesCard(ImVec2 size) {
             if (UiWidgets::BeginCard("history", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                 const float inner = ImGui::GetContentRegionAvail().x, font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight();
@@ -914,24 +1054,33 @@ namespace MatchLedger::Ui::Detail {
                     UiWidgets::Notice(UiWidgets::Tone::Neutral, "No match found", "No saved match has that map, date, champion, result, player or ID.");
                 } else {
                     // Columns from the left: your champion, the map and when, the result, both teams and your items, your
-                    // numbers, then delete. A narrow list leaves out the teams and the items.
+                    // figures, then delete.
                     // Delete stands as far in from the row's end as from its top and foot.
                     const float actionInset = std::round((rowHeight - frame) * 0.5f);
                     const float actionWidth = frame + actionInset;
                     const float icon = std::round(rowHeight * 0.72f), textX = 8 + icon + font * 0.9f;
-                    const float statsRight = tableWidth - actionWidth - font * 1.5f, statsWidth = font * 6;
+                    const float statsRight = tableWidth - actionWidth - font * 1.5f;
                     const float mapWidth = font * 11.5f, resultX = textX + mapWidth + font, resultWidth = font * 4;
-                    // The teams and your items take the room between the result and your numbers, at one size: larger as
-                    // the room grows, centred in it.
                     const float shopGap = font;
                     const auto groupWidth = [shopGap](float tile) { return LineupWidth(tile) + shopGap + ShopWidth(tile); };
-                    const float groupLeft = resultX + resultWidth + font, groupRoom = statsRight - statsWidth - font * 2 - groupLeft;
-                    const float tileSize = std::floor(std::clamp((groupRoom - groupWidth(0)) / static_cast<float>(LineupSize + ShopSlotCount), font * 1.6f, font * 2.2f));
+                    const float groupLeft = resultX + resultWidth + font;
+                    const float smallestTile = font * 1.6f;
+                    // A narrowing list drops figures from the end while the teams and your items would get small.
+                    // With only the first figures left those shrink to their smallest and then go instead, and the
+                    // figures that fit beside the map come back.
+                    ShownFigures figures = FiguresWithin(statsRight - font * 2 - groupLeft - groupWidth(std::floor(font * 1.9f)));
+                    // The teams and your items take the room between the result and your figures, at one size: larger
+                    // as the room grows, centred in it.
+                    const float groupRoom = statsRight - FiguresWidth(figures) - font * 2 - groupLeft;
+                    const float tileSize = std::floor(std::clamp((groupRoom - groupWidth(0)) / static_cast<float>(LineupSize + ShopSlotCount), smallestTile, font * 2.2f));
                     const bool showLineup = groupWidth(tileSize) <= groupRoom;
+                    if (!showLineup) figures = FiguresWithin(statsRight - font - textX - mapWidth);
                     const float lineupX = groupLeft + std::round((groupRoom - groupWidth(tileSize)) * 0.5f);
                     const float shopX = lineupX + LineupWidth(tileSize) + shopGap;
+                    const bool byDay = !SortedFigure(historySort);
                     std::optional<std::size_t> toDelete;
                     std::optional<std::size_t> toOpen;
+                    MatchHeader(ImGui::GetCursorScreenPos(), ImGui::GetCursorScreenPos().x + statsRight, figures);
                     if (BeginScrollList("rows")) {
                         auto* listDraw = ImGui::GetWindowDrawList();
                         const bool listHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
@@ -975,9 +1124,11 @@ namespace MatchLedger::Ui::Detail {
 
                             // The map large, when and for how long under it. Without the teams the player found and
                             // the flagged count join that line.
-                            const float mapRight = showLineup ? resultX - font : statsRight - statsWidth - font;
+                            const float mapRight = showLineup ? resultX - font : statsRight - FiguresWidth(figures) - font;
                             TextAt({at.x + textX, firstY}, mapRight - textX, DisplayMapName(row.map), Palette::Text, true, 1.12f);
-                            std::string when = ClockTime(row.finishedAt) + "  /  " + Duration(row.seconds);
+                            // Without the days' headings a match names its own.
+                            const std::string day = byDay ? std::string{} : ShortDay(row.finishedAt);
+                            std::string when = (day.empty() ? day : day + "  /  ") + ClockTime(row.finishedAt) + "  /  " + Duration(row.seconds);
                             if (!showLineup && row.flagged) when += "  /  " + std::to_string(row.flagged) + " flagged";
                             if (!showLineup && item->player != NoRow) when += "  /  " + StreamerMode::PlayerName(row.players[item->player].name);
                             TextAt({at.x + textX, secondY}, mapRight - textX, when, Palette::TextMuted, false, 0.85f);
@@ -996,11 +1147,7 @@ namespace MatchLedger::Ui::Detail {
                                 }
                             }
 
-                            if (!row.champion.empty()) {
-                                const std::string kda = std::to_string(row.kills) + " / " + std::to_string(row.deaths) + " / " + std::to_string(row.assists);
-                                RightText(at.x + statsRight, firstY + line * 0.06f, kda, Palette::Text, true);
-                                RightText(at.x + statsRight, secondY, Compact(static_cast<double>(row.damage)) + " damage", Palette::TextMuted, false, 0.85f);
-                            }
+                            if (!row.champion.empty()) FigureCells(row, figures, at.x + statsRight, at.y + (rowHeight - line) * 0.5f);
                             const float actionX = at.x + tableWidth - actionWidth, buttonY = at.y + (rowHeight - frame) * 0.5f;
                             ImGui::PushID(static_cast<int>(item->row));
                             // The whole row opens the match. Delete shows only on the row under the pointer, so the

@@ -8,7 +8,6 @@
 #include <optional>
 #include <string>
 
-#include "Assets/MatchLedgerGameFiles.h"
 #include "Audio/MatchLedgerSoundPlayer.h"
 #include "FightView/MatchLedgerFightView.h"
 #include "Product/MatchLedgerQuality.h"
@@ -491,15 +490,6 @@ namespace MatchLedger::Ui {
                 int enemies = enemiesThroughWalls.load(std::memory_order_relaxed) ? 1 : 0;
                 if (UiWidgets::SegmentedRow("enemyOutlines", "Enemy outlines", outlines, 2, &enemies, "Teammates always show through walls.")) enemiesThroughWalls.store(enemies == 1, std::memory_order_relaxed);
                 AtomicSwitch("Circles under players", showRings);
-                AtomicSwitch("Kill streaks", showStreaks, "On the portraits at the top and on health bars, as in the game.");
-                AtomicSwitch("Load ahead", loadReplaysAhead, "A past match's replay loads while you look at its other pages, so it's ready to play.");
-#ifdef _WIN32
-                bool keepLoads = GameFiles::KeepsLoads();
-                if (UiWidgets::SwitchRow("Faster loading", &keepLoads, "Keeps maps and champions on disk once a replay has loaded them, up to 4 GB, so the next one opens several times faster. Off deletes them.")) GameFiles::KeepLoads(keepLoads);
-                bool useSpare = GameFiles::UsesSpare();
-                if (UiWidgets::SwitchRow("Load with spare power", &useSpare, "A replay loads sooner by using more of your processor and memory while they are free. In a match, loading always stays light.")) GameFiles::UseSpare(useSpare);
-                AtomicSwitch("Clip export", clipExport, "Saves a play, a killcam or any stretch of a saved match as a video in your Videos folder, from Replay and Plays.");
-#endif
                 AtomicSwitch("Adjust for lag in replay", asTheySawIt, "Experimental!");
                 UiWidgets::EndSection();
             }
@@ -799,14 +789,6 @@ namespace MatchLedger::Ui {
         freeFieldOfView.store(std::clamp(degrees, NarrowestFreeFieldOfView, WidestFreeFieldOfView), std::memory_order_relaxed);
     }
 
-    bool ShowStreaks() {
-        return showStreaks.load(std::memory_order_relaxed);
-    }
-
-    void SetShowStreaks(bool show) {
-        showStreaks.store(show, std::memory_order_relaxed);
-    }
-
     bool AsTheySawIt() {
         return asTheySawIt.load(std::memory_order_relaxed);
     }
@@ -815,20 +797,11 @@ namespace MatchLedger::Ui {
         asTheySawIt.store(on, std::memory_order_relaxed);
     }
 
-    bool LoadReplaysAhead() {
-        return loadReplaysAhead.load(std::memory_order_relaxed);
-    }
-
-    void SetLoadReplaysAhead(bool on) {
-        loadReplaysAhead.store(on, std::memory_order_relaxed);
-    }
-
     ClipSettings ClipExportSettings() {
-        return {clipExport.load(std::memory_order_relaxed), clipSize.load(std::memory_order_relaxed), clipRate.load(std::memory_order_relaxed), clipUnderLimit.load(std::memory_order_relaxed), clipLimit.load(std::memory_order_relaxed), clipHud.load(std::memory_order_relaxed)};
+        return {clipSize.load(std::memory_order_relaxed), clipRate.load(std::memory_order_relaxed), clipUnderLimit.load(std::memory_order_relaxed), clipLimit.load(std::memory_order_relaxed), clipHud.load(std::memory_order_relaxed)};
     }
 
     void SetClipExportSettings(const ClipSettings& settings) {
-        clipExport.store(settings.offered, std::memory_order_relaxed);
         clipSize.store(std::clamp(settings.size, 0, 3), std::memory_order_relaxed);
         clipRate.store(std::clamp(settings.rate, 0, 2), std::memory_order_relaxed);
         clipUnderLimit.store(settings.underLimit, std::memory_order_relaxed);

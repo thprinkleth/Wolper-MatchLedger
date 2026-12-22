@@ -59,8 +59,6 @@ namespace MatchLedger::Archive {
         struct Digest {
             MatchRow row;
             bool hasLocal = false;
-            std::int64_t healing = 0;
-            std::int64_t shielding = 0;
             std::uint64_t hits = 0;
             std::uint64_t shots = 0;
             std::array<double, EquipSlots> damageByAbility{};
@@ -118,8 +116,10 @@ namespace MatchLedger::Archive {
             row.deaths = local->scores.deaths;
             row.assists = local->scores.assists;
             row.damage = local->scores.damage;
-            digest->healing = local->scores.healing;
-            digest->shielding = local->scores.shielding;
+            row.damageTaken = local->scores.EstimatedDamageTaken();
+            row.healing = local->scores.healing;
+            row.shielding = local->scores.shielding;
+            row.objective = local->scores.objective;
             if (local->primaryHits <= local->primaryShots) {
                 digest->hits = local->primaryHits;
                 digest->shots = local->primaryShots;
@@ -171,8 +171,8 @@ namespace MatchLedger::Archive {
             record.deaths += row.deaths;
             record.assists += row.assists;
             record.damage += row.damage;
-            record.healing += match.healing;
-            record.shielding += match.shielding;
+            record.healing += row.healing;
+            record.shielding += row.shielding;
             record.seconds += row.seconds;
             record.hits += match.hits;
             record.shots += match.shots;

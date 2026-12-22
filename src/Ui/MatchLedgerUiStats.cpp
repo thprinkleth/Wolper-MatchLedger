@@ -159,21 +159,29 @@ namespace MatchLedger::Ui::Detail {
             ImGui::SetCursorScreenPos({at.x, end.y});
         }
 
+        // The choice between the groups of stats, at the head of the table's own box. Returns the height it takes.
+        float GroupPicker(float inset, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            float segmentWidth = 0;
+            for (const char* group : Groups)
+                segmentWidth = (std::max)(segmentWidth, TextWidth(group, true) + ImGui::GetFontSize() * 1.6f);
+            int group = statsGroup;
+            ImGui::SetCursorScreenPos({at.x + inset, at.y + Px(12)});
+            if (UiWidgets::Segmented("statsGroup", Groups, GroupCount, &group, (std::min)(width - inset * 2, segmentWidth * GroupCount))) {
+                statsGroup = group;
+                statsSort = -1;
+            }
+            const float height = ImGui::GetItemRectMax().y - at.y;
+            ImGui::SetCursorScreenPos({at.x, at.y + height});
+            ImGui::Dummy({0, 0});
+            return height;
+        }
+
     } // namespace
 
     void StatsPage(const Snapshot& s) {
         const float width = ImGui::GetContentRegionAvail().x;
         statsGroup = std::clamp(statsGroup, 0, GroupCount - 1);
-        float segmentWidth = 0;
-        for (const char* group : Groups)
-            segmentWidth = (std::max)(segmentWidth, TextWidth(group, true) + ImGui::GetFontSize() * 1.6f);
-        int group = statsGroup;
-        if (UiWidgets::Segmented("statsGroup", Groups, GroupCount, &group, segmentWidth * GroupCount)) {
-            statsGroup = group;
-            statsSort = -1;
-        }
-        ImGui::Dummy({width, Px(6)});
-
         const auto boxAt = ImGui::GetCursorScreenPos();
         const float boxHeight = BeginCardsToFoot();
         const ImGuiWindow* menu = ImGui::GetCurrentWindow()->RootWindow;
@@ -185,16 +193,17 @@ namespace MatchLedger::Ui::Detail {
         ImGui::PopStyleVar();
         UiWidgets::FinishSmoothScroll();
         if (open) {
-            const auto columns = GroupColumns(s);
-            const float inner = ScrollInner();
             TableLayout layout;
             layout.padding = Px(10);
+            const float inner = ScrollInner();
+            const float groupsHeight = GroupPicker(layout.padding, inner);
+            const auto columns = GroupColumns(s);
             layout.nameWidth = Px(240);
             layout.cell = (inner - layout.nameWidth) / static_cast<float>((std::max)(std::size_t{1}, columns.size()));
             layout.headerHeight = Px(34);
             layout.teamHeight = Px(30);
-            // Rows shrink so everyone fits above the dock: the header, two team rows, and the end.
-            const float fixed = layout.headerHeight + 2 * layout.teamHeight + Px(10) + ImGui::GetStyle().ItemSpacing.y;
+            // Rows shrink so everyone fits above the dock: the groups, the header, two team rows, and the end.
+            const float fixed = groupsHeight + layout.headerHeight + 2 * layout.teamHeight + Px(10) + ImGui::GetStyle().ItemSpacing.y;
             const float fit = s.players.empty() ? Px(40) : std::floor((aboveDock - fixed) / static_cast<float>(s.players.size()));
             layout.rowHeight = std::clamp(fit, Px(30), Px(42));
             HeaderRow(columns, layout, inner);

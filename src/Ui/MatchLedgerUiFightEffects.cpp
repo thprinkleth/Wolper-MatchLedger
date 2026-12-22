@@ -699,16 +699,6 @@ namespace MatchLedger::Ui::Detail {
         return behind;
     }
 
-    std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s) {
-        const auto [first, second] = Sides(s);
-        std::array<std::vector<const Player*>, 2> rows;
-        for (const auto& [id, p] : s.players)
-            if (p.team >= 0 && (p.team == first || p.team == second)) rows[p.team == first ? 0 : 1].push_back(&p);
-        for (auto& row : rows)
-            std::stable_sort(row.begin(), row.end(), [](const Player* a, const Player* b) { return a->local > b->local; });
-        return rows;
-    }
-
     namespace {
         const Life* NextLife(const Player& p, double clock) {
             const auto next = std::find_if(p.lives.begin(), p.lives.end(), [clock](const Life& life) { return life.start > clock; });
@@ -736,7 +726,6 @@ namespace MatchLedger::Ui::Detail {
         TopBar top;
         const auto clock = static_cast<float>(moment);
         const auto rows = TeamRows(s);
-        const bool streaksShow = showStreaks.load(std::memory_order_relaxed);
         for (std::size_t side = 0; side < rows.size(); ++side) {
             if (!rows[side].empty()) top.teams[side] = rows[side].front()->team;
             for (const Player* p : rows[side]) {
@@ -751,7 +740,7 @@ namespace MatchLedger::Ui::Detail {
                         tile.dead = Playback::DeadAt(states, clock);
                         tile.ult = Playback::UltShareAt(states, clock);
                         tile.respawnIn = Playback::RespawnInAt(states, clock);
-                        if (streaksShow) tile.streak = Playback::StreakAt(states, clock);
+                        tile.streak = Playback::StreakAt(states, clock);
                     } else {
                         tile.dead = DeadByLives(*p, moment);
                         const Life* next = tile.dead ? NextLife(*p, moment) : nullptr;

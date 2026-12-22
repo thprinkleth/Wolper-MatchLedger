@@ -132,6 +132,21 @@ namespace MatchLedger::Ui::Detail {
             ImGui::SetCursorScreenPos({at.x, end.y});
         }
 
+        // How many were flagged, at the head of the table's own box.
+        void Summary(const std::vector<const Player*>& players, const Layout& layout, float width) {
+            const auto flagged = static_cast<std::size_t>(std::count_if(players.begin(), players.end(), [](const Player* p) { return Flagged(*p); }));
+            const auto checked = static_cast<std::size_t>(std::count_if(players.begin(), players.end(), [](const Player* p) { return p->combat.detection != Detection::Unavailable; }));
+            const auto at = ImGui::GetCursorScreenPos();
+            const float left = at.x + layout.padding;
+            const float y = at.y + Px(14);
+            const std::string text = flagged ? Counted(flagged, "player flagged", "players flagged") : checked ? "No one was flagged" : "No data yet";
+            const float textWidth = TextWidth(text, true) + 2;
+            TextAt({left, y}, textWidth, text, flagged ? Palette::Warning : Palette::Text, true);
+            const float countLeft = left + textWidth + Px(10);
+            TextAt({countLeft, y}, at.x + width - layout.padding - countLeft, std::to_string(checked) + " of " + std::to_string(players.size()) + " players checked", Palette::TextMuted);
+            ImGui::SetCursorScreenPos({at.x, y + ImGui::GetTextLineHeight() + Px(6)});
+        }
+
         void Header(const Layout& layout, float width) {
             const auto at = ImGui::GetCursorScreenPos();
             const float scale = 0.89f;
@@ -163,15 +178,6 @@ namespace MatchLedger::Ui::Detail {
         const float width = ImGui::GetContentRegionAvail().x;
         const Layout layout = CheatLayout(s);
         const auto players = PlayersByTeam(s);
-        const auto flagged = static_cast<std::size_t>(std::count_if(players.begin(), players.end(), [](const Player* p) { return Flagged(*p); }));
-        const auto checked = static_cast<std::size_t>(std::count_if(players.begin(), players.end(), [](const Player* p) { return p->combat.detection != Detection::Unavailable; }));
-
-        const auto summaryAt = ImGui::GetCursorScreenPos();
-        const std::string summaryText = flagged ? Counted(flagged, "player flagged", "players flagged") : checked ? "No one was flagged" : "No data yet";
-        const float summaryWidth = TextWidth(summaryText, true) + 2;
-        TextAt({summaryAt.x + layout.padding, summaryAt.y}, summaryWidth, summaryText, flagged ? Palette::Warning : Palette::Text, true);
-        TextAt({summaryAt.x + layout.padding + summaryWidth + Px(10), summaryAt.y}, width, std::to_string(checked) + " of " + std::to_string(players.size()) + " players checked", Palette::TextMuted);
-        ImGui::Dummy({width, ImGui::GetTextLineHeight() + Px(4)});
 
         std::vector<std::pair<std::vector<const Player*>, bool>> teams;
         const auto [first, second] = Sides(s);
@@ -185,7 +191,7 @@ namespace MatchLedger::Ui::Detail {
         // The table is one card down to the foot, which scrolls within itself when the players don't fit.
         const auto boxAt = ImGui::GetCursorScreenPos();
         const float boxHeight = BeginCardsToFoot();
-        PanelBox(boxAt, {width, boxHeight});
+        PanelBox(boxAt, {width, boxHeight}, false);
         UiWidgets::PrepareSmoothScroll("cheatCheck");
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
         const bool open = ImGui::BeginChild("cheatCheck", {width, boxHeight}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
@@ -193,10 +199,12 @@ namespace MatchLedger::Ui::Detail {
         UiWidgets::FinishSmoothScroll();
         if (open) {
             const float inner = ScrollInner();
+            Summary(players, layout, inner);
             Header(layout, inner);
             for (const auto& [rows, isFirst] : teams)
                 TeamRows(s, rows, isFirst, layout, inner);
             ImGui::Dummy({inner, Px(4)});
+            PanelRim(boxAt, {width, boxHeight});
         }
         EndScrollList(true);
         EndPageToFoot();
