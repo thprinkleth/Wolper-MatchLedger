@@ -2381,8 +2381,8 @@ namespace MatchLedger::Ui::Detail {
 
         // Each point's state for the meshes on it the game recolours (TgChaosCapturePoint.Tick): the team holding an active
         // point, from the viewer's side as relationOf takes it, and that team's share of the capture. An active point also
-        // wears the game's ring effect: neutral while nobody holds it, defend while the viewer's side does and attack while
-        // the other side does (the "Context Notify" ring systems), from when that began.
+        // wears the game's ring effect (ATgObjective::TickSpecial), from when that began: neutral while nobody holds it,
+        // defend while the viewer's side does and attack while the other side does. One about to open wears a warning.
         if (const auto* objective = HasObjective(s) ? LastAt(s.streams->Objective().View(), clock) : nullptr; objective && objective->attackers == Playback::NoTeam) {
             if (mayLoad) ObjectiveMap::Request(s.map);
             const auto map = ObjectiveMap::Get(s.map);
@@ -2393,11 +2393,17 @@ namespace MatchLedger::Ui::Detail {
                 return !held ? 0 : point.controlling == ownTeam ? 1 : 2;
             };
 
-            static const std::array<std::array<Effects::Placed, 2>, 3> Rings = {{
-                {{{Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Neutral_Active_A"), 1}, {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Neutral_Active_A_Foreground"), 1}}},
-                {{{Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Defend_Active_A"), 1}, {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Defend_Active_A_Foreground"), 1}}},
-                {{{Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Attack_Active_A"), 1}, {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Attack_Active_A_Foreground"), 1}}},
+            static const std::array<Effects::Placed, 4> Rings = {{
+                {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Neutral_Active_A"), 1},
+                {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Defend_Active_A"), 1},
+                {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Attack_Active_A"), 1},
+                {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Warning_Active_A"), 1},
             }};
+            const auto ringOf = [&statusOf](const CapturePointRecord& point) -> const Effects::Placed* {
+                if (point.status == Playback::PointUnlocking) return &Rings[3];
+                return point.status == Playback::PointActive ? &Rings[static_cast<std::size_t>(statusOf(point))] : nullptr;
+            };
+
             const auto records = s.streams->Objective().View();
             // Points are matched by their place in each list, which only a single point makes certain.
             for (std::size_t index = 0; map && index < recorded && recorded == map->points.size(); ++index) {
@@ -2406,14 +2412,14 @@ namespace MatchLedger::Ui::Detail {
                 const int status = statusOf(point);
                 const bool held = status > 0;
                 picture.points.push_back({{at[0], at[1], at[2]}, status, held ? (std::max)(Playback::CaptureShareOf(*objective, point.controlling), 0.0f) : 0.0f});
-                if (point.status != Playback::PointActive) continue;
+                const Effects::Placed* ring = ringOf(point);
+                if (!ring) continue;
                 float since = objective->at;
-                for (auto record = objective; record != records.data() && index < (record - 1)->pointCount && (record - 1)->points[index].status == Playback::PointActive && statusOf((record - 1)->points[index]) == status; --record)
+                for (auto record = objective; record != records.data() && index < (record - 1)->pointCount && ringOf((record - 1)->points[index]) == ring; --record)
                     since = (record - 1)->at;
-                const auto& ring = Rings[static_cast<std::size_t>(status)];
-                if (mayLoad) Effects::Request(ring);
+                if (mayLoad) Effects::Request(std::span(ring, 1));
                 // At the point itself, which stands about 150 units over its floor: the systems' own offsets bring them down to it.
-                AddEffects(ring, {{at[0], at[1], at[2]}}, clock - since, UntilItGoes, 1, static_cast<std::uint32_t>(index) * 2654435761u, held ? relationOf(point.controlling, NoStreamPlayer) : Effects::Relation::Friendly, picture.effects);
+                AddEffects(std::span(ring, 1), {{at[0], at[1], at[2]}}, clock - since, UntilItGoes, 1, static_cast<std::uint32_t>(index) * 2654435761u, held ? relationOf(point.controlling, NoStreamPlayer) : Effects::Relation::Friendly, picture.effects);
             }
         }
 
