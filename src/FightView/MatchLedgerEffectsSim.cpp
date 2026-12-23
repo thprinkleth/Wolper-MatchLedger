@@ -464,6 +464,37 @@ namespace MatchLedger::Effects {
             return travelled + Length(Of(path.stop) - start);
         }
 
+        // How fast what carries an effect goes, one stretch after another.
+        struct Paces {
+            struct Pace {
+                float until = 1e9f; // Seconds into the effect.
+                float speed = 0;
+            };
+
+            std::array<Pace, 96> each{};
+            std::size_t count = 1;
+        };
+
+        // A projectile's paces from the moment its effect starts: a grenade goes slower with every bounce and then lies still.
+        Paces PacesOf(const ShotFlight::Flight& flight, float from) {
+            constexpr float Longest = 0.1f; // On a curve, whose speed changes all along.
+            Paces paces;
+            paces.count = 0;
+            for (std::size_t i = 0; i < flight.legs.size(); ++i) {
+                const ShotFlight::Leg& leg = flight.legs[i];
+                const float ends = i + 1 < flight.legs.size() ? flight.legs[i + 1].start : flight.ends;
+                float at = (std::max)(i ? leg.start : 0, from);
+                const bool curves = leg.gravity != 0 || leg.drag != 0;
+                const int pieces = curves ? static_cast<int>(std::ceil((ends - at) / Longest)) : 1;
+                const float piece = (ends - at) / static_cast<float>((std::max)(pieces, 1));
+                for (int part = 0; part < pieces && piece > 0 && paces.count < paces.each.size(); ++part) {
+                    paces.each[paces.count++] = {at + piece - from, Length(Of(ShotFlight::StateAt(flight, at + piece / 2).velocity))};
+                    at += piece;
+                }
+            }
+            return paces;
+        }
+
         // The particles an emitter whose rate changes has made by `time` into its loop, with `steady` more a second.
         float MadeBy(const Emitter& emitter, float time, float steady) {
             const std::size_t steps = emitter.made.size() - 1;
@@ -496,18 +527,18 @@ namespace MatchLedger::Effects {
             const float oldest = LivesUntilStopped(emitter, placement) ? -1e9f : now - LongestLife(emitter) - reach;
             if (stop < 0) return;
             // Particles a second: its rate and, while it moves, its share per unit travelled.
-            float speed = 0;
+            Paces paces;
             float travelledSince = -1e9f;
             const bool movingCounts = emitter.perUnit > 0 || emitter.ownRateOnlyStill;
-            if (movingCounts && placement.flight && !placement.flight->legs.empty()) speed = Length(Of(placement.flight->legs.front().velocity));
+            if (movingCounts && placement.flight && !placement.flight->legs.empty()) paces = PacesOf(*placement.flight, placement.flightFrom);
             if (movingCounts && placement.carriedBy && placement.carriedBy->ends > 0) {
                 // The path may reach back to before the effect began, or begin after it where its body came back to life.
                 const ShotFlight::Flight& path = *placement.carriedBy;
                 const float over = std::clamp(placement.age, 0.01f, path.ends);
-                speed = Travelled(path, path.ends - over, emitter.jumpSpeed) / over;
+                paces.each[0].speed = Travelled(path, path.ends - over, emitter.jumpSpeed) / over;
                 travelledSince = now - path.ends;
             }
-            const bool ownRate = emitter.ownRateOnlyStill ? speed <= emitter.movingSpeed : emitter.ownRate;
+            const auto usesOwnRate = [&emitter](float speed) { return emitter.ownRateOnlyStill ? speed <= emitter.movingSpeed : emitter.ownRate; };
             const float delay = LoopDelay(emitter, systemDelay);
             const int loops = emitter.loops > 0 ? emitter.loops : 1 << 20;
             int first = 0;
@@ -541,22 +572,34 @@ namespace MatchLedger::Effects {
                     for (int i = 0; i < number && i < MostPerEmitter; ++i)
                         keep(static_cast<std::uint32_t>(loop) << 16 | static_cast<std::uint32_t>(b * 256 + i) | 0x8000u, born);
                 }
-                const float own = ownRate ? FloatAt(emitter.rate, 0, 0.5f, 0) * FloatAt(emitter.rateScale, 0, 0.5f, 1) : 0;
-                const float rate = own + speed * emitter.perUnit;
-                if (ownRate && !emitter.made.empty()) {
-                    const float steady = speed * emitter.perUnit;
+                if (usesOwnRate(paces.each[0].speed) && !emitter.made.empty()) {
+                    const float steady = paces.each[0].speed * emitter.perUnit;
                     const auto firstIndex = static_cast<long long>(std::ceil(MadeBy(emitter, (std::max)(begins, oldest) - begins, steady)));
                     const auto lastIndex = static_cast<long long>(std::ceil(MadeBy(emitter, ends - begins, steady) - 1e-4f)) - 1;
                     std::size_t step = 0;
                     for (long long i = (std::max)(firstIndex, lastIndex - MostPerEmitter + 1); i <= lastIndex; ++i)
                         keep(static_cast<std::uint32_t>(loop) << 16 | static_cast<std::uint32_t>(i & 0x7fff), begins + BornAt(emitter, static_cast<float>(i), steady, step));
-                } else if (rate > 0) {
-                    // What only travel makes was made along the path that is known, not before its body was there.
-                    const float from = (std::max)({begins, oldest, own > 0 ? begins : travelledSince});
-                    const auto firstIndex = static_cast<long long>(std::ceil((from - begins) * rate));
-                    const auto lastIndex = static_cast<long long>(std::floor((ends - begins) * rate - 1e-4f));
-                    for (long long i = (std::max)(firstIndex, lastIndex - MostPerEmitter + 1); i <= lastIndex; ++i)
-                        keep(static_cast<std::uint32_t>(loop) << 16 | static_cast<std::uint32_t>(i & 0x7fff), begins + static_cast<float>(i) / rate);
+                    continue;
+                }
+
+                const float steadily = FloatAt(emitter.rate, 0, 0.5f, 0) * FloatAt(emitter.rateScale, 0, 0.5f, 1);
+                float from = begins, made = 0;
+                for (std::size_t p = 0; p < paces.count; ++p) {
+                    const auto& pace = paces.each[p];
+                    const float until = (std::min)(pace.until, ends);
+                    if (until <= from) continue;
+                    const float own = usesOwnRate(pace.speed) ? steadily : 0;
+                    if (const float rate = own + pace.speed * emitter.perUnit; rate > 0) {
+                        // What only travel makes was made along the path that is known, not before its body was there.
+                        const float since = (std::max)({from, oldest, own > 0 ? from : travelledSince});
+                        const float madeUntil = made + (until - from) * rate;
+                        const auto firstIndex = static_cast<long long>(std::ceil(made + (since - from) * rate - 1e-4f));
+                        const auto lastIndex = static_cast<long long>(std::floor(madeUntil - 1e-4f));
+                        for (long long i = (std::max)(firstIndex, lastIndex - MostPerEmitter + 1); i <= lastIndex; ++i)
+                            keep(static_cast<std::uint32_t>(loop) << 16 | static_cast<std::uint32_t>(i & 0x7fff), from + (static_cast<float>(i) - made) / rate);
+                        made = madeUntil;
+                    }
+                    from = until;
                 }
             }
             const int kept = (std::min)(count, MostPerEmitter);
