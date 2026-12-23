@@ -2189,7 +2189,8 @@ namespace MatchLedger::ChampionAssets {
             }
 
             // A mesh's sockets in terms of the joints of the clips exported against another mesh (or the same one), each mesh's
-            // joints read once.
+            // joints read once. The game hangs a held weapon on the body's bones of the same names, so it is the posed mesh's
+            // bind pose that counts for both; a weapon's own often turns those bones another way.
             MeshSockets AlignedSockets(const Call& call, const Found& socketMesh, const Found& exportedMesh) {
                 MeshSockets sockets = SocketsOf(call, socketMesh);
                 if (sockets.empty()) return sockets;
@@ -2202,7 +2203,7 @@ namespace MatchLedger::ChampionAssets {
                     std::scoped_lock lock(readsMutex_);
                     return known.try_emplace(mesh, std::move(axes)).first->second;
                 };
-                const JointAxes engine = cached(engineAxes_, socketMesh, [&] { return EngineJointAxes(socketMesh); });
+                const JointAxes engine = cached(engineAxes_, exportedMesh, [&] { return EngineJointAxes(exportedMesh); });
                 const JointAxes exported = cached(exportedAxes_, exportedMesh, [&] { return ExportedJointAxes(call, exportedMesh); });
                 AlignSockets(sockets, engine, exported);
                 return sockets;
