@@ -1998,8 +1998,8 @@ namespace MatchLedger::FightView {
         Instance().KeepReady(std::move(wanted));
     }
 
-    void UploadAhead(const ChampionAssets::Look& look) {
-        Instance().UploadAhead(look);
+    void UploadAhead(std::span<const std::shared_ptr<const ChampionModel::Body>> bodies) {
+        Instance().UploadAhead(bodies);
     }
 
     void ReleaseMatch() {

@@ -305,7 +305,7 @@ namespace MatchLedger::FightView::Detail {
         Frame Draw(const std::string& map, double clock, const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, ImVec2 size, ImU32 background, const Hands* hands, std::span<const Sight> sights, std::span<const PointLight> lights,
                    std::span<const PointState> points, std::span<const MoverState> movers);
         void KeepReady(Readied wanted);
-        void UploadAhead(const ChampionAssets::Look& look);
+        void UploadAhead(std::span<const std::shared_ptr<const ChampionModel::Body>> bodies);
         bool CanBeSeen(int player) const;
         void ForgetSights();
         void OnPresent();

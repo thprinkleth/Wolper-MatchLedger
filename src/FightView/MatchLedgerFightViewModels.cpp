@@ -78,10 +78,11 @@ namespace MatchLedger::FightView::Detail {
         }
     }
 
-    void Renderer::UploadAhead(const ChampionAssets::Look& look) {
+    void Renderer::UploadAhead(std::span<const std::shared_ptr<const ChampionModel::Body>> bodies) {
         if (!ready_) return;
-        const auto model = ChampionAssets::Read(look).model;
-        if (model && model->body) UploadBody(model->body, std::chrono::steady_clock::now());
+        const auto started = std::chrono::steady_clock::now();
+        for (const auto& body : bodies)
+            UploadBody(body, started);
     }
 
     bool Renderer::UploadBody(const std::shared_ptr<const ChampionModel::Body>& mesh, std::chrono::steady_clock::time_point started) {

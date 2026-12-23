@@ -2316,11 +2316,24 @@ namespace MatchLedger::Ui::Detail {
             state.points[slot] = track.points.size();
         }
 
-        // A polymorphed player is a capsule until the body they wear is drawn, and a polymorph can be over in half a second:
-        // read right behind the champions, ahead of all their effects, and on the graphics card before one shows.
+        // A polymorph can be over in half a second: read right behind the champions, ahead of all their effects.
         ChampionAssets::Request(state.shapes);
+        std::vector<std::shared_ptr<const ChampionModel::Body>> bodies;
+        const auto addBody = [&bodies](const std::shared_ptr<const ChampionModel::Body>& body) {
+            if (body) bodies.push_back(body);
+        };
         for (const auto& shape : state.shapes)
-            FightView::UploadAhead(shape);
+            if (const auto shaped = ChampionAssets::Read(shape).model) addBody(shaped->body);
+        for (const auto& [away, player] : players) {
+            const auto look = LookOf(*player);
+            if (const auto model = ChampionAssets::Read(look).model) {
+                addBody(model->body);
+                addBody(model->weapon);
+                if (model->ultimateForm) addBody(model->ultimateForm->body);
+            }
+            if (const auto mount = ChampionAssets::ReadMount(look, player->mountSkin)) addBody(mount->body);
+        }
+        FightView::UploadAhead(bodies);
 
         const auto deployables = s.streams->Deployables().View();
         for (std::size_t i = state.deployables; i < deployables.size(); ++i)

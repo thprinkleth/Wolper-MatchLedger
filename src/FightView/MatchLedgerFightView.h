@@ -286,10 +286,10 @@ namespace MatchLedger::FightView {
     // a picture is on screen this waits. Nothing asked for, as with no map, leaves everything to
     // the idle release. Presentation thread.
     void KeepReady(Readied wanted);
-    // Puts a look's body on the graphics card, once it is read, before any actor wears it: one that shows for a second or
-    // two, as what a polymorph turns a player into, would be a capsule for much of that if made when first seen. A little
-    // each call. Presentation thread.
-    void UploadAhead(const ChampionAssets::Look& look);
+    // Puts bodies on the graphics card before any actor wears or rides them: made when first seen, a player would be a capsule
+    // until it is there, for much of the second or two that what a polymorph turns them into shows. A little each call.
+    // Presentation thread.
+    void UploadAhead(std::span<const std::shared_ptr<const ChampionModel::Body>> bodies);
     // Lets go of the champions, effects and models read so far, for another match's to take their place. The map
     // stays while it is the one drawn, and what is kept ready is read again. Presentation thread.
     void ReleaseMatch();
