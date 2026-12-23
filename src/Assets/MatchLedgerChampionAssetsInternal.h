@@ -349,6 +349,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     struct TreeFacts {
         ChampionMoves::TreeSlots slots;
         std::vector<ChampionMoves::ScaleNames> scales;
+        ChampionMoves::MovementTurnNames movementTurn;
     };
 
     // ---- Defined in MatchLedgerChampionScripts.cpp ----
@@ -453,6 +454,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     DeployedClips ReadDeployedClips(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadLobbyClips(PackageFile& file, const Found& tree);
     std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree);
+    ChampionMoves::MovementTurnNames ReadMovementTurn(PackageFiles& files, const Found& set, const std::optional<Found>& tree);
     std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, MountKind kind, int mountSkin);
     std::vector<std::pair<std::string, CameraKick>> ReadCameraKicks(PackageFiles& files, const Found& set);
     std::vector<std::pair<std::string, CameraKick>> ReadTreeCameraKicks(PackageFiles& files, const Found& tree);

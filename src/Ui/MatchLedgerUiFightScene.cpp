@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <set>
@@ -25,6 +26,7 @@
 #include "Anticheat/FlashEventLayout.h"
 #include "Assets/MatchLedgerObjectiveMap.h"
 #include "FightView/MatchLedgerFightAim.h"
+#include "FightView/MatchLedgerFightPayload.h"
 #include "FightView/MatchLedgerMapEffects.h"
 #include "FightView/MatchLedgerShotFlight.h"
 #include "Model/MatchLedgerPlayOfTheGame.h"
@@ -200,6 +202,16 @@ namespace MatchLedger::Ui::Detail {
             }
             return found->second ? weapon->device : 0;
         }
+
+        // Whom the payload moves in a match, null until its map is read.
+        FightPose::PayloadRides* PayloadRidesOf(const Snapshot& s) {
+            static std::map<std::weak_ptr<const Streams>, FightPose::PayloadRides, std::owner_less<>> known;
+            if (const auto found = known.find(s.streams); found != known.end()) return &found->second;
+            const auto map = ObjectiveMap::Get(s.map);
+            if (!map) return nullptr;
+            std::erase_if(known, [](const auto& match) { return match.first.expired(); });
+            return &known.emplace(s.streams, FightPose::PayloadRides(map)).first->second;
+        }
     } // namespace
 
     std::map<int, FightPose::Track> FightTracks(const Snapshot& s, const Fight& fight) {
@@ -207,16 +219,24 @@ namespace MatchLedger::Ui::Detail {
         if (!s.streams) return tracks;
         const auto [from, to] = FightWindow(fight);
         const auto ids = s.streams->PlayerIds();
+        const auto objective = s.streams->Objective().View();
+        FightPose::PayloadRides* rides = PayloadRidesOf(s);
         for (std::size_t slot = 0; slot < ids.size(); ++slot) {
             const PlayerStreams& player = s.streams->Of(static_cast<int>(slot));
             const auto all = player.tracks.View();
             const auto points = Window(all, static_cast<float>(from), static_cast<float>(to) + LongestTrackGap);
             if (points.empty()) continue;
+            const auto first = static_cast<std::size_t>(points.data() - all.data());
             const auto who = s.players.find(ids[slot]);
-            auto& track = tracks[ids[slot]] = {points, player.travelled.View().subspan(static_cast<std::size_t>(points.data() - all.data()), points.size()), player.aims.View(), player.shots.View(), player.meters.View(), who != s.players.end() ? static_cast<float>(EyeHeight(who->second)) : 0.0f, who != s.players.end() && who->second.local};
+            auto& track = tracks[ids[slot]] = {points, player.travelled.View().subspan(first, points.size()), player.aims.View(), player.shots.View(), player.meters.View(), who != s.players.end() ? static_cast<float>(EyeHeight(who->second)) : 0.0f, who != s.players.end() && who->second.local};
             for (std::size_t ability = 0; ability < ChampionMoves::AbilitySlots; ++ability)
                 track.uses[ability] = player.abilities[static_cast<std::size_t>(AbilityIndex(ChampionMoves::AbilityEquipSlotOf[ability]))].View();
             track.swingingDevice = SwingingWeapon(track.shots);
+            if (const auto steps = rides ? rides->Of(slot, all, player.travelled.View(), objective) : nullptr) {
+                track.ownSteps = std::span(steps->points).subspan(first, points.size());
+                track.travelled = std::span(steps->travelled).subspan(first, points.size());
+                track.stepsHeld = steps;
+            }
         }
         return tracks;
     }
@@ -1084,6 +1104,7 @@ namespace MatchLedger::Ui::Detail {
             FightPose::Track own = track;
             own.points = track.points.subspan(possessed.span.first, count);
             own.travelled = track.travelled.subspan(possessed.span.first, count);
+            own.ownSteps = {};
             own.aims = {};
             own.uses = {};
             const auto body = BodyAt(own, static_cast<float>(clock));

@@ -3,6 +3,7 @@
 #include <array>
 #include <cfloat>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -29,6 +30,14 @@ namespace MatchLedger::FightPose {
         int swingingDevice = 0;
         // Alternate fire, Q, F and ultimate uses, which say where a teleport made a step.
         std::array<std::span<const AbilityRecord>, ChampionMoves::AbilitySlots> uses{};
+        // The points less what the payload moved them (PayloadRides), empty where it never did, and what holds them.
+        std::span<const TrackRecord> ownSteps;
+        std::shared_ptr<const void> stepsHeld;
+
+        // What the animation trees see of how they move.
+        std::span<const TrackRecord> Steps() const {
+            return ownSteps.empty() ? points : ownSteps;
+        }
     };
 
     // What a player did with their abilities and emotes. Empty in recordings from before the ability

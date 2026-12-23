@@ -187,19 +187,19 @@ namespace MatchLedger::FightPose {
     } // namespace
 
     Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time, double lead) {
-        const auto& points = track.points;
+        const auto points = track.Steps();
         if (points.empty()) return {};
-        const auto pointAt = [&](double moment) {
+        const auto indexAt = [&](double moment) {
             const TrackRecord* point = PointAt(track, moment);
-            return point ? point : &points.front();
+            return point ? static_cast<int>(point - track.points.data()) : 0;
         };
         const auto clock = static_cast<float>(time);
-        const TrackRecord* now = pointAt(time);
+        const int index = indexAt(time);
+        const TrackRecord* now = &points[static_cast<std::size_t>(index)];
         if (SeenFromOutside(*now)) return {};
-        const int index = static_cast<int>(now - points.data());
         // The clock their doings are read at: the toggles, shots, reloads and abilities.
         const auto doingsClock = static_cast<float>(time + lead);
-        const int doingsIndex = lead > 0 ? static_cast<int>(pointAt(time + lead) - points.data()) : index;
+        const int doingsIndex = lead > 0 ? indexAt(time + lead) : index;
         const Clips& clips = *hands.clips;
         const auto& moves = hands.moves;
         const auto& toggled = moves.tree.toggled;
@@ -421,8 +421,8 @@ namespace MatchLedger::FightPose {
         std::vector<ClipPlay> PlaysOf(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& abilities, const Track& track, const Doings& doings, const TrackRecord& point, float clock, float facing, std::span<const SlotNode> nodes = {}) {
             using ChampionMoves::TreeSlot;
             std::vector<ClipPlay> plays;
-            const auto& points = track.points;
-            const int index = static_cast<int>(&point - points.data());
+            const auto points = track.Steps();
+            const int index = static_cast<int>(&point - track.points.data());
             const auto goesUntil = [&](TreeSlot slot, float started, float left) {
                 float until = -FLT_MAX;
                 for (const SlotNode& node : nodes)

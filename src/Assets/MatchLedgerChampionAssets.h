@@ -612,6 +612,7 @@ namespace MatchLedger::ChampionAssets {
         float loopFadesIn = 0;
         // Through the champion's tree: dances shared between champions put the weapon away by scaling its joint to nothing.
         std::vector<ChampionMoves::ScaleKeys> scales;
+        ChampionMoves::MovementTurn movementTurn;
     };
 
     // Reads an emote item's clips for a ready model, behind any model waiting. Asking again does nothing.

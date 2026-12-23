@@ -1475,11 +1475,13 @@ namespace MatchLedger::FightPose {
         while (at >= 0 && last - at < LongestWalk && !isStart(at) && !usedAlone(at))
             --at;
         if (at < 0 || last - at >= LongestWalk) return std::nullopt;
-        // Its Cooldown often follows the Stop, and is that use's and no other.
-        constexpr float ConfirmedAfterStart = 1.5f;
-        for (std::ptrdiff_t earlier = at - 1; !isStart(at) && earlier >= 0 && record(at).at - record(earlier).at <= ConfirmedAfterStart; --earlier)
-            if (isStart(earlier)) at = earlier;
-        if (!isStart(at)) return Use{record(at).at, record(at).at};
+        // The Cooldown that confirms a use often comes with its Stop or soon after, and is that use's however long it went on.
+        constexpr float ConfirmedAfterStop = 1.5f;
+        const float confirmed = record(at).at;
+        const std::ptrdiff_t farthest = (std::max)(last - LongestWalk, std::ptrdiff_t{0});
+        while (!isStart(at) && at > farthest && (active(at - 1) || confirmed - record(at - 1).at <= ConfirmedAfterStop))
+            --at;
+        if (!isStart(at)) return Use{confirmed, confirmed};
         // The device fires until a record says it doesn't, a Stop or Interrupt or a respawn, however short its refire time:
         // Viktor's sprint refires in 0.15 s and runs for 5. A recording that ends while it fires leaves it going.
         Use use{record(at).at, FLT_MAX};

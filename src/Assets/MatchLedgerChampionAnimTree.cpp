@@ -427,6 +427,37 @@ namespace MatchLedger::ChampionAssets::Detail {
             return shots;
         }
 
+        // What a break node plays in place of its idle: one of its random node's children, or the one clip or chain it has,
+        // whose last clip loops.
+        ChampionMoves::IdleBreakNames Breaks(int node) {
+            constexpr float ClassWait = 5;
+            constexpr float ClassBlend = 0.2f;
+            const auto children = Children(node);
+            if (children.size() < 2 || children[1].index < 0) return {};
+
+            const auto& properties = file_.At(node)->properties;
+            ChampionMoves::IdleBreakNames breaks;
+            breaks.soonest = NumberIn(Field(properties, "minimumidletimebeforefidgeting"), ClassWait);
+            breaks.latest = NumberIn(Field(properties, "maximumidletimebeforefidgeting"), ClassWait);
+            breaks.blendIn = NumberIn(Field(properties, "blendtofidgetduration"), ClassBlend);
+            breaks.blendOut = NumberIn(Field(properties, "blendfromfidgetduration"), ClassBlend);
+
+            const int random = FindNodeLike(children[1].index, "noderandom");
+            if (random < 0) {
+                std::vector<std::string> clips;
+                CollectChain(children[1].index, 0, clips);
+                if (!clips.empty()) breaks.choices.push_back({clips.front(), clips.size() > 1 ? clips.back() : std::string()});
+                return breaks;
+            }
+
+            const auto picks = Children(random);
+            std::vector<float> chances;
+            file_.ForEachStruct(Field(file_.At(random)->properties, "randominfo"), [&](const Members& entry) { chances.push_back(NumberIn(Field(entry, "chance"), 1)); });
+            for (std::size_t pick = 0; pick < picks.size() && pick < chances.size(); ++pick)
+                breaks.choices.push_back({FirstClip(picks[pick].index).first, {}, chances[pick]});
+            return breaks;
+        }
+
         // What the idle slot plays standing, by which a slot's side that only holds the body up is told. Before any slot is read.
         void StandsOn(int idleSlot) {
             standing_ = FirstClip(idleSlot).first;
@@ -1316,6 +1347,24 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
+    // Visits the tree's skeletal controls, each with the name of the joint it moves.
+    template<typename Visit>
+    void ForEachControl(PackageFile& file, const Found& tree, const Visit& visit) {
+        constexpr int LongestChain = 8;
+        const auto* treeObject = file.At(tree.index);
+        if (!treeObject) return;
+        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
+            const std::string joint = file.NameIn(Field(list, "bonename"));
+            int index = ExportIn(Field(list, "controlhead"));
+            for (int step = 0; step < LongestChain && index >= 0; ++step) {
+                const auto* control = file.At(index);
+                if (!control) return;
+                visit(joint, *control);
+                index = ExportIn(Field(control->properties, "nextcontrol"));
+            }
+        });
+    }
+
     // A skeletal control's joint and the scale it holds that joint at when no clip says otherwise, 1 unless the
     // control's own BoneScale says less, as for Vivian's ward until it is thrown.
     struct ControlJoint {
@@ -1328,28 +1377,19 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // The tree's skeletal controls, each by name. Several joints can share one control name, as Ruckus's four ultimate guns do.
     std::map<std::string, std::vector<ControlJoint>> ReadControlJoints(PackageFile& file, const Found& tree) {
-        constexpr int LongestChain = 8;
         std::map<std::string, std::vector<ControlJoint>> joints;
-        const auto* treeObject = file.At(tree.index);
-        if (!treeObject) return joints;
-        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
-            const std::string bone = file.NameIn(Field(list, "bonename"));
-            if (bone.empty()) return;
-            int control = ExportIn(Field(list, "controlhead"));
-            for (int step = 0; step < LongestChain && control >= 0; ++step) {
-                const auto* object = file.At(control);
-                if (!object) break;
-                // A control at no strength leaves its joint alone.
-                const float boneScale = NumberIn(Field(object->properties, "bonescale"), 1);
-                const float held = 1 + (boneScale - 1) * NumberIn(Field(object->properties, "controlstrength"), 1);
-                ControlJoint entry{bone, held, boneScale};
-                if (FlagIn(Field(object->properties, "bsetstrengthfromanimnode"), false) && boneScale < 0.5f) {
-                    entry.nodeScale = FlagIn(Field(object->properties, "binvertstrengthfromanimnode"), false) ? 1.0f : boneScale;
-                    entry.nodeNames = file.NamesIn(Field(object->properties, "strengthanimnodenamelist"));
-                }
-                if (const std::string name = file.NameIn(Field(object->properties, "controlname")); !name.empty()) joints[name].push_back(std::move(entry));
-                control = ExportIn(Field(object->properties, "nextcontrol"));
+        ForEachControl(file, tree, [&](const std::string& joint, const PackageFile::Object& control) {
+            const std::string name = file.NameIn(Field(control.properties, "controlname"));
+            if (joint.empty() || name.empty()) return;
+            // A control at no strength leaves its joint alone.
+            const float boneScale = NumberIn(Field(control.properties, "bonescale"), 1);
+            const float held = 1 + (boneScale - 1) * NumberIn(Field(control.properties, "controlstrength"), 1);
+            ControlJoint entry{joint, held, boneScale};
+            if (FlagIn(Field(control.properties, "bsetstrengthfromanimnode"), false) && boneScale < 0.5f) {
+                entry.nodeScale = FlagIn(Field(control.properties, "binvertstrengthfromanimnode"), false) ? 1.0f : boneScale;
+                entry.nodeNames = file.NamesIn(Field(control.properties, "strengthanimnodenamelist"));
             }
+            joints[name].push_back(std::move(entry));
         });
         return joints;
     }
@@ -1563,8 +1603,60 @@ namespace MatchLedger::ChampionAssets::Detail {
         return {};
     }
 
-    // Clips that scale joints through those controls, from bone-scale metadata on the set's sequences: a handful of
-    // a set's sequences have any, so only those are read. Nothing found leaves every joint as the clips put it.
+    // What a clip says to some of the tree's skeletal controls while it plays.
+    struct ControlMetadata {
+        int sequence = -1;
+        int object = -1;
+        std::string clip;
+        std::vector<std::string> controls;
+    };
+
+    // A handful of a set's clips have any.
+    std::vector<ControlMetadata> ReadControlMetadata(PackageFile& file, const Found& set) {
+        const auto& exports = file.Package().exports;
+        std::vector<ControlMetadata> found;
+        for (std::size_t index = 0; index < exports.size(); ++index) {
+            const int sequence = exports[index].outerIndex - 1;
+            if (sequence < 0 || static_cast<std::size_t>(sequence) >= exports.size() || exports[static_cast<std::size_t>(sequence)].outerIndex != set.index + 1) continue;
+            if (file.Package().ClassName(exports[index]).find("animmetadata_skelcontrol") == std::string::npos) continue;
+            const auto* clip = file.At(sequence);
+            const auto* metadata = file.At(static_cast<int>(index));
+            if (clip && metadata) found.push_back({sequence, static_cast<int>(index), file.NameIn(Field(clip->properties, "sequencename")), file.NamesIn(Field(metadata->properties, "skelcontrolnamelist"))});
+        }
+        std::ranges::stable_sort(found, {}, &ControlMetadata::sequence);
+        return found;
+    }
+
+    ChampionMoves::MovementTurnNames ReadMovementTurn(PackageFiles& files, const Found& set, const std::optional<Found>& tree) {
+        // TgSkelCon_RotateToVelocity's own default.
+        constexpr float ClassRate = 100;
+        ChampionMoves::MovementTurnNames turn;
+        if (!tree) return turn;
+        try {
+            PackageFile& file = FileOf(files, tree->package);
+            ForEachControl(file, *tree, [&](const std::string&, const PackageFile::Object& control) {
+                const auto& properties = control.properties;
+                // One that applies no rotation keeps the body from turning instead.
+                if (!turn.clips.empty() || control.className != "tgskelcon_rotatetovelocity" || !FlagIn(Field(properties, "bapplyrotation"), true)) return;
+                turn.rate = NumberIn(Field(properties, "m_frotationspeed"), ClassRate);
+                if (FlagIn(Field(properties, "bsetstrengthfromanimnode"), false)) {
+                    const auto nodes = file.NamesIn(Field(properties, "strengthanimnodenamelist"));
+                    for (const auto& [node, clips] : ReadNodeClips(file, *tree, {nodes.begin(), nodes.end()}))
+                        turn.clips.insert(turn.clips.end(), clips.begin(), clips.end());
+                } else if (FlagIn(Field(properties, "bcontrolledbyanimmetada"), false)) {
+                    const std::string name = file.NameIn(Field(properties, "controlname"));
+                    for (const auto& metadata : ReadControlMetadata(FileOf(files, set.package), set))
+                        if (std::ranges::find(metadata.controls, name) != metadata.controls.end()) turn.clips.push_back(metadata.clip);
+                }
+            });
+        } catch (const std::exception&) {
+            return {};
+        }
+        return turn;
+    }
+
+    // Clips that scale joints through those controls, from bone-scale metadata on the set's sequences. Nothing found leaves
+    // every joint as the clips put it.
     std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree) {
         std::vector<ChampionMoves::ScaleNames> scales;
         try {
@@ -1588,43 +1680,31 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             if (!joints.empty()) {
                 PackageFile& file = FileOf(files, set.package);
-                const auto& exports = file.Package().exports;
-                std::map<int, std::vector<int>> metadataOf;
-                for (std::size_t index = 0; index < exports.size(); ++index) {
-                    const int sequence = exports[index].outerIndex - 1;
-                    if (sequence < 0 || static_cast<std::size_t>(sequence) >= exports.size() || exports[static_cast<std::size_t>(sequence)].outerIndex != set.index + 1) continue;
-                    if (file.Package().ClassName(exports[index]).find("animmetadata_skelcontrol") != std::string::npos) metadataOf[sequence].push_back(static_cast<int>(index));
-                }
-                for (const auto& [sequence, metadata] : metadataOf) {
-                    const auto* sequenceObject = file.At(sequence);
-                    const std::string clip = sequenceObject ? file.NameIn(Field(sequenceObject->properties, "sequencename")) : std::string();
-                    for (const int index : metadata) {
-                        const auto* object = file.At(index);
-                        if (!object) continue;
-                        // Keyed scales over the clip's length, or one scale for all of it. A key's zeros aren't stored.
-                        // TgAnimMetaData_SkelControlKeyFrame (bAdjustControllerStrength) keys the control's strength
-                        // instead, which takes the joint from its own size to the control's BoneScale: Kinessa's
-                        // transition_from_scope brings her arms back at strength 0, where read as a scale it hid them.
-                        const bool keysStrength = file.Package().ClassName(file.Package().exports[static_cast<std::size_t>(index)]) == "tganimmetadata_skelcontrolkeyframe";
-                        std::vector<std::pair<float, float>> keys;
-                        const bool stepped = FlagIn(Field(object->properties, "bsetkeysnointerp"), false);
-                        file.ForEachStruct(Field(object->properties, "keyframes"), [&keys, stepped](const Members& key) {
-                            const float time = NumberIn(Field(key, "time"), 0);
-                            // Without blending, a key's value holds until the next key's time.
-                            if (stepped && !keys.empty()) keys.emplace_back(time, keys.back().second);
-                            keys.emplace_back(time, NumberIn(Field(key, "targetstrength"), 0));
-                        });
-                        if (const auto* held = Field(object->properties, "bonescale"); keys.empty() && held) keys.emplace_back(0.0f, NumberIn(held, 1));
-                        for (const auto& controlName : file.NamesIn(Field(object->properties, "skelcontrolnamelist"))) {
-                            const auto joint = joints.find(controlName);
-                            if (joint == joints.end()) continue;
-                            for (const auto& control : joint->second) {
-                                ChampionMoves::ScaleNames scale{clip, control.joint, keys};
-                                if (keysStrength)
-                                    for (auto& [time, value] : scale.keys)
-                                        value = 1 + (control.boneScale - 1) * value;
-                                scales.push_back(std::move(scale));
-                            }
+                for (const auto& metadata : ReadControlMetadata(file, set)) {
+                    const auto& object = *file.At(metadata.object);
+                    // Keyed scales over the clip's length, or one scale for all of it. A key's zeros aren't stored.
+                    // TgAnimMetaData_SkelControlKeyFrame (bAdjustControllerStrength) keys the control's strength
+                    // instead, which takes the joint from its own size to the control's BoneScale: Kinessa's
+                    // transition_from_scope brings her arms back at strength 0, where read as a scale it hid them.
+                    const bool keysStrength = object.className == "tganimmetadata_skelcontrolkeyframe";
+                    std::vector<std::pair<float, float>> keys;
+                    const bool stepped = FlagIn(Field(object.properties, "bsetkeysnointerp"), false);
+                    file.ForEachStruct(Field(object.properties, "keyframes"), [&keys, stepped](const Members& key) {
+                        const float time = NumberIn(Field(key, "time"), 0);
+                        // Without blending, a key's value holds until the next key's time.
+                        if (stepped && !keys.empty()) keys.emplace_back(time, keys.back().second);
+                        keys.emplace_back(time, NumberIn(Field(key, "targetstrength"), 0));
+                    });
+                    if (const auto* held = Field(object.properties, "bonescale"); keys.empty() && held) keys.emplace_back(0.0f, NumberIn(held, 1));
+                    for (const auto& controlName : metadata.controls) {
+                        const auto joint = joints.find(controlName);
+                        if (joint == joints.end()) continue;
+                        for (const auto& control : joint->second) {
+                            ChampionMoves::ScaleNames scale{metadata.clip, control.joint, keys};
+                            if (keysStrength)
+                                for (auto& [time, value] : scale.keys)
+                                    value = 1 + (control.boneScale - 1) * value;
+                            scales.push_back(std::move(scale));
                         }
                     }
                 }
@@ -2226,6 +2306,28 @@ namespace MatchLedger::ChampionAssets::Detail {
         return reader.Failed() ? ChampionMoves::AimNames{} : bones;
     }
 
+    // The clips under the nodes that turn a tree's blend by node name from its aim node to the same branch without one.
+    std::vector<std::string> ReadAimless(PackageFile& file, const Found& tree) {
+        std::set<std::string> wanted;
+        for (const int index : file.Inside(tree.index, "tganimblendbynodename")) {
+            const auto* node = file.At(index);
+            const auto children = ChildrenOf(file, node);
+            const auto aims = [&](std::size_t child) {
+                const auto* object = child < children.size() ? file.At(children[child].index) : nullptr;
+                return object && object->className == "tganimnodeaimoffset";
+            };
+            if (!aims(0)) continue;
+            file.ForEachStruct(Field(node->properties, "m_nodenametochildindex"), [&](const Members& entry) {
+                if (const int child = IntegerIn(Field(entry, "childindex"), 0); child > 0 && !aims(static_cast<std::size_t>(child))) wanted.insert(file.NameIn(Field(entry, "nodename")));
+            });
+        }
+
+        std::vector<std::string> aimless;
+        for (const auto& [name, clips] : ReadNodeClips(file, tree, wanted))
+            aimless.insert(aimless.end(), clips.begin(), clips.end());
+        return aimless;
+    }
+
     // The PHYS_Custom child of the tree's physics node (TgAnimNodeBlendByPhysics keeps its children's EPhysics by name),
     // and an ability node's firing side under it.
     std::pair<std::string, std::string> ReadClimb(PackageFile& file, TreeReader& reader, int tree) {
@@ -2271,23 +2373,6 @@ namespace MatchLedger::ChampionAssets::Detail {
                 slots.glide = reader.FirstClip(child.index).first;
                 slots.glideBlend = NumberIn(Field(file.At(index)->properties, "defaultblendtime"), BlendListDefaultTime);
             }
-    }
-
-    // Each of a tree's skeletal controls with the joint it works on, those of one joint in the order they apply.
-    void ForEachControl(PackageFile& file, const Found& tree, const std::function<void(const std::string& joint, const PackageFile::Object& control)>& visit) {
-        constexpr int LongestChain = 8;
-        const auto* treeObject = file.At(tree.index);
-        if (!treeObject) return;
-        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
-            const std::string joint = file.NameIn(Field(list, "bonename"));
-            int control = ExportIn(Field(list, "controlhead"));
-            for (int step = 0; step < LongestChain && control >= 0; ++step) {
-                const auto* object = file.At(control);
-                if (!object) break;
-                visit(joint, *object);
-                control = ExportIn(Field(object->properties, "nextcontrol"));
-            }
-        });
     }
 
     // The tree's control that rolls a joint as the pawn travels (TgSkelCon_YagorathSpinner), with the clips of the nodes
@@ -2372,7 +2457,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             const bool plain = control.className == "tgskelcon_spinner";
             const bool ownFrame = file.NameIn(Field(properties, "bonerotationspace")) == "bcs_bonespace";
             const bool turnedBySelf = !FlagIn(Field(properties, "bsetstrengthfromanimnode"), false) && NumberIn(Field(properties, "controlstrength"), 1) > 0;
-            if (!(barrels || plain) || !ownFrame || !turnedBySelf) return;
+            if ((!barrels && !plain) || !ownFrame || !turnedBySelf) return;
+
             ChampionMoves::SpinnerNames spinner;
             spinner.joint = joint;
             spinner.name = Lower(file.NameIn(Field(properties, "controlname")));
@@ -2494,6 +2580,9 @@ namespace MatchLedger::ChampionAssets::Detail {
                 CollectGaits(file, idle, {}, 0, seen, slots.gaits);
                 for (const int speeds : file.Inside(found->index, "blendbyspeed"))
                     CollectGaits(file, speeds, {}, 0, seen, slots.gaits);
+                for (const int node : file.Inside(found->index, "tganimnodefidget"))
+                    slots.idleBreaks.try_emplace(reader.FirstClip(node).first, reader.Breaks(node));
+                slots.aimless = ReadAimless(file, *found);
             }
             if (reload >= 0) reader.Reload(reload, slots.reload);
             if (hands && !nodes.empty()) {

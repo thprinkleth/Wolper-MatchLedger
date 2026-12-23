@@ -31,8 +31,9 @@ namespace MatchLedger::FightPose {
             return std::remainder(static_cast<float>(to.yaw - from.yaw), 360.0f);
         }
 
-        // The ride going on at a moment: the track from the first point on the mount on, and the point the moment is at.
-        struct RideSpan {
+        // A part of a track that goes without a gap up to a moment, as a ride: the track from its first point on, and the point
+        // the moment is at.
+        struct JoinedSpan {
             std::span<const TrackRecord> points;
             int index = 0;
 
@@ -49,20 +50,35 @@ namespace MatchLedger::FightPose {
                 return points[static_cast<std::size_t>(stretch)];
             }
 
+            bool Has(int stretch) const {
+                return stretch > 0 && stretch < static_cast<int>(points.size()) && Joined(From(stretch), To(stretch));
+            }
+
             // How many had begun by the moment.
             int Stretches() const {
-                const bool goesOn = index + 1 < static_cast<int>(points.size()) && Joined(From(index + 1), To(index + 1));
-                return goesOn ? index + 1 : index;
+                return Has(index + 1) ? index + 1 : index;
+            }
+
+            // The moment in the middle of a stretch, the start for the one before the first.
+            float Middle(int stretch) const {
+                return stretch > 0 ? (From(stretch).at + To(stretch).at) / 2 : Start();
             }
         };
 
-        std::optional<RideSpan> RideAt(const Track& track, double time) {
+        // From the first point before one that is joined to it and belongs with it.
+        template<typename Belongs>
+        JoinedSpan SpanTo(const Track& track, const TrackRecord* now, const Belongs& belongs) {
+            const TrackRecord* first = now;
+            while (first > track.points.data() && belongs(first[-1]) && Joined(first[-1], *first))
+                --first;
+            return {track.Steps().subspan(static_cast<std::size_t>(first - track.points.data())), static_cast<int>(now - first)};
+        }
+
+        // The ride going on at a moment.
+        std::optional<JoinedSpan> RideAt(const Track& track, double time) {
             const TrackRecord* now = PointAt(track, time);
             if (!now || !OnMount(*now)) return std::nullopt;
-            const TrackRecord* first = now;
-            while (first > track.points.data() && OnMount(first[-1]) && Joined(first[-1], *first))
-                --first;
-            return RideSpan{track.points.subspan(static_cast<std::size_t>(first - track.points.data())), static_cast<int>(now - first)};
+            return SpanTo(track, now, OnMount);
         }
 
         // How a mount's tree or its rider's has gone between its standing and its running loop by a moment. A loop plays at
@@ -77,7 +93,7 @@ namespace MatchLedger::FightPose {
         // As the tree's speed node ticks them from the ride's first moment, when the mount's mesh is made. Calls played with
         // each loop that plays on: its clip, how far it had got, from when and for how long.
         template<typename Played>
-        RidePace PaceAt(const RideSpan& ride, const Clips& clips, const ChampionMoves::Ride& moves, float clock, const Played& played) {
+        RidePace PaceAt(const JoinedSpan& ride, const Clips& clips, const ChampionMoves::Ride& moves, float clock, const Played& played) {
             constexpr float LeanBlend = 0.2f;
             const auto& stance = moves.stance;
             const auto& gait = stance.gait;
@@ -129,24 +145,25 @@ namespace MatchLedger::FightPose {
             return to - behind + (value - from + behind) * std::exp(-rate * seconds);
         }
 
-        // The same over a ride, from where it began. TargetAt gives what it follows, in degrees or anything smaller than a
+        // The same over a span, from where it began. TargetAt gives what it follows, in degrees or anything smaller than a
         // turn, a share of the way from the middle of the stretch before to the middle of a stretch, and nothing where it
         // stays as it was. Steps is how many times it is asked on that way.
         template<typename TargetAt>
-        float FollowedAt(const RideSpan& ride, float clock, float rate, int steps, float start, const TargetAt& targetAt) {
+        float FollowedAt(const JoinedSpan& span, float clock, float rate, int steps, float start, const TargetAt& targetAt) {
             // By then nothing is left of where it was before.
             const float lookBack = 7 / rate;
-            const auto middle = [&](int stretch) { return (ride.From(stretch).at + ride.To(stretch).at) / 2; };
-            const int stretches = ride.Stretches();
-            int first = stretches;
+            const int begun = span.Stretches();
+            int first = begun;
             std::optional<float> before;
-            while (first > 0 && (clock - middle(first) < lookBack || !(before = targetAt(first, 1.0f))))
+            while (first > 0 && (clock - span.Middle(first) < lookBack || !(before = targetAt(first, 1.0f))))
                 --first;
 
+            // Past the middle of a stretch it is on its way to the next one's.
+            const int last = span.Has(begun + 1) ? begun + 1 : begun;
             float value = before.value_or(start), followed = value;
-            float reached = first > 0 ? middle(first) : ride.Start();
-            for (int stretch = first + 1; stretch <= stretches; ++stretch) {
-                const float step = (middle(stretch) - reached) / static_cast<float>(steps);
+            float reached = span.Middle(first);
+            for (int stretch = first + 1; stretch <= last && reached < clock; ++stretch) {
+                const float step = (span.Middle(stretch) - reached) / static_cast<float>(steps);
                 for (int each = 1; each <= steps && reached < clock; ++each) {
                     const float seconds = (std::min)(step, clock - reached);
                     const auto target = targetAt(stretch, static_cast<float>(each) / static_cast<float>(steps));
@@ -159,44 +176,68 @@ namespace MatchLedger::FightPose {
             return Followed(value, followed, followed, clock - reached, rate);
         }
 
-        // Where the mount faces, in degrees of the world: where it goes, as TgSkelCon_RotateToVelocity turns it, or on a seat
-        // with runs to every side where its rider looks, as TgSkelCon_RotateToAim does. Either only while it moves, and
-        // from the world's own yaw of 0: who mounts where they stand sits turned away from where they look until they ride.
-        float FacingAt(const RideSpan& ride, const ChampionMoves::Ride& moves, bool own, float clock) {
-            constexpr float Moves = 10, Start = 0;
-            if (!moves.TurnsToMovement())
-                return FollowedAt(ride, clock, moves.headingRate, 1, Start, [&](int stretch, float) -> std::optional<float> {
-                    const TrackRecord &from = ride.From(stretch), &to = ride.To(stretch);
-                    if (SpeedOver(from, to) <= Moves) return std::nullopt;
-                    return from.yaw + TurnOver(from, to) / 2;
-                });
+        // Units a second along the floor above which the controls that turn a body to its movement see any.
+        constexpr float Moves = 10;
 
+        // When such a control comes in, and where the player looked at that moment.
+        struct ComesIn {
+            float at = 0;
+            float looked = 0;
+        };
+
+        // Where TgSkelCon_RotateToVelocity has turned a body by a moment, in degrees of the world, from where it began: to
+        // where it goes, only while it moves. As the control comes in it turns to where the player looks until they go on.
+        float HeadingOver(const JoinedSpan& span, bool own, float rate, float start, float clock, const std::optional<ComesIn>& comesIn = std::nullopt) {
             // A player who turns back passes through a stop on the way, so it is the speed that goes from one stretch's to the
             // next's. Another player's are read with the stretches beside them, as in RunningAt.
             struct Velocity {
                 float x = 0, y = 0;
             };
 
-            const auto joined = [&](int stretch) { return stretch > 0 && stretch < static_cast<int>(ride.points.size()) && Joined(ride.From(stretch), ride.To(stretch)); };
             const auto velocityOver = [&](int stretch) -> Velocity {
-                const TrackRecord& from = ride.From(!own && joined(stretch - 1) ? stretch - 1 : stretch);
-                const TrackRecord& to = ride.To(!own && joined(stretch + 1) ? stretch + 1 : stretch);
+                const TrackRecord& from = span.From(!own && span.Has(stretch - 1) ? stretch - 1 : stretch);
+                const TrackRecord& to = span.To(!own && span.Has(stretch + 1) ? stretch + 1 : stretch);
                 const float seconds = to.at - from.at;
                 return {(to.x - from.x) / seconds, (to.y - from.y) / seconds};
             };
 
             constexpr int Steps = 4;
             const float above = own ? Moves : SurelyGoing;
-            return FollowedAt(ride, clock, moves.headingRate, Steps, Start, [&](int stretch, float share) -> std::optional<float> {
+            return FollowedAt(span, clock, rate, Steps, start, [&](int stretch, float share) -> std::optional<float> {
                 const Velocity now = velocityOver(stretch), before = stretch > 1 ? velocityOver(stretch - 1) : now;
                 const float x = before.x + (now.x - before.x) * share, y = before.y + (now.y - before.y) * share;
-                if (std::hypot(x, y) <= above) return std::nullopt;
-                return std::atan2(y, x) * 180 / std::numbers::pi_v<float>;
+                if (std::hypot(x, y) > above) return std::atan2(y, x) * 180 / std::numbers::pi_v<float>;
+                const float from = span.Middle(stretch - 1), at = from + (span.Middle(stretch) - from) * share;
+                if (comesIn && from < comesIn->at && comesIn->at <= at) return comesIn->looked;
+                return std::nullopt;
             });
         }
 
+        // Where the mount faces, in degrees of the world: where it goes, or on a seat with runs to every side where its rider
+        // looks, as TgSkelCon_RotateToAim turns it. Either only while it moves, and from the world's own yaw of 0: who mounts
+        // where they stand sits turned away from where they look until they ride.
+        float FacingAt(const JoinedSpan& ride, const ChampionMoves::Ride& moves, bool own, float clock) {
+            constexpr float Start = 0;
+            if (moves.TurnsToMovement()) return HeadingOver(ride, own, moves.headingRate, Start, clock);
+            return FollowedAt(ride, clock, moves.headingRate, 1, Start, [&](int stretch, float) -> std::optional<float> {
+                const TrackRecord &from = ride.From(stretch), &to = ride.To(stretch);
+                if (SpeedOver(from, to) <= Moves) return std::nullopt;
+                return from.yaw + TurnOver(from, to) / 2;
+            });
+        }
+
+        // Where the player looked at a moment of a span, in degrees.
+        float LookedAt(const JoinedSpan& span, float moment) {
+            int stretch = span.Stretches();
+            while (stretch > 1 && span.From(stretch).at > moment)
+                --stretch;
+            if (stretch < 1) return span.points.front().yaw;
+            const TrackRecord &from = span.From(stretch), &to = span.To(stretch);
+            return from.yaw + TurnOver(from, to) * std::clamp((moment - from.at) / (to.at - from.at), 0.0f, 1.0f);
+        }
+
         // How far the lean node has gone toward its right clip, or below 0 its left one, past 1 at more than it shows.
-        float LeanAt(const RideSpan& ride, const ChampionMoves::Ride& moves, float clock) {
+        float LeanAt(const JoinedSpan& ride, const ChampionMoves::Ride& moves, float clock) {
             return FollowedAt(ride, clock, moves.leanRate, 1, 0, [&](int stretch, float) -> std::optional<float> {
                 const TrackRecord &from = ride.From(stretch), &to = ride.To(stretch);
                 // A seat is upright again once it stands.
@@ -205,14 +246,14 @@ namespace MatchLedger::FightPose {
             });
         }
 
-        Pose RidePose(const Clips& clips, const ChampionMoves::Ride& moves, const RideSpan& ride, const RidePace& pace, const Falls& falls, float lean, float clock) {
+        Pose RidePose(const Clips& clips, const ChampionMoves::Ride& moves, const JoinedSpan& ride, const RidePace& pace, const Falls& falls, float lean, float clock) {
             Running running;
             running.toward[0] = 1;
             if (!moves.TurnsToMovement()) running = RunningAt(ride.points, ride.index, clock, moves.stance.gait);
             running.share = Math::Smoothstep(pace.running);
 
             Pose pose;
-            AddLocomotion(pose, clips, moves.stance, running, pace.idleTime, pace.runTime);
+            AddLocomotion(pose, clips, moves.stance, running, {pace.idleTime}, pace.runTime);
             AddAir(pose, clips, FallNode(moves.stance, moves.fallBlends, ride.Start()), falls, clock);
             const int side = lean >= 0 ? moves.leanRight : moves.leanLeft;
             const float leans = (std::min)(std::abs(lean), 1.0f) * (moves.seated ? 1 : pace.leaning);
@@ -221,9 +262,17 @@ namespace MatchLedger::FightPose {
         }
 
         Falls FallsOf(const Track& track, double time) {
-            return FallsUntil(track.points, static_cast<int>(PointAt(track, time) - track.points.data()), static_cast<float>(time));
+            return FallsUntil(track.Steps(), static_cast<int>(PointAt(track, time) - track.points.data()), static_cast<float>(time));
         }
     } // namespace
+
+    float Detail::HeadingAt(const Track& track, double time, float rate, float since) {
+        // How far back the way they last went is looked for.
+        constexpr float LongestStand = 60;
+        const JoinedSpan walk = SpanTo(track, PointAt(track, time), [since](const TrackRecord& point) { return since - point.at < LongestStand; });
+        const float looked = LookedAt(walk, since);
+        return HeadingOver(walk, track.own, rate, looked, static_cast<float>(time), ComesIn{since, looked});
+    }
 
     std::optional<Riding> Ride(const ChampionAssets::Mount& mount, const Track& track, double time) {
         const auto ride = RideAt(track, time);
