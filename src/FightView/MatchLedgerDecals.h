@@ -59,26 +59,26 @@ namespace MatchLedger::Decals {
             std::uint8_t color[4];
         };
 
-        // A placed mesh's triangles next to each other.
-        struct Patch {
+        // Three vertices, in the order in which their face's cross product points out of the surface.
+        using Triangle = std::array<std::uint32_t, 3>;
+
+        struct Bounds {
             Effects::Vec3 low, high;
-            std::uint32_t firstIndex = 0;
-            std::uint32_t indexCount = 0;
         };
 
-        struct Placed {
-            Effects::Vec3 center;
-            float radius = 0;
-            std::uint32_t firstVertex = 0;
-            std::uint32_t firstPatch = 0;
-            std::uint32_t patchCount = 0;
-            bool flipped = false;
-        };
+        static constexpr std::size_t Run = 16;
+
+        [[nodiscard]] Bounds BoundsOf(const Triangle& triangle) const;
+        void PutNeighboursTogether();
+        // Calls `visit` with each triangle whose bounds touch these, from one of the boxes of a level down.
+        template<typename Visit>
+        void Near(const Bounds& bounds, std::size_t level, std::size_t box, const Visit& visit) const;
 
         std::vector<Vertex> vertices_;
-        std::vector<std::uint32_t> indices_; // Each from its placed mesh's first vertex.
-        std::vector<Patch> patches_;
-        std::vector<Placed> placed_;
+        std::vector<Triangle> triangles_; // Those near each other on the map near each other here.
+        // The first level's boxes are each around a run of triangles, and those of the next around a run of these, up to a
+        // level of one.
+        std::vector<std::vector<Bounds>> levels_;
     };
 
     // Turns an effect's placement into that of a decal it brings: straight down, its picture turned with the effect

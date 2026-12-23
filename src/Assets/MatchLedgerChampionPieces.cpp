@@ -511,10 +511,10 @@ namespace MatchLedger::ChampionAssets::Detail {
         return materials;
     }
 
-    // The decals a special effect lays on the map (TgSpecialFx's c_DecalList), each as an effect of its own.
-    std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special) {
+    // The decals a special effect lays on the map (TgSpecialFx's c_DecalList).
+    std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special) {
         constexpr float UnitsPerTableUnit = 16;
-        std::vector<Effects::Placed> decals;
+        std::vector<Effects::Decal> decals;
         for (const auto& row : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_DECALS", Json::array()) : Json::array()) {
             Effects::Decal decal;
             decal.width = FloatOf(row, "DECAL_WIDTH") * UnitsPerTableUnit;
@@ -532,9 +532,17 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (type == FriendlyVersion && decal.friendly.empty()) decal.friendly = std::move(name);
             }
             const bool named = !decal.material.empty() || !decal.owner.empty() || !decal.friendly.empty() || !decal.enemy.empty();
-            if (decal.width > 0 && decal.height > 0 && named) decals.push_back({Effects::InternDecal(decal), 1});
+            if (decal.width > 0 && decal.height > 0 && named) decals.push_back(std::move(decal));
         }
         return decals;
+    }
+
+    // The same, each as an effect of its own.
+    std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special) {
+        std::vector<Effects::Placed> placed;
+        for (const Effects::Decal& decal : DecalRowsOf(call, special))
+            placed.push_back({Effects::InternDecal(decal), 1});
+        return placed;
     }
 
     // 0 for a mode without the property.

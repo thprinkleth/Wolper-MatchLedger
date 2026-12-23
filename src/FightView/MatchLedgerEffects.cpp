@@ -220,8 +220,9 @@ namespace MatchLedger::Effects {
 
     void Request(const ShotEffects& effects, GameFiles::Priority priority) {
         for (const auto& role : effects.roles)
-            for (const auto& placed : role)
-                Instance().Request(placed.system, priority);
+            Request(role, priority);
+        for (const ShotMark& mark : effects.marks)
+            Instance().Request(mark.decal.system, priority);
     }
 
     void Request(std::span<const Placed> systems, GameFiles::Priority priority) {

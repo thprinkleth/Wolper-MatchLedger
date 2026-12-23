@@ -1,5 +1,20 @@
 #include "Ui/MatchLedgerUiFightScene.h"
 
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <chrono>
+#include <cmath>
+#include <map>
+#include <memory>
+#include <numbers>
+#include <span>
+#include <vector>
+
+#include "FightView/MatchLedgerShotFlight.h"
+#include "Product/MatchLedgerQuality.h"
+#include "Support/MatchLedgerMath.h"
+
 namespace MatchLedger::Ui::Detail {
 
     namespace {
@@ -18,6 +33,174 @@ namespace MatchLedger::Ui::Detail {
                 wide += share(taken.cards[slot], taken.cardLevels[slot]);
             return wide;
         }
+
+        // The longest a decal of any shot lasts in the game's tables.
+        constexpr float LongestMark = 10;
+
+        // A decal that a shot left on the map.
+        struct Mark {
+            enum class SeenBy : std::uint8_t {
+                Everyone,
+                Shooter,
+                Others
+            };
+
+            double at = 0; // By the clock that is showing.
+            float lasts = 0;
+            std::uint8_t shooter = 0; // Their stream slot.
+            SeenBy seenBy = SeenBy::Everyone;
+            Effects::Placed decal;
+            Effects::Vec3 where, into, up;
+
+            bool GoneBy(double clock) const {
+                return at + lasts <= clock;
+            }
+        };
+
+        Math::Vec3 PointOf(const Effects::Vec3& v) {
+            return {v.x, v.y, v.z};
+        }
+
+        // Where the top of a shot's decal points on the surface.
+        Effects::Vec3 TopOf(const MapHit& hit, float turnedBy) {
+            // On a wall the game takes up for the shot's way (CalculateOrientedDecalRotation).
+            constexpr float SteepestFloor = 0.5f;
+            const Math::Vec3 normal = PointOf(hit.normal);
+            const Math::Vec3 way = std::abs(normal.z) <= SteepestFloor ? Math::Vec3{0, 0, 1} : PointOf(hit.way);
+            const Math::Vec3 aside = std::abs(normal.x) < std::abs(normal.y) ? Math::Vec3{1, 0, 0} : Math::Vec3{0, 1, 0};
+            const Math::Vec3 straight = Math::Normalized(way - normal * Math::Dot(way, normal), Math::Normalized(Math::Cross(normal, aside)));
+
+            constexpr double Random = 1 / 4294967296.0; // Of the 32 bits of a hash, a share of one.
+            const auto turn = static_cast<float>((hit.seed * 0x9e3779b9u * Random * 2 - 1) * turnedBy * std::numbers::pi / 180);
+            const Math::Vec3 top = straight * std::cos(turn) + Math::Cross(normal, straight) * std::sin(turn);
+            return {top.x, top.y, top.z};
+        }
+
+        std::span<const Effects::ShotMark> MarksIn(const std::shared_ptr<const Effects::ShotEffects>& effects) {
+            return effects ? std::span(effects->marks) : std::span<const Effects::ShotMark>();
+        }
+
+        void AddMarks(const MapHit& hit, std::span<const Effects::ShotMark> leaves, std::uint8_t shooter, Mark::SeenBy seenBy, std::vector<Mark>& marks) {
+            for (const Effects::ShotMark& left : leaves) {
+                if (left.role != hit.role && left.role != Effects::Role::Extra) continue;
+                Mark mark{hit.at, (std::min)(left.lifetime, LongestMark), shooter, seenBy, left.decal, EffectVector(hit.where)};
+                if (left.sizedAt > 0) mark.decal.scale *= hit.distance / left.sizedAt;
+                mark.into = {-hit.normal.x, -hit.normal.y, -hit.normal.z};
+                mark.up = TopOf(hit, left.turnedBy);
+                marks.push_back(mark);
+            }
+        }
+
+        // The marks of one match, worked out for all shots fired within a stretch of the clock at a time.
+        class MatchMarks {
+        public:
+            // Those that may still lie there at the clock, by when they came. Works out what is new for it: at once, or no more
+            // than a little of it.
+            std::span<const Mark> At(const Snapshot& s, double clock, bool atOnce, bool mayLoad) {
+                constexpr auto Budget = std::chrono::milliseconds(1);
+                constexpr auto TriedEvery = std::chrono::milliseconds(50); // Until what it waits for has been read.
+                const long long first = StretchAt((std::max)(clock - LongestMark - ShotFlight::LongestFlight, 0.0));
+                const long long last = StretchAt(clock) + 1; // What is next, ahead of time.
+                const float recordedUntil = s.active || s.following ? static_cast<float>(s.seconds) : FLT_MAX;
+                bool changed = first != first_ || last != last_;
+                const auto started = std::chrono::steady_clock::now();
+                std::map<int, FightPose::Track> tracks;
+                for (long long number = last; mayLoad && number >= first; --number) {
+                    Stretch& stretch = stretches_[number];
+                    if (!stretch.Wanted(number, recordedUntil) || (!atOnce && started < stretch.tried + TriedEvery)) continue;
+                    if (tracks.empty()) tracks = FightTracks(s, Everything(s));
+                    stretch.marks = Work(s, tracks, number, stretch.known);
+                    stretch.recordedUntil = recordedUntil;
+                    stretch.tried = started;
+                    changed = true;
+                    if (!atOnce && std::chrono::steady_clock::now() > started + Budget) break;
+                }
+                if (changed) Gather(first, last);
+                return gathered_;
+            }
+
+        private:
+            static constexpr double Seconds = 0.5; // A stretch.
+
+            struct Stretch {
+                std::vector<Mark> marks;
+                bool known = false;
+                float recordedUntil = 0; // How far the recording reached when it was worked out.
+                std::chrono::steady_clock::time_point tried;
+
+                bool Wanted(long long number, float reachesNow) const {
+                    // What a shot hit can come after it by as long as it flies, and a recording that grows brings more of that.
+                    constexpr float SettlesWithin = ShotFlight::LongestFlight + 1;
+                    constexpr float Growth = 0.25f;
+                    if (!known) return true;
+                    return recordedUntil < static_cast<double>(number + 1) * Seconds + SettlesWithin && reachesNow >= recordedUntil + Growth;
+                }
+            };
+
+            static long long StretchAt(double clock) {
+                return static_cast<long long>(std::floor(clock / Seconds));
+            }
+
+            // The whole match as a fight that hides no one, so that no window of a view decides what is known of a shot.
+            static Fight Everything(const Snapshot& s) {
+                Fight everything;
+                everything.end = s.seconds;
+                everything.whole = true;
+                everything.showsEveryone = true;
+                return everything;
+            }
+
+            static std::vector<Mark> Work(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, long long number, bool& known) {
+                std::vector<Mark> marks;
+                known = true;
+                const Fight everything = Everything(s);
+                const auto ids = s.streams->PlayerIds();
+                for (std::size_t slot = 0; slot < ids.size(); ++slot) {
+                    const Player* player = PlayerById(s, ids[slot]);
+                    if (!player) continue;
+                    const auto shooter = static_cast<std::uint8_t>(slot);
+                    const MapHits hits = MapHitsOf(s, everything, tracks, *player, static_cast<double>(number) * Seconds, static_cast<double>(number + 1) * Seconds);
+                    known &= hits.known;
+                    for (const MapHit& hit : hits.hits) {
+                        const auto shown = MarksIn(hit.effects);
+                        const auto own = MarksIn(hit.ownEffects);
+                        const bool alike = std::ranges::equal(shown, own);
+                        AddMarks(hit, shown, shooter, alike ? Mark::SeenBy::Everyone : Mark::SeenBy::Others, marks);
+                        if (!alike) AddMarks(hit, own, shooter, Mark::SeenBy::Shooter, marks);
+                    }
+                }
+                return marks;
+            }
+
+            void Gather(long long first, long long last) {
+                first_ = first;
+                last_ = last;
+                gathered_.clear();
+                for (auto stretch = stretches_.lower_bound(first); stretch != stretches_.end() && stretch->first <= last; ++stretch)
+                    gathered_.insert(gathered_.end(), stretch->second.marks.begin(), stretch->second.marks.end());
+                std::ranges::stable_sort(gathered_, {}, &Mark::at);
+            }
+
+            std::map<long long, Stretch> stretches_;
+            // Those of the stretches from first to last.
+            std::vector<Mark> gathered_;
+            long long first_ = 0;
+            long long last_ = -1;
+        };
+
+        MatchMarks& MarksOf(const Snapshot& s) {
+            struct Kept {
+                std::weak_ptr<const Streams> streams;
+                MatchMarks marks;
+            };
+
+            static std::map<const Streams*, Kept> matches;
+            std::erase_if(matches, [](const auto& match) { return match.second.streams.expired(); });
+            Kept& kept = matches[s.streams.get()];
+            kept.streams = s.streams;
+            return kept.marks;
+        }
+
     } // namespace
 
     std::vector<Effects::Placed> OverItsArea(std::span<const Effects::Placed> systems, const ChampionAssets::PieceLook& look, const PlayerStreams& owner) {
@@ -33,6 +216,50 @@ namespace MatchLedger::Ui::Detail {
             }
         }
         return over;
+    }
+
+    void PlaceMarks(const Snapshot& s, const Fight& fight, double clock, int watching, int viewersTeam, bool atOnce, bool mayLoad, std::vector<Effects::Placement>& out) {
+        const Quality::Settings settings = Quality::Effective();
+        if (!settings.dynamicDecals || settings.maxActiveDecals <= 0 || !s.streams || !ShotFlight::WorldCollision()) return;
+
+        struct Shooter {
+            bool shows = false;
+            bool watched = false;
+            Effects::Relation relation = Effects::Relation::Enemy;
+        };
+
+        std::array<Shooter, StreamPlayers> shooters{};
+        const auto ids = s.streams->PlayerIds();
+        for (std::size_t slot = 0; slot < ids.size(); ++slot) {
+            const Player* player = PlayerById(s, ids[slot]);
+            if (!player || HiddenWhileFightRuns(s, fight, *player)) continue;
+            const bool watched = player->id == watching;
+            const bool friendly = player->team == (viewersTeam >= 0 ? viewersTeam : 0);
+            shooters[slot] = {true, watched, watched ? Effects::Relation::Owner : friendly ? Effects::Relation::Friendly : Effects::Relation::Enemy};
+        }
+
+        // As TgDecalManager keeps them: one more than there may be at once takes the place of the oldest.
+        const auto most = static_cast<std::size_t>(settings.maxActiveDecals);
+        std::vector<const Mark*> lying;
+        for (const Mark& mark : MarksOf(s).At(s, clock, atOnce, mayLoad)) {
+            if (mark.at > clock) break;
+            const Shooter& shooter = shooters[mark.shooter];
+            if (!shooter.shows || mark.at + LongestMark <= clock) continue;
+            if (mark.seenBy != Mark::SeenBy::Everyone && shooter.watched != (mark.seenBy == Mark::SeenBy::Shooter)) continue;
+            if (lying.size() >= most) std::erase_if(lying, [&mark](const Mark* other) { return other->GoneBy(mark.at); });
+            if (lying.size() >= most) lying.erase(lying.begin());
+            lying.push_back(&mark);
+        }
+
+        for (const Mark* mark : lying) {
+            Effects::Placement placed;
+            placed.at = mark->where;
+            placed.forward = mark->into;
+            placed.up = mark->up;
+            placed.age = static_cast<float>(clock - mark->at);
+            placed.relation = shooters[mark->shooter].relation;
+            PlaceSystems(std::span(&mark->decal, 1), placed, out);
+        }
     }
 
 } // namespace MatchLedger::Ui::Detail

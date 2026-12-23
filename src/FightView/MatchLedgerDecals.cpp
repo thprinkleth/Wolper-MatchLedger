@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <iterator>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "FightView/MatchLedgerMapLook.h"
 #include "Support/MatchLedgerMath.h"
@@ -31,8 +30,8 @@ namespace MatchLedger::Decals {
             high = {(std::max)(high.x, at.x), (std::max)(high.y, at.y), (std::max)(high.z, at.z)};
         }
 
-        bool Apart(const Vec3& low, const Vec3& high, Point otherLow, Point otherHigh) {
-            return low.x > otherHigh.x || high.x < otherLow.x || low.y > otherHigh.y || high.y < otherLow.y || low.z > otherHigh.z || high.z < otherLow.z;
+        bool Apart(const auto& a, const auto& b) {
+            return a.low.x > b.high.x || a.high.x < b.low.x || a.low.y > b.high.y || a.high.y < b.low.y || a.low.z > b.high.z || a.high.z < b.low.z;
         }
 
         struct Corner {
@@ -88,21 +87,11 @@ namespace MatchLedger::Decals {
     } // namespace
 
     Surfaces::Surfaces(const MapLook::Scene& scene) {
-        constexpr std::uint32_t PatchIndices = 64 * 3;
-        std::map<std::uint32_t, std::uint32_t> copied; // Where a draw's indices are here, which its mesh's placements share.
         for (const MapLook::Draw& draw : scene.draws) {
             if (!draw.takesDecals || draw.indexCount == 0) continue;
             const auto source = std::span(scene.indices).subspan(draw.firstIndex, draw.indexCount);
             const auto [least, most] = std::ranges::minmax(source);
-            const auto [range, added] = copied.try_emplace(draw.firstIndex, static_cast<std::uint32_t>(indices_.size()));
-            if (added) std::ranges::transform(source, std::back_inserter(indices_), [least = least](std::uint32_t index) { return index - least; });
-
-            Placed placed;
-            placed.center = {draw.center[0], draw.center[1], draw.center[2]};
-            placed.radius = draw.radius;
-            placed.firstVertex = static_cast<std::uint32_t>(vertices_.size());
-            placed.firstPatch = static_cast<std::uint32_t>(patches_.size());
-            placed.flipped = draw.flipped;
+            const std::uint32_t moved = static_cast<std::uint32_t>(vertices_.size()) - least;
             for (std::uint32_t index = least; index <= most; ++index) {
                 const MapLook::Vertex& from = scene.vertices[static_cast<std::size_t>(static_cast<std::int64_t>(draw.baseVertex) + index)];
                 Vertex& vertex = vertices_.emplace_back();
@@ -110,28 +99,85 @@ namespace MatchLedger::Decals {
                 std::ranges::copy(from.normal, vertex.normal);
                 std::ranges::copy(from.color, vertex.color);
             }
-            for (std::uint32_t first = 0; first < draw.indexCount; first += PatchIndices) {
-                Patch patch;
-                patch.firstIndex = range->second + first;
-                patch.indexCount = (std::min)(PatchIndices, draw.indexCount - first);
-                const Vertex* vertices = vertices_.data() + placed.firstVertex;
-                const Point start = PointOf(vertices[indices_[patch.firstIndex]].at);
-                patch.low = patch.high = {start.x, start.y, start.z};
-                for (std::uint32_t i = 1; i < patch.indexCount; ++i)
-                    Hold(patch.low, patch.high, PointOf(vertices[indices_[patch.firstIndex + i]].at));
-                patches_.push_back(patch);
-            }
-            placed.patchCount = static_cast<std::uint32_t>(patches_.size()) - placed.firstPatch;
-            placed_.push_back(placed);
+            // The game winds a face the other way round from its normal, but for a mirrored mesh's.
+            const std::size_t second = draw.flipped ? 1 : 2;
+            for (std::size_t i = 0; i + 2 < source.size(); i += 3)
+                triangles_.push_back({source[i] + moved, source[i + second] + moved, source[i + 3 - second] + moved});
         }
+        if (triangles_.empty()) return;
         vertices_.shrink_to_fit();
-        indices_.shrink_to_fit();
-        patches_.shrink_to_fit();
-        placed_.shrink_to_fit();
+        PutNeighboursTogether();
+        do {
+            std::vector<Bounds> level;
+            const std::size_t covered = levels_.empty() ? triangles_.size() : levels_.back().size();
+            for (std::size_t i = 0; i < covered; ++i) {
+                const Bounds one = levels_.empty() ? BoundsOf(triangles_[i]) : levels_.back()[i];
+                if (i % Run == 0) level.push_back(one);
+                Hold(level.back().low, level.back().high, PointOf(one.low));
+                Hold(level.back().low, level.back().high, PointOf(one.high));
+            }
+            levels_.push_back(std::move(level));
+        } while (levels_.back().size() > 1);
     }
 
     std::size_t Surfaces::Bytes() const {
-        return vertices_.size() * sizeof(Vertex) + indices_.size() * sizeof(std::uint32_t) + patches_.size() * sizeof(Patch) + placed_.size() * sizeof(Placed);
+        std::size_t bytes = vertices_.size() * sizeof(Vertex) + triangles_.size() * sizeof(Triangle);
+        for (const auto& level : levels_)
+            bytes += level.size() * sizeof(Bounds);
+        return bytes;
+    }
+
+    Surfaces::Bounds Surfaces::BoundsOf(const Triangle& triangle) const {
+        const Point first = PointOf(vertices_[triangle[0]].at);
+        Bounds bounds{{first.x, first.y, first.z}, {first.x, first.y, first.z}};
+        Hold(bounds.low, bounds.high, PointOf(vertices_[triangle[1]].at));
+        Hold(bounds.low, bounds.high, PointOf(vertices_[triangle[2]].at));
+        return bounds;
+    }
+
+    // Orders the triangles along a curve that fills the map's box, by the interleaved bits of their middles (a Morton code).
+    void Surfaces::PutNeighboursTogether() {
+        constexpr float Cells = 1024; // On each side.
+        const auto spread = [](std::uint32_t cell) {
+            cell = (cell | cell << 16) & 0x030000ff;
+            cell = (cell | cell << 8) & 0x0300f00f;
+            cell = (cell | cell << 4) & 0x030c30c3;
+            return (cell | cell << 2) & 0x09249249;
+        };
+        Bounds whole = BoundsOf(triangles_.front());
+        for (const Vertex& vertex : vertices_)
+            Hold(whole.low, whole.high, PointOf(vertex.at));
+        const float side = (std::max)({whole.high.x - whole.low.x, whole.high.y - whole.low.y, whole.high.z - whole.low.z, 1.0f});
+        const auto cellOf = [&](float low, float high, float least) {
+            const float across = ((low + high) / 2 - least) / side;
+            return spread(static_cast<std::uint32_t>((std::min)(across * Cells, Cells - 1)));
+        };
+
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> order(triangles_.size()); // Its code, and which.
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const Bounds bounds = BoundsOf(triangles_[i]);
+            const std::uint32_t code = cellOf(bounds.low.x, bounds.high.x, whole.low.x) | cellOf(bounds.low.y, bounds.high.y, whole.low.y) << 1 | cellOf(bounds.low.z, bounds.high.z, whole.low.z) << 2;
+            order[i] = {code, static_cast<std::uint32_t>(i)};
+        }
+        std::ranges::sort(order);
+        std::vector<Triangle> ordered(triangles_.size());
+        std::ranges::transform(order, ordered.begin(), [this](const auto& each) { return triangles_[each.second]; });
+        triangles_ = std::move(ordered);
+    }
+
+    template<typename Visit>
+    void Surfaces::Near(const Bounds& bounds, std::size_t level, std::size_t box, const Visit& visit) const {
+        const Bounds& around = levels_[level][box];
+        if (Apart(around, bounds)) return;
+        const std::size_t first = box * Run;
+        const std::size_t past = (std::min)(first + Run, level ? levels_[level - 1].size() : triangles_.size());
+        for (std::size_t i = first; i < past; ++i) {
+            if (level) {
+                Near(bounds, level - 1, i, visit);
+            } else if (!Apart(BoundsOf(triangles_[i]), bounds)) {
+                visit(triangles_[i]);
+            }
+        }
     }
 
     std::vector<EffectLook::ParticleVertex> Surfaces::Cut(const Box& box, const Effects::Decal& decal) const {
@@ -148,7 +194,6 @@ namespace MatchLedger::Decals {
         for (std::size_t axis = 0; axis < 3; ++axis)
             reach = reach + Point{std::abs(axes[axis].x), std::abs(axes[axis].y), std::abs(axes[axis].z)} * box.half[axis];
         const Point low = at - reach, high = at + reach;
-        const float radius = std::hypot(box.half[0], box.half[1], box.half[2]);
 
         std::vector<EffectLook::ParticleVertex> out;
         const auto add = [&](const Corner& corner) {
@@ -176,41 +221,32 @@ namespace MatchLedger::Decals {
             out.push_back(vertex);
         };
 
-        for (const Placed& placed : placed_) {
-            const Point apart = PointOf(placed.center) - at;
-            if (Dot(apart, apart) > (placed.radius + radius) * (placed.radius + radius)) continue;
-            const Vertex* vertices = vertices_.data() + placed.firstVertex;
-            for (const Patch& patch : std::span(patches_).subspan(placed.firstPatch, placed.patchCount)) {
-                if (Apart(patch.low, patch.high, low, high)) continue;
-                for (std::uint32_t i = patch.firstIndex; i < patch.firstIndex + patch.indexCount; i += 3) {
-                    // The game winds a face the other way round from its normal, but for a mirrored mesh's.
-                    std::array<const Vertex*, 3> corners{vertices + indices_[i], vertices + indices_[i + 1], vertices + indices_[i + 2]};
-                    if (!placed.flipped) std::swap(corners[1], corners[2]);
-                    const std::array<Point, 3> places{PointOf(corners[0]->at), PointOf(corners[1]->at), PointOf(corners[2]->at)};
-                    const Point face = Cross(places[1] - places[0], places[2] - places[0]);
-                    if (Dot(face, outward) <= LeastFacing * Length(face)) continue;
+        const auto cut = [&](const Triangle& triangle) {
+            const std::array<const Vertex*, 3> corners{&vertices_[triangle[0]], &vertices_[triangle[1]], &vertices_[triangle[2]]};
+            const std::array<Point, 3> places{PointOf(corners[0]->at), PointOf(corners[1]->at), PointOf(corners[2]->at)};
+            const Point face = Cross(places[1] - places[0], places[2] - places[0]);
+            if (Dot(face, outward) <= LeastFacing * Length(face)) return;
 
-                    Polygon polygon;
-                    for (std::size_t c = 0; c < 3; ++c) {
-                        const Point from = places[c] - at;
-                        Corner corner;
-                        corner.in = {Dot(from, axes[0]), Dot(from, axes[1]), Dot(from, axes[2])};
-                        corner.normal = Normalized({static_cast<float>(corners[c]->normal[0]), static_cast<float>(corners[c]->normal[1]), static_cast<float>(corners[c]->normal[2])}, outward);
-                        for (std::size_t channel = 0; channel < 4; ++channel)
-                            corner.color[channel] = decal.surfaceColor ? static_cast<float>(corners[c]->color[channel]) / 255 : 1.0f;
-                        polygon.Add(corner);
-                    }
-                    for (std::size_t axis = 0; axis < 3 && polygon.count; ++axis)
-                        for (const float sign : {1.0f, -1.0f})
-                            polygon = Below(polygon, axis, sign, box.half[axis]);
-                    for (std::size_t c = 2; c < polygon.count; ++c) {
-                        add(polygon.corners[0]);
-                        add(polygon.corners[c - 1]);
-                        add(polygon.corners[c]);
-                    }
-                }
+            Polygon polygon;
+            for (std::size_t c = 0; c < 3; ++c) {
+                const Point from = places[c] - at;
+                Corner corner;
+                corner.in = {Dot(from, axes[0]), Dot(from, axes[1]), Dot(from, axes[2])};
+                corner.normal = Normalized({static_cast<float>(corners[c]->normal[0]), static_cast<float>(corners[c]->normal[1]), static_cast<float>(corners[c]->normal[2])}, outward);
+                for (std::size_t channel = 0; channel < 4; ++channel)
+                    corner.color[channel] = decal.surfaceColor ? static_cast<float>(corners[c]->color[channel]) / 255 : 1.0f;
+                polygon.Add(corner);
             }
-        }
+            for (std::size_t axis = 0; axis < 3 && polygon.count; ++axis)
+                for (const float sign : {1.0f, -1.0f})
+                    polygon = Below(polygon, axis, sign, box.half[axis]);
+            for (std::size_t c = 2; c < polygon.count; ++c) {
+                add(polygon.corners[0]);
+                add(polygon.corners[c - 1]);
+                add(polygon.corners[c]);
+            }
+        };
+        if (!levels_.empty()) Near({{low.x, low.y, low.z}, {high.x, high.y, high.z}}, levels_.size() - 1, 0, cut);
         return out;
     }
 

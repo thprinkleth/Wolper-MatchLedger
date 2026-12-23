@@ -95,8 +95,22 @@ namespace MatchLedger::Effects {
         if constexpr (!std::is_const_v<Self>) placed.system = name.empty() ? 0 : Intern(name);
     }
 
+    // A decal that a shot leaves on the surface it stops at (TgSpecialFx.SpawnDecalAt).
+    struct ShotMark {
+        Role role = Role::Impact; // Of the effect it comes with: Impact, Extra or TalentBurst.
+        Placed decal;
+        float lifetime = 0;
+        // The top of its picture points the way the shot went along the surface, or up on a wall, but for a turn at random of
+        // at most this many degrees.
+        float turnedBy = 180;
+        // How far from the weapon it has its size, which grows with the distance. 0 for one size.
+        float sizedAt = 0;
+        bool operator==(const ShotMark&) const = default;
+    };
+
     struct ShotEffects {
         std::array<std::vector<Placed>, static_cast<std::size_t>(Role::Count)> roles;
+        std::vector<ShotMark> marks;
         const std::vector<Placed>& Of(Role role) const {
             return roles[static_cast<std::size_t>(role)];
         }

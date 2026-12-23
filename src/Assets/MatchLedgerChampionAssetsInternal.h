@@ -108,6 +108,15 @@ namespace MatchLedger::ChampionAssets::Detail {
         // Generic1, which some projectiles' classes play as they fly in place of AlwaysOn (TgProj_FuriaQ's Pyre Strike,
         // turned off in its HideProjectile).
         std::optional<Row> generic1;
+
+        struct MarkRow {
+            std::vector<Effects::Decal> decals;
+            bool slotted = false;
+        };
+
+        // The decals of the groups that show where a shot stops, each group's of its first row alone, as the game's FxGet
+        // gives it, by lowercase name.
+        std::map<std::string, MarkRow, std::less<>> marks;
     };
 
     // DATA_SET_BOT_DEVICES' slot value of a champion's weapon, and those of its abilities.
@@ -391,6 +400,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::string ResourceName(const Call& call, int resource);
     OverlayMaterials MaterialVersions(const Call& call, int group, const std::string& own);
     OverlayMaterials Lowered(OverlayMaterials materials);
+    std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special);
     std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special);
     PieceFiles ReadDeployableFiles(const Call& call, int type);
     Json SkeletonOf(const Call& call, const Json& bot);
