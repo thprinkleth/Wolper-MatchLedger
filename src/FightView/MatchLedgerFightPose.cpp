@@ -406,6 +406,8 @@ namespace MatchLedger::FightPose {
                     const float slope = slopeTo(last + 2);
                     if (last > first) climb = climbTo(last) - Gravity * secondsTo(last) / 2;
                     fall.end = points[last].at + (std::min)(UntilGround(points[last].z - points[last + 1].z + slope * secondsTo(last + 1), climb - slope), secondsTo(last + 1));
+                    const int on = joined(last + 2) ? last + 2 : last + 1;
+                    fall.movesOn = std::hypot(points[on].x - points[on - 1].x, points[on].y - points[on - 1].y) > StillSpeed * secondsTo(on);
                 } else if (last + 1 < count) {
                     fall.end = points[last + 1].at;
                 }
@@ -462,43 +464,54 @@ namespace MatchLedger::FightPose {
                 }
             }
 
-            // Calls turnTo with each child the node turns to and when, up to the clock: as a rise begins its take-off and after
-            // that clip its rise loop, as they sink its pre-down where it has one and its fall, and after the fall alone its
+            // A child a fall node turns to and when, the rate its clip plays at and whether it shows at once, without a blend.
+            struct FallTurn {
+                FallState state = FallState::Standing;
+                float at = 0;
+                float rate = 1;
+                bool atOnce = false;
+            };
+
+            // Calls turnTo with each child the node turns to, up to the clock: as a rise begins its take-off and after that
+            // clip its rise loop, as they sink its pre-down where it has one and its fall, and after the fall alone its
             // landing.
             template<typename TurnTo>
             void WalkFallNode(const Clips& clips, const FallNode& node, const Falls& falls, float clock, const TurnTo& turnTo) {
-                FallState state = FallState::Standing;
-                float since = 0;
-                const auto enter = [&](FallState next, float at, bool atOnce = false) {
+                FallTurn shown;
+                const auto enter = [&](FallState next, float at, bool atOnce = false, bool moving = false) {
                     if (at > clock) return;
-                    state = next;
-                    since = at;
-                    if (next == FallState::Standing || ClipOf(node, next) >= 0) turnTo(next, at, atOnce);
+                    shown = {next, at, node.blends.RateOf(next, moving), atOnce};
+                    if (next == FallState::Standing || ClipOf(node, next) >= 0) turnTo(shown);
                 };
                 // As the state's clip ends, unless something else comes first.
                 const auto follow = [&](FallState next, float before) {
-                    const float ends = since + SecondsOf(clips, ClipOf(node, state));
+                    const float ends = shown.at + SecondsOf(clips, ClipOf(node, shown.state)) / shown.rate;
                     if (ends < before) enter(next, ends);
+                };
+
+                const auto standUp = [&](float before) {
+                    if (shown.state == FallState::Land && !node.staysLanded) follow(FallState::Standing, before);
                 };
 
                 for (const FallSpan& fall : falls.All()) {
                     if (fall.end <= node.shownSince || (node.jumpsOnly && fall.riseCount == 0)) continue;
-                    if (state == FallState::Land) follow(FallState::Standing, fall.start);
+                    standUp(fall.start);
                     const bool within = fall.start < node.shownSince;
-                    if (within || fall.riseCount == 0) enter(FallState::Fall, (std::max)(fall.start, node.shownSince), within);
-                    for (std::size_t rise = 0; rise < fall.riseCount; ++rise) {
+                    const std::size_t rises = node.rise >= 0 || node.takeOff >= 0 ? fall.riseCount : 0;
+                    if (within || rises == 0) enter(FallState::Fall, (std::max)(fall.start, node.shownSince), within);
+                    for (std::size_t rise = 0; rise < rises; ++rise) {
                         const auto [from, until] = fall.rises[rise];
                         const bool entered = from < node.shownSince;
                         if (entered && !(node.risesOnEntry && node.shownSince < until)) continue;
-                        const float next = rise + 1 < fall.riseCount ? fall.rises[rise + 1].from : fall.end;
+                        const float next = rise + 1 < rises ? fall.rises[rise + 1].from : fall.end;
                         enter(node.takeOff >= 0 ? FallState::TakeOff : FallState::Rise, (std::max)(from, node.shownSince), entered);
-                        if (state == FallState::TakeOff) follow(FallState::Rise, (std::min)(until, next));
+                        if (shown.state == FallState::TakeOff) follow(FallState::Rise, (std::min)(until, next));
                         enter(node.apex >= 0 ? FallState::Apex : FallState::Fall, until);
-                        if (state == FallState::Apex) follow(FallState::Fall, next);
+                        if (shown.state == FallState::Apex) follow(FallState::Fall, next);
                     }
-                    enter(state == FallState::Fall && node.land >= 0 ? FallState::Land : FallState::Standing, fall.end);
+                    enter(shown.state == FallState::Fall && node.land >= 0 ? FallState::Land : FallState::Standing, fall.end, false, fall.movesOn);
                 }
-                if (state == FallState::Land) follow(FallState::Standing, FLT_MAX);
+                standUp(FLT_MAX);
             }
 
             // When the standing or the run going on came into the tree, where what its chain plays first starts over: as the
@@ -518,8 +531,8 @@ namespace MatchLedger::FightPose {
                     if (Falling(points[at - 1])) {
                         const FallSpan fall = FallAround(points, at - 1, 0);
                         float landed = fall.end;
-                        WalkFallNode(clips, falls, Falls{{fall}, 1}, FLT_MAX, [&landed](FallState state, float turned, bool) {
-                            if (state == FallState::Standing) landed = turned;
+                        WalkFallNode(clips, falls, Falls{{fall}, 1}, FLT_MAX, [&landed](const FallTurn& turn) {
+                            if (turn.state == FallState::Standing) landed = turn.at;
                         });
                         // Off a step they are down again before it has faded out.
                         const FallState first = fall.riseCount > 0 ? FallState::TakeOff : FallState::Fall;
@@ -608,28 +621,28 @@ namespace MatchLedger::FightPose {
             constexpr std::size_t States = ChampionMoves::FallBlends::States;
             const auto placeOf = [](FallState state) { return static_cast<std::size_t>(state); };
             BlendList<States> shown(placeOf(FallState::Standing));
-            std::array<float, States> since{};
+            std::array<FallTurn, States> turns{};
             FallState child = FallState::Standing;
-            WalkFallNode(clips, node, falls, clock, [&](FallState next, float at, bool atOnce) {
-                shown.Switch(placeOf(next), at, atOnce ? 0 : node.blends.Between(child, next));
-                since[placeOf(next)] = at;
-                child = next;
+            WalkFallNode(clips, node, falls, clock, [&](const FallTurn& turn) {
+                shown.Switch(placeOf(turn.state), turn.at, turn.atOnce ? 0 : node.blends.Between(child, turn.state));
+                turns[placeOf(turn.state)] = turn;
+                child = turn.state;
             });
             shown.AdvanceTo(clock);
 
             // Whole poses go over one another, each by its share of what it and those under it have together.
             const float airborne = 1 - shown.Weight(placeOf(FallState::Standing));
             float under = 1 - weight * airborne;
-            const float landed = since[placeOf(FallState::Land)];
+            const float landed = turns[placeOf(FallState::Land)].at;
             for (const FallState state : {FallState::TakeOff, FallState::Rise, FallState::Apex, FallState::Fall, FallState::Land}) {
                 const float part = weight * shown.Weight(placeOf(state));
                 if (part < FaintestLayer) continue;
                 under += part;
                 const int clip = ClipOf(node, state);
                 const float share = standing < 0 ? part / under : part;
-                const float began = since[placeOf(state)];
+                const FallTurn& turn = turns[placeOf(state)];
                 // The node doesn't move its other clips on while it plays the landing.
-                const float into = (landed > began ? landed : clock) - began;
+                const float into = ((landed > turn.at ? landed : clock) - turn.at) * turn.rate;
                 if (state == FallState::Rise || state == FallState::Fall)
                     AddLooped(pose, clips, clip, into, share, standing);
                 else
@@ -640,15 +653,15 @@ namespace MatchLedger::FightPose {
 
         void AddFallPlays(std::vector<ClipPlay>& plays, const Clips& clips, const FallNode& node, const Falls& falls, float clock) {
             bool inAir = false;
-            WalkFallNode(clips, node, falls, clock, [&](FallState state, float at, bool) {
-                if (inAir) plays.back().ends = plays.back().lasts = (std::min)(plays.back().ends, at);
-                const int clip = ClipOf(node, state);
+            WalkFallNode(clips, node, falls, clock, [&](const FallTurn& turn) {
+                if (inAir) plays.back().ends = plays.back().lasts = (std::min)(plays.back().ends, turn.at);
+                const int clip = ClipOf(node, turn.state);
                 inAir = clip >= 0;
                 if (!inAir) return;
-                const float length = (std::max)(SecondsOf(clips, clip), 0.01f);
-                const bool loops = state == FallState::Rise || state == FallState::Fall;
-                const float ends = loops ? FLT_MAX : at + length;
-                plays.push_back({clip, at, 1, ends, length, loops, ends, at});
+                const float length = (std::max)(SecondsOf(clips, clip) / turn.rate, 0.01f);
+                const bool loops = turn.state == FallState::Rise || turn.state == FallState::Fall;
+                const float ends = loops ? FLT_MAX : turn.at + length;
+                plays.push_back({clip, turn.at, turn.rate, ends, length, loops, ends, turn.at});
             });
         }
 
@@ -857,9 +870,16 @@ namespace MatchLedger::FightPose {
 
             // The slot node's child an ability's clip is of.
             int ChildOf(const Moves& moves, const ChainClip& ability) {
-                if (ability.support) return static_cast<int>(TreeSlot::Support);
                 if (ability.deviceSlot >= 0) return moves.deviceSlots[static_cast<std::size_t>(ability.deviceSlot)].child;
+                if (ability.support) return static_cast<int>(TreeSlot::Support);
                 return static_cast<int>(TreeSlot::Alt) + ability.ability;
+            }
+
+            // What that child plays, null for the support device's shot.
+            const ChampionMoves::AbilityClips* ChainOf(const Moves& moves, const ChainClip& ability) {
+                if (ability.deviceSlot >= 0) return &moves.deviceSlots[static_cast<std::size_t>(ability.deviceSlot)].chain;
+                if (ability.support || ability.ability < 0) return nullptr;
+                return &moves.abilities[static_cast<std::size_t>(ability.ability)];
             }
 
             // A moment and the newest of a player's points by then.
@@ -893,15 +913,17 @@ namespace MatchLedger::FightPose {
                 };
                 const auto addAbility = [&] {
                     if (ability.clip < 0) return;
-                    const auto* chain = !ability.support && ability.ability >= 0 ? &moves.abilities[static_cast<std::size_t>(ability.ability)] : nullptr;
+                    const auto* chain = ChainOf(moves, ability);
                     // A slot with a fall node of its own rises, falls and lands as the player does: over what it holds on the
                     // ground, or all through where that is a leap, as Terminus's Shatterfall.
-                    const bool falls = chain && chain->jumpUp >= 0 && chain->jumpDown >= 0 && (ability.clip == chain->hold || ability.clip == chain->takeOff);
+                    const bool falls = chain && chain->jumpDown >= 0 && (ability.clip == chain->hold || ability.clip == chain->takeOff);
                     const auto addFalls = [&] {
-                        const float shownSince = ability.use.start - (acting.clock - moving.clock);
+                        // A leap may begin with a clip of its own, after which its fall node comes into the tree.
+                        const bool follows = chain->airOnly && chain->start != chain->takeOff;
+                        const float shownSince = (follows ? ability.began : ability.use.start) - (acting.clock - moving.clock);
                         AddAir(pose, clips, FallNode(*chain, shownSince), FallsUntil(points, moving.index, moving.clock, chain->apex.velocity), moving.clock, ability.weight);
                     };
-                    const bool leaps = falls && chain->takeOff == chain->start;
+                    const bool leaps = falls && (chain->airOnly || chain->takeOff == chain->start);
                     if (leaps) {
                         const int before = pose.count;
                         addFalls();
