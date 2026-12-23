@@ -2816,6 +2816,26 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // How far the eyes are from their place on the pawn while it walks: they follow its height at 15 a second only
+        // (TgPawn.m_bUpdateEyeHeight), so stairs and slopes reach the view late. Falls, dashes and teleports take them along.
+        double EyesTrailing(const FightPose::Track& track, double clock) {
+            constexpr double Rate = 15, LookBack = 0.4, FastestWalk = 1500, CollisionHeight = 70;
+            constexpr std::uint32_t OffFoot = TrackFalling | TrackPhysicsMask << TrackPhysicsShift;
+            // Yagorath, whose class turns it off (m_bShouldSmoothEyeHeight).
+            if (track.eyeHeight >= CollisionHeight) return 0;
+
+            double trailing = 0;
+            for (const TrackRecord& from : Window(track.points, static_cast<float>(clock - LookBack), static_cast<float>(clock))) {
+                if (&from == &track.points.back()) break;
+                const TrackRecord& to = (&from)[1];
+                const double seconds = to.at - from.at;
+                if (seconds <= 0 || (from.flags | to.flags) & OffFoot || std::hypot(to.x - from.x, to.y - from.y, to.z - from.z) > FastestWalk * seconds) continue;
+                const auto left = [clock](double at) { return std::exp(Rate * ((std::min)(at, clock) - clock)); };
+                trailing -= (to.z - from.z) / seconds / Rate * (left(to.at) - left(from.at));
+            }
+            return std::clamp<double>(trailing, -track.eyeHeight, CollisionHeight - track.eyeHeight);
+        }
+
         // For a recording without pings: the shift of a player's opponents' points that puts their hits on a moving
         // opponent's body, 0.09 s without enough such hits.
         double HitsEarlier(const Snapshot& s, const Player& shooter, std::span<const ShotRecord> shots) {
@@ -2901,7 +2921,7 @@ namespace MatchLedger::Ui::Detail {
         AddRecoil(s, tracks, player, clock, *eyes);
         const double acting = clock + ActionsLead(s, player.id);
         const ViewWhileFiring firing = WhileFiringAt(s, player, acting, false);
-        eyes->at.z += firing.eyeShift;
+        eyes->at.z += firing.eyeShift + EyesTrailing(tracks.at(player.id), clock);
         const FightPose::ViewShake shake = ShakeOfEyes(s, tracks, player.id, clock, false);
         auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw + shake.yaw, eyes->pitch + shake.pitch);
         camera.roll = shake.roll * std::numbers::pi_v<float> / 180;
@@ -2933,10 +2953,6 @@ namespace MatchLedger::Ui::Detail {
                 const double acting = clock + ActionsLead(s, watching);
                 const ViewWhileFiring firing = WhileFiringAt(s, player, acting, mayLoad);
                 eyes->at.z += firing.eyeShift;
-                const FightPose::ViewShake shake = ShakeOfEyes(s, tracks, watching, clock, mayLoad);
-                picture.camera = FightView::ThroughEyes(eyes->at, eyes->yaw + shake.yaw, eyes->pitch + shake.pitch);
-                picture.camera.roll = shake.roll * std::numbers::pi_v<float> / 180;
-                picture.camera.fieldOfView += shake.fieldOfView + firing.fieldOfView;
                 picture.watching = viewTarget = watching;
                 picture.watchedDead = eyes->held && std::none_of(player.lives.begin(), player.lives.end(), [clock](const Life& life) { return life.start <= clock && clock <= life.end; });
                 if (picture.watchedDead) picture.respawnIn = RespawnIn(s, player, clock);
@@ -2961,6 +2977,11 @@ namespace MatchLedger::Ui::Detail {
                 const CameraOut out = picture.watchedDead ? CameraOut{} : CameraOutAt(track == tracks.end() ? nullptr : &track->second, doings, acting, mayLoad, heldOut);
                 picture.outsideEyes = out.share > 0;
                 picture.lensShown = out.now == Outside::No;
+                if (track != tracks.end() && !picture.watchedDead) eyes->at.z += EyesTrailing(track->second, clock) * (1 - out.share);
+                const FightPose::ViewShake shake = ShakeOfEyes(s, tracks, watching, clock, mayLoad);
+                picture.camera = FightView::ThroughEyes(eyes->at, eyes->yaw + shake.yaw, eyes->pitch + shake.pitch);
+                picture.camera.roll = shake.roll * std::numbers::pi_v<float> / 180;
+                picture.camera.fieldOfView += shake.fieldOfView + firing.fieldOfView;
                 const TrackRecord* point = track == tracks.end() ? nullptr : FightPose::PointAt(track->second, clock);
                 mounted = point && ((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
                 penetrates = true;
