@@ -1619,9 +1619,10 @@ namespace MatchLedger::Ui::Detail {
             return (std::max)(flight.ends, (std::min)(ShotFlight::LongestFlight, range));
         }
 
-        // The way it goes at a moment of its flight, as a unit vector: lying still, the way from its launch.
-        Position WayInFlight(const ShotFlight::Flight& flight, float since, const Position& launch) {
-            const auto velocity = ShotFlight::StateAt(flight, since).velocity;
+        // The way it goes at a moment of its flight, as a unit vector: lying still, or stuck to something that moves, the way
+        // from its launch.
+        Position WayInFlight(const ShotFlight::Flight& flight, float since, const Position& launch, bool stuck = false) {
+            const auto velocity = stuck ? std::array<double, 3>{} : ShotFlight::StateAt(flight, since).velocity;
             Position way{velocity[0], velocity[1], velocity[2]};
             if (way.x == 0 && way.y == 0 && way.z == 0) way = {flight.stop.x - launch.x, flight.stop.y - launch.y, flight.stop.z - launch.z};
             const double length = (std::max)(std::hypot(way.x, way.y, way.z), 1e-6);
@@ -1850,18 +1851,22 @@ namespace MatchLedger::Ui::Detail {
                             const auto mesh = ChampionAssets::ReadProjectile(flown.projectile, flown.projectileAssembly);
                             if (!mesh || !mesh->ownMesh) continue;
                             const auto head = ShotFlight::StateAt(*flight, since);
-                            const bool moving = head.velocity[0] != 0 || head.velocity[1] != 0 || head.velocity[2] != 0;
-                            // Lying still, it keeps facing the way it came in.
-                            const float tail = moving ? since - static_cast<float>(TrailSeconds) : flight->legs.back().start - static_cast<float>(TrailSeconds);
-                            result.shapes.push_back({ShotFlight::StateAt(*flight, (std::max)(0.0f, tail)).at, head.at, color, flown.projectile, 0, moving ? since : flight->legs.back().start, flown.projectileAssembly});
+                            const bool stuck = (flown.ballistics.becomes || flown.ballistics.sticksFor > 0) && flight->landed >= 0 && since >= flight->landed;
+                            const bool still = head.velocity == std::array<double, 3>{};
+                            // Lying still or stuck to someone, it keeps facing the way it came in.
+                            const float flew = stuck ? flight->landed : still ? flight->legs.back().start : since;
+                            const auto tail = ShotFlight::StateAt(*flight, (std::max)(0.0f, flew - static_cast<float>(TrailSeconds)));
+                            const auto nose = ShotFlight::StateAt(*flight, flew);
+                            result.shapes.push_back({{head.at.x + tail.at.x - nose.at.x, head.at.y + tail.at.y - nose.at.y, head.at.z + tail.at.z - nose.at.z}, head.at, color, flown.projectile, 0, flew, flown.projectileAssembly});
                             continue;
                         }
                         if (flight->end == ShotFlight::End::Placed) continue; // TakePieces shows it from there on.
                         // As the game's projectile: a player hit shows its hit effect alone, facing along the flight; a surface its
                         // wall effect and a run-out its fizzle, facing back; one that goes off at its range its in-air burst,
-                        // facing the world's X.
+                        // facing the world's X. One that stuck there faces along the flight whatever it hit.
                         const bool goesOff = flight->end != ShotFlight::End::Range || flown.ballistics.explodesAtRange;
-                        const Effects::Vec3 ahead = EffectVector(WayInFlight(*flight, ends, launch));
+                        const bool sticks = flown.ballistics.sticksFor > 0;
+                        const Effects::Vec3 ahead = EffectVector(WayInFlight(*flight, ends, launch, sticks));
                         Effects::Placement stopped;
                         stopped.relation = relation;
                         stopped.seed = placed.seed ^ 0x51ed270bu;
@@ -1883,6 +1888,7 @@ namespace MatchLedger::Ui::Detail {
                             role = goesOff ? Effects::Role::InAir : Effects::Role::Fizzle;
                             if (goesOff) stopped.forward = flown.ballistics.burstAlongFlight ? ahead : Effects::Vec3{1, 0, 0};
                         }
+                        if (sticks) stopped.forward = ahead;
                         if (role != Effects::Role::Fizzle && flownEffects && !flownEffects->Of(Effects::Role::TalentBurst).empty() && TookTalent(s, *player, shooter, &ChampionAssets::AbilityEffects::burstTalent)) role = Effects::Role::TalentBurst;
                         PlaceEffects(flownEffects, role, stopped, result.effects);
                         if (role == Effects::Role::Hit || role == Effects::Role::Impact) {

@@ -71,16 +71,20 @@ namespace MatchLedger::ShotFlight {
         // (the row's SPAWN_DEPLOYABLE_ID): Bomb King's. Both 0 for any other.
         std::uint8_t setOffBySlot = 0;
         int becomes = 0;
+        // It sticks where it hits, on a player along with them, and goes off this long after: Vatu's bombs and Yagorath's quills.
+        // 0 goes off at once.
+        float sticksFor = 0;
         bool operator==(const Ballistics&) const = default;
     };
 
     // The projectiles one recorded shot stands for, fanned about the vertical and fired one after another, as Vatu's three
-    // kunai (TgDevice_Kunai, whose burst flashes its fire on the first shot only): projectile i is turned
-    // (i - count / 2) * degrees, launched i * secondsApart after the shot.
+    // kunai and his three bombs (TgDevice_Kunai and TgDevice_StickyBombs, whose bursts flash their fire on the first shot
+    // only): projectile i is turned (i - count / 2) * degrees, launched i * secondsApart after the shot.
     struct Burst {
         int count = 1;
         float degrees = 0;
         float secondsApart = 0;
+        int projectile = 0; // Their row.
     };
 
     // One stretch of a flight, from start seconds after the launch until the next: thrown from there at this velocity, it falls

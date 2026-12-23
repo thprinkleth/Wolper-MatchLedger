@@ -45,6 +45,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                                         "m_bexplodeongeometry",
                                         "m_bexplodeonfloor",
                                         "m_bsticktowalls",
+                                        "m_fexplodedelay",
                                         "m_nbouncestoexplode",
                                         "m_fbouncedamping",
                                         "m_fpostlandduration",
@@ -157,6 +158,9 @@ namespace MatchLedger::ChampionAssets::Detail {
             flight.setOffBySlot = OfClass(values, "tgproj_bombkingstickybomb") ? StickyBombSetOffBySlot : OfClass(values, "tgproj_poppybomb") ? PoppyBombSetOffBySlot : std::uint8_t{0};
             if (flight.setOffBySlot) flight.becomes = deployable;
         }
+        // Set in TgProj_YagoNeedler.ExplodeOnTarget itself; TgProj_ShadowStickyBomb has it as a default.
+        constexpr float QuillSticksFor = 0.7f;
+        flight.sticksFor = OfClass(values, "tgproj_yagoneedler") ? QuillSticksFor : NumberIn(values, "m_fexplodedelay", 0);
 
         const auto physics = values.find("physics");
         const bool falling = physics != values.end() && physics->second.is_string() && Lower(physics->second.get<std::string>()).find("falling") != std::string::npos;
@@ -225,6 +229,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                                                                                 {"projectilebounce", Effects::Role::Bounce},
                                                                                 {"projectilelandexplodetimer", Effects::Role::Fuse},
                                                                                 {"grumpybombland", Effects::Role::Fuse},
+                                                                                {"proponactivate", Effects::Role::Fuse},
                                                                                 {"loogie_impact", Effects::Role::Extra},
                                                                                 {"loogie_explosion", Effects::Role::Detonated},
                                                                                 {"imanipyromaniaexplosion", Effects::Role::TalentBurst},
@@ -328,11 +333,15 @@ namespace MatchLedger::ChampionAssets::Detail {
     // What a projectile's class changes about the rows it shows: its _B hit and wall rows in place of the others, and
     // Generic1 as it flies. A class with extra colliders lays Generic1's decal beside its wall row's
     // (TgProj_ExtraColliders.PlayHitWallExplosionFX). A bomb its owner sets off (Ballistics::setOffBySlot) shows nothing where
-    // it lands, and Generic1, or without one its wall row, as it goes off.
+    // it lands, and Generic1, or without one its wall row, as it goes off. One that sticks (Ballistics::sticksFor) shows its
+    // burst on a player wherever it goes off, at its range too (TgProj_ShadowStickyBomb's and TgProj_YagoNeedler's
+    // PlayHitTargetFX), and Vatu's leaves a prop of this assembly where it sticks.
     struct ProjectileRows {
         bool plainImpacts = false, genericFlies = false;
         bool genericMarks = false;
         bool setOff = false;
+        bool sticks = false;
+        int stuckAssembly = 0;
         // Of its explosion, in table units, 0 for none.
         float radius = 0;
     };
@@ -418,6 +427,12 @@ namespace MatchLedger::ChampionAssets::Detail {
             landing.clear();
         } else if (flies && !classRows.genericFlies && projectile.generic1) {
             effects->roles[static_cast<std::size_t>(Effects::Role::Blast)] = projectile.generic1->systems;
+        }
+        if (classRows.sticks) {
+            const auto& burst = effects->roles[static_cast<std::size_t>(Effects::Role::Hit)];
+            auto& atRange = effects->roles[static_cast<std::size_t>(Effects::Role::InAir)];
+            effects->roles[static_cast<std::size_t>(Effects::Role::Impact)] = burst;
+            atRange.insert(atRange.end(), burst.begin(), burst.end());
         }
         if (!flies && !tracer && !weapon.modeTracers.empty()) {
             const auto letter = weapon.modeTracers.find(static_cast<char>((ultimate ? 'c' : 'a') + (std::min)(modeIndex, std::size_t{23})));
@@ -534,16 +549,15 @@ namespace MatchLedger::ChampionAssets::Detail {
         return start;
     }
 
-    // A device whose burst one flash of its fire stands for, fanned about the vertical: TgDevice_Kunai's
-    // m_fBurstSpreadHalfAngleDeg with its burst modifier's shot count, where that plays the fire on the first shot only.
-    // One projectile otherwise.
-    ShotFlight::Burst ReadFannedBurst(const Call& call, int deviceClass) {
+    // A device whose burst one flash of its fire stands for: its burst modifier's shot count, where that plays the fire on the
+    // first shot only, fanned about the vertical by TgDevice_Kunai's m_fBurstSpreadHalfAngleDeg. One projectile otherwise.
+    ShotFlight::Burst ReadBurst(const Call& call, int deviceClass) {
         constexpr int MostInBurst = 16;
-        const float degrees = NumberIn(ReadClassDefaults(call, deviceClass, {"m_fburstspreadhalfangledeg"}), "m_fburstspreadhalfangledeg", 0);
-        if (!(degrees > 0)) return {};
+        const ClassValues device = ReadClassDefaults(call, deviceClass, {"m_fburstspreadhalfangledeg", "m_burstmod"});
+        if (!device.contains("m_burstmod")) return {};
         const ClassValues burst = ReadSubobjectDefaults(call, deviceClass, "m_burstmod", {"m_nbursttotalshots", "m_bplayfireonfirstshotonly"});
         if (!FlagIn(burst, "m_bplayfireonfirstshotonly", false)) return {};
-        return {std::clamp(static_cast<int>(NumberIn(burst, "m_nbursttotalshots", 1)), 1, MostInBurst), degrees, 0};
+        return {std::clamp(static_cast<int>(NumberIn(burst, "m_nbursttotalshots", 1)), 1, MostInBurst), NumberIn(device, "m_fburstspreadhalfangledeg", 0)};
     }
 
     std::filesystem::path GameExecutable() {
@@ -639,7 +653,11 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!weaponEffects) weaponEffects = EffectsOfAssembly(call, shownModel, 1, groupNames, swaps, slotValue, scriptTracer);
                 if (!ownWeaponEffects) ownWeaponEffects = EffectsOfAssembly(call, ownModel, 1, groupNames, swaps, slotValue, scriptTracer);
                 const int assembly = flies && projectile.is_object() ? wornProjectile(projectile) : 0;
-                if (assembly && !projectileEffects.contains(assembly)) projectileEffects[assembly] = EffectsOfAssembly(call, assembly, FloatOf(projectile, "DRAW_SCALE", 1), groupNames, swaps);
+                if (assembly && !projectileEffects.contains(assembly)) {
+                    projectileEffects[assembly] = EffectsOfAssembly(call, assembly, FloatOf(projectile, "DRAW_SCALE", 1), groupNames, swaps);
+                    // No skin's swaps: the prop is an actor of its own.
+                    if (classRows.stuckAssembly) projectileEffects[assembly].roles.merge(EffectsOfAssembly(call, classRows.stuckAssembly, 1, groupNames).roles);
+                }
                 const AssemblyEffects& ofProjectile = assembly ? projectileEffects[assembly] : AssemblyEffects{};
                 const bool slotted = slottedHitsOnly && !flies;
                 const AssemblyEffects weaponShown = slotted ? withSlottedHits(*weaponEffects) : *weaponEffects;
@@ -688,7 +706,7 @@ namespace MatchLedger::ChampionAssets::Detail {
 
         ShotFlight::Burst burst;
         try {
-            burst = ReadFannedBurst(call, IntOf(device, "FORM_CLASS_RES_ID"));
+            burst = ReadBurst(call, IntOf(device, "FORM_CLASS_RES_ID"));
         } catch (const std::exception&) {
             // One projectile a shot.
         }
@@ -746,12 +764,17 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (classRows.genericFlies) style.ballistics.hugsGround = true;
                 style.grenade = OfClass(projectileClass, "tgproj_freegrenade");
                 style.bounceEffectSpeed = NumberIn(projectileClass, "m_fspeedtoactivatebouncefx", style.bounceEffectSpeed);
-                style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb") || classRows.setOff;
+                const bool leavesProp = OfClass(projectileClass, "tgproj_shadowstickybomb");
+                constexpr int VatuStuckBomb = 11687; // TgPawn_Shadow.GetStickyBombAsmId, which is native.
+                classRows.sticks = style.ballistics.sticksFor > 0;
+                classRows.stuckAssembly = leavesProp ? VatuStuckBomb : 0;
+                style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb") || classRows.setOff || leavesProp;
                 style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
                 lookOf(style, true, projectile, styles.size(), classRows, {});
                 style.chain = static_cast<int>(NumberIn(form, "m_nchainmeshid", 0));
                 if (style.chain) style.chainSocket = NameIn(form, "m_chainsocket");
                 style.burst = burst;
+                style.burst.projectile = projectileId;
                 if (const auto apart = properties.find(BurstShotsApart); burst.count > 1 && apart != properties.end()) style.burst.secondsApart = (std::max)(apart->second, 0.0f);
             } else if (fire.valid && fire.type != ProjectileType) {
                 if (range > LongestMelee) style.kind = ShotKind::Line;

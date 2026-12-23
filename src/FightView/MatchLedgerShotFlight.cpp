@@ -259,10 +259,18 @@ namespace MatchLedger::ShotFlight {
             return static_cast<int>(static_cast<std::uint32_t>(spawn.fireMode) >> 16);
         }
 
-        // The ring's spawn of one projectile of a burst, whose spawns are read together: with the whole burst there, the one in
-        // its place from the left, as each turns further right; else the one turned nearest its own way, if nearer it than
-        // to its neighbours' ways.
-        const ProjectileRecord* BurstSpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& aim, int index, const Burst& burst) {
+        // The ring's spawn of one projectile of a burst thrown the same way one after another: the one whose turn it was.
+        const ProjectileRecord* TurnSpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, int index, const Burst& burst) {
+            constexpr float Before = 0.1f, After = 0.35f;
+            for (const auto& entry : Window(ring, at - Before, at + static_cast<float>(burst.count - 1) * burst.secondsApart + After))
+                if (entry.type == 0 && entry.player == shooter && SpawnedProjectileOf(entry) == burst.projectile && index-- == 0) return &entry;
+            return nullptr;
+        }
+
+        // The ring's spawn of one projectile of a fanned burst, whose spawns are read together: with the whole burst there, the
+        // one in its place from the left, as each turns further right; else the one turned nearest its own way, if nearer it
+        // than to its neighbours' ways.
+        const ProjectileRecord* FannedSpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& aim, int index, const Burst& burst) {
             constexpr float Before = 0.2f, After = 0.25f, SameRead = 0.005f;
             constexpr double SameWay = 0.99, Radians = 0.017453292519943295;
             std::vector<const ProjectileRecord*> spawns;
@@ -281,6 +289,10 @@ namespace MatchLedger::ShotFlight {
             if (static_cast<int>(spawns.size()) == burst.count) return spawns[static_cast<std::size_t>(index)];
             const auto nearest = std::min_element(spawns.begin(), spawns.end(), [&](const auto* a, const auto* b) { return std::abs(turnFromAim(a)) < std::abs(turnFromAim(b)); });
             return std::abs(turnFromAim(*nearest)) < burst.degrees * Radians / 2 ? *nearest : nullptr;
+        }
+
+        const ProjectileRecord* BurstSpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& aim, int index, const Burst& burst) {
+            return burst.degrees > 0 ? FannedSpawnOf(ring, shooter, at, aim, index, burst) : TurnSpawnOf(ring, shooter, at, index, burst);
         }
 
         constexpr std::uint8_t ExplodedSpecial = 2;
@@ -389,14 +401,25 @@ namespace MatchLedger::ShotFlight {
             return flight;
         }
 
-        std::optional<Position> PlayerOnTrack(std::span<const TrackRecord> points, float when) {
+        struct Body {
+            Position at;
+            double yaw = 0; // In degrees.
+        };
+
+        std::optional<Body> BodyOnTrack(std::span<const TrackRecord> points, float when) {
             const auto after = std::upper_bound(points.begin(), points.end(), when, [](float time, const TrackRecord& point) { return time < point.at; });
             if (after == points.begin() || after == points.end()) return std::nullopt;
             const TrackRecord& later = *after;
             const TrackRecord& earlier = *std::prev(after);
             if (later.at - earlier.at > LongestTrackGap) return std::nullopt;
             const float mix = (when - earlier.at) / (std::max)(0.001f, later.at - earlier.at);
-            return Position{earlier.x + (later.x - earlier.x) * mix, earlier.y + (later.y - earlier.y) * mix, earlier.z + (later.z - earlier.z) * mix};
+            const Position at{earlier.x + (later.x - earlier.x) * mix, earlier.y + (later.y - earlier.y) * mix, earlier.z + (later.z - earlier.z) * mix};
+            return Body{at, earlier.yaw + std::remainder(static_cast<double>(later.yaw - earlier.yaw), 360.0) * mix};
+        }
+
+        std::optional<Position> PlayerOnTrack(std::span<const TrackRecord> points, float when) {
+            const auto body = BodyOnTrack(points, when);
+            return body ? std::optional(body->at) : std::nullopt;
         }
 
         std::span<const DeployableRecord> Listed(const Streams& streams, const ListIndexRecord& list) {
@@ -449,28 +472,50 @@ namespace MatchLedger::ShotFlight {
             return std::nullopt;
         }
 
+        // Where on a body as it is drawn something came to stick to it. The recording has the server's place, where the body
+        // was up to its shooter's latency earlier.
+        Position OnBody(const Position& recorded, const Vector& way, const Position& body) {
+            constexpr double Around = 300;
+            const double share = Around / (std::max)(Length(way), 1e-6);
+            const Position before = Along(recorded, way, -share), after = Along(recorded, way, share);
+            if (const auto enters = EnterCylinder(before, after, body)) return Lerp(before, after, enters->fraction);
+            const Vector off = Minus(recorded, body);
+            const double inside = (std::min)(PawnRadius / (std::max)(std::hypot(off[0], off[1]), 1e-6), 1.0);
+            return {body.x + off[0] * inside, body.y + off[1] * inside, body.z + std::clamp(off[2], -PawnHalfHeight, PawnHalfHeight)};
+        }
+
+        // Leaves what was thrown where it stuck until a later moment of its flight: on the body of the player of the stream slot
+        // `struck`, which takes it along and turns it, -1 for none.
+        void StayUntil(Flight& flight, float until, const Shot& shot, float launchAt, int struck) {
+            constexpr float Step = 0.1f;
+            constexpr double Radians = 0.017453292519943295;
+            if (until <= flight.ends) return;
+            const auto points = struck >= 0 ? shot.streams->Of(struck).tracks.View() : std::span<const TrackRecord>();
+            const auto body = BodyOnTrack(points, launchAt + flight.ends);
+            const Vector off = body ? Minus(flight.stop, body->at) : Vector{};
+            const int steps = body ? static_cast<int>(std::ceil((until - flight.ends) / Step)) : 1;
+            const float seconds = (until - flight.ends) / static_cast<float>(steps);
+            for (int step = 0; step < steps; ++step) {
+                Leg lying{flight.ends, flight.stop};
+                if (const auto later = body ? BodyOnTrack(points, launchAt + flight.ends + seconds) : std::nullopt) {
+                    const double turn = (later->yaw - body->yaw) * Radians, c = std::cos(turn), s = std::sin(turn);
+                    const Position next{later->at.x + off[0] * c - off[1] * s, later->at.y + off[0] * s + off[1] * c, later->at.z + off[2]};
+                    const Vector gone = Minus(next, flight.stop);
+                    lying.velocity = {gone[0] / seconds, gone[1] / seconds, gone[2] / seconds};
+                    flight.stop = next;
+                }
+                flight.legs.push_back(lying);
+                flight.ends += seconds;
+            }
+            flight.ends = until;
+        }
+
         // A bomb (Ballistics::becomes) whose flight is worked out to where it stuck, from there on: until its place in the
         // recording's lists takes over, or until it goes off with no list of it in between. `struck` is the stream slot of the
         // player it is on, -1 for none.
         Flight UntilSetOff(const Shot& shot, Flight flight, const Flight& free, float launchAt, const std::optional<float>& pressed, int struck) {
             // The lists are half a second apart: one that lay longer is in them.
             constexpr float MissedByLists = 0.75f;
-            const auto stayUntil = [&](float until) {
-                if (until <= flight.ends) return;
-                Leg lying{flight.ends, flight.stop};
-                if (struck >= 0) {
-                    const auto carrier = shot.streams->Of(struck).tracks.View();
-                    if (const auto then = PlayerOnTrack(carrier, launchAt + flight.ends), later = PlayerOnTrack(carrier, launchAt + until); then && later) {
-                        const Vector gone = Minus(*later, *then);
-                        const double seconds = until - flight.ends;
-                        lying.velocity = {gone[0] / seconds, gone[1] / seconds, gone[2] / seconds};
-                    }
-                }
-                flight.stop = StateOnLeg(lying, until - flight.ends).at;
-                flight.legs.push_back(lying);
-                flight.ends = until;
-            };
-
             if (const auto stuck = StuckAt(shot, flight, free, launchAt, pressed, struck)) {
                 if (struck < 0) {
                     flight = free;
@@ -478,7 +523,7 @@ namespace MatchLedger::ShotFlight {
                 }
                 flight.end = End::Placed;
                 flight.landed = flight.ends;
-                stayUntil(stuck->since - launchAt);
+                StayUntil(flight, stuck->since - launchAt, shot, launchAt, struck);
                 return flight;
             }
             // Its owner's own game sets off one in the air at the press itself, before the server's word of that.
@@ -499,7 +544,7 @@ namespace MatchLedger::ShotFlight {
                 flight.end = End::Placed;
                 return flight;
             }
-            if (!onShield) stayUntil(setOff);
+            if (!onShield) StayUntil(flight, setOff, shot, launchAt, struck);
             flight.detonated = true;
             return flight;
         }
@@ -552,6 +597,11 @@ namespace MatchLedger::ShotFlight {
 
             const auto pressed = ballistics.becomes ? NextPress(*shot.streams, shot.shooter, ballistics.setOffBySlot, record.at, record.at + 2 * LongestFlight) : std::nullopt;
             const auto stopped = [&](Flight flight, int struck) {
+                if (ballistics.sticksFor > 0 && flight.end != End::Range) {
+                    flight.landed = flight.ends;
+                    if (const auto body = struck >= 0 ? playerAt(struck, launchAt + flight.ends) : std::nullopt) flight.stop = OnBody(flight.stop, StateAt(flight, flight.ends).velocity, *body);
+                    StayUntil(flight, flight.ends + ballistics.sticksFor, shot, launchAt, struck);
+                }
                 if (!ballistics.becomes) return spawned(std::move(flight));
                 const Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
                 return spawned(UntilSetOff(shot, std::move(flight), free, launchAt, pressed, struck));
@@ -561,15 +611,18 @@ namespace MatchLedger::ShotFlight {
                 if (const auto* stop = StopOf(ring, *spawn)) {
                     if (ballistics.bounces != 0) return spawned(Followed(start, velocity, BouncesOf(ring, *spawn, *stop), *stop, ballistics, launchAt, world, playerAt));
                     const Position recorded{stop->x, stop->y, stop->z};
-                    const float read = stop->at - launchAt;
+                    float read = stop->at - launchAt;
+                    // Of one that sticks the ring holds when it went off and where it stuck, unless it got to its range.
+                    constexpr float ReadApart = 0.1f;
+                    const bool stuck = ballistics.sticksFor > 0 && read > ballistics.sticksFor - ReadApart;
+                    if (stuck) read = (std::max)(read - ballistics.sticksFor, 0.0f);
                     Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
                     if (read <= free.ends + 0.3f) {
                         const bool onPlayer = stop->player < StreamPlayers;
                         EndNear(free, recorded, onPlayer ? End::Player : End::World, read);
                         free.detonated = stop->type == ExplodedSpecial;
-                        if (!ballistics.becomes) return spawned(std::move(free));
-                        if (!free.detonated) return stopped(std::move(free), onPlayer ? stop->player : -1);
-                        free.end = End::Range; // Set off in the air.
+                        if (stuck || (ballistics.becomes && !free.detonated)) return stopped(std::move(free), onPlayer ? stop->player : -1);
+                        if (ballistics.becomes) free.end = End::Range; // Set off in the air.
                         return spawned(std::move(free));
                     }
                 }
@@ -578,7 +631,9 @@ namespace MatchLedger::ShotFlight {
                 constexpr double DirectHit = 150;
                 constexpr float Late = 0.35f;
                 Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
-                for (const auto& hit : Window(combat, launchAt, launchAt + free.ends + Late)) {
+                // One that sticks hits as it does so and again as it goes off.
+                const float within = ballistics.sticksFor > 0 ? (std::min)(free.ends + Late, ballistics.sticksFor) : free.ends + Late;
+                for (const auto& hit : Window(combat, launchAt, launchAt + within)) {
                     if (pressed && hit.at >= *pressed) break; // By the bomb's own blast.
                     if (hit.code != static_cast<std::uint8_t>(EventCode::Hit) || hit.source != shot.shooter || (record.device && hit.device && hit.device != record.device)) continue;
                     Position where{hit.x, hit.y, hit.z};
