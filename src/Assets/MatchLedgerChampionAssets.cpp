@@ -1254,9 +1254,14 @@ namespace MatchLedger::ChampionAssets {
                 return {};
             }
 
+            static std::filesystem::path GameExecutable() {
+                return Runtime::CookedFolder().parent_path().parent_path() / L"Binaries" / L"Win64" / L"Paladins.exe";
+            }
+
             void LoadWeapon(const Call& call, const WeaponKey& weapon, unsigned generation, const std::optional<Look>& owner = std::nullopt) {
                 if (!Current(generation)) return;
                 auto modes = Baked::Kept<std::vector<ShotStyle>>(Baked::Key("weapon", weapon.device, weapon.skin, weapon.weaponSkin, weapon.projectile, owner), [&](std::vector<ShotStyle>& read) { read = ReadWeapon(call, weapon, owner); });
+                if (std::any_of(modes->begin(), modes->end(), [](const ShotStyle& mode) { return mode.pellets > 1; })) Pellets::ReadRandoms(GameExecutable());
                 std::scoped_lock lock(mutex_);
                 if (generation != generation_) return;
                 const auto effectsPriority = readAhead_.contains(Keyed(weapon.Name())) ? GameFiles::Priority::Idle : GameFiles::Priority::Normal;

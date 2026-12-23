@@ -8,7 +8,6 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -18,7 +17,6 @@
 
 #include "Anticheat/DeviceCatalogue.h"
 #include "Anticheat/FireModeMetadata.h"
-#include "Product/MatchLedgerRuntime.h"
 
 namespace MatchLedger::ChampionAssets::Detail {
 
@@ -560,10 +558,6 @@ namespace MatchLedger::ChampionAssets::Detail {
         return {std::clamp(static_cast<int>(NumberIn(burst, "m_nbursttotalshots", 1)), 1, MostInBurst), NumberIn(device, "m_fburstspreadhalfangledeg", 0)};
     }
 
-    std::filesystem::path GameExecutable() {
-        return Runtime::CookedFolder().parent_path().parent_path() / L"Binaries" / L"Win64" / L"Paladins.exe";
-    }
-
     // A champion's held weapon, and the slot value its list gives a device of theirs.
 
     bool AssemblyNamesSlot(const Call& call, int assembly, int slotValue) {
@@ -785,7 +779,6 @@ namespace MatchLedger::ChampionAssets::Detail {
                     style.pellets = std::clamp(static_cast<int>(std::lround(shots->second)), 1, static_cast<int>(MostPellets));
                     if (const auto accuracy = properties.find(AccuracyProperty); accuracy != properties.end()) style.spread.accuracy = accuracy->second;
                     style.spread.tendency = ReadCurveSet(call, IntOf(mode, "GAMEPLAY_CURVE_RES_ID"), "tggameplaycurvesset_spreadtendency");
-                    Pellets::ReadRandoms(GameExecutable());
                 }
             }
             if (style.kind != ShotKind::None) {
