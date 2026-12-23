@@ -294,17 +294,16 @@ namespace MatchLedger::Ui::Detail {
     float BeginCardsToFoot();
     void EndPageToFoot();
     // A column title that sorts the table by its column when clicked, with an arrow while it does. Returns true when
-    // clicked.
-    bool SortHeader(const char* id, ImVec2 at, ImVec2 size, const std::string& title, bool sorted, bool ascending, bool alignRight, const char* help = nullptr);
+    // clicked. `namesTable` when it is the table's title as well, larger and never muted.
+    inline constexpr float SortTitleScale = 1.12f;
+    bool SortHeader(const char* id, ImVec2 at, ImVec2 size, const std::string& title, bool sorted, bool ascending, bool alignRight, const char* help = nullptr, bool namesTable = false);
     float ColumnGap();
     std::vector<Column> Columns(float x, float width, std::initializer_list<float> shares);
     bool BeginScrollCard(const char* id, ImVec2 size);
     void EndScrollCard();
-    // As large as `size`, or the room left where that is 0.
-    bool BeginScrollList(const char* id, ImVec2 size = {});
-    // `underDock` when the list runs on under the dock, so its last rows can scroll clear of it. `ground` is what the
-    // list stands on, which its ends fade into.
-    void EndScrollList(bool underDock = false, ImU32 ground = Palette::BoxBg);
+    bool BeginScrollList(const char* id);
+    // `underDock` when the list runs on under the dock, so its last rows can scroll clear of it.
+    void EndScrollList(bool underDock = false);
     float HeightLeft(float top, float pageHeight);
     std::pair<int, int> Sides(const Snapshot& s);
     std::vector<const Player*> PlayersByTeam(const Snapshot& s);

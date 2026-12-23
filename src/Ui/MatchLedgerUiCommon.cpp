@@ -823,17 +823,17 @@ namespace MatchLedger::Ui::Detail {
         EndPageToFoot();
     }
 
-    bool SortHeader(const char* id, ImVec2 at, ImVec2 size, const std::string& title, bool sorted, bool ascending, bool alignRight, const char* help) {
+    bool SortHeader(const char* id, ImVec2 at, ImVec2 size, const std::string& title, bool sorted, bool ascending, bool alignRight, const char* help, bool namesTable) {
         ImGui::SetCursorScreenPos(at);
         const bool pressed = ImGui::InvisibleButton(id, size);
         const bool hovered = ImGui::IsItemHovered();
-        const float scale = 0.89f;
+        const float scale = namesTable ? SortTitleScale : 0.89f;
         const float line = ImGui::GetTextLineHeight() * scale;
         const float y = at.y + size.y - line - Px(6);
         const float arrow = sorted ? Px(10) : 0.0f;
         const float textWidth = (std::min)(TextWidth(title, true, scale) + 2, size.x - arrow);
         const float textX = alignRight ? at.x + size.x - textWidth - arrow : at.x;
-        TextAt({textX, y}, textWidth, title, sorted || hovered ? Palette::Text : Palette::TextMuted, true, scale);
+        TextAt({textX, y}, textWidth, title, sorted || hovered || namesTable ? Palette::Text : Palette::TextMuted, true, scale);
         if (sorted) {
             // A small chevron after the title: down while the largest comes first.
             const float cx = textX + textWidth + Px(5);
@@ -881,14 +881,14 @@ namespace MatchLedger::Ui::Detail {
         UiWidgets::EndCard();
     }
 
-    bool BeginScrollList(const char* id, ImVec2 size) {
+    bool BeginScrollList(const char* id) {
         UiWidgets::PrepareSmoothScroll(id);
-        const bool open = ImGui::BeginChild(id, size, 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        const bool open = ImGui::BeginChild(id, ImGui::GetContentRegionAvail(), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
         UiWidgets::FinishSmoothScroll();
         return open;
     }
 
-    void EndScrollList(bool underDock, ImU32 ground) {
+    void EndScrollList(bool underDock) {
         float covered = 0;
         if (underDock) {
             // The part of the list the dock floats over: the rows can scroll clear of it and fade out above it.
@@ -897,7 +897,7 @@ namespace MatchLedger::Ui::Detail {
             covered = (std::max)(0.0f, list->Pos.y + list->Size.y - (menu->Pos.y + menu->Size.y - Metrics::DockHeight));
             if (covered > 0) ImGui::Dummy({0, covered});
         }
-        UiWidgets::ScrollAffordance(covered, ground);
+        UiWidgets::ScrollAffordance(covered, Palette::BoxBg);
         ImGui::EndChild();
     }
 
