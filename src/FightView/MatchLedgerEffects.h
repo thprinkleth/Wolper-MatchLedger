@@ -410,6 +410,26 @@ namespace MatchLedger::Effects {
         bool operator==(const Vec3&) const = default;
     };
 
+    // The way that what carries an effect went until now, for what the effect leaves in the world, as Evie's flight trail:
+    // where it stood at even steps of the match's clock, so that every picture finds the same places, and stands now.
+    struct Way {
+        struct Stand {
+            Vec3 at;
+            float yaw = 0; // Degrees.
+        };
+
+        float step = 1;            // Seconds from one stand to the next.
+        int countedEvery = 1;      // Steps of the clock after which its length is counted anew: its beginning may be long ago.
+        long long first = 0;       // The step of the clock that the first stand is at.
+        std::vector<Stand> stands; // At least one, the oldest first.
+        float since = 0;           // Seconds from the last stand until now.
+        Stand now;
+    };
+
+    // How many seconds back a system needs the way of what carries it: as long as what it leaves in the world lives. 0 where
+    // it needs none.
+    float WayNeeded(const System& system);
+
     // A Placement's activeFor when nothing stops it: it plays to its own end, as an impact does.
     inline constexpr float PlaysOut = 1e9f;
 
@@ -419,9 +439,9 @@ namespace MatchLedger::Effects {
         // Follows a projectile from its launch when set, else stays at `at` facing along `forward`.
         std::shared_ptr<const ShotFlight::Flight> flight;
         float flightFrom = 0; // Seconds into the flight it started.
-        // The way the body carrying it went, ending now, so that what it leaves in the world stays where it was left, as
-        // Evie's flight trail: an earlier moment of the effect is `at` moved as far as the path moved since then.
-        std::shared_ptr<const ShotFlight::Flight> carriedBy;
+        // What carries it, null while that stands still: at an earlier moment the effect stood and faced as `at` and
+        // `forward` do now, moved and turned back as far as its carrier has gone since.
+        std::shared_ptr<const Way> carriedBy;
         Vec3 at, forward{1, 0, 0};
         Vec3 up{0, 0, 1}; // Where its z leans, square to forward: a camera system turned about the view.
         Vec3 target;      // Where a beam ends.

@@ -453,11 +453,12 @@ namespace MatchLedger::Ui::Detail {
     float NotifiedFor(const FightPose::ClipPlay& play, float started);
     Effects::Vec3 Facing(double yawDegrees, double pitchDegrees);
     // The body that wears effects, for what they leave in the world behind it and what they spawn by the distance it went
-    // (Placement::carriedBy): the way it went is worked out once, when the first effect that needs it is added.
+    // (Placement::carriedBy): its way is worked out for the first effect that needs it, and again for one that needs more of it.
     struct Carrier {
         const FightPose::Track* track = nullptr;
         float clock = 0;
-        std::optional<std::shared_ptr<const ShotFlight::Flight>> path;
+        std::shared_ptr<const Effects::Way> way; // Null while it stands still.
+        float reaches = 0;                       // Seconds back that `way` was worked out for.
     };
 
     bool AddEffects(std::span<const Effects::Placed> systems, Effects::Vec3 at, Effects::Vec3 forward, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr);

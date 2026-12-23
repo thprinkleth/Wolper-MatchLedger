@@ -1049,47 +1049,36 @@ namespace MatchLedger::Ui::Detail {
             return std::nullopt;
         }
 
-        // Where a body went over its last seconds up to `clock`, for what an effect it carries leaves in the world, as Evie's
-        // flight trail: as far back as the body was there, so from where it came back to life on. None while it stood
-        // still: the effect stays where it is placed.
-        std::shared_ptr<const ShotFlight::Flight> CarriedPath(const FightPose::Track& track, float clock) {
-            constexpr float StoodStill = 1;
-            constexpr float Seconds = 2;
-            constexpr int Steps = 60;
-            constexpr float Step = Seconds / Steps;
+        // The way a body went over its last `reach` seconds and more, from the moment its length was counted anew before that:
+        // as far back as the body was there, so from where it came back to life on. None while it stood still: the effect
+        // stays where it is placed.
+        std::shared_ptr<const Effects::Way> WayOf(const FightPose::Track& track, float clock, float reach) {
+            constexpr float StoodStill = 1, KeptFacing = 1;
+            constexpr float Step = 1.0f / 30;
+            constexpr int CountedEvery = 60;
             const auto now = BodyAt(track, clock);
             if (!now) return nullptr;
-            const auto movedFrom = [&now](const Position& from) { return std::hypot(now->at.x - from.x, now->at.y - from.y, now->at.z - from.z) >= StoodStill; };
-            // Most bodies stand: the two ends settle that before the way between them is read.
-            const auto oldest = BodyAt(track, clock - Seconds);
-            if (oldest && !movedFrom(oldest->at)) return nullptr;
+            const auto last = static_cast<long long>(std::floor(clock / Step));
+            const auto first = static_cast<long long>(std::floor((clock - reach) / (Step * CountedEvery))) * CountedEvery;
+            const auto stood = [&now](const TrackRecord& point) { return std::hypot(now->at.x - point.x, now->at.y - point.y, now->at.z - point.z) < StoodStill && std::abs(std::remainder(static_cast<float>(point.yaw) - now->yaw, 360.0f)) < KeptFacing; };
+            const auto points = Window(track.points, Step * static_cast<float>(first), clock);
+            if (std::all_of(points.begin(), points.end(), stood)) return nullptr;
 
-            std::array<Position, Steps + 1> places{}; // The newest first.
-            places[0] = now->at;
-            int known = 0;
-            while (known < Steps) {
-                const auto body = known + 1 == Steps ? oldest : BodyAt(track, clock - Step * static_cast<float>(known + 1));
+            auto way = std::make_shared<Effects::Way>();
+            way->step = Step;
+            way->countedEvery = CountedEvery;
+            way->stands.reserve(static_cast<std::size_t>(last - first + 1));
+            for (long long step = last; step >= first; --step) {
+                const auto body = BodyAt(track, Step * static_cast<float>(step));
                 if (!body) break;
-                places[static_cast<std::size_t>(++known)] = body->at;
+                way->stands.push_back({EffectVector(body->at), body->yaw});
             }
-            if (known == 0 || !movedFrom(places[static_cast<std::size_t>(known)])) return nullptr;
-
-            auto path = std::make_shared<ShotFlight::Flight>();
-            path->legs.reserve(static_cast<std::size_t>(known));
-            for (int i = 0; i < known; ++i) {
-                const Position& from = places[static_cast<std::size_t>(known - i)];
-                const Position& to = places[static_cast<std::size_t>(known - i - 1)];
-                path->legs.push_back({Step * static_cast<float>(i), from, {(to.x - from.x) / Step, (to.y - from.y) / Step, (to.z - from.z) / Step}});
-            }
-            path->ends = Step * static_cast<float>(known);
-            path->stop = now->at;
-            return path;
-        }
-
-        // Whether any of a system's emitters needs the way its body went: it spawns by the distance travelled or only standing
-        // still, or leaves its particles where they were born rather than carrying them along.
-        bool NeedsCarriedPath(const Effects::System& system) {
-            return std::any_of(system.emitters.begin(), system.emitters.end(), [](const Effects::Emitter& emitter) { return emitter.perUnit > 0 || emitter.ownRateOnlyStill || (!emitter.localSpace && emitter.kind != Effects::Kind::Beam); });
+            if (way->stands.empty()) return nullptr;
+            std::reverse(way->stands.begin(), way->stands.end());
+            way->first = last - static_cast<long long>(way->stands.size()) + 1;
+            way->since = clock - Step * static_cast<float>(last);
+            way->now = {EffectVector(now->at), now->yaw};
+            return way;
         }
 
     } // namespace
@@ -1112,9 +1101,12 @@ namespace MatchLedger::Ui::Detail {
                 if (!floor) continue;
                 placement.at.z = at.z + Above - (Above + Below) * floor->fraction + Lift;
                 placement.forward = {1, 0, 0};
-            } else if (carrier && carrier->track && loaded.system && NeedsCarriedPath(*loaded.system)) {
-                if (!carrier->path) carrier->path = CarriedPath(*carrier->track, carrier->clock);
-                placement.carriedBy = *carrier->path;
+            } else if (const float reach = carrier && carrier->track && loaded.system ? Effects::WayNeeded(*loaded.system) : 0; reach > 0) {
+                if (reach > carrier->reaches) {
+                    carrier->way = WayOf(*carrier->track, carrier->clock, reach);
+                    carrier->reaches = reach;
+                }
+                placement.carriedBy = carrier->way;
             }
             placement.age = (std::max)(age, 0.0f);
             placement.activeFor = activeFor;

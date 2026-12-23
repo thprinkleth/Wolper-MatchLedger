@@ -2546,35 +2546,27 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        // Where a first-person socket went over the last half second, as the path a world-space ribbon on it is laid along:
-        // a melee swing's streak (Grover's fx_axe swing_streak) sweeps with the weapon, where the body's path left it a stub.
-        // Moments on a fixed grid, so frames share the kept sockets, shifted to meet the socket as drawn now.
-        std::shared_ptr<const ShotFlight::Flight> SocketSwept(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const std::string& socket, float clock, const Position& drawn) {
+        // The way of a first-person socket over the last half second and more, for a ribbon it leaves in the world: a melee
+        // swing's streak (Grover's fx_axe swing_streak) sweeps with the weapon, where the body's way left it a stub.
+        std::shared_ptr<const Effects::Way> SocketSwept(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const std::string& socket, float clock) {
             constexpr float Step = 1.0f / 60;
-            constexpr int Steps = 30;
-            const auto exact = OwnSocketAtMoment(s, player, tracks, socket, clock, false);
-            if (!exact) return nullptr;
-            const Position shift{drawn.x - exact->x, drawn.y - exact->y, drawn.z - exact->z};
-            std::vector<std::pair<float, Position>> points; // The oldest first.
-            const float newest = std::floor(clock / Step) * Step;
-            for (int back = Steps; back >= 0; --back) {
-                const float moment = newest - Step * static_cast<float>(back);
-                if (moment >= clock) continue;
-                if (const auto at = OwnSocketAtMoment(s, player, tracks, socket, moment, true)) points.emplace_back(moment, *at);
+            constexpr int CountedEvery = 30;
+            const auto now = OwnSocketAtMoment(s, player, tracks, socket, clock, false);
+            if (!now) return nullptr;
+            const auto last = static_cast<long long>(std::floor(clock / Step));
+            auto way = std::make_shared<Effects::Way>();
+            way->step = Step;
+            way->countedEvery = CountedEvery;
+            way->first = (last / CountedEvery - 1) * CountedEvery;
+            way->since = clock - Step * static_cast<float>(last);
+            way->now = {EffectVector(*now)};
+            for (long long step = last; step >= way->first; --step) {
+                // Behind the eyes, where nothing of it is seen, it stays where it came out.
+                const auto at = OwnSocketAtMoment(s, player, tracks, socket, Step * static_cast<float>(step), true);
+                way->stands.push_back(at ? Effects::Way::Stand{EffectVector(*at)} : way->stands.empty() ? way->now : way->stands.back());
             }
-            points.emplace_back(clock, *exact);
-            if (points.size() < 2) return nullptr;
-            auto path = std::make_shared<ShotFlight::Flight>();
-            const float from = points.front().first;
-            for (std::size_t i = 0; i + 1 < points.size(); ++i) {
-                const auto& [at, p] = points[i];
-                const auto& [next, q] = points[i + 1];
-                const double seconds = (std::max)(static_cast<double>(next - at), 1e-4);
-                path->legs.push_back({at - from, {p.x + shift.x, p.y + shift.y, p.z + shift.z}, {(q.x - p.x) / seconds, (q.y - p.y) / seconds, (q.z - p.z) / seconds}});
-            }
-            path->ends = clock - from;
-            path->stop = drawn;
-            return path;
+            std::reverse(way->stands.begin(), way->stands.end());
+            return way;
         }
 
         void PlaceHandEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
@@ -2604,9 +2596,9 @@ namespace MatchLedger::Ui::Detail {
                     return;
                 }
                 if (!loaded.system || !LeavesRibbonInWorld(*loaded.system)) return;
-                if (const auto path = SocketSwept(s, player, tracks, effect.socket, clock, *at))
+                if (const auto way = SocketSwept(s, player, tracks, effect.socket, clock))
                     for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added)
-                        added->carriedBy = path;
+                        added->carriedBy = way;
             };
 
             const auto seedOf = [&player](std::size_t each, float start) { return static_cast<std::uint32_t>(player.id) * 2654435761u ^ static_cast<std::uint32_t>(start * 1000) ^ static_cast<std::uint32_t>(0x2000 + each); };

@@ -100,12 +100,42 @@ namespace MatchLedger::Effects {
             return {static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2])};
         }
 
+        // What carries an effect at a moment of its way.
+        struct Carried {
+            Way::Stand stand;
+            Vec3 velocity;
+            float turning = 0; // Radians a second.
+        };
+
+        Carried CarriedAt(const Way& way, float ago) {
+            constexpr float RadiansPerDegree = Tau / 360;
+            const Way::Stand* from = &way.stands.back();
+            const Way::Stand* to = &way.now;
+            float lasts = way.since, left = ago; // The stretch from `from` to `to`, and what is left of it.
+            if (ago > way.since && way.stands.size() > 1) {
+                const float back = (ago - way.since) / way.step;
+                const std::size_t steps = (std::min)(static_cast<std::size_t>(back), way.stands.size() - 2);
+                to = from - steps;
+                from = to - 1;
+                lasts = way.step;
+                left = (back - static_cast<float>(steps)) * way.step;
+            }
+            const float share = lasts > 0 ? std::clamp(1 - left / lasts, 0.0f, 1.0f) : 1.0f;
+            const float perSecond = lasts > 0 ? 1 / lasts : 0;
+            const Vec3 moved = to->at - from->at;
+            const float turned = std::remainder(to->yaw - from->yaw, 360.0f);
+            return {{from->at + moved * share, from->yaw + turned * share}, moved * perSecond, turned * perSecond * RadiansPerDegree};
+        }
+
         Basis BasisAt(const Placement& placement, float time) {
             if (placement.carriedBy) {
-                const ShotFlight::Flight& path = *placement.carriedBy;
-                const auto then = ShotFlight::StateAt(path, std::clamp(path.ends - (placement.age - time), 0.0f, path.ends));
-                Basis basis = Along(placement.at + Of(then.at) - Of(path.stop), placement.forward, placement.up);
-                basis.velocity = Of(then.velocity);
+                const Way& way = *placement.carriedBy;
+                const Carried then = CarriedAt(way, placement.age - (std::max)(time, -placement.flightFrom));
+                const float turned = (then.stand.yaw - way.now.yaw) * Tau / 360, c = std::cos(turned), s = std::sin(turned);
+                const auto turnedBack = [c, s](Vec3 v) { return Vec3{v.x * c - v.y * s, v.x * s + v.y * c, v.z}; };
+                const Vec3 out = turnedBack(placement.at - way.now.at);
+                Basis basis = Along(then.stand.at + out, turnedBack(placement.forward), turnedBack(placement.up));
+                basis.velocity = then.velocity + Vec3{-out.y, out.x, 0} * then.turning;
                 return basis;
             }
             if (!placement.flight) {
@@ -461,51 +491,49 @@ namespace MatchLedger::Effects {
             return collision.on && placement.fromEye > 0 && (collision.within <= 0 || placement.fromEye <= collision.within) ? world : nullptr;
         }
 
-        // How far a carried path went from `from` seconds to its end, straight across each stretch between the legs faster
-        // than `jumpSpeed` (0 for none), which spawn nothing by distance in the engine, as a teleport.
-        float Travelled(const ShotFlight::Flight& path, float from, float jumpSpeed) {
-            Vec3 start = Of(ShotFlight::StateAt(path, from).at);
-            if (jumpSpeed <= 0) return Length(Of(path.stop) - start);
-            float travelled = 0;
-            for (std::size_t i = 0; i < path.legs.size(); ++i) {
-                const ShotFlight::Leg& leg = path.legs[i];
-                const float ends = i + 1 < path.legs.size() ? path.legs[i + 1].start : path.ends;
-                if (ends <= from || Length(Of(leg.velocity)) <= jumpSpeed) continue;
-                if (leg.start > from) travelled += Length(Of(leg.from) - start);
-                start = Of(ShotFlight::StateAt(path, ends).at);
-            }
-            return travelled + Length(Of(path.stop) - start);
+        // How fast a projectile or what carries an effect goes at a moment of the effect.
+        float SpeedAt(const Placement& placement, float time) {
+            if (placement.carriedBy) return Length(CarriedAt(*placement.carriedBy, placement.age - time).velocity);
+            const float at = time + placement.flightFrom;
+            if (!placement.flight || at < 0 || at >= placement.flight->ends) return 0;
+            return Length(Of(ShotFlight::StateAt(*placement.flight, at).velocity));
         }
 
-        // How fast what carries an effect goes, one stretch after another.
-        struct Paces {
-            struct Pace {
-                float until = 1e9f; // Seconds into the effect.
-                float speed = 0;
-            };
-
-            std::array<Pace, 96> each{};
-            std::size_t count = 1;
-        };
-
-        // A projectile's paces from the moment its effect starts: a grenade goes slower with every bounce and then lies still.
-        Paces PacesOf(const ShotFlight::Flight& flight, float from) {
+        // Calls each(from, until, speed, counted) for the stretches an effect went at one speed, in seconds into the effect: a
+        // grenade goes slower with every bounce and then lies still. Those of a way whose length is counted anew now and then
+        // start with the last count before `oldest`, and `counted` is the number of theirs.
+        template<class Each>
+        void EachPace(const Placement& placement, float oldest, Each&& each) {
+            if (placement.carriedBy) {
+                const Way& way = *placement.carriedBy;
+                const float began = -placement.flightFrom, step = way.step;
+                const float firstAt = placement.age - way.since - static_cast<float>(way.stands.size() - 1) * step;
+                const auto countOf = [&way](double stand) { return std::floor((static_cast<double>(way.first) + stand) / way.countedEvery); };
+                const double from = countOf(std::floor((oldest - firstAt) / step)) * way.countedEvery - static_cast<double>(way.first);
+                for (auto i = static_cast<std::size_t>((std::max)(from, 0.0)); i < way.stands.size(); ++i) {
+                    const bool last = i + 1 == way.stands.size();
+                    const float at = firstAt + static_cast<float>(i) * step;
+                    const float until = last ? placement.age : at + step;
+                    if (until <= (std::max)(at, began)) continue;
+                    const Vec3 moved = (last ? way.now : way.stands[i + 1]).at - way.stands[i].at;
+                    each((std::max)(at, began), until, Length(moved) / (until - at), static_cast<std::uint32_t>(static_cast<long long>(countOf(static_cast<double>(i)))));
+                }
+                return;
+            }
+            if (!placement.flight) return;
             constexpr float Longest = 0.1f; // On a curve, whose speed changes all along.
-            Paces paces;
-            paces.count = 0;
+            const ShotFlight::Flight& flight = *placement.flight;
+            const float began = placement.flightFrom;
             for (std::size_t i = 0; i < flight.legs.size(); ++i) {
                 const ShotFlight::Leg& leg = flight.legs[i];
                 const float ends = i + 1 < flight.legs.size() ? flight.legs[i + 1].start : flight.ends;
-                float at = (std::max)(i ? leg.start : 0, from);
+                float at = (std::max)(i ? leg.start : 0, began);
                 const bool curves = leg.gravity != 0 || leg.drag != 0;
                 const int pieces = curves ? static_cast<int>(std::ceil((ends - at) / Longest)) : 1;
                 const float piece = (ends - at) / static_cast<float>((std::max)(pieces, 1));
-                for (int part = 0; part < pieces && piece > 0 && paces.count < paces.each.size(); ++part) {
-                    paces.each[paces.count++] = {at + piece - from, Length(Of(ShotFlight::StateAt(flight, at + piece / 2).velocity))};
-                    at += piece;
-                }
+                for (int part = 0; part < pieces && piece > 0; ++part, at += piece)
+                    each(at - began, at + piece - began, Length(Of(ShotFlight::StateAt(flight, at + piece / 2).velocity)), 0u);
             }
-            return paces;
         }
 
         // An emitter's loops as one effect runs them. The game draws a loop's wait and length between least and most, once
@@ -576,6 +604,22 @@ namespace MatchLedger::Effects {
             return emitter.madeUntil + (std::max)(0.0f, amount - emitter.made.back()) / (std::max)(emitter.madeAfter, 1e-6f);
         }
 
+        // What an emitter's rate or its way has summed to, in particles, and the next whole number of it that makes one.
+        struct Sum {
+            double made = 0;
+            long long next = 1;
+
+            // Goes on to `until` in all, calling make(number) for each whole number it reaches, but for those reached by
+            // `passed`, too long ago. One due just as it ends waits for more.
+            template<class Make>
+            void Add(double passed, double until, Make&& make) {
+                next = (std::max)({next, static_cast<long long>(std::ceil(passed - Rounding)), static_cast<long long>(std::ceil(until)) - MostPerEmitter});
+                for (; static_cast<double>(next) < until - Rounding; ++next)
+                    make(next);
+                made = until;
+            }
+        };
+
         // Every particle that may still be alive at `now`, oldest first, calling add(index, born, loopTime) for each, and for
         // those up to `reach` seconds older, which what was made of them may outlive. As the engine's, one is born each time
         // what the rate has summed to since the effect began, from loop to loop, reaches a whole number, and one each time the
@@ -587,44 +631,6 @@ namespace MatchLedger::Effects {
             const bool untilStopped = LivesUntilStopped(emitter, placement);
             const float oldest = untilStopped ? -Never : now - LongestLife(emitter) - reach;
 
-            Paces paces;
-            float pathBegins = -Never;
-            const bool movingCounts = emitter.perUnit > 0 || emitter.ownRateOnlyStill;
-            if (movingCounts && placement.flight && !placement.flight->legs.empty()) paces = PacesOf(*placement.flight, placement.flightFrom);
-            if (movingCounts && placement.carriedBy && placement.carriedBy->ends > 0) {
-                // The path may reach back to before the effect began, or begin after it where its body came back to life.
-                const ShotFlight::Flight& path = *placement.carriedBy;
-                const float over = std::clamp(placement.age, 0.01f, path.ends);
-                paces.each[0].speed = Travelled(path, path.ends - over, emitter.jumpSpeed) / over;
-                pathBegins = now - path.ends;
-            }
-            const float rate = FloatAt(emitter.rate, 0, 0.5f, 0) * FloatAt(emitter.rateScale, 0, 0.5f, 1);
-            const auto rateByWay = [&emitter](float speed) { return speed >= emitter.leastSpeed ? speed * emitter.perUnit : 0.0f; };
-
-            const Loops loops(emitter, placement, emitterIndex, systemDelay);
-            int first = 0;
-            if (paces.count == 1 && !untilStopped) first = loops.RoundAt(oldest);
-            // Particles that live until the effect stops, in an endless loop, would have every loop walked from the start, as
-            // a map's effects running since the match began. Only the newest fill the ring, so the walk starts near the end.
-            constexpr int LoopsBack = 640;
-            if (paces.count == 1 && untilStopped && emitter.loops <= 0) first = (std::max)(0, loops.RoundAt(stop) - LoopsBack / loops.drawn * loops.drawn);
-
-            // What the rate has summed to, or the way gone, and the next whole number that makes a particle.
-            struct Sum {
-                double made = 0;
-                long long next = 1;
-                std::uint32_t kind = 0; // In its particles' indices.
-            };
-
-            Sum own;
-            Sum byWay{0, emitter.startsWithOne ? 0 : 1, 0x40000000u};
-            for (int i = 0; i < loops.drawn && first > 0; ++i) {
-                const float lasts = loops.round[static_cast<std::size_t>(i)].lasts;
-                const double rounds = first / loops.drawn;
-                own.made += rounds * (emitter.made.empty() ? rate * lasts : MadeBy(emitter, lasts));
-                byWay.made += rounds * rateByWay(paces.each[0].speed) * (std::min)(lasts, emitter.perUnitUntil);
-            }
-
             struct Birth {
                 std::uint32_t index;
                 float born;
@@ -633,56 +639,74 @@ namespace MatchLedger::Effects {
 
             Birth births[MostPerEmitter];
             int count = 0;
-            for (int loop = first; loop < loops.count; ++loop) {
-                const auto [begins, lasts] = loops.At(loop);
-                if (begins > stop) break;
-                const float ends = (std::min)(begins + lasts, stop);
-                const auto keep = [&](std::uint32_t index, float born) {
-                    if (born < oldest || born > stop) return;
-                    // A ring: past the limit, the newest replace the oldest.
-                    births[count++ % MostPerEmitter] = {index, born, born - begins};
-                };
-                // A particle for each whole number `sum` reaches from `from` to `until`, where madeBy(t) is what t seconds of
-                // the loop make and madeAt(amount) when that much is. One due just as the loop ends waits for the next.
-                const auto spawn = [&](Sum& sum, float from, float until, const auto& madeBy, const auto& madeAt) {
-                    const double before = sum.made - madeBy(from - begins);
-                    const double by = before + madeBy(until - begins);
-                    const double since = before + madeBy(std::clamp(oldest, from, until) - begins);
-                    sum.next = (std::max)({sum.next, static_cast<long long>(std::ceil(since - Rounding)), static_cast<long long>(std::ceil(by)) - MostPerEmitter});
-                    for (; static_cast<double>(sum.next) < by - Rounding; ++sum.next)
-                        keep(sum.kind | (static_cast<std::uint32_t>(sum.next) & 0x3fffffffu), begins + madeAt(static_cast<double>(sum.next) - before));
-                    sum.made = by;
-                };
-                const auto spawnEvenly = [&spawn](Sum& sum, float perSecond, float from, float until) {
-                    if (perSecond > 0 && until > from) spawn(sum, from, until, [perSecond](float time) { return static_cast<double>(time) * perSecond; }, [perSecond](double amount) { return static_cast<float>(amount / perSecond); });
-                };
+            const auto keep = [&](std::uint32_t index, float born, float loopBegins) {
+                if (born < oldest || born > stop) return;
+                // A ring: past the limit, the newest replace the oldest.
+                births[count++ % MostPerEmitter] = {index, born, born - loopBegins};
+            };
 
+            const Loops loops(emitter, placement, emitterIndex, systemDelay);
+            int first = loops.RoundAt(oldest);
+            // Particles that live until the effect stops, in an endless loop, would have every loop walked from the start, as
+            // a map's effects running since the match began. Only the newest fill the ring, so the walk starts near the end.
+            constexpr int LoopsBack = 640;
+            if (untilStopped && emitter.loops <= 0) first = (std::max)(0, loops.RoundAt(stop) - LoopsBack / loops.drawn * loops.drawn);
+
+            const double rate = static_cast<double>(FloatAt(emitter.rate, 0, 0.5f, 0)) * FloatAt(emitter.rateScale, 0, 0.5f, 1);
+            const bool ownRate = emitter.ownRate && (rate > 0 || !emitter.made.empty());
+            const auto madeBy = [&](float time) { return emitter.made.empty() ? time * rate : MadeBy(emitter, time); };
+            Sum own;
+            for (int i = 0; i < loops.drawn && ownRate && first > 0; ++i)
+                own.made += static_cast<double>(first / loops.drawn) * madeBy(loops.round[static_cast<std::size_t>(i)].lasts);
+
+            for (int loop = first; loop < loops.count; ++loop) {
+                const Loops::Loop running = loops.At(loop);
+                if (running.begins > stop) break;
                 for (std::size_t b = 0; b < emitter.bursts.size(); ++b) {
                     const Burst& burst = emitter.bursts[b];
-                    if (burst.time >= lasts) continue;
+                    if (burst.time >= running.lasts) continue;
                     Random random(placement.seed ^ 0x5bd1e995u, emitterIndex, static_cast<std::uint32_t>(loop * 64 + b));
                     const int number = burst.countLow >= 0 ? burst.countLow + static_cast<int>(std::lround(random.Next() * static_cast<float>(burst.count - burst.countLow))) : burst.count;
                     for (int i = 0; i < number && i < MostPerEmitter; ++i)
-                        keep(0x80000000u | (static_cast<std::uint32_t>(loop) & 0x7fffu) << 16 | (static_cast<std::uint32_t>(b * 512 + i) & 0xffffu), begins + burst.time);
+                        keep(0x80000000u | (static_cast<std::uint32_t>(loop) & 0x7fffu) << 16 | (static_cast<std::uint32_t>(b * 512 + i) & 0xffffu), running.begins + burst.time, running.begins);
                 }
+                if (!ownRate) continue;
+                const double before = own.made;
+                const float ends = (std::min)(running.lasts, stop - running.begins);
+                std::size_t step = 0;
+                own.Add(before + madeBy(std::clamp(oldest - running.begins, 0.0f, ends)), before + madeBy(ends), [&](long long number) {
+                    const double amount = static_cast<double>(number) - before;
+                    const float born = running.begins + (emitter.made.empty() ? static_cast<float>(amount / rate) : BornAt(emitter, static_cast<float>(amount), step));
+                    if (!emitter.ownRateOnlyStill || SpeedAt(placement, born) <= emitter.movingSpeed) keep(static_cast<std::uint32_t>(number) & 0x3fffffffu, born, running.begins);
+                });
+            }
 
-                float from = begins;
-                for (std::size_t p = 0; p < paces.count; ++p) {
-                    const Paces::Pace& pace = paces.each[p];
-                    const float until = (std::min)(pace.until, ends);
-                    if (until <= from) continue;
-                    if (emitter.ownRateOnlyStill ? pace.speed <= emitter.movingSpeed : emitter.ownRate) {
-                        std::size_t step = 0;
-                        if (emitter.made.empty()) {
-                            spawnEvenly(own, rate, from, until);
-                        } else {
-                            spawn(own, from, until, [&emitter](float time) { return static_cast<double>(MadeBy(emitter, time)); }, [&emitter, &step](double amount) { return BornAt(emitter, static_cast<float>(amount), step); });
-                        }
+            if (emitter.perUnit > 0) {
+                const float began = (std::max)(0.0f, -placement.flightFrom);
+                Sum byWay;
+                int loop = -1;
+                std::uint32_t counting = 0;
+                EachPace(placement, oldest, [&](float from, float until, float speed, std::uint32_t counted) {
+                    if (loop < 0 || counted != counting) {
+                        byWay = {0, emitter.startsWithOne && from <= began ? 0 : 1};
+                        counting = counted;
                     }
-                    // What travel makes was made along the path that is known, not before its body was there.
-                    spawnEvenly(byWay, rateByWay(pace.speed), (std::max)(from, pathBegins), (std::min)(until, begins + emitter.perUnitUntil));
-                    from = until;
-                }
+                    if (loop < 0) loop = loops.RoundAt(from);
+                    const bool jumps = emitter.jumpSpeed > 0 && speed > emitter.jumpSpeed;
+                    const double perSecond = speed < emitter.leastSpeed || jumps ? 0 : static_cast<double>(speed) * emitter.perUnit;
+                    for (; loop < loops.count && perSecond > 0; ++loop) {
+                        const Loops::Loop running = loops.At(loop);
+                        const float starts = (std::max)(from, running.begins), ends = (std::min)({until, stop, running.begins + (std::min)(running.lasts, emitter.perUnitUntil)});
+                        if (ends > starts) {
+                            const double before = byWay.made;
+                            byWay.Add(before + (std::clamp(oldest, starts, ends) - starts) * perSecond, before + (ends - starts) * perSecond, [&](long long number) {
+                                const float born = starts + static_cast<float>((static_cast<double>(number) - before) / perSecond);
+                                keep(0x40000000u | (counted & 0x3fffu) << 16 | (static_cast<std::uint32_t>(number) & 0xffffu), born, running.begins);
+                            });
+                        }
+                        if (running.begins + running.lasts > until) break;
+                    }
+                });
             }
             const std::span kept(births, static_cast<std::size_t>((std::min)(count, MostPerEmitter)));
             const auto older = [](const Birth& a, const Birth& b) { return a.born != b.born ? a.born < b.born : a.index < b.index; };
@@ -893,6 +917,18 @@ namespace MatchLedger::Effects {
             if (now < spawning + LongestLife(emitter)) return false;
         }
         return true;
+    }
+
+    float WayNeeded(const System& system) {
+        constexpr float Longest = 6;
+        float needed = 0, answering = 0;
+        for (const Emitter& emitter : system.emitters) {
+            const float life = LongestLife(emitter);
+            // What answers another's particles asks for those as old as its own may still be.
+            if (!emitter.answers.empty()) answering = (std::max)(answering, life);
+            if (emitter.perUnit > 0 || emitter.ownRateOnlyStill || (!emitter.localSpace && emitter.kind != Kind::Beam)) needed = (std::max)(needed, life);
+        }
+        return needed > 0 ? (std::min)(needed + answering, Longest) : 0;
     }
 
     float SeenAt(const Emitter& emitter, float distance) {
