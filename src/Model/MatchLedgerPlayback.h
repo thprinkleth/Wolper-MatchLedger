@@ -53,29 +53,41 @@ namespace MatchLedger::Playback {
         return TrailAfter(trail, clock - at);
     }
 
-    // How a bar divides up, each stretch as a share of its width, in the game's order from the left: health,
+    // How a bar divides up, each stretch as a share of its width, in the game's order from the left: health, blood,
     // shield, trail, then whatever is empty. Armour is a row of its own, and a part of health the game leaves out of the bar.
     struct BarShape {
         int ticks = 0; // 0 when there is no bar to draw.
-        float health = 0, shield = 0, trail = 0;
+        float health = 0, blood = 0, shield = 0, trail = 0;
         float armor = 0, armorRoom = 0;
+        bool low = false; // The player's own panel turns red.
+
+        // Where each of the five stretches ends.
+        std::array<float, 5> Ends() const {
+            return {health, health + blood, health + blood + shield, health + blood + shield + trail, 1};
+        }
     };
 
-    inline BarShape BarOf(const VitalsRecord& record, float trail) {
+    // Armour that is blood belongs into the bar, which then never turns red.
+    inline BarShape BarOf(const VitalsRecord& record, float trail, bool armorIsBlood) {
         constexpr int PerTick = 250, MostTicks = 20;
+        constexpr float LowHealth = 0.33f;
         const int shown = (std::max)(1, record.health - record.armor);
+        const int blood = armorIsBlood ? record.armor : 0;
+        const int maxArmor = armorIsBlood ? 0 : record.maxArmor;
         // The game's own sum, which grows with a shield, so one larger than health just takes more of the bar.
         // A maximum that lags a buff can't push the fill past the end.
-        const int whole = (std::max)(record.shield + record.maxHealth - record.maxArmor, shown + record.shield);
+        const int whole = (std::max)(record.shield + record.maxHealth - maxArmor, shown + blood + record.shield);
         BarShape shape;
+        shape.low = !armorIsBlood && static_cast<float>(record.health) < LowHealth * static_cast<float>(record.maxHealth);
         if (record.health <= 0) return shape;
         const auto share = [whole](float value) { return std::clamp(value / static_cast<float>(whole), 0.0f, 1.0f); };
         shape.ticks = std::clamp((whole + PerTick - 1) / PerTick, 1, MostTicks);
         shape.health = share(static_cast<float>(shown));
+        shape.blood = share(static_cast<float>(blood));
         shape.shield = share(static_cast<float>(record.shield));
-        shape.trail = std::clamp(share(trail), 0.0f, (std::max)(0.0f, 1 - shape.health - shape.shield));
-        shape.armor = share(static_cast<float>(record.armor));
-        shape.armorRoom = share(static_cast<float>(record.maxArmor));
+        shape.trail = std::clamp(share(trail), 0.0f, (std::max)(0.0f, 1 - shape.health - shape.blood - shape.shield));
+        shape.armor = share(static_cast<float>(record.armor - blood));
+        shape.armorRoom = share(static_cast<float>(maxArmor));
         return shape;
     }
 

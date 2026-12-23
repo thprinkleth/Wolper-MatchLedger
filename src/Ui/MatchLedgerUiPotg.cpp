@@ -1988,7 +1988,7 @@ namespace MatchLedger::Ui::Detail {
                         AbilityScenes(picture, area.Min, size);
                         ImGui::GetWindowDrawList()->PopClipRect();
                     });
-                    if (const Player* player = PlayerById(s, picture.watching)) HudPart(shown, 1, {-60 * HudScale(size), 0}, [&] { HealthPanelOver(s, *player, *picture.hud, {area.Min, size, HudScale(size)}); });
+                    if (const Player* player = PlayerById(s, picture.watching)) HudPart(shown, 1, {-60 * HudScale(size), 0}, [&] { HealthPanelOver(s, *player, *picture.hud, {area.Min, size, HudScale(size)}, picture.clock); });
                 }
                 PotgTeams(s, picture, area);
                 KillFeedOver(s, picture, area);

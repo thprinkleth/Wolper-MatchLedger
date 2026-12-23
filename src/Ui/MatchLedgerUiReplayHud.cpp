@@ -133,7 +133,7 @@ namespace MatchLedger::Ui::Detail {
         void DrawFightBar(const FightBar& bar, const Player& p, ImU32 team, const BarPlace& place) {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = bar.shown * Playback::DistanceOpacity(bar.distance), quadAlpha = alpha * ImGui::GetStyle().Alpha;
-            const Playback::BarShape shape = Playback::BarOf(bar.vitals, bar.trail);
+            const Playback::BarShape& shape = bar.shape;
             if (shape.ticks == 0 || alpha <= 0) return;
             constexpr float Lean = 0.1736f;
             const auto leaning = [&](float left, float right, float top, float height, ImU32 color) {
@@ -149,8 +149,9 @@ namespace MatchLedger::Ui::Detail {
             draw->Flags &= ~ImDrawListFlags_AntiAliasedFill;
             constexpr float TickGap = 1;
             const float tick = (place.width - TickGap * static_cast<float>(shape.ticks - 1)) / static_cast<float>(shape.ticks);
-            const std::array<float, 4> ends{shape.health, shape.health + shape.shield, shape.health + shape.shield + shape.trail, 1};
-            const std::array<ImU32, 4> colors{team, ShieldColor, IM_COL32_WHITE, empty};
+            const std::array<float, 5> ends = shape.Ends();
+            // The game sets blood apart on the viewer's side only.
+            const std::array<ImU32, 5> colors{team, team == GameAllyColor ? BloodPurple : team, ShieldColor, IM_COL32_WHITE, empty};
             for (int index = 0; index < shape.ticks; ++index) {
                 const float first = static_cast<float>(index) / static_cast<float>(shape.ticks), last = static_cast<float>(index + 1) / static_cast<float>(shape.ticks);
                 const float tickLeft = place.left + static_cast<float>(index) * (tick + TickGap);
@@ -855,11 +856,17 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        bool PlayerPanelArt(const HudStage& stage, const Player& player, const VitalsRecord& vitals, float trail, const Playback::PanelStreak& streak, bool ally, bool blueTeam) {
+        // The panel's tick for Lillith's blood bubbles: nine pictures of four frames each at 30 a second.
+        HudArt::Piece BloodTick(double clock) {
+            constexpr int Pictures = static_cast<int>(HudArt::Piece::TickBloodLast) - static_cast<int>(HudArt::Piece::TickBlood) + 1;
+            constexpr double PicturesPerSecond = 30.0 / 4;
+            const int picture = static_cast<int>(std::fmod(clock * PicturesPerSecond, static_cast<double>(Pictures)));
+            return static_cast<HudArt::Piece>(static_cast<int>(HudArt::Piece::TickBlood) + picture);
+        }
+
+        bool PlayerPanelArt(const HudStage& stage, const Player& player, const VitalsRecord& vitals, const Playback::BarShape& shape, const Playback::PanelStreak& streak, bool ally, bool blueTeam, double clock) {
             using HudArt::Piece;
-            constexpr float LowHealth = 0.33f;
-            const bool low = vitals.maxHealth > 0 && static_cast<float>(vitals.health) < LowHealth * static_cast<float>(vitals.maxHealth);
-            const auto health = HudArt::Get(ally && !low ? Piece::TickBlue : Piece::TickRed), frame = HudArt::Get(Piece::PlayerFrame);
+            const auto health = HudArt::Get(ally && !shape.low ? Piece::TickBlue : Piece::TickRed), frame = HudArt::Get(Piece::PlayerFrame);
             if (!health || !frame) return false;
             const float k = stage.scale;
             const auto at = [&](float x, float y) { return ImVec2(stage.Left(x), stage.Bottom(y)); };
@@ -872,7 +879,6 @@ namespace MatchLedger::Ui::Detail {
             HudPicture(frame, at(45, 919.6f), at(164, 1047.6f));
 
             // One tick per 250 of the game's sum, each the 26 by 59 picture stretched to its share of the width.
-            const Playback::BarShape shape = Playback::BarOf(vitals, trail);
             if (shape.ticks > 0) {
                 constexpr float Left = 161, Width = 315, Top = 970, Height = 59, Gap = 2;
                 // The pictures' top 5 and bottom 4 rows are a grey rim that showed as a line over the bar, so each picture
@@ -880,9 +886,9 @@ namespace MatchLedger::Ui::Detail {
                 constexpr float RimTop = 5, RimBottom = 4, Row = Height / (59 - RimTop - RimBottom);
                 const auto ticks = static_cast<float>(shape.ticks);
                 const float tickWidth = (Width - Gap * (ticks - 1)) / ticks;
-                const std::array<float, 3> ends{shape.health, shape.health + shape.shield, shape.health + shape.shield + shape.trail};
-                const std::array<HudArt::Picture, 3> parts{health, HudArt::Get(Piece::TickShield), HudArt::Get(Piece::TickTrail)};
+                const std::array<float, 5> ends = shape.Ends();
                 const auto missing = HudArt::Get(Piece::TickTrail);
+                const std::array<HudArt::Picture, 4> parts{health, HudArt::Get(BloodTick(clock)), HudArt::Get(Piece::TickShield), missing};
                 for (int index = 0; index < shape.ticks; ++index) {
                     const float tickLeft = Left + static_cast<float>(index) * (tickWidth + Gap);
                     const ImVec2 from = at(tickLeft, Top), to = at(tickLeft + tickWidth, Top + Height);
@@ -902,7 +908,7 @@ namespace MatchLedger::Ui::Detail {
             // The movie's Now and Max fields and the shield's pair over them, as placed in the panel's group at (55, 1021.65).
             const auto field = [&](float left, float right, float lineTop, float em, HudAlign align, const std::string& text, ImU32 color) { HudFieldText(stage.Left(left), stage.Left(right), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * k, align, text, color); };
             HudPicture(HudArt::Get(Piece::HealthMark), at(170, 936.6f), at(199, 965.6f));
-            field(180.55f, 296.55f, 931.6f, 31, HudAlign::Right, std::to_string(vitals.health), low ? Palette::Danger : HealthWhite);
+            field(180.55f, 296.55f, 931.6f, 31, HudAlign::Right, std::to_string(vitals.health), shape.low ? Palette::Danger : HealthWhite);
             field(300, 396, 943.65f, 18, HudAlign::Left, "/" + std::to_string(vitals.maxHealth), HealthWhite);
             if (vitals.shield > 0) {
                 HudPicture(HudArt::Get(Piece::ShieldMark), at(178.2f, 913.2f), at(191.7f, 934.95f));
@@ -1233,22 +1239,21 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
-    void HealthPanelOver(const Snapshot& s, const Player& player, const FightHud& hud, const HudStage& stage) {
+    void HealthPanelOver(const Snapshot& s, const Player& player, const FightHud& hud, const HudStage& stage, double clock) {
+        if (!hud.vitals) return;
+        const VitalsRecord& vitals = *hud.vitals;
+        const Playback::BarShape shape = BarOf(player, vitals, hud.trail);
         // The game's own panel, which its player sees in their team's colours.
         const bool blueTeam = player.team == Sides(s).first;
-        if (!hud.vitals || PlayerPanelArt(stage, player, *hud.vitals, hud.trail, hud.streak, true, blueTeam)) return;
+        if (PlayerPanelArt(stage, player, vitals, shape, hud.streak, true, blueTeam, clock)) return;
         const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
         auto* draw = ImGui::GetWindowDrawList();
-        const VitalsRecord& vitals = *hud.vitals;
-        const Playback::BarShape shape = Playback::BarOf(vitals, hud.trail);
         const float left = stage.Left(161), width = 315 * k, top = stage.Bottom(977), height = std::round(22 * k);
-        constexpr float LowHealth = 0.33f;
-        const bool low = vitals.maxHealth > 0 && static_cast<float>(vitals.health) < LowHealth * static_cast<float>(vitals.maxHealth);
-        const ImU32 team = ViewTeamColor(s, player, player.team), healthColor = low ? Palette::Danger : team;
+        const ImU32 team = ViewTeamColor(s, player, player.team), healthColor = shape.low ? Palette::Danger : team;
         const ImU32 empty = IM_COL32((team & 0xff) / 4, ((team >> 8) & 0xff) / 4, ((team >> 16) & 0xff) / 4, 0xbf);
         if (shape.ticks > 0) {
-            const std::array<float, 4> ends{shape.health, shape.health + shape.shield, shape.health + shape.shield + shape.trail, 1};
-            const std::array<ImU32, 4> colors{healthColor, IM_COL32(0xff, 0xcc, 0x33, 255), IM_COL32_WHITE, empty};
+            const std::array<float, 5> ends = shape.Ends();
+            const std::array<ImU32, 5> colors{healthColor, BloodPurple, IM_COL32(0xff, 0xcc, 0x33, 255), IM_COL32_WHITE, empty};
             const float gap = (std::max)(1.0f, std::round(2 * k)), tick = (width - gap * static_cast<float>(shape.ticks - 1)) / static_cast<float>(shape.ticks);
             for (int index = 0; index < shape.ticks; ++index) {
                 const float first = static_cast<float>(index) / static_cast<float>(shape.ticks), last = static_cast<float>(index + 1) / static_cast<float>(shape.ticks);
@@ -1266,7 +1271,7 @@ namespace MatchLedger::Ui::Detail {
 
         const std::string now = std::to_string(vitals.health), most = "/" + std::to_string(vitals.maxHealth);
         const float nowEm = 30 * k, mostEm = 18 * k;
-        HudText({stage.Left(124), stage.Bottom(930)}, nowEm, now, low ? Palette::Danger : Palette::Text);
+        HudText({stage.Left(124), stage.Bottom(930)}, nowEm, now, shape.low ? Palette::Danger : Palette::Text);
         HudText({stage.Left(124) + HudTextWidth(nowEm, now) + 4 * k, stage.Bottom(941)}, mostEm, most, Palette::TextMuted);
         if (vitals.shield > 0) HudText({stage.Left(124), stage.Bottom(900)}, mostEm, "+" + std::to_string(vitals.shield), IM_COL32(0xff, 0xcc, 0x33, 255));
         PanelStreakOver(stage, hud.streak);
@@ -1311,7 +1316,7 @@ namespace MatchLedger::Ui::Detail {
         });
         if (!hud.statusSigns.empty()) HudPart(shown, 1, {}, [&] { StatusSigns(stage, hud.statusSigns); });
         if (!hud.healFeed.portraits.empty()) HudPart(shown, 1, {}, [&] { HealFeedOver(s, hud.healFeed, stage, picture.clock); });
-        HudPart(shown, 1, {-60 * k, 0}, [&] { HealthPanelOver(s, *player, hud, stage); });
+        HudPart(shown, 1, {-60 * k, 0}, [&] { HealthPanelOver(s, *player, hud, stage, picture.clock); });
         if (hud.state && hud.ammoRecorded)
             HudPart(shown, 2, {40 * k, 0}, [&] {
                 const float alpha = ImGui::GetStyle().Alpha;
@@ -1616,9 +1621,9 @@ namespace MatchLedger::Ui::Detail {
             if (!sizes.details || tile.hidden) continue;
             const float barTop = iconEnd.y + 3;
             if (tile.vitals) {
-                const Playback::BarShape shape = Playback::BarOf(*tile.vitals, 0);
+                const Playback::BarShape shape = BarOf(*player, *tile.vitals, 0);
                 draw->AddRectFilled({icon.x, barTop}, {iconEnd.x, barTop + sizes.bar}, UiColor::ScaleAlpha(Quarter(team), alpha));
-                const float healthEnd = icon.x + p * shape.health, shieldEnd = healthEnd + p * shape.shield;
+                const float healthEnd = icon.x + p * (shape.health + shape.blood), shieldEnd = healthEnd + p * shape.shield;
                 if (shape.health > 0) draw->AddRectFilled({icon.x, barTop}, {healthEnd, barTop + sizes.bar}, UiColor::ScaleAlpha(team, alpha));
                 if (shape.shield > 0) draw->AddRectFilled({healthEnd, barTop}, {shieldEnd, barTop + sizes.bar}, UiColor::ScaleAlpha(IM_COL32(0xff, 0xcc, 0x33, 255), alpha));
             }

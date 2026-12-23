@@ -15,6 +15,7 @@ namespace MatchLedger::Ui::Detail {
     inline constexpr ImU32 HudMuted = IM_COL32(0xb4, 0xbe, 0xc8, 0xff);
     inline constexpr ImU32 HealthWhite = IM_COL32(0xee, 0xee, 0xee, 0xff);
     inline constexpr ImU32 ShieldGold = IM_COL32(0xff, 0xe0, 0x52, 0xff);
+    inline constexpr ImU32 BloodPurple = IM_COL32(0xd2, 0x02, 0xf0, 0xff);
 
     float HudPartShown(float shown, int order);
 
@@ -151,7 +152,7 @@ namespace MatchLedger::Ui::Detail {
     void ScopeOverlay(MovieArt::Art scope, ImVec2 at, ImVec2 size, int ammo);
     int AmmoShown(const FightPicture& picture);
     void AbilityScenes(const FightPicture& picture, ImVec2 at, ImVec2 size);
-    void HealthPanelOver(const Snapshot& s, const Player& player, const FightHud& hud, const HudStage& stage);
+    void HealthPanelOver(const Snapshot& s, const Player& player, const FightHud& hud, const HudStage& stage, double clock);
     void FightHudOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot = 0);
     void PictureLabel(ImVec2 at, ImVec2 size);
     // The game's frames a second, as the overlay counts them, inset from `at`: a picture's top left corner.

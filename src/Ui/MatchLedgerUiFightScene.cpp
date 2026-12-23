@@ -379,6 +379,10 @@ namespace MatchLedger::Ui::Detail {
         return FightEyes{{place->x, place->y, place->z + eyeHeight}, aim->yaw, aim->pitch, false};
     }
 
+    Playback::BarShape BarOf(const Player& player, const VitalsRecord& vitals, float trail) {
+        return Playback::BarOf(vitals, trail, player.champion == "Lillith");
+    }
+
     const FightBar* BarOfPlayer(std::span<const FightBar> bars, int player) {
         const auto bar = std::find_if(bars.begin(), bars.end(), [player](const FightBar& each) { return each.player == player; });
         return bar == bars.end() ? nullptr : std::to_address(bar);
@@ -393,7 +397,7 @@ namespace MatchLedger::Ui::Detail {
         place.height = (std::max)(4.0f, std::round(StageBarHeight * place.scale));
         place.left = std::round(anchor.x - place.width * 0.5f);
         place.top = std::round(anchor.y - StageAbove * place.scale);
-        place.armorHeight = bar.vitals.maxArmor > 0 ? (std::max)(2.0f, std::round(StageArmorHeight * place.scale)) : 0;
+        place.armorHeight = bar.shape.armorRoom > 0 ? (std::max)(2.0f, std::round(StageArmorHeight * place.scale)) : 0;
         const float gap = (std::max)(1.0f, std::round(StageGap * place.scale * 0.5f));
         place.armorTop = place.top - gap - place.armorHeight;
         place.namePixels = (std::max)(StageNamePixels * place.scale, SmallestName);
@@ -2128,7 +2132,8 @@ namespace MatchLedger::Ui::Detail {
             const auto clock = static_cast<float>(picture.clock);
             const Position eye = FightView::EyeOf(picture.camera);
             for (const auto& [id, walker] : picture.walkers) {
-                const bool ally = viewersTeam >= 0 && KnownPlayer(s, id).team == viewersTeam;
+                const Player& player = KnownPlayer(s, id);
+                const bool ally = viewersTeam >= 0 && player.team == viewersTeam;
                 const PlayerStreams* streams = s.StreamsOf(id);
                 const VitalsRecord* vitals = streams ? Playback::HealthAt(streams->vitals.View(), clock) : nullptr;
                 if (!vitals) continue;
@@ -2146,7 +2151,8 @@ namespace MatchLedger::Ui::Detail {
                 }
                 const auto distance = static_cast<float>(std::hypot(walker.at.x - eye.x, walker.at.y - eye.y));
                 const bool throughWalls = viewersTeam < 0 || ally || enemiesShow;
-                picture.bars.push_back({id, {walker.at.x, walker.at.y, walker.at.z + AnchorHeight}, distance, *vitals, Playback::TrailAt(streams->vitals.View(), clock), shown, throughWalls, Playback::StreakAt(streams->state.View(), clock)});
+                const Playback::BarShape shape = BarOf(player, *vitals, Playback::TrailAt(streams->vitals.View(), clock));
+                picture.bars.push_back({id, {walker.at.x, walker.at.y, walker.at.z + AnchorHeight}, distance, shape, shown, throughWalls, Playback::StreakAt(streams->state.View(), clock)});
             }
 
             std::sort(picture.bars.begin(), picture.bars.end(), [](const FightBar& a, const FightBar& b) { return a.distance > b.distance; });

@@ -38,6 +38,8 @@ namespace MatchLedger::HudArt {
         TickRed,
         TickShield,
         TickTrail,
+        TickBlood, // The first picture of a loop.
+        TickBloodLast = TickBlood + 8,
         ItemFrame,
         ItemRankOn,
         ItemRankOff,

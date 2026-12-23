@@ -98,8 +98,7 @@ namespace MatchLedger::Ui::Detail {
         int player = 0;
         Position anchor;
         float distance = 0; // Along the floor, from the eye.
-        VitalsRecord vitals{};
-        float trail = 0;
+        Playback::BarShape shape;
         float shown = 0;           // An opponent's fades with whether they can be seen.
         bool throughWalls = false; // Shown wherever they are, as teammates and, by the setting, opponents are.
         Playback::StreakShown streak;
@@ -433,6 +432,8 @@ namespace MatchLedger::Ui::Detail {
     // Moves a player's eyes from their place on the pawn to where their game has them: they follow stairs and slopes late,
     // and the recording player's follow late when the server throws them.
     void TrailPawn(const Snapshot& s, const Player& player, const FightPose::Track& track, double clock, FightEyes& eyes, float share = 1);
+    // Lillith's armour is her blood (TgPawn_Vampire's UIHBAT_BloodHealth).
+    Playback::BarShape BarOf(const Player& player, const VitalsRecord& vitals, float trail);
     const FightBar* BarOfPlayer(std::span<const FightBar> bars, int player);
     BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float viewHeight);
     bool FightHasHeight(const Snapshot& s, const Fight& fight);
