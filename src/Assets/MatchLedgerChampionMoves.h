@@ -778,6 +778,9 @@ namespace MatchLedger::ChampionMoves {
         // The equip slot of a gun an ability puts in the hand, whose shots play the ability's fire clip as the weapon's do:
         // Androxus's Accursed Arm's at the support slot. 0 for none. The model's loader fills it in.
         std::uint8_t abilityGunEquip = 0;
+        // The equip slots, as bits, of the devices whose dash moves as in flight and ends with all of its speed gone, which
+        // leaves the player falling for a moment on the ground as well. The model's loader fills them in.
+        std::uint32_t haltingDashes = 0;
         // What the tree's idle slot plays standing, running and in a jump, -1 where it names no clip of the set.
         Stance stance;
         std::vector<std::pair<float, int>> stanceBySpeed; // As TreeSlots's.

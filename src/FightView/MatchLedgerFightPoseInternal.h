@@ -179,6 +179,14 @@ namespace MatchLedger::FightPose::Detail {
         }
     };
 
+    // What tells which of a player's dashes take all of their speed away as they end: their events and the equip slots of the
+    // devices that do (TreePlays::haltingDashes).
+    struct HaltingDashes {
+        std::span<const FlashRecord> flash;
+        std::uint8_t player = NoStreamPlayer;
+        std::uint32_t equips = 0;
+    };
+
     // How far a tree has blended to its glide clip, and since when that plays.
     struct Glide {
         float share = 0;
@@ -376,8 +384,10 @@ namespace MatchLedger::FightPose::Detail {
     float TravelledAt(const Track& track, int index, float clock);
     float RunShare(float speed);
     float RunPhase(const Clips& clips, const Stance& stance, float travelled);
-    // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity.
-    Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0);
+    // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity. A dash that moves as in
+    // flight leaves the player falling, on the ground as well (TgPawn.EndPhysCharge). There a halting one is a fall for a
+    // moment; one that goes on at a part of its speed comes down before the tree looks again.
+    Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0, const HaltingDashes& dashes = {});
     // Androxus glides while he sinks with the jump key held. The key isn't recorded, but how fast he falls tells. A node that
     // comes back into the tree, as this one did at shownSince, has its child in use whole at once
     // (bForceChildFullWeightWhenBecomingRelevant).

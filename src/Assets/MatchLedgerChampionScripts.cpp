@@ -141,6 +141,26 @@ namespace MatchLedger::ChampionAssets::Detail {
         return Lower(FormClassOf(call, SupportDeviceOf(call, bot))) == "tgdeviceform_accursedarmgun" ? ChampionMoves::SupportEquipSlot : 0;
     }
 
+    // The equip slots, as bits, of the devices whose dash moves as in flight and ends with all of its speed gone
+    // (TgDevice_Charge's m_bUsePhysFlying and m_fPostChargeVelocityMult).
+    std::uint32_t HaltingDashesOf(const Call& call, const Json& bot) {
+        std::uint32_t equips = 0;
+        for (const auto& entry : bot.value("DATA_SET_BOT_DEVICES", Json::array())) {
+            const int slot = IntOf(entry, "SLOT_USED_VALUE_ID");
+            const auto ability = std::find(AbilitySlotValues.begin(), AbilitySlotValues.end(), slot);
+            const auto support = std::find_if(SupportSlots.begin(), SupportSlots.end(), [slot](const auto& each) { return each.first == slot; });
+            if (ability == AbilitySlotValues.end() && support == SupportSlots.end()) continue;
+            const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", IntOf(entry, "DEVICE_ID"));
+            if (!device.is_object()) continue;
+            const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_busephysflying", "m_fpostchargevelocitymult"});
+            const auto flies = values.find("m_busephysflying"), keeps = values.find("m_fpostchargevelocitymult");
+            if (flies == values.end() || !flies->second.is_boolean() || !flies->second.get<bool>()) continue;
+            if (keeps == values.end() || !keeps->second.is_number() || keeps->second.get<float>() > 0) continue;
+            equips |= 1u << (support != SupportSlots.end() ? support->second : ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability - AbilitySlotValues.begin())]);
+        }
+        return equips;
+    }
+
     // The first-person held model's slot that Accursed Arm draws in its effect's material while it is in use: StartFire sets
     // slot 2 to what CacheAccursedArmMaterial loads, the material (MIC_RES_ID) of the effect TgPawn_Androxus names in
     // m_nAccursedArmActiveFX, as the skin swaps it. None for a champion without that effect, and no material for a skin

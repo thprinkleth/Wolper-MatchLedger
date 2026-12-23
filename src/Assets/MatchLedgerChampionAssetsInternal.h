@@ -113,6 +113,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     // DATA_SET_BOT_DEVICES' slot value of a champion's weapon, and those of its abilities.
     inline constexpr int WeaponSlotValue = 221;
     constexpr std::array<int, 4> AbilitySlotValues = {996, 200, 199, 198};
+    // Those of its other devices, each with its equip slot.
+    constexpr std::array<std::pair<int, std::uint8_t>, 3> SupportSlots = {{{500, 12}, {502, 14}, {998, 18}}};
     // A held model's rows for one device: the weapon's own are slot 221, the rest its owner's abilities' by their slot
     // value. Rows of no slot are everyone's. Each row shows the effect the shooter's skins swap it for.
 
@@ -343,6 +345,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     Json HeldDevice(const Call& call, const Json& bot, const char* modelField);
     Json SupportDeviceOf(const Call& call, const Json& bot);
     std::uint8_t AbilityGunEquipOf(const Call& call, const Json& bot);
+    std::uint32_t HaltingDashesOf(const Call& call, const Json& bot);
     std::optional<ChampionModel::ShownOnDemand> AccursedArmSlotOf(const Call& call, const Json& bot, const Look& look);
     void AddFormedSlots(const Call& call, ChampionModel::ShownOnDemand& onDemand, const Found& held, std::span<const std::string> heldMaterials);
     std::string FormClassOf(const Call& call, const Json& device);

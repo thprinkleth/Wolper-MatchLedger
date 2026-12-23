@@ -282,7 +282,7 @@ namespace MatchLedger::FightPose {
         };
 
         const auto order = settle(node, moves, plays);
-        const Falls falls = FallsUntil(points, index, clock);
+        const Falls falls = FallsUntil(points, index, clock, 0, {doings.flash, doings.slot, moves.tree.haltingDashes});
         // A moment on the doings' clock as the falls have it.
         const auto shownFrom = [&](float moment) { return moment - static_cast<float>(lead); };
         if (!climbing && moves.glide >= 0) {

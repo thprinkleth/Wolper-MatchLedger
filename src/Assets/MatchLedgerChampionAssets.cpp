@@ -859,6 +859,7 @@ namespace MatchLedger::ChampionAssets {
                 float fastest = 0; // The speed the tree's roll turns at its full rate at.
                 bool supportIsBooster = false;
                 std::uint8_t abilityGunEquip = 0;
+                std::uint32_t haltingDashes = 0;
                 try {
                     PackageFiles packages;
                     clipEffects = ReadClipEffects(packages, *job.set, look);
@@ -877,6 +878,7 @@ namespace MatchLedger::ChampionAssets {
                     supportChargeSeconds = ChargeSecondsOf(support);
                     supportIsBooster = Lower(FormClassOf(call, support)) == "tgdeviceform_booster";
                     abilityGunEquip = AbilityGunEquipOf(call, bot);
+                    haltingDashes = HaltingDashesOf(call, bot);
                     if (!facts.slots.roll.joint.empty()) {
                         // TgPawn_Yagorath.GetTravelFormSpeedMultPercent: her speed's multiple of the bot's own over the most it gets to.
                         const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"m_travelformmaxspeedmult"});
@@ -884,8 +886,8 @@ namespace MatchLedger::ChampionAssets {
                         if (most != defaults.end() && most->second.is_number()) fastest = FloatOf(bot, "DEFAULT_SPEED") * most->second.get<float>();
                     }
                 } catch (const std::exception&) {
-                    // A charged shot then plays the stance's own clip, the booster's clips stay out, and nothing rolls or
-                    // spins with the weapon's form.
+                    // A charged shot then plays the stance's own clip, the booster's clips stay out, nothing rolls or spins
+                    // with the weapon's form, and no dash ends in a landing.
                 }
                 std::scoped_lock lock(mutex_);
                 const auto entry = entries_.find(look);
@@ -895,6 +897,7 @@ namespace MatchLedger::ChampionAssets {
                 model->moves.tree.chargeSeconds = chargeSeconds;
                 model->moves.tree.supportChargeSeconds = supportChargeSeconds;
                 model->moves.tree.abilityGunEquip = abilityGunEquip;
+                model->moves.tree.haltingDashes = haltingDashes;
                 if (fastest > 0) model->moves.roll.degreesPerUnit = model->moves.roll.degreesPerSecond / fastest;
                 if (supportIsBooster) model->moves.tree.flyingEquip = ChampionMoves::SupportEquipSlot;
                 model->moves.scales = ChampionMoves::FindScales(*model->clips, facts.scales, model->moves.abilities, model->moves.postures, model->moves.treePostures, model->moves.stance);
@@ -1385,6 +1388,7 @@ namespace MatchLedger::ChampionAssets {
                 TreeFacts tree;
                 float chargeSeconds = 0, supportChargeSeconds = 0;
                 std::uint8_t abilityGunEquip = 0;
+                std::uint32_t haltingDashes = 0;
                 std::optional<ChampionModel::ShownOnDemand> onDemand; // Of the held model.
                 std::vector<std::pair<std::string, CameraKick>> kicks;
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
@@ -1510,8 +1514,6 @@ namespace MatchLedger::ChampionAssets {
                         if (IntOf(property, "PROP_ID") == RangeProperty) return FloatOf(property, "BASE_VALUE", 0) * UnitsPerTableUnit;
                     return 0.0f;
                 };
-                // Table slot, equip slot.
-                constexpr std::array<std::pair<int, std::uint8_t>, 3> SupportSlots = {{{500, 12}, {502, 14}, {998, 18}}};
                 struct SupportForm {
                     int slot;
                     std::uint8_t equip;
@@ -2264,6 +2266,7 @@ namespace MatchLedger::ChampionAssets {
                 files.chargeSeconds = ChargeSecondsOf(device);
                 files.supportChargeSeconds = ChargeSecondsOf(SupportDeviceOf(call, bot));
                 files.abilityGunEquip = AbilityGunEquipOf(call, bot);
+                files.haltingDashes = HaltingDashesOf(call, bot);
                 try {
                     PackageFiles packages;
                     files.kicks = ReadFromSets(packages, sets, [&](const Found& set) { return ReadCameraKicks(packages, set); });
@@ -2330,6 +2333,7 @@ namespace MatchLedger::ChampionAssets {
                 hands.moves.tree.chargeSeconds = files.chargeSeconds;
                 hands.moves.tree.supportChargeSeconds = files.supportChargeSeconds;
                 hands.moves.tree.abilityGunEquip = files.abilityGunEquip;
+                hands.moves.tree.haltingDashes = files.haltingDashes;
                 hands.moves.scales = ChampionMoves::FindScales(*hands.clips, files.tree.scales, hands.moves.abilities, {}, hands.moves.treePostures);
                 hands.moves.splits = ChampionMoves::FindSplits(*hands.clips, files.tree.slots, hands.moves);
                 for (auto& [name, kick] : files.kicks) {

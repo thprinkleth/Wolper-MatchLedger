@@ -412,16 +412,31 @@ namespace MatchLedger::FightPose {
                 if (const float sinks = from + (climbed - sinksBelow) / Gravity; rising && sinks < fall.end) fall.rises[fall.riseCount - 1].until = sinks;
                 return fall;
             }
+
+            // When the dash up to the point before this one ended, for one that halted the player on the ground.
+            std::optional<float> HaltedAt(std::span<const TrackRecord> points, int at, const HaltingDashes& dashes) {
+                // The device's events come up to about this much before or after what the points say of it.
+                constexpr float Around = 0.3f;
+                const auto joined = [&](int each) { return each > 0 && each < static_cast<int>(points.size()) && points[each].at > points[each - 1].at && points[each].at - points[each - 1].at <= LongestTrackGap; };
+                if (!dashes.equips || !joined(at) || !Charging(points[at - 1]) || Charging(points[at]) || Falling(points[at])) return std::nullopt;
+                const bool halts = std::ranges::any_of(Window(dashes.flash, points[at - 1].at - Around, points[at].at + Around), [&](const FlashRecord& event) { return event.player == dashes.player && event.slot < 32 && (dashes.equips >> event.slot & 1) != 0; });
+                if (!halts) return std::nullopt;
+                if (!joined(at - 1) || !Charging(points[at - 2]) || !joined(at + 1)) return (points[at - 1].at + points[at].at) / 2;
+                return DashEnd(points, at);
+            }
         } // namespace
 
-        Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow) {
+        Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow, const HaltingDashes& dashes) {
             // The landing's clip has played and given way to standing by then.
             constexpr float Shows = 2;
+            // Until the arms come down after a nether step on the ground in gameplay videos.
+            constexpr float HaltedFall = 0.03f;
             Falls falls;
             // The point ahead tells of a jump that began since the one the player is at.
             int at = index + 1 < static_cast<int>(points.size()) && points[index + 1].at - points[index].at <= LongestTrackGap ? index + 1 : index;
             while (at >= 0 && falls.count < Falls::Most && clock - points[at].at < Shows) {
                 if (!Falling(points[at])) {
+                    if (const auto halted = HaltedAt(points, at, dashes); halted && *halted <= clock) falls.spans[falls.count++] = {*halted, *halted + HaltedFall};
                     --at;
                     continue;
                 }
@@ -457,7 +472,7 @@ namespace MatchLedger::FightPose {
 
             for (const FallSpan& fall : falls.All()) {
                 const auto first = static_cast<std::size_t>(std::ranges::lower_bound(points, fall.start, {}, &TrackRecord::at) - points.begin());
-                const bool stepped = first > 0 && first < points.size() && Charging(points[first - 1]);
+                const bool stepped = first > 0 && first < points.size() && Charging(points[first - 1]) && Falling(points[first]);
                 std::optional<float> began;
                 bool told = false;
                 float from = fall.start;
@@ -1188,7 +1203,7 @@ namespace MatchLedger::FightPose {
                 else if (boosting < 1)
                     AddLocomotion(pose, clips, moving, RunningAt(points, index, clock, moving.gait), idleTime);
                 if (boosting > 0) AddLocomotion(pose, clips, moves.tree.flying, RunningAt(points, index, clock, moves.tree.flying.gait), idleTime, boosting);
-                AddAir(pose, clips, FallNode(moving, moves.fallBlends), FallsUntil(points, index, clock), clock);
+                AddAir(pose, clips, FallNode(moving, moves.fallBlends), FallsUntil(points, index, clock, 0, {doings.flash, doings.slot, moves.tree.haltingDashes}), clock);
                 // The turn in place is the tree's standing in its usual posture. Its clip steps the legs round under the
                 // stance's own upper body.
                 if (moves.turn.Any() && moves.upperBody >= 0 && held < 0 && &moving == &stance && boosting <= 0 && !dance) turned = TurnAt(clips, moves.turn, stance.gait, points, index, clock);
