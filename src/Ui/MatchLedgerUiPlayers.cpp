@@ -424,8 +424,8 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // The sources as a ring split by how much each did, and beside it, or under it in a narrow panel, each one's
-        // numbers after its icon. The ring's middle tells the largest, or the one pointed at. Healing's ranges fade the
-        // part of a source that could be another's, and show its share as a range.
+        // numbers after its icon and name. The ring's middle tells the largest, or the one pointed at. Healing's ranges
+        // fade the part of a source that could be another's, and show its share as a range.
         void SourceRing(std::vector<Source> sources, double total, float width) {
             std::erase_if(sources, [](const Source& source) { return source.amount <= 0 && source.uses == 0; });
             const auto at = ImGui::GetCursorScreenPos();
@@ -440,15 +440,20 @@ namespace MatchLedger::Ui::Detail {
             constexpr float HeaderScale = 0.89f;
             constexpr const char* UsesTitle = "Uses";
             const bool counted = std::any_of(sources.begin(), sources.end(), [](const Source& source) { return source.uses > 0; });
-            float nameWidth = 0;
+            const float nameGap = Px(8);
+            float longestName = 0;
+            float bareName = 0;
             float amountWidth = 0;
             float shareWidth = 0;
             float usesWidth = counted ? TextWidth(UsesTitle, false, HeaderScale) : 0.0f;
             const auto amountText = [](const Source& source) { return source.amount > 0 ? Number(source.amount) : std::string("-"); };
             const auto usesText = [](const Source& source) { return source.uses > 0 ? Number(static_cast<double>(source.uses)) : std::string("-"); };
             for (const Source& source : sources) {
-                // An ability is told by its icon; what has none (Other, passives, items) by its name.
-                if (source.device <= 0) nameWidth = (std::max)(nameWidth, Px(8) + TextWidth(source.name, false, TextScale) + 2);
+                // An ability's icon tells it too, so its name can be shortened; what has none (Other, passives, items)
+                // keeps its whole name.
+                const float name = nameGap + TextWidth(source.name, false, TextScale) + 2;
+                longestName = (std::max)(longestName, name);
+                if (source.device <= 0) bareName = (std::max)(bareName, name);
                 amountWidth = (std::max)(amountWidth, TextWidth(amountText(source), true, TextScale));
                 shareWidth = (std::max)(shareWidth, TextWidth(ShareText(source, total), false, TextScale));
                 if (counted) usesWidth = (std::max)(usesWidth, TextWidth(usesText(source), false, TextScale));
@@ -457,21 +462,28 @@ namespace MatchLedger::Ui::Detail {
             const float icon = Px(22);
             const float rowHeight = Px(30);
             const float gaps = counted ? 3.0f : 2.0f;
-            const float numbers = icon + nameWidth + amountWidth + shareWidth + usesWidth;
             const float headerHeight = counted ? line * HeaderScale + Px(4) : 0.0f;
             const float listHeight = headerHeight + rowHeight * static_cast<float>(sources.size());
-            const float between = Px(28);
+            const float between = Px(20);
             const float smallest = Px(58);
-            const float beside = std::floor((width - between - numbers - Px(14) * gaps) * 0.5f);
-            const bool stacked = beside < smallest;
-            const float outer = (std::min)(Px(88), stacked ? std::floor(width * 0.5f) : beside);
+            // The ring gives way to the names down to a size at which its middle still reads well.
+            const float comfortable = Px(64);
+            const float unnamed = icon + amountWidth + shareWidth + usesWidth + Px(10) * gaps;
+            // Shorter than this, a shortened name says nothing.
+            const float leastName = (std::max)(bareName, (std::min)(longestName, Px(60)));
+            const auto besideNames = [&](float names) { return std::floor((width - between - unnamed - names) * 0.5f); };
+            const bool stacked = besideNames(leastName) < smallest;
+            const float outer = (std::min)(Px(88), stacked ? std::floor(width * 0.5f) : (std::max)(besideNames(longestName), (std::min)(comfortable, besideNames(leastName))));
             const float listRoom = stacked ? width : width - outer * 2 - between;
+            const float nameWidth = std::clamp(listRoom - unnamed, leastName, longestName);
+            const float numbers = icon + nameWidth + amountWidth + shareWidth + usesWidth;
             const float gap = std::clamp((listRoom - numbers) / gaps, Px(8), Px(34));
             const float listWidth = numbers + gap * gaps;
             const float height = stacked ? outer * 2 + Px(12) + listHeight : (std::max)(outer * 2, listHeight);
-            const float left = stacked ? at.x + (width - listWidth) * 0.5f : at.x + outer * 2 + between;
+            const float ringLeft = at.x + std::round((width - outer * 2 - (stacked ? 0.0f : between + listWidth)) * 0.5f);
+            const float left = stacked ? at.x + (width - listWidth) * 0.5f : ringLeft + outer * 2 + between;
             const float top = stacked ? at.y + outer * 2 + Px(12) : at.y + std::round((height - listHeight) * 0.5f);
-            const ImVec2 center(stacked ? std::round(at.x + width * 0.5f) : at.x + outer, stacked ? at.y + outer : at.y + std::round(height * 0.5f));
+            const ImVec2 center(ringLeft + outer, stacked ? at.y + outer : at.y + std::round(height * 0.5f));
             const float thickness = Px(20);
             const float radius = outer - thickness * 0.5f;
 
@@ -517,7 +529,7 @@ namespace MatchLedger::Ui::Detail {
                 const float textY = centre - line * TextScale * 0.5f;
                 ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha * (lit < 0 || lit == static_cast<int>(index) ? 1.0f : 0.45f));
                 AbilityIcon(source.device, source.color, {left, std::round(centre - icon * 0.5f)}, icon);
-                if (source.device <= 0) TextAt({left + icon + Px(8), textY}, nameWidth, source.name, Palette::Text, false, TextScale);
+                TextAt({left + icon + nameGap, textY}, nameWidth - nameGap, source.name, Palette::Text, false, TextScale);
                 RightText(amountRight, textY, amountText(source), source.amount > 0 ? Palette::Text : Palette::TextFaint, true, TextScale);
                 RightText(shareRight, textY, ShareText(source, total), source.amount > 0 ? Palette::TextMuted : Palette::TextFaint, false, TextScale);
                 if (counted) RightText(left + listWidth, textY, usesText(source), source.uses > 0 ? Palette::Text : Palette::TextFaint, false, TextScale);
@@ -964,23 +976,30 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        // Damage, healing for those who heal, and each opponent side by side, all as tall as the tallest of them.
+        // Damage, healing for those who heal, and each opponent side by side, all as tall as the tallest of them. Where
+        // that leaves the opponents' bars no room, they go under the others.
         void Panels(const Snapshot& s, const Player& p, float width) {
             const auto at = ImGui::GetCursorScreenPos();
             const bool healing = HealsOthers(p);
-            const auto columns = healing ? Columns(at.x, width, {0.31f, 0.31f, 0.38f}) : Columns(at.x, width, {0.42f, 0.58f});
+            auto columns = healing ? Columns(at.x, width, {0.31f, 0.31f, 0.38f}) : Columns(at.x, width, {0.42f, 0.58f});
+            const bool below = columns.back().width - PanelPadding() * 2 < Px(400);
+            if (below) columns = healing ? Columns(at.x, width, {0.5f, 0.5f}) : Columns(at.x, width, {1.0f});
             auto* draw = ImGui::GetWindowDrawList();
             // The boxes go under the panels, and their height is only known once every panel is drawn.
             draw->ChannelsSplit(2);
             draw->ChannelsSetCurrent(1);
             float tallest = PanelContent({columns[0].x, at.y}, columns[0].width, "Damage by ability", nullptr, [&](float inner) { DamageBody(s, p, inner); });
             if (healing) tallest = (std::max)(tallest, PanelContent({columns[1].x, at.y}, columns[1].width, "Healing", HealingHelp, [&](float inner) { HealingBody(s, p, inner); }));
-            tallest = (std::max)(tallest, PanelContent({columns.back().x, at.y}, columns.back().width, "Against each opponent", nullptr, [&](float inner) { OpponentsBody(s, p, inner); }));
+            const Column opponents = below ? Column{at.x, width} : columns.back();
+            const float opponentsTop = below ? at.y + tallest + ColumnGap() : at.y;
+            const float opponentsHeight = PanelContent({opponents.x, opponentsTop}, opponents.width, "Against each opponent", nullptr, [&](float inner) { OpponentsBody(s, p, inner); });
+            if (!below) tallest = (std::max)(tallest, opponentsHeight);
             draw->ChannelsSetCurrent(0);
             for (const Column& column : columns)
                 PanelBox({column.x, at.y}, {column.width, tallest});
+            if (below) PanelBox({opponents.x, opponentsTop}, {opponents.width, opponentsHeight});
             draw->ChannelsMerge();
-            ImGui::SetCursorScreenPos({at.x, at.y + tallest});
+            ImGui::SetCursorScreenPos({at.x, below ? opponentsTop + opponentsHeight : at.y + tallest});
             ImGui::Dummy({width, 0});
         }
 
