@@ -937,7 +937,48 @@ namespace MatchLedger::FightPose {
                 moved.holdLoops = moved.hold >= 0;
                 play = {{since, (std::max)(since, play.use.end)}, moved};
             }
+
+            // A slot aimed in first (AbilityClips::aims) plays its end from the device's start, however long that then goes on.
+            std::optional<AbilityPlay> AimedPlayAt(const ChampionMoves::AbilityClips& chain, const Doings& doings, float clock, int ability) {
+                const AimedUse use = AimedUseAt(doings, ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability)], clock);
+                AbilityPlay play;
+                play.started = (std::min)(use.aimed, use.started);
+                if (play.started == FLT_MAX) return std::nullopt;
+                play.chain = chain;
+                play.use = {play.started, use.started < FLT_MAX ? use.started : use.letGo};
+                play.stopped = use.stopped;
+                if (use.started == FLT_MAX) {
+                    play.chain.end = chain.letGo;
+                    if (chain.letGo < 0) play.stopped = use.letGo;
+                }
+                return play;
+            }
         } // namespace
+
+        AimedUse AimedUseAt(const Doings& doings, std::uint8_t equip, float clock) {
+            // Taking aim and stopping flash the same event, so they go in pairs. The second may follow the device's stop by a
+            // moment, and a start may follow it. A pair cut in two by the look back is long over by the clock.
+            constexpr float LookBack = 30;
+            constexpr float Together = 0.25f;
+            AimedUse use;
+            for (const FlashRecord& record : Window(doings.flash, clock - LookBack, clock)) {
+                if (record.player != doings.slot || record.slot != equip) continue;
+                if (Is(record, EventCode::Targeting)) {
+                    const bool underWay = use.letGo == FLT_MAX && (std::min)(use.aimed, use.started) < FLT_MAX && record.at - use.stopped <= Together;
+                    if (underWay)
+                        use.letGo = record.at;
+                    else
+                        use = {record.at};
+                } else if (Is(record, EventCode::Start)) {
+                    const bool ofAim = use.aimed < FLT_MAX && use.started == FLT_MAX && record.at - use.letGo <= Together;
+                    if (!ofAim) use = {};
+                    use.started = record.at;
+                } else if (Is(record, EventCode::Stop) && use.started < FLT_MAX) {
+                    use.stopped = record.at;
+                }
+            }
+            return use;
+        }
 
         bool InUseAt(const Doings& doings, int ability, float moment) {
             if (doings.abilities[static_cast<std::size_t>(ability)].empty()) return false;
@@ -953,11 +994,17 @@ namespace MatchLedger::FightPose {
         }
 
         std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability) {
+            if (chain.aims && HasEvents(doings)) return AimedPlayAt(chain, doings, clock, ability);
             const auto use = AbilityUse(doings, points, index, clock, ability);
             if (!use) return std::nullopt;
             const auto stream = doings.abilities[static_cast<std::size_t>(ability)];
             AbilityPlay play{PlayOfUse(stream, *use, clock), chain};
             const Use device = play.use;
+            if (chain.aims) {
+                // When the player took aim isn't known without the events.
+                play.chain = {};
+                play.chain.start = chain.end;
+            }
             // A toggle's second press, putting Strix's pistol or Koga's claws away, is a use of a hundredth of a second at most,
             // after which the node shows its other side.
             constexpr float UsedAfter = 0.1f;

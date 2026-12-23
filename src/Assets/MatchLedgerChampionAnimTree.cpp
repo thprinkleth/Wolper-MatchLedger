@@ -851,6 +851,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             const int end = named({"end", "endpull", "outro", "outro_17", "hit outro", "final hit outro", "hitpostfire", "whirl", "execute", "punch", "slam", "fire", "throw", "miss"});
             if (end >= 0 && end != start && !byState) slot.end = FirstClip(end).first;
             slot.endsOnGeneric1 = node && node->className == "tganimnodeblendbyabilityfraggrenade";
+            slot.aims = node && node->className == "tganimnodetargeting";
+            if (slot.aims) slot.letGo = clipOf("interrupt");
             if (const int other = AlternateChild(start); other >= 0) {
                 slot.startAlternate = FirstClip(other).first;
                 slot.alternateReset = AlternateReset(start);
@@ -1705,6 +1707,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (!FlagIn(Field(params, "binterruptotheranims"), true)) play.yieldsTo = ~play.yieldsTo;
         play.goesOnUnder = FlagIn(Field(params, "baddtostackifotheraniminterrupted"), play.goesOnUnder);
         play.startsOnBuildUp = FlagIn(Field(params, "bblendinonbuildup"), play.startsOnBuildUp);
+        play.startsOnAim = FlagIn(Field(params, "bblendinontargeting"), play.startsOnAim);
         play.replays = FlagIn(Field(params, "breplayifactive"), play.replays);
         play.fitsDuration = FlagIn(Field(params, "bautoscalebyduration"), play.fitsDuration);
         play.untilStopped = FlagIn(Field(params, "bblendoutifstopped"), play.untilStopped);

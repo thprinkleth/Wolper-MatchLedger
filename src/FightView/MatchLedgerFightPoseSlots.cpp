@@ -36,6 +36,7 @@ namespace MatchLedger::FightPose::Detail {
         if (child == static_cast<int>(TreeSlot::Reload)) return Is(record, EventCode::Reload);
         if (record.slot != equip) return false;
         if (play->startsOnFire) return IsFire(record);
+        if (play->startsOnAim && Is(record, EventCode::Targeting)) return AimedUseAt(doings_, equip, record.at).aimed == record.at;
         return Is(record, EventCode::Start) || (play->startsOnBuildUp && Is(record, EventCode::BuildUp));
     }
 

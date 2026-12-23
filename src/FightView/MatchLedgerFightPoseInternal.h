@@ -298,6 +298,15 @@ namespace MatchLedger::FightPose::Detail {
         float started = 0, stopped = 0;
     };
 
+    // The newest use by a moment of an ability the player aims first (AbilityClips::aims): when they took aim and stopped
+    // aiming, and when its device started and stopped. FLT_MAX for what hasn't happened yet.
+    struct AimedUse {
+        float aimed = FLT_MAX;
+        float letGo = FLT_MAX;
+        float started = FLT_MAX;
+        float stopped = FLT_MAX;
+    };
+
     // The tree's device-slot node in one view: what each of its slots holds and which event of a device starts it. A start
     // takes the node from the slot that plays, whose clip is over for good, unless its own slot leaves that one alone and is
     // ignored.
@@ -384,6 +393,7 @@ namespace MatchLedger::FightPose::Detail {
     std::optional<ChainClip> FireByMode(const Clips& clips, const std::vector<ChampionMoves::AbilityClips>& modes, const ChampionMoves::TreePlays& tree, const Doings& doings, const Burst& burst, float clock);
     std::optional<Use> RecordedUse(const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     std::optional<Use> AbilityUse(const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
+    AimedUse AimedUseAt(const Doings& doings, std::uint8_t equip, float clock);
     std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     // Whether an ability's device is in use at a moment, and the bits of those that are, by their place among the abilities.
     bool InUseAt(const Doings& doings, int ability, float moment);

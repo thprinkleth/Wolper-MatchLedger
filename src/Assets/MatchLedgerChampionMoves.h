@@ -172,6 +172,10 @@ namespace MatchLedger::ChampionMoves {
         // (TgAnimNodeBlendByAbilityFragGrenade) is thrown as the cook ends (TgDevice_FragGrenade.StartThrow), its shot a
         // pre-hit delay later and the device's stop after that.
         bool endsOnGeneric1 = false;
+        // A slot a player aims in first (TgAnimNodeTargeting), as Inara's Impasse and Io's Sacrifice: start and hold play from
+        // when they take aim, end from the device's start, and letGo if they stop aiming without one.
+        std::string letGo;
+        bool aims = false;
         // A node that plays the states its device's Generic1 sets, in the order of the device's state enum (the form's
         // SetAnimState with the ring's extra byte): Azaan's ultimate flies up, hovers, fires, travels and lands. Each state's
         // lead-in and the loop after it; nothing plays as the use ends. Where the device's own events set a state and no
@@ -257,6 +261,7 @@ namespace MatchLedger::ChampionMoves {
         bool untilStopped = false, untilClipEnds = true;
         bool startsOnFire = false;
         bool startsOnBuildUp = false;
+        bool startsOnAim = false; // As the player takes aim (SlotNames::aims).
         float rateScale = 1;
         // Over another slot's clip, by that slot's child: the seconds to blend in, and a bit for each whose play a start of
         // this one is ignored over.
@@ -585,6 +590,8 @@ namespace MatchLedger::ChampionMoves {
         int pull = -1, missedEnd = -1, invalid = -1, invalidEnd = -1;
         bool drags = false;
         bool endsOnGeneric1 = false; // As SlotNames's.
+        int letGo = -1;              // As SlotNames's.
+        bool aims = false;
         // As SlotNames::states.
         struct StateClips {
             int start = -1, hold = -1;

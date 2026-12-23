@@ -334,6 +334,8 @@ namespace MatchLedger::ChampionMoves {
             chain.invalidEnd = find(names.invalidEnd);
             chain.drags = names.drags;
             chain.endsOnGeneric1 = names.endsOnGeneric1;
+            chain.letGo = find(names.letGo);
+            chain.aims = names.aims;
             for (std::size_t state = 0; state < (std::min)(names.states.size(), MostAnimStates); ++state)
                 chain.states[state] = {find(names.states[state].start), find(names.states[state].hold)};
             chain.stateOnFire = names.stateOnFire;
