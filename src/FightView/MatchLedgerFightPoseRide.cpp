@@ -62,7 +62,7 @@ namespace MatchLedger::FightPose {
             const TrackRecord* first = now;
             while (first > track.points.data() && OnMount(first[-1]) && Joined(first[-1], *first))
                 --first;
-            return RideSpan{track.points.subspan(static_cast<std::size_t>(first - track.points.data())), static_cast<int>(now - first)};
+            return RideSpan{track.Steps().subspan(static_cast<std::size_t>(first - track.points.data())), static_cast<int>(now - first)};
         }
 
         // How a mount's tree or its rider's has gone between its standing and its running loop by a moment. A loop plays at
@@ -221,7 +221,7 @@ namespace MatchLedger::FightPose {
         }
 
         Falls FallsOf(const Track& track, double time) {
-            return FallsUntil(track.points, static_cast<int>(PointAt(track, time) - track.points.data()), static_cast<float>(time));
+            return FallsUntil(track.Steps(), static_cast<int>(PointAt(track, time) - track.points.data()), static_cast<float>(time));
         }
     } // namespace
 

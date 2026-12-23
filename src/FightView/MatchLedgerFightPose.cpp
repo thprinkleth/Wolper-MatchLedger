@@ -1406,10 +1406,10 @@ namespace MatchLedger::FightPose {
         const auto clock = static_cast<float>(time);
         const TrackRecord* now = PointAt(track, time);
         if (!now || Polymorphed(*now)) return {{}, yaw};
-        const auto& points = track.points;
-        const int index = static_cast<int>(now - points.data());
+        const auto points = track.Steps();
+        const int index = static_cast<int>(now - track.points.data());
         // The moment their doings are read at: the toggles, shots, reloads, abilities and emotes.
-        const Moment acting = lead > 0 ? Moment{static_cast<float>(time + lead), static_cast<int>(PointAt(track, time + lead) - points.data())} : Moment{clock, index};
+        const Moment acting = lead > 0 ? Moment{static_cast<float>(time + lead), static_cast<int>(PointAt(track, time + lead) - track.points.data())} : Moment{clock, index};
         const Moves& moves = model.moves;
         const Clips& clips = *model.clips;
         // Switched off, the toggles leave their stance at once, and the clip back plays over the usual one.
@@ -1569,8 +1569,8 @@ namespace MatchLedger::FightPose {
         const auto clock = static_cast<float>(time);
         const auto polymorph = PolymorphAt(track, time);
         if (!polymorph || !shape.clips) return {{}, yaw};
-        const auto& points = track.points;
-        const int index = static_cast<int>(PointAt(track, time) - points.data());
+        const auto points = track.Steps();
+        const int index = static_cast<int>(PointAt(track, time) - track.points.data());
         const Clips& clips = *shape.clips;
         const Stance& stance = shape.moves.stance;
         const float loopTime = clock + (player % DifferentIds) * IdleOffsetPerId;
