@@ -380,23 +380,25 @@ namespace MatchLedger::Ui::Detail {
         }
     } // namespace
 
-    std::optional<FightView::Hands> HandsAt(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const FightPose::Doings& doings, double clock, bool mayLoad) {
+    std::optional<FightView::Hands> HandsAt(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, double clock, bool mayLoad) {
         const ChampionAssets::Look look{player.profile, player.skin, player.weaponSkin, player.champion};
         if (mayLoad) ChampionAssets::RequestHands(look);
         const auto loaded = ChampionAssets::ReadHands(look);
         const auto track = tracks.find(player.id);
         if (!loaded.hands || track == tracks.end()) return std::nullopt;
-        auto pose = FightPose::ChooseHands(*loaded.hands, track->second, doings, clock);
+        const double lead = ActionsLead(s, player.id), acting = clock + lead;
+        const auto doings = HandDoingsOf(s, player.id, acting);
+        auto pose = FightPose::ChooseHands(*loaded.hands, track->second, doings, clock, lead);
         if (!pose.count) return std::nullopt;
         FightView::Hands hands{look, pose};
-        hands.fieldOfView = LensOf(*loaded.hands, doings, clock);
-        hands.settings = FightPose::ScriptedSettings(player.champion, doings, clock, true, [&] { return ClipAt(s, player, clock); });
+        hands.fieldOfView = LensOf(*loaded.hands, doings, acting);
+        hands.settings = FightPose::ScriptedSettings(player.champion, doings, acting, true, [&] { return ClipAt(s, player, acting); });
         if (const int ability = loaded.hands->onDemandAbility; ability >= 0) {
-            const auto use = FightPose::LatestUse(doings, static_cast<std::size_t>(ability), static_cast<float>(clock));
+            const auto use = FightPose::LatestUse(doings, static_cast<std::size_t>(ability), static_cast<float>(acting));
             // The dragon's material forms over TgDeviceForm_AccursedArm's m_fActivationTime from the use's start, and unforms
             // over it again from the end, which its Form parameter follows.
             constexpr float FormsOver = 0.4f;
-            const float formed = use ? std::clamp(std::min(static_cast<float>(clock - use->start), static_cast<float>(use->end - clock) + FormsOver) / FormsOver, 0.0f, 1.0f) : 0.0f;
+            const float formed = use ? std::clamp(std::min(static_cast<float>(acting - use->start), static_cast<float>(use->end - acting) + FormsOver) / FormsOver, 0.0f, 1.0f) : 0.0f;
             hands.showOnDemand = formed > 0;
             const ChampionLook::Setting form{"Form", {formed, formed, formed, formed}};
             hands.settings.body.push_back(form);
@@ -446,7 +448,7 @@ namespace MatchLedger::Ui::Detail {
         const auto track = tracks.find(player.id);
         const auto found = seen ? seen->sockets.find(socket) : ChampionAssets::MeshSockets::const_iterator();
         if (!seen || !seen->clips || track == tracks.end() || found == seen->sockets.end()) return std::nullopt;
-        const double acting = moment + ActionsLead(s, player.id);
+        const double lead = ActionsLead(s, player.id), acting = moment + lead;
         const ScopeView scope = ScopeAt(s, player, acting, false);
         // Only places in front of the eyes are kept.
         return KeptSocket({seen.get(), track->second.points.data(), static_cast<float>(moment), scope.fieldOfView * scope.share, socket}, keep && !behindEyes, [&]() -> std::optional<Position> {
@@ -456,7 +458,7 @@ namespace MatchLedger::Ui::Detail {
             auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
             camera.fieldOfView = scope.Narrowed(camera.fieldOfView);
             const auto doings = HandDoingsOf(s, player.id, acting);
-            const auto pose = FightPose::ChooseHands(*seen, track->second, doings, acting);
+            const auto pose = FightPose::ChooseHands(*seen, track->second, doings, moment, lead);
             return pose.count ? SocketThroughEyes(camera, *seen, LensOf(*seen, doings, acting) + scope.lensShift, pose, found->second, nullptr, 0, nullptr, behindEyes) : std::nullopt;
         });
     }

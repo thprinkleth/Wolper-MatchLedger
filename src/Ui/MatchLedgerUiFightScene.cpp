@@ -3152,8 +3152,7 @@ namespace MatchLedger::Ui::Detail {
         // A scope's overlay hides the weapon, as the game's does; aiming down sights keeps it.
         if (picture.watching && !picture.watchedDead && !picture.outsideEyes && !picture.scope) {
             const Player& own = KnownPlayer(s, picture.watching);
-            const double acting = clock + ActionsLead(s, own.id);
-            picture.hands = HandsAt(s, own, tracks, HandDoingsOf(s, own.id, acting), acting, mayLoad);
+            picture.hands = HandsAt(s, own, tracks, clock, mayLoad);
             if (picture.hands) {
                 picture.hands->fieldOfView += scope.lensShift;
                 picture.hands->lowered = handsLowered;

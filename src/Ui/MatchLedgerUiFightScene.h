@@ -425,7 +425,7 @@ namespace MatchLedger::Ui::Detail {
     // Io's Moonlight, 0 to 1 of the most she holds; nothing for a champion without it.
     std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
     void TakeUltimateScenes(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, const FightEyes& eyes, double moment, bool mayLoad, FightPicture& picture);
-    std::optional<FightView::Hands> HandsAt(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const FightPose::Doings& doings, double clock, bool mayLoad);
+    std::optional<FightView::Hands> HandsAt(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, double clock, bool mayLoad);
     // None for a socket at or behind the eyes, which the hands' lens can't show, unless behindEyes asks where it stands anyway.
     std::optional<Position> SocketThroughEyes(const FightView::Camera& camera, const ChampionAssets::Hands& seen, float handsFieldOfView, const ChampionModel::Pose& pose, const ChampionAssets::MeshSocket& socket, Effects::Vec3* facing = nullptr, float lowered = 0, Effects::Vec3* socketUp = nullptr, bool behindEyes = false);
     std::optional<Position> OwnSocketAtMoment(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const std::string& socket, double moment, bool keep, bool behindEyes = false);

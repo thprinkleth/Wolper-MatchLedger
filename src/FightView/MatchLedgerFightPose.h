@@ -162,8 +162,9 @@ namespace MatchLedger::FightPose {
     // champion with no such clip.
     ChampionModel::Pose Dying(const ChampionAssets::Model& model, const Track& track, double clock, double killedAt);
     // What a player's own hands do at a moment, seen through their eyes. No layers when the game
-    // shows none, as on a mount.
-    ChampionModel::Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
+    // shows none, as on a mount. The recording has their doings `lead` seconds later than their game showed them
+    // (Ui::ActionsLead), but how they moved, looked, jumped and landed as it was.
+    ChampionModel::Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time, double lead = 0);
     // The deployables of the drones a player's latest ultimate put out that their first-person model shows instead, as
     // TgPawn_Churchill.DroneSpawned hides them from their own view. None when the hands have no drones.
     std::vector<std::int32_t> OwnDrones(const ChampionAssets::Hands& hands, const Doings& doings, float clock);

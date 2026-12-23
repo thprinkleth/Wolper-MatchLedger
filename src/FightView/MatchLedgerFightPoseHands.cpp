@@ -153,19 +153,25 @@ namespace MatchLedger::FightPose {
 
     } // namespace
 
-    Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time) {
+    Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time, double lead) {
         const auto& points = track.points;
         if (points.empty()) return {};
+        const auto pointAt = [&](double moment) {
+            const TrackRecord* point = PointAt(track, moment);
+            return point ? point : &points.front();
+        };
         const auto clock = static_cast<float>(time);
-        const TrackRecord* now = PointAt(track, time);
-        if (!now) now = &points.front();
+        const TrackRecord* now = pointAt(time);
         if (SeenFromOutside(*now)) return {};
         const int index = static_cast<int>(now - points.data());
+        // The clock their doings are read at: the toggles, shots, reloads and abilities.
+        const auto doingsClock = static_cast<float>(time + lead);
+        const int doingsIndex = lead > 0 ? static_cast<int>(pointAt(time + lead) - points.data()) : index;
         const Clips& clips = *hands.clips;
         const auto& moves = hands.moves;
         const auto& toggled = moves.tree.toggled;
         // Toggles held on show the stance they switch to, as Sha Lin's bow held drawn; behind a scope the view shows no hands.
-        const ToggleState toggle = ToggledAt(clips, toggled, doings, *now, clock);
+        const ToggleState toggle = ToggledAt(clips, toggled, doings, points[doingsIndex], doingsClock);
         const Stance& stance = InToggledStance(clips, toggled, toggle) ? toggled.stance : HandStanceAt(moves, *now);
         if (stance.idle < 0) return {};
         Pose pose;
@@ -199,20 +205,20 @@ namespace MatchLedger::FightPose {
             AddLooped(pose, clips, stance.climb, clock - ClimbStart(points, index));
         else
             AddLooped(pose, clips, !postured ? stance.idle : posture->moving >= 0 && motion.speed >= StillSpeed ? posture->moving : posture->stance.idle, clock);
-        if (!climbing && postured && posture->idleAlternate >= 0) AddSecondStance(pose, clips, *posture, doings, clock);
+        if (!climbing && postured && posture->idleAlternate >= 0) AddSecondStance(pose, clips, *posture, doings, doingsClock);
         // The posture node is the tree's outermost: a stun blending in or out goes over everything else, at the end.
         const bool stunShows = helpless.share >= FaintestLayer || (Helpless(*now) && stance.stunned >= 0);
         if (!stunShows) AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
         if (const int change = toggle.on ? toggled.intro : toggle.snapped ? -1 : toggled.outro; change >= 0 && toggle.since < SecondsOf(clips, change)) pose.Add({change, toggle.since});
-        Action shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, index, clock);
+        Action shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, doingsIndex, doingsClock);
         // Nor a scope's shots, where the tree has no stance of its own to shoot in. A tree with no toggle at all is not switched
         // by one: Torvald's gauntlet flashes a ToggleOn at every pull, and his hands still punch. Judged by the clip, as
         // Kinessa's scope goes off and on after each shot: her scoped shot's clip hides her arms after she leaves the scope.
         const bool treeToggles = toggled.intro >= 0 || toggled.outro >= 0 || toggled.fire >= 0;
         const bool scopedShot = shown.burst && (toggled.fire >= 0 ? shown.clip == toggled.fire : toggle.OnAt(shown.burst->last));
         if (scopedShot && treeToggles && toggled.stance.idle < 0) shown = {};
-        std::optional<ChainClip> byMode = shown.burst && shown.clip != toggled.fire ? FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock) : std::nullopt;
-        ReloadShown reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, index, clock);
+        std::optional<ChainClip> byMode = shown.burst && shown.clip != toggled.fire ? FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, doingsClock) : std::nullopt;
+        ReloadShown reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, doingsIndex, doingsClock);
         if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {
             shown = {};
             byMode = {};
@@ -220,13 +226,15 @@ namespace MatchLedger::FightPose {
             reload = {};
         }
 
-        const ChainClip ability = AbilityShown(clips, moves.abilities, moves.support, moves.deviceSlots, moves.tree, doings, points, index, clock);
+        const ChainClip ability = AbilityShown(clips, moves.abilities, moves.support, moves.deviceSlots, moves.tree, doings, points, doingsIndex, doingsClock);
         if (shown.burst && ability.TakesShot(shown.burst->last)) {
             shown = {};
             byMode = {};
         }
 
         const Falls falls = FallsUntil(points, index, clock);
+        // A moment on the doings' clock as the falls have it.
+        const auto shownFrom = [&](float moment) { return moment - static_cast<float>(lead); };
         // The slot whose clip shows over standing, how much of it, and since when the slot plays.
         using ChampionMoves::TreeSlot;
         TreeSlot acting = TreeSlot::Idle;
@@ -239,7 +247,7 @@ namespace MatchLedger::FightPose {
             if (const int child = ability.deviceSlot >= 0 ? moves.deviceSlots[static_cast<std::size_t>(ability.deviceSlot)].child : -1; child >= 0 && child < ChampionMoves::HandGates::Children) acting = static_cast<TreeSlot>(child);
             // A hold with a fall node of its own plays that node's jump in the air, as Viktor's Hustle.
             const auto* chain = !ability.support && ability.ability >= 0 ? &moves.abilities[static_cast<std::size_t>(ability.ability)] : nullptr;
-            if (chain && ability.clip == chain->hold && chain->jumpUp >= 0) AddAir(pose, clips, FallNode(*chain, ability.use.start), falls, clock, ability.weight);
+            if (chain && ability.clip == chain->hold && chain->jumpUp >= 0) AddAir(pose, clips, FallNode(*chain, shownFrom(ability.use.start)), falls, clock, ability.weight);
         } else if (reload.clip >= 0) {
             pose.Add({reload.clip, reload.time, reload.weight});
             acting = TreeSlot::Reload, acted = reload.weight, actingSince = reload.began;
@@ -250,7 +258,7 @@ namespace MatchLedger::FightPose {
             }
         } else {
             const int before = pose.count;
-            AddAction(pose, clips, shown, clock, -1);
+            AddAction(pose, clips, shown, doingsClock, -1);
             if (pose.count > before) acting = TreeSlot::Fire, acted = pose.layers[static_cast<std::size_t>(before)].weight;
         }
 
@@ -277,9 +285,9 @@ namespace MatchLedger::FightPose {
         const bool hasToggled = toggled.stance.idle >= 0;
         // Switched off again, they blend back from as far as they had come in. `wait` is how long after the switch they start.
         const auto toggledShareAfter = [&](float wait) {
-            if (!hasToggled || clock < toggle.from) return 0.0f;
-            const float share = Blended(toggled.additiveBlend, (std::min)(clock, toggle.until) - toggle.from - wait);
-            return toggle.on ? share : share * (1 - Blended(toggled.additiveBlend, clock - toggle.until));
+            if (!hasToggled || doingsClock < toggle.from) return 0.0f;
+            const float share = Blended(toggled.additiveBlend, (std::min)(doingsClock, toggle.until) - toggle.from - wait);
+            return toggle.on ? share : share * (1 - Blended(toggled.additiveBlend, doingsClock - toggle.until));
         };
         const float toggledShare = toggledShareAfter(0);
         if (running >= FaintestLayer) {
@@ -287,8 +295,8 @@ namespace MatchLedger::FightPose {
             for (const auto& swap : moves.abilityRuns) {
                 const auto ability = std::find(ChampionMoves::AbilityEquipSlotOf.begin(), ChampionMoves::AbilityEquipSlotOf.end(), swap.equip);
                 if (ability == ChampionMoves::AbilityEquipSlotOf.end()) continue;
-                const auto use = AbilityUse(doings, points, index, clock, static_cast<int>(ability - ChampionMoves::AbilityEquipSlotOf.begin()));
-                if (use && clock >= use->start && clock < use->end) runs.run = swap.run;
+                const auto use = AbilityUse(doings, points, doingsIndex, doingsClock, static_cast<int>(ability - ChampionMoves::AbilityEquipSlotOf.begin()));
+                if (use && doingsClock >= use->start && doingsClock < use->end) runs.run = swap.run;
             }
             const float travelled = TravelledAt(track, index, clock);
             const bool ownRuns = hasToggled && toggled.stance.run[0] >= 0 && toggled.stance.run != moves.stance.run;
@@ -303,14 +311,14 @@ namespace MatchLedger::FightPose {
             // A jump toggle's clip on the way in plays first, for as long as the clip into the stance: the device starts
             // every toggle's transition with the one time.
             const float wayIn = !toggled.jumpAfterIntro || toggled.intro < 0 ? 0 : toggle.wayIn > 0 ? toggle.wayIn : SecondsOf(clips, toggled.intro);
-            if (ownAir) AddAir(pose, clips, FallNode(toggled.stance, moves.fallBlends, toggle.from + wayIn), falls, clock, (1 - jumpStill) * toggledShareAfter(wayIn), toggled.stance.idle);
+            if (ownAir) AddAir(pose, clips, FallNode(toggled.stance, moves.fallBlends, shownFrom(toggle.from + wayIn)), falls, clock, (1 - jumpStill) * toggledShareAfter(wayIn), toggled.stance.idle);
         }
 
         // What stills the jump may swap in a jump of its own, as Viktor's shot does: the outermost gate naming the slot decides.
         const ChampionMoves::JumpSwap* swap = nullptr;
         for (const auto& each : moves.jumpSwaps)
             if (each.slots & actingBit) swap = &each;
-        if (!climbing && swap && swap->up >= 0 && swap->still >= 0) AddAir(pose, clips, FallNode(*swap, actingSince), falls, clock, jumpStill, swap->still);
+        if (!climbing && swap && swap->up >= 0 && swap->still >= 0) AddAir(pose, clips, FallNode(*swap, shownFrom(actingSince)), falls, clock, jumpStill, swap->still);
 
         // The aim offset that leads a turn wraps only some slots' clips: Lian's reload plays without it, and Koga's climb
         // node turns leading off (m_bDisableWeaponLeading).
@@ -318,7 +326,7 @@ namespace MatchLedger::FightPose {
         if (leading > 0 && aim) AddHandLead(pose, stance, track, index, time, *aim, leading);
 
         if (stunShows) addStun();
-        AddDrones(pose, clips, moves.drones, doings, clock);
+        AddDrones(pose, clips, moves.drones, doings, doingsClock);
         HideScaled(pose, clips, moves.scales);
         return pose;
     }
