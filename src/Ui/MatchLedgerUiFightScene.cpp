@@ -2478,6 +2478,7 @@ namespace MatchLedger::Ui::Detail {
                 added->lens = lens;
                 added->lensEye = eye;
                 added->lensAhead = ahead;
+                added->onHands = true;
             }
         }
 

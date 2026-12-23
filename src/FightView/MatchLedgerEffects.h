@@ -465,6 +465,7 @@ namespace MatchLedger::Effects {
         // times as far across the view and are as many times their size. 1 for anything else.
         float lens = 1;
         Vec3 lensEye, lensAhead{1, 0, 0};
+        bool onHands = false; // On that weapon, which hides only what of it is farther from the eye.
         bool operator==(const Placement&) const = default;
     };
 

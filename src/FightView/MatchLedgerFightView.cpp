@@ -1317,7 +1317,7 @@ namespace MatchLedger::FightView {
             StageProbe::Mark(context_.Get(), "see-through");
             DrawSeeThrough();
             UnbindLitInputs();
-            DrawEffects(camera, effects, width, height, false);
+            DrawEffects(camera, effects, width, height, EffectPass::World);
             const bool foreground = std::any_of(effects.begin(), effects.end(), [](const Effects::Placement& placement) { return placement.foreground; });
             const bool drawsHands = hands && camera.firstPerson;
             const bool focuses = camera.focus > 0 && camera.aperture > 0;
@@ -1325,13 +1325,15 @@ namespace MatchLedger::FightView {
             if (focuses && depthReused) FocusBehind(camera, width, height);
             if (foreground) {
                 context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH, 1, 0);
-                DrawEffects(camera, effects, width, height, true);
+                DrawEffects(camera, effects, width, height, EffectPass::Lens);
             }
 
             StageProbe::Mark(context_.Get(), "hands");
             if (drawsHands) {
+                context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
                 DrawHands(camera, *hands, aspect, lights);
                 UnbindLitInputs();
+                DrawEffects(camera, effects, width, height, EffectPass::Hands);
             }
             if (camera.wash > 0) DrawWash(camera.wash, width, height);
             StageProbe::Mark(context_.Get(), "resolve");
@@ -1852,15 +1854,20 @@ namespace MatchLedger::FightView {
             return static_cast<std::size_t>(loading) != effectsLoading_;
         }
 
-        void Renderer::DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, bool foreground) {
+        void Renderer::DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass) {
             StageProbe::Mark(context_.Get(), "effects-simulate");
             effectFrame_.Clear();
-            if (!foreground) {
+            if (pass == EffectPass::World) {
                 effectSystems_.clear();
                 effectsLoading_ = 0;
             }
 
-            const EyeFrame eye = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
+            EyeFrame eye = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
+            if (pass == EffectPass::Hands) {
+                eye.nearPlane = HandsNearPlane;
+                eye.farPlane = HandsFarPlane;
+            }
+
             // An emitter with near or far culling of its own shows its particles by their distance from the eye, as the
             // game does: the fire of Ash's rocket fades out from 300 units. The frame's eye is in the map's metres.
             const Effects::Vec3 eyeAt{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit};
@@ -1873,7 +1880,7 @@ namespace MatchLedger::FightView {
             };
 
             for (const auto& placement : effects) {
-                if (placement.foreground != foreground) continue;
+                if (pass != (placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World)) continue;
                 const auto loaded = Effects::Read(placement.system);
                 if (loaded.status == Effects::Status::Loading) ++effectsLoading_;
                 if (!loaded.system) continue;
@@ -1888,7 +1895,7 @@ namespace MatchLedger::FightView {
                 }
                 Effects::Simulate(*loaded.system, loaded.system->collides ? measured : placement, effectFrame_);
                 // A lens effect is made to be seen from close up.
-                for (std::size_t each = before; !foreground && each < effectFrame_.batches.size(); ++each) {
+                for (std::size_t each = before; pass != EffectPass::Lens && each < effectFrame_.batches.size(); ++each) {
                     const Effects::Batch& batch = effectFrame_.batches[each];
                     const Effects::Emitter& emitter = loaded.system->emitters[static_cast<std::size_t>(batch.emitter)];
                     for (std::uint32_t i = batch.first; i < batch.first + batch.count; ++i) {

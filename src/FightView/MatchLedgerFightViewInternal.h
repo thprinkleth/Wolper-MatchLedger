@@ -51,8 +51,16 @@ namespace MatchLedger::FightView::Detail {
     inline constexpr float LookFarPlane = 9000;
     // Eyes get close to walls.
     inline constexpr float EyesNearPlane = 0.1f;
-    // Hands come right up to the eye, with nothing else in the depth buffer to share its range.
+    // Hands come right up to the eye, with nothing but what plays on them in the depth buffer to share its range.
     inline constexpr float HandsNearPlane = 0.02f, HandsFarPlane = 100;
+
+    // Which of a picture's effects are drawn at once, each against a depth buffer of its own.
+    enum class EffectPass {
+        World,
+        Lens,
+        Hands
+    };
+
     // The pawn's collision cylinder, in map metres.
     inline constexpr float CapsuleRadius = 0.35f, CapsuleHalfHeight = 0.68f;
     inline constexpr std::uint64_t IdleReleaseMs = 30000;
@@ -501,7 +509,7 @@ namespace MatchLedger::FightView::Detail {
         void DrawShots(std::span<const ShotShape> shots);
         void DrawProps();
         bool EffectsArrived(std::span<const Effects::Placement> effects) const;
-        void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, bool foreground);
+        void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass);
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
         bool WriteHandInstances(const EyeFrame& eye, std::size_t armsEntries, float lowered);
