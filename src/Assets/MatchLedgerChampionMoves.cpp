@@ -753,7 +753,6 @@ namespace MatchLedger::ChampionMoves {
         ride.leanCentre = find({"lean_c", "cc", "aims_c"});
         ride.leanLeft = find({"lean_l", "lc", "aims_l"});
         ride.leanRight = find({"lean_r", "rc", "aims_r"});
-        ride.summon = clips.Find("mountsummon") >= 0 ? clips.Find("mountsummon") : clips.Find("summon");
         return ride;
     }
 

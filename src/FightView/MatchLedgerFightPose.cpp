@@ -912,7 +912,7 @@ namespace MatchLedger::FightPose {
             struct RideMotion {
                 float going = 0;     // From standing, 0, to running, 1.
                 float direction = 0; // Degrees clockwise from where the player looks.
-                float turn = 0, since = 0;
+                float turn = 0;
                 float runShare = 0, idleShare = 0;
                 Falls falls;
             };
@@ -946,7 +946,7 @@ namespace MatchLedger::FightPose {
                 return blends;
             }();
 
-            Pose RidePose(const Clips& clips, const ChampionMoves::Ride& moves, const RideMotion& motion, float clock, bool arriving) {
+            Pose RidePose(const Clips& clips, const ChampionMoves::Ride& moves, const RideMotion& motion, float clock) {
                 Pose pose;
                 const auto& stance = moves.stance;
                 if (motion.going < 1) pose.Add({stance.idle, motion.idleShare * SecondsOf(clips, stance.idle)});
@@ -956,11 +956,6 @@ namespace MatchLedger::FightPose {
                 constexpr float FullLean = 90;
                 const int side = motion.turn >= 0 ? moves.leanRight : moves.leanLeft;
                 if (moves.leanCentre >= 0 && side >= 0 && motion.turn != 0) pose.Add({side, 0, (std::min)(std::abs(motion.turn) / FullLean, 1.0f), -1, moves.leanCentre});
-                if (arriving && moves.summon >= 0) {
-                    constexpr float FadeOut = 0.2f;
-                    const float length = SecondsOf(clips, moves.summon);
-                    if (motion.since < length) pose.Add({moves.summon, motion.since, 1 - Eased(length - FadeOut, length, motion.since)});
-                }
                 return pose;
             }
         } // namespace
@@ -1164,7 +1159,6 @@ namespace MatchLedger::FightPose {
         ride.going = Eased(StandingBelow, RunningAbove, motion.speed);
         ride.direction = motion.direction;
         ride.falls = FallsUntil(points, index, clock);
-        ride.since = clock - MountedFrom(points, index);
         constexpr int DifferentIds = 97;
         constexpr float IdleOffsetPerId = 0.37f;
         const float idleSeconds = (std::max)(SecondsOf(clips, moves.stance.idle), 0.01f);
@@ -1181,8 +1175,8 @@ namespace MatchLedger::FightPose {
         }
 
         Riding riding;
-        riding.mount = RidePose(clips, moves, ride, clock, true);
-        riding.rider = RidePose(*mount.riderClips, mount.riderMoves, ride, clock, false);
+        riding.mount = RidePose(clips, moves, ride, clock);
+        riding.rider = RidePose(*mount.riderClips, mount.riderMoves, ride, clock);
         riding.yaw = turns ? yaw + motion.direction * ride.going : yaw;
         return riding;
     }
@@ -1230,10 +1224,6 @@ namespace MatchLedger::FightPose {
             const float ends = loops ? FLT_MAX : at + length;
             plays.push_back({clip, at, 1, ends, length, loops, ends});
         });
-        if (mount.moves.summon >= 0) {
-            const float from = MountedFrom(points, index), length = SecondsOf(clips, mount.moves.summon);
-            plays.push_back({mount.moves.summon, from, 1, from + length, length, false, from + length});
-        }
         return plays;
     }
 

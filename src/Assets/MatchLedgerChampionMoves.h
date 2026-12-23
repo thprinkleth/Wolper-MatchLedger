@@ -738,7 +738,6 @@ namespace MatchLedger::ChampionMoves {
         Stance stance;
         // Leaning into a turn, as differences from the centre clip.
         int leanCentre = -1, leanLeft = -1, leanRight = -1;
-        int summon = -1; // The mount arriving under its rider.
         bool TurnsToMovement() const {
             return stance.run[4] < 0;
         }

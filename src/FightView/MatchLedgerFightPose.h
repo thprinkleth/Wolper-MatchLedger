@@ -183,7 +183,7 @@ namespace MatchLedger::FightPose {
     std::vector<ClipPlay> HandPlays(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
     // The same for the third-person model, whose clips start effects of their own (Omen's ultimate).
     std::vector<ClipPlay> ModelPlays(const ChampionAssets::Model& model, const Track& track, const Doings& doings, double time);
-    // And for a ridden mount, as Ride plays them: its idle, its forward run and its arrival.
+    // And for a ridden mount, as Ride plays them: its idle, its forward run and its jumps.
     std::vector<ClipPlay> MountPlays(const ChampionAssets::Mount& mount, const Track& track, int player, double time);
     // When a play reaches a moment `at` seconds into its clip, at or before the clock and before the play is over, the
     // latest pass for a loop. None when it doesn't.
