@@ -231,6 +231,16 @@ namespace MatchLedger::Playback {
         return UltReady(*state) ? 1 : -1;
     }
 
+    // When the ultimate became ready, or not ready, as it is now. The match's start with no state recorded.
+    inline float UltSince(std::span<const PlayerStateRecord> states, float clock) {
+        const auto* state = LastAt(states, clock);
+        if (!state) return 0;
+        const auto* first = state;
+        while (first != states.data() && UltReady(*(first - 1)) == UltReady(*state))
+            --first;
+        return first->at;
+    }
+
     // Seconds until a dead player is back, negative when none is running.
     inline float RespawnInAt(std::span<const PlayerStateRecord> states, float clock) {
         const auto* state = LastAt(states, clock);

@@ -305,7 +305,8 @@ namespace MatchLedger {
             const auto& entry = list[i];
             const auto& before = recorded.effects[i];
             const float length = Countdown(entry.timeRemaining);
-            const bool same = entry.group == before.group && !std::memcmp(&entry.timeRemaining, &before.timeRemaining, sizeof(float)) && entry.stacks == before.stacks;
+            // Extra counts up when a status starts over with the time it had.
+            const bool same = entry.group == before.group && !std::memcmp(&entry.timeRemaining, &before.timeRemaining, sizeof(float)) && entry.stacks == before.stacks && entry.extra == before.extra;
             recorded.effectEnds[i] = same ? recorded.effectEnds[i] : (length > 0.0f ? now + length : 0.0f);
             if (entry.group) entries[count++] = {entry.group, recorded.effectEnds[i], length, entry.extra, static_cast<std::uint8_t>(i), entry.stacks, 0};
         }

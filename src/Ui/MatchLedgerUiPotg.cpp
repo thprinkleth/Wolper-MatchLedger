@@ -1753,7 +1753,7 @@ namespace MatchLedger::Ui::Detail {
             if (const auto* band = layerOf(MovieArt::PlayOfTheGameParts::Band)) {
                 const float stretch = PotgTrack(1.5f, {{0.5f, 0.166f, 0.98f}, {0.666f, 0.125f, 1}}, t);
                 const float top = BandY + (band->top - BandY) * stretch, bottom = BandY + (band->top + band->picture.height - BandY) * stretch;
-                image(band->picture.texture, band->picture.uv1, {band->left, top}, {band->left + band->picture.width, bottom}, PotgTrack(0, {{0.5f, 0.166f, 1}}, t), 24);
+                image(band->picture.texture, {1, 1}, {band->left, top}, {band->left + band->picture.width, bottom}, PotgTrack(0, {{0.5f, 0.166f, 1}}, t), 24);
             }
 
             // POTGPlayerNameGroup: the name over its own copy in the field's teal, just up and to the right of it.
@@ -1797,14 +1797,14 @@ namespace MatchLedger::Ui::Detail {
             const auto inPortrait = [&](float x, float y) { return ImVec2(PortraitX + x * grow, portraitY + y * grow); };
             const auto inFrame = [&](float x, float y) { return inPortrait(x * FrameScale, FrameY + y * FrameScale); };
             constexpr int PortraitStrips = 4;
-            if (const auto* back = layerOf(MovieArt::PlayOfTheGameParts::Portrait)) image(back->picture.texture, back->picture.uv1, inPortrait(back->left - PortraitX, back->top - PortraitY), inPortrait(back->left + back->picture.width - PortraitX, back->top + back->picture.height - PortraitY), portraitShown, PortraitStrips);
+            if (const auto* back = layerOf(MovieArt::PlayOfTheGameParts::Portrait)) image(back->picture.texture, {1, 1}, inPortrait(back->left - PortraitX, back->top - PortraitY), inPortrait(back->left + back->picture.width - PortraitX, back->top + back->picture.height - PortraitY), portraitShown, PortraitStrips);
             // Champion's mask (shape 14) cuts Icon to the frame's opening, its edges under the frame.
             constexpr float IconHalf = 55, MaskLeft = -42.05f, MaskTop = -49.65f, MaskRight = 41.4f;
             const auto inChampion = [&](float x, float y) { return inPortrait(x * ChampionScale, ChampionY + y * ChampionScale); };
             const auto iconUv = [](float at) { return (at + IconHalf) / (2 * IconHalf); };
             image(ChampionPortraits::Get(player.champion), {iconUv(MaskRight), 1}, inChampion(MaskLeft, MaskTop), inChampion(MaskRight, IconHalf), portraitShown, PortraitStrips, {iconUv(MaskLeft), iconUv(MaskTop)});
             for (const auto& frame : HudArt::MovieLayers(MovieArt::Art::ChampionFrame))
-                image(frame.picture.texture, frame.picture.uv1, inFrame(frame.left, frame.top), inFrame(frame.left + frame.picture.width, frame.top + frame.picture.height), portraitShown, PortraitStrips);
+                image(frame.picture.texture, {1, 1}, inFrame(frame.left, frame.top), inFrame(frame.left + frame.picture.width, frame.top + frame.picture.height), portraitShown, PortraitStrips);
             // The game's own level 1 is all an unread one shows.
             if (player.level > 1) {
                 const std::string level = std::to_string(player.level);

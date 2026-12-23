@@ -89,6 +89,23 @@ namespace MatchLedger::HudArt {
             {"hud.hud_i1c1", 49, 55},
             {"hud.hud_i526", 164, 169},
             {"worldoverlay.worldoverlay_i6", 32, 32},
+            {"hud.hud_i6ff", 128, 128},
+            {"hud.hud_i701", 128, 128},
+            {"hud.hud_i703", 128, 128},
+            {"hud.hud_i705", 128, 128},
+            {"hud.hud_i707", 128, 128},
+            {"hud.hud_i709", 128, 128},
+            {"hud.hud_i70d", 128, 128},
+            {"hud.hud_i711", 128, 128},
+            {"hud.hud_i715", 128, 128},
+            {"hud.hud_i717", 128, 128},
+            {"hud.hud_i71b", 128, 128},
+            {"hud.hud_i71d", 128, 128},
+            {"hud.hud_i721", 128, 128},
+            {"hud.hud_i723", 128, 128},
+            {"hud.hud_i725", 128, 128},
+            {"hud.hud_i727", 128, 128},
+            {"hud.hud_i729", 128, 128},
         }};
 
         constexpr const char* HudPackage = "GameUI_SF.upk";
@@ -110,14 +127,13 @@ namespace MatchLedger::HudArt {
             unsigned height = 0;
             float shownWidth = 0;
             float shownHeight = 0;
-            ImVec2 uv1{1, 1};
             std::vector<std::vector<std::uint8_t>> levels;
         };
 
         template<typename Archive, typename Self>
             requires std::same_as<std::remove_const_t<Self>, Decoded>
         void BlobFields(Archive& archive, Self& decoded) {
-            archive(decoded.width, decoded.height, decoded.shownWidth, decoded.shownHeight, decoded.uv1.x, decoded.uv1.y, decoded.levels);
+            archive(decoded.width, decoded.height, decoded.shownWidth, decoded.shownHeight, decoded.levels);
         }
 
         std::vector<std::uint8_t> HalfOf(const std::vector<std::uint8_t>& pixels, unsigned width, unsigned height) {
@@ -152,7 +168,8 @@ namespace MatchLedger::HudArt {
             return half;
         }
 
-        // Builds a full alpha-weighted mip chain; shownWidth/Height == 0 defaults to image dimensions.
+        // Builds a full alpha-weighted mip chain; shownWidth/Height == 0 defaults to image dimensions. A texture is its art
+        // stretched to whole DXT blocks (87 by 86 is stored 88 by 88), so all of it is drawn over the size shown.
         std::optional<Decoded> WithLevels(GamePackage::Image image, float shownWidth, float shownHeight, unsigned widest = 0) {
             if (!image.width || !image.height || image.pixels.size() != static_cast<std::size_t>(image.width) * image.height * 4) return std::nullopt;
 
@@ -161,7 +178,6 @@ namespace MatchLedger::HudArt {
             decoded.height = image.height;
             decoded.shownWidth = shownWidth > 0 ? shownWidth : static_cast<float>(image.width);
             decoded.shownHeight = shownHeight > 0 ? shownHeight : static_cast<float>(image.height);
-            decoded.uv1 = {decoded.shownWidth / static_cast<float>(decoded.width), decoded.shownHeight / static_cast<float>(decoded.height)};
 
             while (widest && decoded.width > widest && (decoded.width > 1 || decoded.height > 1)) {
                 const unsigned nextWidth = (std::max)(1u, decoded.width / 2);
@@ -576,7 +592,7 @@ namespace MatchLedger::HudArt {
             if (!device) {
                 Uploaded uploaded;
                 uploaded.plain = OverlayTexture::Create(decoded.levels.front().data(), decoded.width, decoded.height);
-                if (uploaded.plain) uploaded.picture = {uploaded.plain.Id(), decoded.shownWidth, decoded.shownHeight, decoded.uv1};
+                if (uploaded.plain) uploaded.picture = {uploaded.plain.Id(), decoded.shownWidth, decoded.shownHeight};
                 return uploaded;
             }
 #endif
@@ -604,7 +620,7 @@ namespace MatchLedger::HudArt {
             if (FAILED(device->CreateTexture2D(&description, levels.data(), &texture)) || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, &uploaded.view))) {
                 return {};
             }
-            uploaded.picture = {D3D11Util::TextureIdOf(uploaded.view.Get()), decoded.shownWidth, decoded.shownHeight, decoded.uv1};
+            uploaded.picture = {D3D11Util::TextureIdOf(uploaded.view.Get()), decoded.shownWidth, decoded.shownHeight};
             return uploaded;
         }
 
@@ -826,10 +842,7 @@ namespace MatchLedger::HudArt {
                     continue;
                 }
 
-                auto picture = WithLevels({src.pixelWidth, src.pixelHeight, std::move(src.rgba)}, src.width, src.height);
-                // Movie layers fill their full texture even when rasterized at >1x stage scale.
-                if (picture) picture->uv1 = {1, 1};
-                decoded.push_back(std::move(picture));
+                decoded.push_back(WithLevels({src.pixelWidth, src.pixelHeight, std::move(src.rgba)}, src.width, src.height));
                 layers.push_back(std::move(layer));
             }
 

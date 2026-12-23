@@ -136,6 +136,8 @@ namespace MatchLedger::Ui::Detail {
         std::optional<LoadoutRecord> loadout;
         // Alternate fire, ultimate, Q and F.
         std::array<Playback::AbilityState, 4> abilities{};
+        // Seconds since the ultimate became ready, or not ready, as it is now.
+        float ultAge = 0;
         // Only some players' ammo reaches the recording client; the rest read 0 throughout.
         bool ammoRecorded = false;
         // The weapon by the device its shots carry, 0 before any, and its magazine from the tables, 0 until read.
@@ -160,6 +162,16 @@ namespace MatchLedger::Ui::Detail {
         };
 
         std::vector<CastBar> castBars;
+        // The signs over the middle of the view of what holds, slows or hurts the player, in the order the game places
+        // them, with how much of its time each has left and how far it has come in.
+        struct StatusSign {
+            HudArt::Piece icon = HudArt::Piece::Count;
+            const char* name = "";
+            float left = 0;
+            float alpha = 1;
+        };
+
+        std::vector<StatusSign> statusSigns;
         Playback::HealFeedShown healFeed;
     };
 
@@ -418,6 +430,9 @@ namespace MatchLedger::Ui::Detail {
     // A body that fell stays where it was at `fellAt`.
     std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock, double fellAt = DBL_MAX);
     std::optional<FightEyes> EyesAt(const std::map<int, FightPose::Track>& tracks, const Player& player, double time);
+    // Moves a player's eyes from their place on the pawn to where their game has them: they follow stairs and slopes late,
+    // and the recording player's follow late when the server throws them.
+    void TrailPawn(const Snapshot& s, const Player& player, const FightPose::Track& track, double clock, FightEyes& eyes, float share = 1);
     const FightBar* BarOfPlayer(std::span<const FightBar> bars, int player);
     BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float viewHeight);
     bool FightHasHeight(const Snapshot& s, const Fight& fight);

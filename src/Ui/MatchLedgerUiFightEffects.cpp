@@ -1,6 +1,7 @@
 #include "Ui/MatchLedgerUiFightScene.h"
 #include "Ui/MatchLedgerUiOutlines.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
+#include "Ui/MatchLedgerUiScreenEffects.h"
 
 #include <algorithm>
 #include <array>
@@ -394,6 +395,7 @@ namespace MatchLedger::Ui::Detail {
         const auto doings = HandDoingsOf(s, player.id, acting);
         auto pose = FightPose::ChooseHands(*loaded.hands, track->second, doings, clock, lead);
         if (!pose.count) return std::nullopt;
+        AddLastHit(s, tracks, player.id, *loaded.hands, clock, pose);
         FightView::Hands hands{look, pose};
         hands.fieldOfView = LensOf(*loaded.hands, doings, acting);
         hands.settings = FightPose::ScriptedSettings(player.champion, doings, acting, true, [&] { return ClipAt(s, player, acting); });
@@ -459,11 +461,14 @@ namespace MatchLedger::Ui::Detail {
             auto eyes = EyesAt(tracks, player, moment);
             if (!eyes) return std::nullopt;
             eyes->at.z += WhileFiringAt(s, player, acting, false).eyeShift;
+            TrailPawn(s, player, track->second, moment, *eyes);
             auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
             camera.fieldOfView = scope.Narrowed(camera.fieldOfView);
             const auto doings = HandDoingsOf(s, player.id, acting);
-            const auto pose = FightPose::ChooseHands(*seen, track->second, doings, moment, lead);
-            return pose.count ? SocketThroughEyes(camera, *seen, LensOf(*seen, doings, acting) + scope.lensShift, pose, found->second, nullptr, 0, nullptr, behindEyes) : std::nullopt;
+            auto pose = FightPose::ChooseHands(*seen, track->second, doings, moment, lead);
+            if (!pose.count) return std::nullopt;
+            AddLastHit(s, tracks, player.id, *seen, moment, pose);
+            return SocketThroughEyes(camera, *seen, LensOf(*seen, doings, acting) + scope.lensShift, pose, found->second, nullptr, 0, nullptr, behindEyes);
         });
     }
 
@@ -544,8 +549,27 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        float LastBackInEyes(const FightPose::Doings& doings, double moment);
-    }
+        float LastBackInEyes(const FightPose::Doings& doings, std::span<const std::pair<float, float>> heldOut, double moment);
+
+        // When the weapon was last raised anew. One picture asks for the same moment several times.
+        float DrawnAt(const Snapshot& s, int id, const FightPose::Doings& doings, double clock) {
+            struct Kept {
+                const Streams* streams = nullptr;
+                int id = 0;
+                double clock = 0;
+                float drawn = 0;
+            };
+            static Kept kept;
+            const PlayerStreams* streams = s.streams ? s.StreamsOf(id) : nullptr;
+            if (!streams) return FLT_MAX;
+            if (kept.streams == s.streams.get() && kept.id == id && kept.clock == clock) return kept.drawn;
+            const double lead = ActionsLead(s, id);
+            std::vector<std::pair<float, float>> heldOut;
+            AddForcedThirdPerson(*streams, static_cast<float>(clock - lead), static_cast<float>(lead), false, heldOut);
+            kept = {s.streams.get(), id, clock, LastBackInEyes(doings, heldOut, clock)};
+            return kept.drawn;
+        }
+    } // namespace
 
     FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock) {
         FightPose::Doings doings = DoingsOf(s, id);
@@ -553,7 +577,7 @@ namespace MatchLedger::Ui::Detail {
         doings.reloadLonger = 0.1f;
         // The server's 24 ticks a second, and what the recording's moments may be off.
         doings.stopsLater = 1.0f / 24 + 0.008f;
-        doings.drawn = LastBackInEyes(doings, clock);
+        doings.drawn = DrawnAt(s, id, doings, clock);
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;
@@ -632,12 +656,12 @@ namespace MatchLedger::Ui::Detail {
 
         // When the camera last came back into a player's eyes by a moment, FLT_MAX for not within the time a weapon takes to
         // raise. TgWeaponMeshActor shows the hands and raises the weapon once the camera is this near to them.
-        float LastBackInEyes(const FightPose::Doings& doings, double moment) {
+        float LastBackInEyes(const FightPose::Doings& doings, std::span<const std::pair<float, float>> heldOut, double moment) {
             // The shortest the camera stays out is longer than a step.
             constexpr double LongestDraw = 1.8, Step = 0.3, Settled = 0.001;
             constexpr float ShownFrom = 0.05f;
             const FightPose::Track track{doings.points};
-            const auto outside = [&](double at) { return OutsideEyesAt(&track, doings, at, false, {}) != Outside::No; };
+            const auto outside = [&](double at) { return OutsideEyesAt(&track, doings, at, false, heldOut) != Outside::No; };
             if (outside(moment)) return FLT_MAX;
             double out = std::floor(moment / Step) * Step;
             for (; !outside(out); out -= Step)
@@ -646,7 +670,7 @@ namespace MatchLedger::Ui::Detail {
                 const double middle = (out + in) / 2;
                 (outside(middle) ? out : in) = middle;
             }
-            const CameraOut left = CameraOutAt(&track, doings, out, false, {});
+            const CameraOut left = CameraOutAt(&track, doings, out, false, heldOut);
             return static_cast<float>(out + (std::max)(left.share - ShownFrom, 0.0f) * InSeconds(left.why));
         }
 
@@ -945,7 +969,6 @@ namespace MatchLedger::Ui::Detail {
 
     std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare) {
         constexpr std::size_t Ultimate = 3;
-        constexpr std::ptrdiff_t LongestWalk = 4096;
         switch (when) {
             case ChampionAssets::HeldWhen::Always:
                 return 0.0f;
@@ -954,10 +977,7 @@ namespace MatchLedger::Ui::Detail {
                 if (HeldShowsSince(ChampionAssets::HeldWhen::UltimateActive, doings, clock)) return std::nullopt;
                 const auto* state = LastAt(doings.states, clock);
                 if (!state || !UltReady(*state)) return std::nullopt;
-                const PlayerStateRecord* first = state;
-                while (first != doings.states.data() && state - first < LongestWalk && UltReady(*(first - 1)))
-                    --first;
-                return first->at;
+                return Playback::UltSince(doings.states, clock);
             }
             case ChampionAssets::HeldWhen::UltimateActive: {
                 const auto use = FightPose::LatestUse(doings, Ultimate, clock);
@@ -992,19 +1012,14 @@ namespace MatchLedger::Ui::Detail {
             }
             case ChampionAssets::HeldWhen::UltimateNotReady: {
                 if (HeldShowsSince(ChampionAssets::HeldWhen::UltimateReady, doings, clock)) return std::nullopt;
-                const auto* state = LastAt(doings.states, clock);
-                if (!state) return 0.0f;
-                const PlayerStateRecord* first = state;
-                while (first != doings.states.data() && state - first < LongestWalk && !UltReady(*(first - 1)))
-                    --first;
-                return first->at;
+                return Playback::UltSince(doings.states, clock);
             }
             case ChampionAssets::HeldWhen::AmmoAbove: {
                 const auto above = [ammoShare](const PlayerStateRecord& state) { return state.maxAmmo > 0 && state.ammo > ammoShare * state.maxAmmo; };
                 const auto* state = LastAt(doings.states, clock);
                 if (!state || !above(*state)) return std::nullopt;
                 const PlayerStateRecord* first = state;
-                while (first != doings.states.data() && state - first < LongestWalk && above(*(first - 1)))
+                while (first != doings.states.data() && above(*(first - 1)))
                     --first;
                 return first->at;
             }
@@ -1284,21 +1299,6 @@ namespace MatchLedger::Ui::Detail {
             AddEffects(marker->second, {EffectVector(*at)}, clock - use->start, use->end == FLT_MAX ? UntilItGoes : use->end - use->start, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ 0x7000u, relation, out);
         }
 
-        float StatusStartedAt(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, const EffectRecord& entry, float clock) {
-            constexpr std::ptrdiff_t LongestWalk = 256;
-            const auto now = std::upper_bound(index.begin(), index.end(), clock, [](float at, const ListIndexRecord& list) { return at < list.at; });
-            if (now == index.begin()) return clock;
-            auto first = std::prev(now);
-            while (first != index.begin() && now - first < LongestWalk) {
-                const auto before = std::prev(first);
-                if (before->offset > entries.size() || before->count > entries.size() - before->offset) break;
-                const auto list = entries.subspan(before->offset, before->count);
-                if (std::none_of(list.begin(), list.end(), [&entry](const EffectRecord& each) { return each.group == entry.group && each.slot == entry.slot; })) break;
-                first = before;
-            }
-            return first->at;
-        }
-
     } // namespace
 
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock) {
@@ -1316,7 +1316,7 @@ namespace MatchLedger::Ui::Detail {
                 while (known < spans.size() && !(spans[known].entry.group == entry.group && spans[known].entry.slot == entry.slot && seenUntil[known] == list->at))
                     ++known;
                 if (known == spans.size()) {
-                    spans.push_back({entry, StatusStartedAt(index, entries, entry, list->at)});
+                    spans.push_back({entry, ListedSince(index, entries, list->at, [&entry](const EffectRecord& each) { return each.group == entry.group && each.slot == entry.slot; })});
                     seenUntil.push_back(next);
                 } else {
                     seenUntil[known] = next;

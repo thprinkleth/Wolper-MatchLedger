@@ -310,6 +310,8 @@ namespace MatchLedger::FightView {
     Position EyeOf(const Camera& camera);
     // A camera that sees what a player sees, from their eyes and along their aim in degrees.
     Camera ThroughEyes(const Position& eye, float yaw, float pitch);
+    // Turns a view made by ThroughEyes where it is, by degrees.
+    void Turn(Camera& camera, float yaw, float pitch, float roll);
     void Orbit(Camera& camera, float deltaX, float deltaY);
     // Turns the view on the spot, as looking around does.
     void Look(Camera& camera, float deltaX, float deltaY);

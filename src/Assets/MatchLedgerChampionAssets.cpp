@@ -466,6 +466,12 @@ namespace MatchLedger::ChampionAssets {
                 return look != statusLooks_.end() && look->second.forcesThirdPerson;
             }
 
+            StatusKind KindOfStatus(int group) {
+                std::scoped_lock lock(mutex_);
+                const auto look = statusLooks_.find(group);
+                return look == statusLooks_.end() ? StatusKind{} : StatusKind{look->second.behavior, look->second.cutsHealing};
+            }
+
             void RequestOverlay(const std::string& material) {
                 std::scoped_lock lock(mutex_);
                 if (material.empty() || !overlays_.try_emplace(material).second) return;
@@ -1785,9 +1791,11 @@ namespace MatchLedger::ChampionAssets {
                 look.category = IntOf(row, "CATEGORY_VALUE_ID");
                 look.behavior = IntOf(row, "BEHAVIOR_CATEGORY_VALUE_ID");
                 if (look.behavior == 0 || look.behavior == NoCategory) look.behavior = look.category;
-                constexpr int VisibleThroughWalls = 1707, Dazed = 1433, Stasis = 1051;
+                constexpr int VisibleThroughWalls = 1707, Dazed = 1433, Stasis = 1051, HealingTaken = 1056;
                 const bool usersOwn = std::ranges::find(UsersGroups, IntOf(row, "EFFECT_GROUP_TYPE_VALUE_ID")) != UsersGroups.end();
-                for (const auto& effect : row.value("DATA_SET_EFFECTS", Json::array())) {
+                const Json effects = row.value("DATA_SET_EFFECTS", Json::array());
+                look.cutsHealing = !effects.empty() && IntOf(effects.front(), "PROP_ID") == HealingTaken;
+                for (const auto& effect : effects) {
                     if (FloatOf(effect, "BASE_VALUE", 0) <= 0) continue;
                     const int property = IntOf(effect, "PROP_ID");
                     if (property == VisibleThroughWalls) look.seenThroughWalls = true;
@@ -2579,6 +2587,10 @@ namespace MatchLedger::ChampionAssets {
 
     bool ForcesThirdPerson(int group) {
         return Instance().ForcesThirdPerson(group);
+    }
+
+    StatusKind KindOfStatus(int group) {
+        return Instance().KindOfStatus(group);
     }
 
     Look AssemblyLook(int assembly, int skin, int weaponSkin) {

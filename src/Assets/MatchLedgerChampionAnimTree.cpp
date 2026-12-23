@@ -2273,27 +2273,34 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
     }
 
+    // Each of a tree's skeletal controls with the joint it works on, those of one joint in the order they apply.
+    void ForEachControl(PackageFile& file, const Found& tree, const std::function<void(const std::string& joint, const PackageFile::Object& control)>& visit) {
+        constexpr int LongestChain = 8;
+        const auto* treeObject = file.At(tree.index);
+        if (!treeObject) return;
+        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
+            const std::string joint = file.NameIn(Field(list, "bonename"));
+            int control = ExportIn(Field(list, "controlhead"));
+            for (int step = 0; step < LongestChain && control >= 0; ++step) {
+                const auto* object = file.At(control);
+                if (!object) break;
+                visit(joint, *object);
+                control = ExportIn(Field(object->properties, "nextcontrol"));
+            }
+        });
+    }
+
     // The tree's control that rolls a joint as the pawn travels (TgSkelCon_YagorathSpinner), with the clips of the nodes
     // its strength follows (StrengthAnimNodeNameList). No joint for a tree without one.
     ChampionMoves::RollNames ReadRoll(PackageFile& file, const Found& tree) {
-        constexpr int LongestChain = 8;
         ChampionMoves::RollNames roll;
-        const auto* treeObject = file.At(tree.index);
-        if (!treeObject) return roll;
         std::vector<std::string> nodeNames;
-        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
-            int control = ExportIn(Field(list, "controlhead"));
-            for (int step = 0; step < LongestChain && control >= 0 && roll.joint.empty(); ++step) {
-                const auto* object = file.At(control);
-                if (!object) break;
-                if (object->className == "tgskelcon_yagorathspinner") {
-                    roll.joint = file.NameIn(Field(list, "bonename"));
-                    roll.axis = VectorIn(Field(object->properties, "m_vaxis"));
-                    roll.degreesPerSecond = NumberIn(Field(object->properties, "m_fdegreespersecond"), 180);
-                    nodeNames = file.NamesIn(Field(object->properties, "strengthanimnodenamelist"));
-                }
-                control = ExportIn(Field(object->properties, "nextcontrol"));
-            }
+        ForEachControl(file, tree, [&](const std::string& joint, const PackageFile::Object& control) {
+            if (!roll.joint.empty() || control.className != "tgskelcon_yagorathspinner") return;
+            roll.joint = joint;
+            roll.axis = VectorIn(Field(control.properties, "m_vaxis"));
+            roll.degreesPerSecond = NumberIn(Field(control.properties, "m_fdegreespersecond"), 180);
+            nodeNames = file.NamesIn(Field(control.properties, "strengthanimnodenamelist"));
         });
 
         for (const int index : roll.joint.empty() ? std::vector<int>{} : file.Inside(tree.index, "anim")) {
@@ -2356,36 +2363,26 @@ namespace MatchLedger::ChampionAssets::Detail {
     // for a weapon form that spins it as it fires. Others, which abilities switch on or whose strength their nodes set
     // (Jenos's rings, Torvald's stones), stay still.
     std::vector<ChampionMoves::SpinnerNames> ReadSpinners(PackageFile& file, const Found& tree) {
-        constexpr int LongestChain = 8;
         // TgSkelCon_Spinner's own default.
         constexpr float ClassDegreesPerSecond = 180;
         std::vector<ChampionMoves::SpinnerNames> spinners;
-        const auto* treeObject = file.At(tree.index);
-        if (!treeObject) return spinners;
-        file.ForEachStruct(Field(treeObject->properties, "skelcontrollists"), [&](const Members& list) {
-            int control = ExportIn(Field(list, "controlhead"));
-            for (int step = 0; step < LongestChain && control >= 0; ++step) {
-                const auto* object = file.At(control);
-                if (!object) break;
-                const auto& properties = object->properties;
-                const bool barrels = object->className == "tgskelcon_raumspinner" || object->className == "tgskelcon_ruckusspinner";
-                const bool plain = object->className == "tgskelcon_spinner";
-                const bool ownFrame = file.NameIn(Field(properties, "bonerotationspace")) == "bcs_bonespace";
-                const bool turnedBySelf = !FlagIn(Field(properties, "bsetstrengthfromanimnode"), false) && NumberIn(Field(properties, "controlstrength"), 1) > 0;
-                if ((barrels || plain) && ownFrame && turnedBySelf) {
-                    ChampionMoves::SpinnerNames spinner;
-                    spinner.joint = file.NameIn(Field(list, "bonename"));
-                    spinner.name = Lower(file.NameIn(Field(properties, "controlname")));
-                    spinner.axis = VectorIn(Field(properties, "m_vaxis"));
-                    spinner.degreesPerSecond = NumberIn(Field(properties, "m_fdegreespersecond"), ClassDegreesPerSecond);
-                    spinner.spinning = plain && FlagIn(Field(properties, "m_bisspinning"), false);
-                    spinner.whileFiring = barrels;
-                    spinner.spinUp = NumberIn(Field(properties, "m_fspinuptime"), 0);
-                    spinner.spinDown = NumberIn(Field(properties, "m_fspindowntime"), 0);
-                    spinners.push_back(std::move(spinner));
-                }
-                control = ExportIn(Field(properties, "nextcontrol"));
-            }
+        ForEachControl(file, tree, [&](const std::string& joint, const PackageFile::Object& control) {
+            const auto& properties = control.properties;
+            const bool barrels = control.className == "tgskelcon_raumspinner" || control.className == "tgskelcon_ruckusspinner";
+            const bool plain = control.className == "tgskelcon_spinner";
+            const bool ownFrame = file.NameIn(Field(properties, "bonerotationspace")) == "bcs_bonespace";
+            const bool turnedBySelf = !FlagIn(Field(properties, "bsetstrengthfromanimnode"), false) && NumberIn(Field(properties, "controlstrength"), 1) > 0;
+            if (!(barrels || plain) || !ownFrame || !turnedBySelf) return;
+            ChampionMoves::SpinnerNames spinner;
+            spinner.joint = joint;
+            spinner.name = Lower(file.NameIn(Field(properties, "controlname")));
+            spinner.axis = VectorIn(Field(properties, "m_vaxis"));
+            spinner.degreesPerSecond = NumberIn(Field(properties, "m_fdegreespersecond"), ClassDegreesPerSecond);
+            spinner.spinning = plain && FlagIn(Field(properties, "m_bisspinning"), false);
+            spinner.whileFiring = barrels;
+            spinner.spinUp = NumberIn(Field(properties, "m_fspinuptime"), 0);
+            spinner.spinDown = NumberIn(Field(properties, "m_fspindowntime"), 0);
+            spinners.push_back(std::move(spinner));
         });
         return spinners;
     }
@@ -2406,6 +2403,38 @@ namespace MatchLedger::ChampionAssets::Detail {
         OwnDrawRule{"tganimblendbypaladinscharacter_drogoz", ChampionMoves::TreeSlot::Ultimate, 3},
         OwnDrawRule{"tganimblendbypaladinscharacter_barriertank", ChampionMoves::TreeSlot::Ultimate, 3},
     };
+
+    std::vector<ChampionMoves::HitReactionNames> ReadHitReactions(PackageFile& file, const Found& tree) {
+        constexpr float DegreesPerUnit = 360.0f / 65536;
+        // TgSkelCon_HitReaction's own default.
+        constexpr float ClassSeconds = 0.33f;
+        // By ChampionMoves::HitFrom.
+        constexpr std::array<std::string_view, 4> Sides{"m_recoilfromfront", "m_recoilfromback", "m_recoilfromleft", "m_recoilfromright"};
+        const auto wavesOf = [&file](const PackageObjects::Property* recoil) {
+            const Members members = file.MembersOf(recoil);
+            // Their x is the pitch, their y the yaw and their z the roll.
+            const auto turns = VectorIn(Field(members, "rotamplitude")), rates = VectorIn(Field(members, "rotfrequency"));
+            ChampionMoves::HitWaves waves;
+            waves.seconds = NumberIn(Field(members, "timeduration"), ClassSeconds);
+            waves.turns = {turns[2] * DegreesPerUnit, turns[0] * DegreesPerUnit, turns[1] * DegreesPerUnit};
+            waves.turnRates = {rates[2], rates[0], rates[1]};
+            waves.moves = VectorIn(Field(members, "locamplitude"));
+            waves.moveRates = VectorIn(Field(members, "locfrequency"));
+            return waves;
+        };
+
+        std::vector<ChampionMoves::HitReactionNames> reactions;
+        ForEachControl(file, tree, [&](const std::string& joint, const PackageFile::Object& control) {
+            if (control.className != "tgskelcon_hitreaction") return;
+            ChampionMoves::HitReactionNames reaction{joint};
+            for (std::size_t side = 0; side < Sides.size(); ++side) {
+                const Members recoil = file.MembersOf(Field(control.properties, Sides[side]));
+                reaction.from[side] = {wavesOf(Field(recoil, "min")), wavesOf(Field(recoil, "max"))};
+            }
+            reactions.push_back(std::move(reaction));
+        });
+        return reactions;
+    }
 
     // A tree that can't be read leaves every slot empty, which only leaves the abilities without clips.
     ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands) {
@@ -2640,6 +2669,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             slots.postures = ReadPostures(file, *found, reader, hands);
             if (hands) slots.helplessBlend = ReadHelplessBlend(file, *found);
+            if (hands) slots.hitReactions = ReadHitReactions(file, *found);
             if (hands) ReadGlide(file, reader, found->index, slots);
             if (hands) ReadRunAdditives(file, *found, reader, slots);
             if (hands) slots.abilityRuns = ReadAbilityRuns(file, *found, reader);

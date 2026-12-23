@@ -265,10 +265,19 @@ namespace MatchLedger::ChampionModel {
         static constexpr int MaxTurns = 6;
         std::array<JointTurn, MaxTurns> turns{};
         int turnCount = 0;
-        // A turn about the model's up axis at a joint, in the model's space, on top of everything: the upper body turned back
-        // to where the player looks while the legs stand turned in place. Degrees, the way the model's yaw turns.
-        int twistJoint = -1;
-        float twistDegrees = 0;
+        // Joints turned and moved in the model's space with all that hangs from them, on top of everything above: the upper
+        // body turned back to where the player looks while the legs stand turned in place, and a player's own arms thrown
+        // about by a hit.
+        struct ModelSpaceTurn {
+            int joint = -1;
+            std::array<float, 4> turn{0, 0, 0, 1}; // x, y, z, w.
+            std::array<float, 3> move{};           // Metres.
+            bool operator==(const ModelSpaceTurn&) const = default;
+        };
+
+        static constexpr int MaxModelSpaceTurns = 2;
+        std::array<ModelSpaceTurn, MaxModelSpaceTurns> modelSpaceTurns{};
+        int modelSpaceTurnCount = 0;
         void Add(const PoseLayer& layer) {
             if (count < MaxLayers) {
                 layers[count++] = layer;
@@ -289,6 +298,10 @@ namespace MatchLedger::ChampionModel {
 
         void Turn(int joint, const std::array<float, 4>& turn) {
             if (turnCount < MaxTurns) turns[turnCount++] = {joint, turn};
+        }
+
+        void TurnInModel(const ModelSpaceTurn& turn) {
+            if (modelSpaceTurnCount < MaxModelSpaceTurns) modelSpaceTurns[modelSpaceTurnCount++] = turn;
         }
 
         bool operator==(const Pose&) const = default;

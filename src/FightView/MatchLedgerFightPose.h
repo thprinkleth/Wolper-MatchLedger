@@ -173,6 +173,9 @@ namespace MatchLedger::FightPose {
     // shows none, as on a mount. The recording has their doings `lead` seconds later than their game showed them
     // (Ui::ActionsLead), but how they moved, looked, jumped and landed as it was.
     ChampionModel::Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time, double lead = 0);
+    // Throws the arms and what they hold about as a hit does that came `since` seconds before. What the game draws at random
+    // for it comes from the seed.
+    void AddHitReaction(ChampionModel::Pose& pose, std::span<const ChampionMoves::HitReaction> reactions, ChampionMoves::HitFrom from, float damage, float since, std::uint32_t seed);
     // The deployables of the drones a player's latest ultimate put out that their first-person model shows instead, as
     // TgPawn_Churchill.DroneSpawned hides them from their own view. None when the hands have no drones.
     std::vector<std::int32_t> OwnDrones(const ChampionAssets::Hands& hands, const Doings& doings, float clock);
@@ -222,6 +225,10 @@ namespace MatchLedger::FightPose {
     // Adds the landing shakes still playing at a moment, each as strong as the fall was fast (TgPawn's landing: the vertical
     // speed's share of 2000 units a second, from a tenth up).
     void AddLandings(const ChampionAssets::CameraShake& land, const Track& track, double time, ViewShake& out);
+    // How far the view leans toward the side its player strafes to, in degrees, right positive. The game plays the camera
+    // animations PC_Gen.cameras.StrafeRight and StrafeLeft while the key is down (TgControlModule_ThirdPerson.PlayerMove);
+    // the recording has no keys, so here the way the player goes says it.
+    float StrafeTilt(const Track& track, double time);
     // The last point at or before a moment, or nullptr.
     const TrackRecord* PointAt(const Track& track, double time);
 } // namespace MatchLedger::FightPose

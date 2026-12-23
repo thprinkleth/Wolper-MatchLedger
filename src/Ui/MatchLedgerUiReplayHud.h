@@ -89,9 +89,9 @@ namespace MatchLedger::Ui::Detail {
     };
 
     namespace AbilityBar {
-        constexpr float Lmb = 714, Q = 813, F = 1032, Rmb = 1131, Top = 943, IconMiddle = 39;
-        // The top of the ultimate's frame, the row's highest part.
-        constexpr float Highest = 895;
+        constexpr float Lmb = 739.2f, Q = 833.2f, F = 1009.2f, Rmb = 1103.2f, Top = 943, IconMiddle = 39;
+        // The top of the frame of a ready ultimate, the row's highest part.
+        constexpr float Highest = 870;
         // Below this the keys can't be read, and they go.
         constexpr float SmallestKey = 8;
     } // namespace AbilityBar

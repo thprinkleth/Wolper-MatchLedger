@@ -239,13 +239,13 @@ namespace MatchLedger::Ui::Detail {
         const float artAspect = art.width / art.height;
         const float boxAspect = size.x / size.y;
         ImVec2 uv0(0, 0);
-        ImVec2 uv1 = art.uv1;
+        ImVec2 uv1(1, 1);
         if (artAspect > boxAspect) {
-            uv0.x = art.uv1.x * (1 - boxAspect / artAspect) * 0.5f;
-            uv1.x = art.uv1.x - uv0.x;
+            uv0.x = (1 - boxAspect / artAspect) * 0.5f;
+            uv1.x = 1 - uv0.x;
         } else {
-            uv0.y = art.uv1.y * (1 - artAspect / boxAspect) * 0.5f;
-            uv1.y = art.uv1.y - uv0.y;
+            uv0.y = (1 - artAspect / boxAspect) * 0.5f;
+            uv1.y = 1 - uv0.y;
         }
         draw->AddImageRounded(art.texture, at, end, uv0, uv1, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), rounding);
     }

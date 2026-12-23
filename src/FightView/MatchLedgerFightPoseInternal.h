@@ -428,6 +428,9 @@ namespace MatchLedger::FightPose::Detail {
     // when the slot came in, `from` on the points' clock.
     void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock, int startJoint = -1);
     void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales);
+    // The engine's rotator of an angle about a control's axis (roll about its x, pitch about its y, yaw about its z) as a
+    // turn in the exported clips' axes, which swap the engine's y and z, `strength` of the way from none.
+    std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength);
 
     // Defined in MatchLedgerFightPoseActions.cpp
     ToggleState ToggledAt(const Clips& clips, const ChampionMoves::Toggled& toggled, const Doings& doings, const TrackRecord& point, float clock);

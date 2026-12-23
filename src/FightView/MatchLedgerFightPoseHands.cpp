@@ -603,6 +603,48 @@ namespace MatchLedger::FightPose {
         return view;
     }
 
+    namespace {
+        // The seed's next number from 0 up to 1.
+        float Drawn(std::uint32_t& seed) {
+            seed = seed * 1664525u + 1013904223u;
+            return static_cast<float>(seed >> 8) / 16777216.0f;
+        }
+
+        ChampionMoves::HitWaves DrawnWaves(const ChampionMoves::HitWavesRange& range, std::uint32_t& seed) {
+            const auto between = [&seed](float least, float most) { return std::lerp(least, most, Drawn(seed)); };
+            const auto& [least, most] = range;
+            ChampionMoves::HitWaves waves;
+            waves.seconds = between(least.seconds, most.seconds);
+            for (std::size_t axis = 0; axis < waves.turns.size(); ++axis) {
+                waves.turns[axis] = between(least.turns[axis], most.turns[axis]);
+                waves.turnRates[axis] = between(least.turnRates[axis], most.turnRates[axis]);
+                waves.moves[axis] = between(least.moves[axis], most.moves[axis]);
+                waves.moveRates[axis] = between(least.moveRates[axis], most.moveRates[axis]);
+            }
+            return waves;
+        }
+    } // namespace
+
+    void AddHitReaction(ChampionModel::Pose& pose, std::span<const ChampionMoves::HitReaction> reactions, ChampionMoves::HitFrom from, float damage, float since, std::uint32_t seed) {
+        // TgWeaponMeshActor.PlayHitReaction: a hit of this much throws them all the way.
+        constexpr float FullDamage = 400;
+        const float strength = std::clamp(damage / FullDamage, 0.0f, 1.0f);
+        for (const auto& reaction : reactions) {
+            const auto waves = DrawnWaves(reaction.from[static_cast<std::size_t>(from)], seed);
+            if (since < 0 || since >= waves.seconds) continue;
+            // The waves run slower as they die out, so how far they ran is the integral of what was left of them.
+            const float left = 1 - since / waves.seconds, share = Math::Smoothstep(left);
+            const float ran = waves.seconds * (0.5f - left * left * left * (1 - left / 2));
+            std::array<float, 3> turn{}, move{};
+            for (std::size_t axis = 0; axis < turn.size(); ++axis) {
+                turn[axis] = waves.turns[axis] * std::sin(waves.turnRates[axis] * ran) * share;
+                move[axis] = waves.moves[axis] * std::sin(waves.moveRates[axis] * ran) * share * strength;
+            }
+            const auto moved = Math::ToMap({move[0], move[1], move[2]});
+            pose.TurnInModel({reaction.joint, ControlTurn(turn, 1, strength), {moved.x, moved.y, moved.z}});
+        }
+    }
+
     void AddShake(const ChampionAssets::CameraShake& shake, float since, float scale, std::uint32_t seed, ViewShake& out) {
         constexpr float Tau = 2 * std::numbers::pi_v<float>;
         if (since < 0 || since >= shake.duration || scale <= 0) return;
@@ -610,8 +652,7 @@ namespace MatchLedger::FightPose {
         if (shake.blendIn > 0 && since < shake.blendIn) weight *= since / shake.blendIn;
         if (const float left = shake.duration - since; shake.blendOut > 0 && left < shake.blendOut) weight *= left / shake.blendOut;
         const auto wave = [&](const ChampionAssets::Oscillator& oscillator) {
-            seed = seed * 1664525u + 1013904223u;
-            const float start = oscillator.randomStart ? static_cast<float>(seed >> 8) / 16777216.0f * Tau : 0;
+            const float drawn = Drawn(seed), start = oscillator.randomStart ? drawn * Tau : 0;
             return oscillator.amplitude * std::sin(start + oscillator.frequency * since) * weight;
         };
 
@@ -636,5 +677,31 @@ namespace MatchLedger::FightPose {
         const Falls falls = FallsUntil(track.points, static_cast<int>(now - track.points.data()), clock);
         for (const FallSpan& fall : falls.All())
             if (fall.end <= clock && fall.landing > 0) AddShake(land, clock - fall.end, std::clamp(fall.landing / HardLandingSpeed, Weakest, 1.0f), static_cast<std::uint32_t>(fall.end * 1000), out);
+    }
+
+    float StrafeTilt(const Track& track, double time) {
+        constexpr float MostTilt = 0.5f, TiltSeconds = 1.5f, ReturnSeconds = 0.2f;
+        constexpr float LookBack = 4, SlowestStrafe = 100;
+        // The sine of a sixteenth of a turn: the keys lead along eighths of one.
+        constexpr float LeastSideways = 0.383f;
+        const auto clock = static_cast<float>(time);
+        const auto tiltAfter = [](float seconds) { return MostTilt * Eased(0, TiltSeconds, seconds); };
+        float tilt = 0, side = 0, since = 0;
+        for (const TrackRecord& from : Window(track.points, clock - LookBack, clock)) {
+            if (&from == &track.points.back()) break;
+            const TrackRecord& to = (&from)[1];
+            const float seconds = to.at - from.at, yaw = static_cast<float>(from.yaw) * std::numbers::pi_v<float> / 180;
+            const float x = to.x - from.x, y = to.y - from.y;
+            const float distance = std::hypot(x, y), right = y * std::cos(yaw) - x * std::sin(yaw);
+            float now = 0;
+            if (seconds > 0 && seconds <= LongestTrackGap && distance > SlowestStrafe * seconds && std::abs(right) > LeastSideways * distance) now = std::copysign(1.0f, right);
+            // In the air they drift on with the key let go, so a strafe only begins on the ground.
+            if (now != side && (Falling(from) || Falling(to))) now = 0;
+            if (now == side) continue;
+            if (const float ago = clock - from.at; ago < ReturnSeconds) tilt += side * tiltAfter(clock - since) * (1 - ago / ReturnSeconds);
+            side = now;
+            since = from.at;
+        }
+        return tilt + side * tiltAfter(clock - since);
     }
 } // namespace MatchLedger::FightPose

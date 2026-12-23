@@ -355,14 +355,20 @@ namespace MatchLedger::FightView {
     }
 
     Camera ThroughEyes(const Position& eye, float yaw, float pitch) {
-        // Short of straight up or down, where the view's sideways direction is undefined.
-        constexpr float SteepestPitch = 1.55f;
         Camera camera;
         camera.target = eye;
-        camera.yaw = yaw * RadiansPerDegree;
-        camera.pitch = std::clamp(pitch * RadiansPerDegree, -SteepestPitch, SteepestPitch);
+        camera.yaw = camera.pitch = 0;
         camera.firstPerson = true;
+        Turn(camera, yaw, pitch, 0);
         return camera;
+    }
+
+    void Turn(Camera& camera, float yaw, float pitch, float roll) {
+        // Short of straight up or down, where the view's sideways direction is undefined.
+        constexpr float SteepestPitch = 1.55f;
+        camera.yaw += yaw * RadiansPerDegree;
+        camera.pitch = std::clamp(camera.pitch + pitch * RadiansPerDegree, -SteepestPitch, SteepestPitch);
+        camera.roll += roll * RadiansPerDegree;
     }
 
     void Orbit(Camera& camera, float deltaX, float deltaY) {
