@@ -495,6 +495,8 @@ namespace MatchLedger::ChampionAssets {
     struct DeviceView {
         bool known = false; // False while not asked for or being read.
         bool thirdPerson = false, thirdPersonWhileAiming = false;
+        // Only until it hits someone, whereupon the view is back at once, as it is when it ends without a hit.
+        bool thirdPersonUntilHit = false;
         // Its fire moves its user at once (TgPawn.AdvancedTeleport and kin in its class's script), not by a dash's velocity.
         bool teleports = false;
         // A weapon whose shots end where its swing reached, not where its user looked: its first mode's range (property 5)
