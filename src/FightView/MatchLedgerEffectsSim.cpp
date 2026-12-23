@@ -294,34 +294,34 @@ namespace MatchLedger::Effects {
             if (startedAt) *startedAt = emitter.localSpace ? spawned.at + spawned.ToWorld(start) : start;
             Vec3 moving = (emitter.localSpace && emitter.velocityInWorld ? BasisAt(placement, born).ToLocal(velocity) : toSpace(velocity, emitter.velocityInWorld)) * scale;
             if (emitter.inheritVelocity.Present() && !emitter.localSpace) moving = moving + Times(spawned.velocity, VectorAt(emitter.inheritVelocity, loopTime, random.Next(), {1, 1, 1}));
-            Vec3 acceleration = VectorAt(emitter.acceleration, loopTime, random.Next(), {}) * scale;
+            // The engine scales a particle's whole speed over its life, what accelerations have added to it as well. One with no
+            // end to its life stays at the start of it.
+            const bool held = emitter.endless || untilStopped;
+            const Vec3 share = emitter.velocityLifeAbsolute ? Vec3{1, 1, 1} : VectorAt(emitter.velocityLife, held ? 0 : relative, 0.5f, {1, 1, 1});
+            const Vec3 sped = held || emitter.accelerationReach.empty() ? share * (0.5f * age * age) : IntegralAt(emitter.accelerationReach, relative) * (life * life);
+            const Vec3 acceleration = VectorAt(emitter.acceleration, loopTime, random.Next(), {}) * scale;
+            Vec3 at = start;
+            Vec3 velocityNow;
             if (emitter.localSpace && emitter.accelerationInWorld) {
-                worldShift = acceleration * (0.5f * age * age);
-                worldVelocity = acceleration * age;
-                acceleration = {};
+                worldShift = Times(acceleration, sped);
+                worldVelocity = Times(acceleration, share) * age;
             } else {
-                acceleration = toSpace(acceleration, emitter.accelerationInWorld);
+                const Vec3 pull = toSpace(acceleration, emitter.accelerationInWorld);
+                at = at + Times(pull, sped);
+                velocityNow = Times(pull, share) * age;
             }
-            Vec3 travelled;
-            Vec3 velocityNow = moving;
             if (emitter.velocityLife.Present() && emitter.velocityLifeAbsolute) {
                 const Vec3 absolute = toSpace(VectorAt(emitter.velocityLife, relative, random.Next(), {}), false) * scale;
-                travelled = absolute * age;
-                velocityNow = absolute;
-            } else if (emitter.endless) {
-                travelled = moving * age;
+                at = at + absolute * age;
+                velocityNow = velocityNow + absolute;
             } else {
-                travelled = Times(moving, IntegralAt(emitter.velocityLifeIntegral, relative) * life);
-                if (emitter.velocityLife.Present()) velocityNow = Times(moving, VectorAt(emitter.velocityLife, relative, 0.5f, {1, 1, 1}));
+                at = at + Times(moving, held ? share * age : IntegralAt(emitter.velocityLifeIntegral, relative) * life);
+                velocityNow = velocityNow + Times(moving, share);
             }
-            Vec3 at = start + travelled + acceleration * (0.5f * age * age);
-            velocityNow = velocityNow + acceleration * age;
             if (!emitter.accelerationLifeSpeed.empty()) {
-                // A particle with no end to its life keeps the acceleration of its life's start.
-                const bool held = emitter.endless || untilStopped;
                 const Vec3 first = VectorAt(emitter.accelerationLife, 0, 0.5f, {});
-                const Vec3 gained = held ? first * age : IntegralAt(emitter.accelerationLifeSpeed, relative) * life;
-                const Vec3 reached = held ? first * (0.5f * age * age) : IntegralAt(emitter.accelerationLifeReach, relative) * (life * life);
+                const Vec3 gained = Times(held ? first * age : IntegralAt(emitter.accelerationLifeSpeed, relative) * life, share);
+                const Vec3 reached = held ? Times(first, share) * (0.5f * age * age) : IntegralAt(emitter.accelerationLifeReach, relative) * (life * life);
                 if (emitter.localSpace && emitter.accelerationLifeInWorld) {
                     worldShift = worldShift + reached * scale;
                     worldVelocity = worldVelocity + gained * scale;

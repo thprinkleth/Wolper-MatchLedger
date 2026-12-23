@@ -255,10 +255,12 @@ namespace MatchLedger::Effects {
         // out from its middle this way.
         Curve directLocation, directOffset;
         bool velocityInWorld = false, accelerationInWorld = false;
-        // Velocity over life as a multiplier, with its integral over relative life sampled at even steps for where a particle has got to.
+        // Velocity over life as a multiplier, with its integral over relative life sampled at even steps for where a particle
+        // has got to. It scales what a steady acceleration has added too: accelerationReach is how far that has carried a
+        // particle by each step, per second squared of its life.
         Curve velocityLife;
         bool velocityLifeAbsolute = false;
-        std::vector<std::array<float, 3>> velocityLifeIntegral;
+        std::vector<std::array<float, 3>> velocityLifeIntegral, accelerationReach;
         // Acceleration added over life (ParticleModuleAccelerationOverLifetime), with the speed and the distance it has given
         // by each step of relative life, per second and per second squared of the particle's life: arrows a skin leaves
         // stuck in a wall hang there for half their life, then drop.
