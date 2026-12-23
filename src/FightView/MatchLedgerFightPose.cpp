@@ -203,6 +203,10 @@ namespace MatchLedger::FightPose {
                 if (run[0] < 0) return 0;
                 return Looped(1, time * gait.rate / (std::max)(SecondsOf(clips, run[0]), 0.01f));
             }
+
+            float LeadInSeconds(const Clips& clips, const Stance& stance) {
+                return (std::max)(SecondsOf(clips, stance.leadIn.run[0]) / stance.gait.rate, 0.01f);
+            }
         } // namespace
 
         void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share, std::span<const Running> faster) {
@@ -218,27 +222,35 @@ namespace MatchLedger::FightPose {
             if (stance.idle >= 0) add(stance.idle, Looped(SecondsOf(clips, stance.idle), idleTime), share * (1 - runs));
             if (runs <= 0) return;
 
-            const auto addRun = [&](const std::array<int, ChampionMoves::RunDirections>& run, const ChampionMoves::Gait& gait, const Running& going, float part) {
-                const float stride = StrideAt(clips, run, gait, runTime);
+            const auto addRun = [&](const std::array<int, ChampionMoves::RunDirections>& run, float stride, const Running& going, float part) {
+                if (part <= 0) return;
                 for (std::size_t direction = 0; direction < run.size(); ++direction)
                     add(run[direction], stride * SecondsOf(clips, run[direction]), share * part * going.toward[direction]);
             };
             // Each run has what the next faster one leaves of it.
             const auto shareOf = [&](std::size_t each) { return each < faster.size() ? faster[each].share : 0.0f; };
-            addRun(stance.run, stance.gait, running, runs - shareOf(0));
-            for (std::size_t each = 0; each < faster.size(); ++each)
-                addRun(stance.fasterRuns[each].run, stance.fasterRuns[each].gait, faster[each], shareOf(each) - shareOf(each + 1));
+            float slowest = runs - shareOf(0);
+            if (const auto& leadIn = stance.leadIn; leadIn.run[0] >= 0) {
+                const float led = Blended(leadIn.blend, runTime);
+                addRun(leadIn.run, std::clamp(1 + runTime / LeadInSeconds(clips, stance), 0.0f, 1.0f), running, slowest * (1 - led));
+                slowest *= led;
+            }
+            addRun(stance.run, StrideAt(clips, stance.run, stance.gait, runTime), running, slowest);
+            for (std::size_t each = 0; each < faster.size(); ++each) {
+                const ChampionMoves::FasterRun& run = stance.fasterRuns[each];
+                addRun(run.run, StrideAt(clips, run.run, run.gait, runTime), faster[each], shareOf(each) - shareOf(each + 1));
+            }
         }
 
         namespace {
             // The legs of a stance on the ground, with each of its faster runs as far as the player is up to it.
-            void AddLegs(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, std::span<const TrackRecord> points, int index, float clock, float time) {
+            void AddLegs(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, std::span<const TrackRecord> points, int index, float clock, float idleTime, float runTime) {
                 constexpr std::size_t MostFasterRuns = 2;
                 std::array<Running, MostFasterRuns> faster{};
                 const std::size_t count = (std::min)(faster.size(), stance.fasterRuns.size());
                 for (std::size_t each = 0; each < count; ++each)
                     faster[each] = RunningAt(points, index, clock, stance.fasterRuns[each].gait);
-                AddLocomotion(pose, clips, stance, running, time, time, 1, std::span(faster).first(count));
+                AddLocomotion(pose, clips, stance, running, idleTime, runTime, 1, std::span(faster).first(count));
             }
         } // namespace
 
@@ -452,6 +464,43 @@ namespace MatchLedger::FightPose {
                     enter(state == FallState::Fall && node.land >= 0 ? FallState::Land : FallState::Standing, fall.end);
                 }
                 if (state == FallState::Land) follow(FallState::Standing, FLT_MAX);
+            }
+
+            // When the run going on came into the tree, where its lead-in starts over: as the player set off after standing
+            // until the one before had faded out, landed or left another posture. None for longer ago than is looked.
+            std::optional<float> RunBegan(const Clips& clips, const FallNode& falls, const ChampionMoves::Gait& gait, std::span<const TrackRecord> points, int index, float clock) {
+                constexpr float LongestLook = 30;
+                const auto joined = [&](int at) { return at > 0 && at < static_cast<int>(points.size()) && points[at].at > points[at - 1].at && points[at].at - points[at - 1].at <= LongestTrackGap; };
+                int at = joined(index + 1) ? index + 1 : index;
+                // Up in the air it is the one from before.
+                while (Falling(points[at]) && joined(at))
+                    --at;
+                float began = clock, stood = 0;
+                for (; clock - points[at].at < LongestLook; --at) {
+                    if (!joined(at) || RecordedPosture(points[at]) != RecordedPosture(points[at - 1])) return began;
+                    if (Falling(points[at - 1])) {
+                        const FallSpan fall = FallAround(points, at - 1, 0);
+                        float landed = fall.end;
+                        WalkFallNode(clips, falls, Falls{{fall}, 1}, FLT_MAX, [&landed](FallState state, float turned, bool) {
+                            if (state == FallState::Standing) landed = turned;
+                        });
+                        // Off a step they are down again before the run has faded out.
+                        const FallState first = fall.riseCount > 0 ? FallState::TakeOff : FallState::Fall;
+                        if (landed - fall.start >= falls.blends.Between(FallState::Standing, first)) return (std::max)(began, landed);
+                        while (Falling(points[at - 1]) && joined(at - 1))
+                            --at;
+                    }
+
+                    const TrackRecord &from = points[at - 1], &to = points[at];
+                    if (std::hypot(to.x - from.x, to.y - from.y) > gait.above * (to.at - from.at)) {
+                        began = from.at;
+                        stood = 0;
+                        continue;
+                    }
+                    stood += (std::min)(to.at, clock) - from.at;
+                    if (stood >= gait.toStand) return began;
+                }
+                return std::nullopt;
             }
         } // namespace
 
@@ -1101,7 +1150,9 @@ namespace MatchLedger::FightPose {
         const float idleTime = clock + (player % DifferentIds) * IdleOffsetPerId;
         const auto* inTree = held < 0 ? TreePosture(moves.treePostures, *now) : left ? TreePosture(moves.treePostures, *left) : nullptr;
         const Stance& moving = posture >= 0 ? moves.postures[static_cast<std::size_t>(posture)] : inTree ? inTree->stance : stance;
-        BodyPlays plays(pose, clips, moves, StrideAt(clips, moving.run, moving.gait, idleTime));
+        const std::optional<float> runBegan = moving.leadIn.run[0] >= 0 ? RunBegan(clips, FallNode(moving, moves.fallBlends), moving.gait, points, index, clock) : std::nullopt;
+        const float runTime = runBegan ? clock - *runBegan - LeadInSeconds(clips, moving) : idleTime;
+        BodyPlays plays(pose, clips, moves, StrideAt(clips, moving.run, moving.gait, runTime));
         TurnShown turned;
         if (flying < 1) {
             if (Climbing(*now) && stance.climb >= 0) {
@@ -1113,7 +1164,7 @@ namespace MatchLedger::FightPose {
                 if (moving.idle < 0 && moving.run[0] < 0 && moves.tree.stanceBySpeed.size() > 1)
                     AddBySpeed(pose, clips, moves.tree.stanceBySpeed, motion, clock);
                 else if (boosting < 1)
-                    AddLegs(pose, clips, moving, running, points, index, clock, idleTime);
+                    AddLegs(pose, clips, moving, running, points, index, clock, idleTime, runTime);
                 if (boosting > 0) AddLocomotion(pose, clips, moves.tree.flying, RunningAt(points, index, clock, moves.tree.flying.gait), idleTime, idleTime, boosting);
                 const float airborne = AddAir(pose, clips, FallNode(moving, moves.fallBlends), FallsUntil(points, index, clock), clock);
                 // The turn in place is the tree's standing in its usual posture. Its clip steps the legs round under the

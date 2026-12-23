@@ -29,6 +29,13 @@ namespace MatchLedger::ChampionMoves {
         Gait gait;
     };
 
+    // What a chain (TgAnimSequenceChain) plays once before a stance's run each time that comes into the tree, held at its
+    // end while the run takes over: Seris's, Furia's and Imani's "run_..._intro". Its run[0] is -1 for none.
+    struct RunLeadIn {
+        std::array<int, RunDirections> run{-1, -1, -1, -1, -1, -1, -1, -1};
+        float blend = 0;
+    };
+
     // What a champion does while holding one weapon or form.
     struct Stance {
         // Clockwise from straight ahead. A direction without a clip uses the nearest that has one.
@@ -47,6 +54,7 @@ namespace MatchLedger::ChampionMoves {
         bool stunnedOnce = false;
         int climb = -1; // What the tree plays in PHYS_Custom: Koga's wall climb.
         Gait gait;
+        RunLeadIn leadIn;
         // In a tree with a run for each speed `run` is the slowest, and these take over one after another: Ruckus's.
         std::vector<FasterRun> fasterRuns;
     };
@@ -92,6 +100,8 @@ namespace MatchLedger::ChampionMoves {
     struct StanceNames {
         std::string idle, takeOff, jumpUp, jumpDown, land;
         std::array<std::string, RunDirections> run;
+        std::array<std::string, RunDirections> leadIn; // As RunLeadIn.
+        float leadInBlend = 0;
         std::vector<std::array<std::string, RunDirections>> fasterRuns;
     };
 

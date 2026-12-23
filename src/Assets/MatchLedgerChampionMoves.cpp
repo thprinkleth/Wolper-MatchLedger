@@ -518,6 +518,7 @@ namespace MatchLedger::ChampionMoves {
                 return WithEveryDirection(clips);
             };
             stance.run = clipsOf(names.run);
+            stance.leadIn = {clipsOf(names.leadIn), names.leadInBlend};
             stance.fasterRuns.clear();
             for (const auto& faster : names.fasterRuns)
                 stance.fasterRuns.push_back({clipsOf(faster)});
@@ -712,8 +713,9 @@ namespace MatchLedger::ChampionMoves {
         // A single clip is a way of travelling and not a stance, so it says nothing about the other moves.
         const std::string stance = usual && !moves.facesMovement ? usual->first : std::string();
         moves.stance = ReadStance(names, stance, usual ? WithEveryDirection(usual->second.clips) : Stance{}.run);
-        // The names alone don't tell that a tree has a run for each speed.
-        if (!slots.stance.fasterRuns.empty() && clips.Find(slots.stance.run[0]) >= 0) TakeRuns(moves.stance, slots.stance, [&clips](const std::string& name) { return clips.Find(name); });
+        // The names alone don't tell that a tree has a run for each speed, or a lead-in before its runs.
+        const bool moreThanRuns = !slots.stance.fasterRuns.empty() || !slots.stance.leadIn[0].empty();
+        if (moreThanRuns && clips.Find(slots.stance.run[0]) >= 0) TakeRuns(moves.stance, slots.stance, [&clips](const std::string& name) { return clips.Find(name); });
         if (const auto* swapped = usual ? SwappedFamily(names, families, usual->first) : nullptr) moves.swapped = ReadStance(names, swapped->first, WithEveryDirection(swapped->second.clips));
         TakeClimb(moves.stance, moves.swapped, clips, slots);
 

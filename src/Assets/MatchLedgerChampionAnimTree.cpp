@@ -207,7 +207,13 @@ namespace MatchLedger::ChampionAssets::Detail {
             ChampionMoves::StanceNames stance;
             stance.idle = FirstClip(index).first;
             std::set<int> seen;
-            if (const int runs = RunNode(index, 0, seen); runs >= 0) stance.run = DirectionClipsOf(file_, *file_.At(runs)).run;
+            const RunNodes runs = FindRun(index, 0, seen);
+            if (runs.run >= 0) stance.run = DirectionClipsOf(file_, *file_.At(runs.run)).run;
+            if (runs.chain >= 0) {
+                constexpr float ClassBlend = 0.2f;
+                stance.leadIn = DirectionClipsOf(file_, *file_.At(Children(runs.chain).front().index)).run;
+                stance.leadInBlend = NumberIn(Field(file_.At(runs.chain)->properties, "defaultblendtime"), ClassBlend);
+            }
             stance.fasterRuns = FasterRuns(index);
             if (const int fall = StanceFall(index); fall >= 0) {
                 stance.takeOff = FallClip(fall, "up");
@@ -516,22 +522,33 @@ namespace MatchLedger::ChampionAssets::Detail {
             return -1;
         }
 
-        // The direction node a stance runs on, the first down the usual branches. A chain plays a run's lead-in before the
-        // run itself, which is its last link: Seris's and Imani's "run_..._intro".
-        int RunNode(int index, int depth, std::set<int>& seen) {
-            if (index < 0 || depth > Deepest || !seen.insert(index).second) return -1;
+        // -1 for none.
+        struct RunNodes {
+            int run = -1;   // The direction node a stance runs on.
+            int chain = -1; // The chain that plays another direction node, the run's lead-in, before it.
+        };
+
+        // The first run down the usual branches.
+        RunNodes FindRun(int index, int depth, std::set<int>& seen) {
+            if (index < 0 || depth > Deepest || !seen.insert(index).second) return {};
             const auto* node = file_.At(index);
-            if (!node) return -1;
-            if (node->className == "tganimnodeblendanimsbydirection") return index;
+            if (!node) return {};
+            if (node->className == "tganimnodeblendanimsbydirection") return {index};
             if (node->className.ends_with("sequencechain")) {
                 const auto links = ChildrenOf(file_, node);
-                const auto* leadIn = links.size() > 1 ? file_.At(links.front().index) : nullptr;
-                if (leadIn && leadIn->className == "tganimnodeblendanimsbydirection")
-                    if (const int run = RunNode(links.back().index, depth + 1, seen); run >= 0) return run;
+                const auto* first = links.size() > 1 ? file_.At(links.front().index) : nullptr;
+                if (first && first->className == "tganimnodeblendanimsbydirection")
+                    if (const RunNodes last = FindRun(links.back().index, depth + 1, seen); last.run >= 0) return {last.run, index};
             }
-            for (const int child : Branches(node))
-                if (const int found = RunNode(child, depth + 1, seen); found >= 0) return found;
-            return -1;
+            auto branches = Branches(node);
+            // A speed node's first child is for standing and comes last: Imani's holds her toggled stance, with a run of its own.
+            if (!toggled_ && !branches.empty() && node->className.find("blendbyspeed") != std::string::npos) {
+                const int standing = ChildrenOf(file_, node).front().index;
+                std::stable_partition(branches.begin(), branches.end(), [standing](int child) { return child != standing; });
+            }
+            for (const int child : branches)
+                if (const RunNodes found = FindRun(child, depth + 1, seen); found.run >= 0) return found;
+            return {};
         }
 
         int FindNodeLike(int index, std::string_view classWord, int depth, std::set<int>& seen) {
