@@ -266,6 +266,9 @@ namespace MatchLedger::Ui::Detail {
         float respawnIn = -1;
         // The camera stands behind the watched player, or is on its way there or back, as the game's does for some abilities, emotes and mounts.
         bool outsideEyes = false;
+        // Whether what the game's camera has in front of the eye in first person shows: from the start of the way back, and
+        // with the camera so close behind them, as by a wall at their back, that their own body isn't drawn.
+        bool lensShown = false;
         // Through dead eyes: the game's camera behind their killer or a teammate, whose name is kept for the latter; and
         // how much of the white flash at the death is left, 0 to 1.
         bool deathCam = false;

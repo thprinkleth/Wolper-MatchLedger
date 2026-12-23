@@ -1765,9 +1765,17 @@ namespace MatchLedger::ChampionAssets {
                 StatusLook look;
                 const Json row = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", group);
                 if (!row.is_object()) return look;
-                constexpr int VisibleThroughWalls = 1707;
-                for (const auto& effect : row.value("DATA_SET_EFFECTS", Json::array()))
-                    if (IntOf(effect, "PROP_ID") == VisibleThroughWalls && FloatOf(effect, "BASE_VALUE", 0) > 0) look.seenThroughWalls = true;
+                constexpr int NoCategory = 302;
+                look.category = IntOf(row, "CATEGORY_VALUE_ID");
+                look.behavior = IntOf(row, "BEHAVIOR_CATEGORY_VALUE_ID");
+                if (look.behavior == 0 || look.behavior == NoCategory) look.behavior = look.category;
+                constexpr int VisibleThroughWalls = 1707, Dazed = 1433;
+                for (const auto& effect : row.value("DATA_SET_EFFECTS", Json::array())) {
+                    if (FloatOf(effect, "BASE_VALUE", 0) <= 0) continue;
+                    const int property = IntOf(effect, "PROP_ID");
+                    if (property == VisibleThroughWalls) look.seenThroughWalls = true;
+                    if (property == Dazed) look.dazes = true;
+                }
                 const int fx = IntOf(row, "TARGET_FX_ID");
                 if (!fx) return look;
                 const auto nameOf = [&call](int resource) {

@@ -760,6 +760,11 @@ namespace MatchLedger::ChampionAssets {
             return overlay;
         }
 
+        // What kind of status it is, as slowed, rooted or burning, and what it behaves as: Cassie's Disengage is listed as a
+        // freeze and only slows. The same for most.
+        int category = 0;
+        int behavior = 0;
+        bool dazes = false;
         bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.
         bool known = false;            // Read, whether or not it shows anything.
     };

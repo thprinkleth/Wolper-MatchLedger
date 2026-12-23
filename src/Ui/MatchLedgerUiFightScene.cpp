@@ -2426,7 +2426,7 @@ namespace MatchLedger::Ui::Detail {
             ChampionAssets::RequestDeviceViews(state.loadoutDevices, Ahead);
             ChampionAssets::RequestShotStyles(state.weapons, Ahead);
             ChampionAssets::RequestCameraShakes();
-            Effects::Request(VitalsScreenEffects(), Ahead);
+            Effects::Request(CommonScreenEffects(), Ahead);
             Effects::Request(ownViewEffects, Ahead);
         }
         for (const auto& [away, player] : players) {
@@ -2951,6 +2951,7 @@ namespace MatchLedger::Ui::Detail {
                 const Possessed* nearPawn = possessed ? &*possessed : wasPossessed ? &*wasPossessed : nullptr;
                 const CameraOut out = picture.watchedDead ? CameraOut{} : CameraOutAt(track == tracks.end() ? nullptr : &track->second, doings, acting, mayLoad, nearPawn ? std::optional(nearPawn->Times(track->second)) : std::nullopt);
                 picture.outsideEyes = out.share > 0;
+                picture.lensShown = out.now == Outside::No;
                 const TrackRecord* point = track == tracks.end() ? nullptr : FightPose::PointAt(track->second, clock);
                 mounted = point && ((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
                 penetrates = true;
@@ -3071,6 +3072,7 @@ namespace MatchLedger::Ui::Detail {
                 }
             // The mount under a hidden player stays (TgPawn.GetMeshVisibilityStateThisTick is only of their own mesh).
             const bool hidden = hiddenByCamera(id, walker.at, LookOf(player), shownAt);
+            if (id == picture.watching && hidden) picture.lensShown = true;
             const auto ridden = hidden ? tracks.find(id) : tracks.end();
             if (hidden && (ridden == tracks.end() || !FightPose::MountedSince(ridden->second, shownAt))) continue;
             // Anyone may be looked through next, and a device read late would show its first use from the eyes.

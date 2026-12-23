@@ -7,6 +7,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace MatchLedger::Ui::Detail {
@@ -63,6 +64,44 @@ namespace MatchLedger::Ui::Detail {
                 }
                 return made;
             }();
+            return systems;
+        }
+
+        // What the game's camera shows for each status its player has (TgPlayerCamera.PlaySlow and the like). It has two more
+        // that nobody sees: the stun's is never moved in front of the eye, and r_bIsRevealed comes without the notice that
+        // would start the other.
+        struct StatusSystems {
+            struct OfCategory {
+                int category = 0;
+                Effects::Placed placed{};
+            };
+
+            static Effects::Placed Named(const char* name) {
+                return {Effects::Intern(std::string("FX_Generic_Status.Particles.") + name), 1};
+            }
+
+            const Effects::Placed frozen = Named("FX_Gen_Stat_Frozen_Active_CAM_A");
+            const Effects::Placed dazed = Named("FX_Gen_Stat_Daze_CAM");
+            // By an effect group's category, in the game's order, as a group is the first of them it fits.
+            const std::array<OfCategory, 13> byCategory{{
+                {10858, Named("FX_Gen_Stat_OnFire_CAM")},
+                {15053, Named("FX_Gen_Stat_Cleanse_Loop_CAM")}, // Immune to crowd control.
+                {15026, Named("FX_Gen_Stat_Bleed_CAM")},
+                {10052}, // Knocked back, which shows as the player is thrown, not by the group.
+                {10050, Named("FX_Gen_Stat_Rooted_1P_CAM")},
+                {10859, Named("FX_Gen_Stat_Poison_Loop_CAM")},
+                {17940, Named("FX_Gen_Stat_Poison_Loop_CAM")},
+                {10585, Named("FX_Gen_Stat_Crippled_CAM")},
+                {15012}, // Marked for one team, and a druid's mark and sight through walls below.
+                {15294, Named("FX_Gen_Stat_Mark_of_Death_CAM_A")},
+                {17660},
+                {10966},
+                {10048, Named("FX_Gen_Stat_Slowed_CAM")},
+            }};
+        };
+
+        const StatusSystems& Statuses() {
+            static const StatusSystems systems;
             return systems;
         }
 
@@ -193,15 +232,55 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // A status the camera shows, from the first effect group that puts it on the player to the end of the last.
+        struct StatusShown {
+            Effects::Placed placed;
+            float start = 0;
+            float until = 0;
+        };
+
+        void AddShown(const Effects::Placed& placed, float start, float until, std::vector<StatusShown>& shown) {
+            if (!placed.system) return;
+            for (StatusShown& each : shown) {
+                if (each.placed != placed || start > each.until || until < each.start) continue;
+                each.start = (std::min)(each.start, start);
+                each.until = (std::max)(each.until, until);
+                return;
+            }
+            shown.push_back({placed, start, until});
+        }
+
+        void AddGroupStatuses(const ChampionAssets::StatusLook& look, float start, float until, std::vector<StatusShown>& shown) {
+            constexpr int NoStatus = 17285, Frozen = 15017;
+            if (look.dazes) AddShown(Statuses().dazed, start, until, shown);
+            if (look.category == NoStatus || look.behavior == NoStatus) return;
+            if (look.behavior == Frozen) AddShown(Statuses().frozen, start, until, shown);
+            for (const auto& [category, placed] : Statuses().byCategory) {
+                if (category != look.category && category != look.behavior) continue;
+                AddShown(placed, start, until, shown);
+                return;
+            }
+        }
+
+        // What the effect groups on the player show in front of their camera of their own, and what the camera shows for the
+        // statuses they are.
         void PlaceStatuses(const PlayerStreams& own, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier& carrier) {
             const auto clock = static_cast<float>(picture.clock);
+            std::vector<StatusShown> shown;
             auto spans = StatusesAround(own.effectIndex.View(), own.effects.View(), clock);
+            const std::size_t listed = spans.size();
             AddFiredStatuses(own, clock, spans);
-            for (const StatusSpan& span : spans) {
+            for (std::size_t each = 0; each < spans.size(); ++each) {
+                const StatusSpan& span = spans[each];
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                for (const Effects::Placed& placed : ChampionAssets::ReadStatusLook(span.entry.group).onScreen)
+                const auto look = ChampionAssets::ReadStatusLook(span.entry.group);
+                for (const Effects::Placed& placed : look.onScreen)
                     AddToLens(placed, clock - span.start, span.lasted, 1, seed ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u, picture, mayLoad, &carrier);
+                if (each < listed) AddGroupStatuses(look, span.start, span.start + span.lasted, shown);
             }
+
+            for (const StatusShown& status : shown)
+                AddToLens(status.placed, clock - status.start, status.until - status.start, 1, seed ^ static_cast<std::uint32_t>(status.start * 100) * 40503u, picture, mayLoad, &carrier);
         }
 
         std::optional<int> HitSideOf(const FightPose::Track& own, const FightPose::Track* source, float at) {
@@ -299,7 +378,7 @@ namespace MatchLedger::Ui::Detail {
         const PlayerStreams& own = s.streams->Of(slot);
         const auto healing = HealingOf(s, slot);
         const auto seed = static_cast<std::uint32_t>(player.id) * 2654435761u;
-        if (!picture.outsideEyes) {
+        if (picture.lensShown) {
             Carrier carrier{&track->second, static_cast<float>(picture.clock)};
             PlaceStatuses(own, seed, picture, mayLoad, carrier);
             PlaceHealing(healing, seed, picture, mayLoad);
@@ -308,11 +387,14 @@ namespace MatchLedger::Ui::Detail {
         PlaceHitMarks(s, slot, track->second, tracks, picture, mayLoad);
     }
 
-    std::span<const Effects::Placed> VitalsScreenEffects() {
+    std::span<const Effects::Placed> CommonScreenEffects() {
         static const auto systems = [] {
             const auto red = LowHealthSystems(), healing = HealingSystems();
             std::vector<Effects::Placed> all(red.begin(), red.end());
             all.insert(all.end(), healing.begin(), healing.end());
+            all.insert(all.end(), {Statuses().frozen, Statuses().dazed});
+            for (const auto& [category, placed] : Statuses().byCategory)
+                if (placed.system) all.push_back(placed);
             return all;
         }();
         return systems;
