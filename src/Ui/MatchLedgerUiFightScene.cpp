@@ -2923,10 +2923,19 @@ namespace MatchLedger::Ui::Detail {
             return CameraFrom(target.at, pivot, target.yaw, target.pitch, {-Altitude, 0, 0});
         }
 
-        bool PenetratedBy(const Position& eye, const Position& body, bool mounted) {
-            constexpr double CheckRadius = 15, MountedTimes = 3.25, Radius = 35, HalfHeight = 70;
-            const double reach = CheckRadius * (mounted ? MountedTimes : 1);
-            return std::abs(eye.z - body.z) < HalfHeight + reach && std::hypot(eye.x - body.x, eye.y - body.y) < Radius + reach;
+        // Whether a box around the camera meets a cylinder the pawn collides as (TgPlayerCamera.CheckPenetration): its own or,
+        // while it rides, its mount's.
+        bool PenetratedBy(const Position& eye, double boxHalf, const Position& body, const ChampionAssets::Model* model, const ChampionAssets::Mount* mount) {
+            constexpr double Radius = 35;
+            constexpr double HalfHeight = 68;
+            constexpr double MountedUp = 24;
+            const double x = (std::max)(std::abs(eye.x - body.x) - boxHalf, 0.0);
+            const double y = (std::max)(std::abs(eye.y - body.y) - boxHalf, 0.0);
+            const double aside = std::hypot(x, y), above = eye.z - body.z;
+            const double radius = model && model->radius > 0 ? model->radius : Radius;
+            const double halfHeight = model && model->halfHeight > 0 ? model->halfHeight : HalfHeight;
+            if (aside <= radius && std::abs(above) < halfHeight + boxHalf) return true;
+            return mount && aside <= mount->hitRadius && std::abs(above - MountedUp) < mount->hitHalfHeight + boxHalf;
         }
 
         // The recoil records are as their game applied them, so at the clock; the hands' own kicks follow their doings.
@@ -3127,7 +3136,16 @@ namespace MatchLedger::Ui::Detail {
         }
 
         const Position cameraEye = FightView::EyeOf(picture.camera);
-        const auto hiddenByCamera = [&](int id, const Position& body) { return penetrates && ((id == picture.watching && ownHidden) || PenetratedBy(cameraEye, body, mounted)); };
+        const auto hiddenByCamera = [&](int id, const Position& body, const ChampionAssets::Look& look, double shownAt) {
+            constexpr double CheckRadius = 15, MountedTimes = 3.25, Farthest = 250;
+            if (!penetrates) return false;
+            if (id == picture.watching && ownHidden) return true;
+            if (std::hypot(cameraEye.x - body.x, cameraEye.y - body.y) > Farthest) return false;
+            const auto track = tracks.find(id);
+            const bool rides = track != tracks.end() && FightPose::MountedSince(track->second, shownAt);
+            const auto mount = rides ? ChampionAssets::ReadMount(look, KnownPlayer(s, id).mountSkin) : nullptr;
+            return PenetratedBy(cameraEye, CheckRadius * (mounted ? MountedTimes : 1), body, ChampionAssets::Read(look).model.get(), mount.get());
+        };
         // A scope's overlay hides the weapon, as the game's does; aiming down sights keeps it.
         if (picture.watching && !picture.watchedDead && !picture.outsideEyes && !picture.scope) {
             const Player& own = KnownPlayer(s, picture.watching);
@@ -3167,7 +3185,7 @@ namespace MatchLedger::Ui::Detail {
                     FightView::Actor shown{{}, 0, 0, ViewTeamColor(s, player, viewersTeam), possessed->pawn};
                     shown.throughWalls = viewersTeam < 0 || player.team == viewersTeam || enemiesShow;
                     const auto pawn = PawnStandAt(s, player, track->second, *possessed, shownAt);
-                    if (pawn && !hiddenByCamera(0, pawn->place)) {
+                    if (pawn && !hiddenByCamera(0, pawn->place, possessed->pawn, shownAt)) {
                         FightView::Actor actor = shown;
                         actor.where = pawn->where;
                         actor.yaw = pawn->yaw;
@@ -3180,7 +3198,7 @@ namespace MatchLedger::Ui::Detail {
                         if (const PlayerStreams* streams = s.StreamsOf(id)) PlaceBreath(streams->shots.View(), id, *possessed, *pawn, track->second.points[possessed->span.first].at, static_cast<float>(shownAt), relation, mayLoad, pawnEffects);
                         picture.actors.push_back(std::move(actor));
                     }
-                    if (const TrackRecord* stood = possessed->span.body; stood && !hiddenByCamera(0, {stood->x, stood->y, stood->z})) {
+                    if (const TrackRecord* stood = possessed->span.body; stood && !hiddenByCamera(0, {stood->x, stood->y, stood->z}, LookOf(player), shownAt)) {
                         FightView::Actor actor = shown;
                         actor.where = {stood->x, stood->y, stood->z};
                         actor.yaw = static_cast<float>(stood->yaw);
@@ -3194,7 +3212,10 @@ namespace MatchLedger::Ui::Detail {
                     }
                     continue;
                 }
-            if (hiddenByCamera(id, walker.at)) continue;
+            // The mount under a hidden player stays (TgPawn.GetMeshVisibilityStateThisTick is only of their own mesh).
+            const bool hidden = hiddenByCamera(id, walker.at, LookOf(player), shownAt);
+            const auto ridden = hidden ? tracks.find(id) : tracks.end();
+            if (hidden && (ridden == tracks.end() || !FightPose::MountedSince(ridden->second, shownAt))) continue;
             // Anyone may be looked through next, and a device read late would show its first use from the eyes.
             if (mayLoad)
                 for (const auto& stream : DoingsOf(s, id).abilities) {
@@ -3204,6 +3225,7 @@ namespace MatchLedger::Ui::Detail {
                 }
             FightView::Actor actor{walker.at, walker.yaw, walker.pitch, ViewTeamColor(s, player, viewersTeam), {player.profile, player.skin, player.weaponSkin, player.champion}};
             actor.throughWalls = viewersTeam < 0 || player.team == viewersTeam || enemiesShow;
+            actor.riderHidden = hidden;
             actor.player = id;
             actor.stealth = StealthSeenBy(s, player, viewer, viewersTeam, viewerEye, walker.at, shownAt).look;
             const auto killed = dying.find(id);
@@ -3265,7 +3287,7 @@ namespace MatchLedger::Ui::Detail {
             } else if (loaded.status == ChampionAssets::Status::Loading) {
                 notLoaded.push_back(actor.look);
             }
-            picture.actors.push_back(std::move(actor));
+            if (!hidden || actor.mount) picture.actors.push_back(std::move(actor));
         }
 
         // Seen from behind, the watched player is a model like any other, with no bar or icon of their own.
@@ -3287,7 +3309,7 @@ namespace MatchLedger::Ui::Detail {
             const TrackRecord* last = FightPose::PointAt(track, shownAt);
             // Killed while on a pawn they possessed, it is their own body that falls, where it stood.
             if (const auto possessed = last ? PossessedAt(*player, track, last->at) : std::nullopt; possessed && possessed->span.body) last = possessed->span.body;
-            if (!pose.count || !last || hiddenByCamera(id, {last->x, last->y, last->z})) continue;
+            if (!pose.count || !last || hiddenByCamera(id, {last->x, last->y, last->z}, look, killedAt)) continue;
             picture.actors.push_back({{last->x, last->y, last->z}, static_cast<float>(last->yaw), static_cast<float>(last->pitch), ViewTeamColor(s, *player, viewersTeam), look, pose, viewersTeam < 0 || player->team == viewersTeam || enemiesShow});
             picture.actors.back().player = id;
             picture.actors.back().hitPulse = HitPulseAt(s, id, picture.watching, killedAt, clock);

@@ -386,7 +386,7 @@ namespace MatchLedger::FightView::Detail {
             std::size_t riderEntries = 0;
             std::array<float, 3> seat{};
             std::uint32_t firstRow = 0;
-            bool throughWalls = false, outlined = true;
+            bool throughWalls = false, outlined = true, riderHidden = false;
             Stealth stealth;
             Overlay overlay;
             float hitPulse = 0;

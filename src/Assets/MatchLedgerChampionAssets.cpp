@@ -1180,6 +1180,8 @@ namespace MatchLedger::ChampionAssets {
                 // TgPawn's defaults in script, for a game folder whose ini can't be read.
                 constexpr std::array<std::array<float, 3>, 3> ScriptOffsets{{{-300, 0, 50}, {-350, 0, 50}, {-365, 0, 50}}};
                 mount->cameraOffset = ReadMountCameraOffset(call, IntOf(bot, "PAWN_CLASS_RES_ID"), mount->kind).value_or(ScriptOffsets[static_cast<std::size_t>(mount->kind)]);
+                mount->hitRadius = FloatOf(assembly, "HIT_COLLISION_RADIUS", mount->hitRadius);
+                mount->hitHalfHeight = FloatOf(assembly, "HIT_COLLISION_HEIGHT", mount->hitHalfHeight);
                 mount->riderScale = number("m_fmountscaleoverride");
                 mount->scale = FloatOf(assembly, "SCALE", 1) * mount->riderScale;
                 return mount;
@@ -1949,6 +1951,7 @@ namespace MatchLedger::ChampionAssets {
                 files.model = std::make_shared<Model>();
                 files.model->scale = skeleton.value("SCALE", 1.0f);
                 files.model->halfHeight = skeleton.value("COLLISION_HEIGHT", 0.0f);
+                files.model->radius = skeleton.value("COLLISION_RADIUS", 0.0f);
                 files.model->ahead = FloatOf(skeleton, "TRANSLATION_X", 0);
                 files.model->possessed = PossessedOf(call, bot);
                 files.model->possessedBot = PossessedBot(call, bot);
@@ -2037,6 +2040,7 @@ namespace MatchLedger::ChampionAssets {
                 files.model = std::make_shared<Model>();
                 files.model->scale = FloatOf(assembly, "SCALE", 1);
                 files.model->halfHeight = FloatOf(assembly, "COLLISION_HEIGHT", 0);
+                files.model->radius = FloatOf(assembly, "COLLISION_RADIUS", 0);
                 files.mesh = *mesh;
                 files.assembly = true;
                 files.arrival = ReadArrival(call, assembly);
@@ -2162,6 +2166,7 @@ namespace MatchLedger::ChampionAssets {
                 files.model = std::make_shared<Model>();
                 files.model->scale = body.value("SCALE", 1.0f);
                 files.model->halfHeight = body.value("COLLISION_HEIGHT", 0.0f);
+                files.model->radius = body.value("COLLISION_RADIUS", 0.0f);
                 files.mesh = *mesh;
                 files.resting = true;
                 if (!Has(bodies_, *mesh, generation, BodyKept(*mesh, limits))) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);

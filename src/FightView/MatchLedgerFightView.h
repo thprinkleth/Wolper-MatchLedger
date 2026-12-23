@@ -136,8 +136,9 @@ namespace MatchLedger::FightView {
         // What they ride and how it stands, null on foot. The two show once both are on the graphics card.
         std::shared_ptr<const ChampionAssets::Mount> mount;
         ChampionModel::Pose mountPose;
-        int player = 0; // Only for the caller to find them by; not drawn.
-        Glow glow;      // On the body, and on what they hold and ride.
+        bool riderHidden = false; // Only the mount shows, as where the game's camera is pushed into its rider.
+        int player = 0;           // Only for the caller to find them by; not drawn.
+        Glow glow;                // On the body, and on what they hold and ride.
         Stealth stealth;
         Overlay overlay; // Not with stealth, which takes its place.
         // The game's hit flash on the outline (TgSilhouetteComponentPaladins): the share of its quarter second left, 1 as a

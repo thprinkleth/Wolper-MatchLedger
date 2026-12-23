@@ -143,6 +143,7 @@ namespace MatchLedger::ChampionAssets {
         std::vector<SocketEffect> lobbyEffects, lobbyIntroEffects;
         float scale = 1;      // The game scales the skeleton, which the files leave out.
         float halfHeight = 0; // Half the pawn's collision cylinder, whose middle a recorded position is, in engine units.
+        float radius = 0;     // Of that cylinder.
         // Engine units from a recorded position down to the feet.
         [[nodiscard]] float Feet() const {
             constexpr float TypicalHalfHeight = 68;
@@ -587,6 +588,9 @@ namespace MatchLedger::ChampionAssets {
         // Where the game's camera stands from the eyes on this mount kind, back, right and up along the aim: the class's
         // c_vMountCameraOffset from the game's DefaultGame.ini, or TgPawn's where its own section has none.
         std::array<float, 3> cameraOffset{-300, 0, 50};
+        // The cylinder a pawn collides as besides its own while it rides (TgPawn_Character.m_MountedCollisionComponent), by its
+        // own defaults where the mount's assembly has none.
+        float hitRadius = 35, hitHalfHeight = 70;
         MeshSockets sockets; // The mount mesh's own, in terms of clips' joints.
         // What the skin's own clips start (TgAnimNotify_PlayParticleEffect), as the lion's burning mane and steps as it runs and
         // as it arrives.

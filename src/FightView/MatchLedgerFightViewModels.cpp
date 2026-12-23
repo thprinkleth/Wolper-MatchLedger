@@ -302,6 +302,7 @@ namespace MatchLedger::FightView::Detail {
             }
             posed.outlined = actor.outlined && outlines_;
             posed.throughWalls = actor.throughWalls && posed.outlined;
+            posed.riderHidden = actor.riderHidden;
             posed.stealth = actor.stealth;
             posed.overlay = actor.overlay;
             posed.hitPulse = actor.hitPulse;
@@ -313,7 +314,7 @@ namespace MatchLedger::FightView::Detail {
                 weaponInstances_.push_back(InstanceOf(actor, *model, posed.firstRow + static_cast<std::uint32_t>(posed.riderEntries) * 3, ridden->scale));
                 if (ridden->seat >= 0) SitOn(modelInstances_.back(), weaponInstances_.back(), posed.seat);
             }
-            posed.weaponGpu = weapon != bodies_.end() && weapon->second.ready ? &weapon->second : nullptr;
+            posed.weaponGpu = !posed.riderHidden && weapon != bodies_.end() && weapon->second.ready ? &weapon->second : nullptr;
             if (posed.weaponGpu) {
                 posed.weaponInstance = static_cast<UINT>(weaponInstances_.size());
                 weaponInstances_.push_back(modelInstances_.back());
@@ -420,7 +421,7 @@ namespace MatchLedger::FightView::Detail {
 
     void Renderer::DrawWholeActor(const PosedActor& posed, UINT own) {
         const auto firstWeapon = static_cast<UINT>(modelInstances_.size());
-        DrawWhole(*posed.gpu, instances_.Get(), own);
+        if (!posed.riderHidden) DrawWhole(*posed.gpu, instances_.Get(), own);
         if (posed.weaponGpu) DrawWhole(*posed.weaponGpu, instances_.Get(), firstWeapon + posed.weaponInstance);
         if (posed.mountGpu) DrawWhole(*posed.mountGpu, instances_.Get(), firstWeapon + posed.mountInstance);
     }
@@ -641,7 +642,7 @@ namespace MatchLedger::FightView::Detail {
             // An ability's glow is the view's own, which the game's shaders can't show.
             const MapLight::Light gameLight = WithPointLights(actorLights_[i], at, lights);
             const MapLight::Light* const game = modelLightTarget_ && actors[i].glow == Glow{} ? &gameLight : nullptr;
-            if (!posed.Overlaid()) {
+            if (!posed.Overlaid() && !posed.riderHidden) {
                 DrawSections(*posed.gpu, instances_.Get(), own, game, actors[i].settings.body);
                 if (posed.weaponGpu) DrawSections(*posed.weaponGpu, instances_.Get(), firstWeapon + posed.weaponInstance, game, actors[i].settings.weapon);
             }
@@ -672,7 +673,7 @@ namespace MatchLedger::FightView::Detail {
             const PosedActor& posed = posed_[i];
             if (!posed.gpu) continue;
             const UINT own = instance++;
-            if (!posed.Overlaid()) continue;
+            if (!posed.Overlaid() || posed.riderHidden) continue;
             context_->OMSetDepthStencilState(depthWriteMarked_.Get(), StencilOf(own));
             const Float3 at = ToMap(actors[i].where);
             WriteModelLight(actorLights_[i], Glow{}, at, lights);
