@@ -255,6 +255,15 @@ namespace MatchLedger::ChampionAssets::Detail {
             return {FirstClip(children[1].index).first, AlternateReset(node)};
         }
 
+        // Whether the first stance transitioner under a node goes from its second stance to the first as it plays, which
+        // changes the stance of every other in the tree with it: Bomb King throws with his right hand after each reload.
+        bool GoesToFirstStance(int index) {
+            const int node = FindNode(index, "tganimnodestancetransitionersynchronized");
+            bool goes = false;
+            if (node >= 0) file_.ForEachStruct(Field(file_.At(node)->properties, "stancetransitioncontrol"), [&](const Members& each) { goes = goes || (IntegerIn(Field(each, "fromchild"), 0) == 1 && IntegerIn(Field(each, "tochild"), 0) == 0); });
+            return goes;
+        }
+
         // The clips of the first stance transitioner under a node that steps through three stances or more and back to its
         // first, in the order its plays show them, and the seconds without a play after which it starts over: Koga's claws
         // strike 01, 02, 03, then 01 again. A play shows the stance it is in and moves the node on as it starts, though the
@@ -2180,6 +2189,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (reload >= 0) reader.Reload(reload, slots.reload);
             if (fire >= 0) {
                 slots.shots = reader.Shots(fire);
+                slots.shots.resetsOnReload = reader.GoesToFirstStance(reload);
                 slots.fireByCharge = reader.ByCharge(fire);
             }
             if (hands && !nodes.empty()) slots.gates = ReadHandGates(file, *found, reader, nodes.front(), slots.jumpSwaps);

@@ -371,11 +371,13 @@ namespace MatchLedger::FightPose {
                 if (plays && each.clip >= 0 && each.seconds > 0) plays->push_back({each.clip, from, to, each.rate, each.seconds, each.loops});
             };
 
+            const auto isReload = [&doings](const FlashRecord& record) { return record.player == doings.slot && Is(record, EventCode::Reload); };
             // The turn of the play that follows one, `out` where the slot had blended out before it. A shot without a turn, as
             // the last round Willo throws beside her chain, moves none on.
             const auto turnAfter = [&](const Shot& before, int turn, const Shot& next, bool out) {
                 if (!byTree) return 0;
                 if ((byTree->resetAfter > 0 && next.at - before.at >= byTree->resetAfter) || (byTree->resetsOnceOut && out)) return 0;
+                if (byTree->resetsOnReload && std::ranges::any_of(Window(doings.flash, before.at, next.at), isReload)) return 0;
                 const auto* found = treeShot(before, turn, false);
                 return found && found->when.every > 1 ? turn + 1 : turn;
             };

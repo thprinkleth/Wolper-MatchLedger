@@ -222,10 +222,11 @@ namespace MatchLedger::ChampionMoves {
         };
 
         std::vector<Shot> clips;
-        // The turns start over this many seconds after a shot (StanceResetTime), 0 for never, or once the slot has blended
-        // out (m_bResetOnRelevant).
+        // The turns start over this many seconds after a shot (StanceResetTime), 0 for never, once the slot has blended
+        // out (m_bResetOnRelevant), or as the weapon reloads.
         float resetAfter = 0;
         bool resetsOnceOut = false;
+        bool resetsOnReload = false;
         // What the shot at a turn plays, started in a mode with that many rounds left, -1 for not known. Null where none takes it.
         const Shot* At(int turn, int mode, int ammo) const {
             for (const Shot& shot : clips) {
