@@ -962,7 +962,6 @@ namespace MatchLedger::Ui::Detail {
 
     std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare) {
         constexpr std::size_t Ultimate = 3;
-        constexpr std::ptrdiff_t LongestWalk = 4096;
         switch (when) {
             case ChampionAssets::HeldWhen::Always:
                 return 0.0f;
@@ -971,10 +970,7 @@ namespace MatchLedger::Ui::Detail {
                 if (HeldShowsSince(ChampionAssets::HeldWhen::UltimateActive, doings, clock)) return std::nullopt;
                 const auto* state = LastAt(doings.states, clock);
                 if (!state || !UltReady(*state)) return std::nullopt;
-                const PlayerStateRecord* first = state;
-                while (first != doings.states.data() && state - first < LongestWalk && UltReady(*(first - 1)))
-                    --first;
-                return first->at;
+                return Playback::UltSince(doings.states, clock);
             }
             case ChampionAssets::HeldWhen::UltimateActive: {
                 const auto use = FightPose::LatestUse(doings, Ultimate, clock);
@@ -1009,19 +1005,14 @@ namespace MatchLedger::Ui::Detail {
             }
             case ChampionAssets::HeldWhen::UltimateNotReady: {
                 if (HeldShowsSince(ChampionAssets::HeldWhen::UltimateReady, doings, clock)) return std::nullopt;
-                const auto* state = LastAt(doings.states, clock);
-                if (!state) return 0.0f;
-                const PlayerStateRecord* first = state;
-                while (first != doings.states.data() && state - first < LongestWalk && !UltReady(*(first - 1)))
-                    --first;
-                return first->at;
+                return Playback::UltSince(doings.states, clock);
             }
             case ChampionAssets::HeldWhen::AmmoAbove: {
                 const auto above = [ammoShare](const PlayerStateRecord& state) { return state.maxAmmo > 0 && state.ammo > ammoShare * state.maxAmmo; };
                 const auto* state = LastAt(doings.states, clock);
                 if (!state || !above(*state)) return std::nullopt;
                 const PlayerStateRecord* first = state;
-                while (first != doings.states.data() && state - first < LongestWalk && above(*(first - 1)))
+                while (first != doings.states.data() && above(*(first - 1)))
                     --first;
                 return first->at;
             }

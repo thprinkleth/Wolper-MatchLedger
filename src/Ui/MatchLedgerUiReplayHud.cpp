@@ -563,13 +563,17 @@ namespace MatchLedger::Ui::Detail {
             ImGui::GetWindowDrawList()->AddImage(picture.texture, shown.Min, shown.Max, {u(shown.Min.x), v(shown.Min.y)}, {u(shown.Max.x), v(shown.Max.y)}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * ImGui::GetStyle().Alpha));
         }
 
-        void CurveSince(int from, float scale, ImVec2 pivot, float outward, float height = 1, float lift = 0) {
-            constexpr float Lean = 0.115f, Grow = 2.9e-4f;
+        // The parts of the game's bottom HUD are each turned about an upright axis, the right ones the other way round, and
+        // seen from the middle of the picture through a lens of 55 degrees across it.
+        void TurnSince(int from, const HudStage& stage, float axis, float degrees) {
+            constexpr float Degree = IM_PI / 180, HalfLens = 27.5f * Degree;
+            const ImVec2 middle(stage.at.x + stage.size.x * 0.5f, stage.at.y + stage.size.y * 0.5f);
+            const float across = std::cos(degrees * Degree), deep = std::sin(degrees * Degree) * std::tan(HalfLens) / (stage.size.x * 0.5f);
             auto& vertices = ImGui::GetWindowDrawList()->VtxBuffer;
             for (int index = from; index < vertices.Size; ++index) {
                 ImVec2& position = vertices[index].pos;
-                const float out = (position.x - pivot.x) * outward;
-                position.y = pivot.y + (position.y - pivot.y) * (height + Grow * out / scale) + Lean * out - lift * scale;
+                const float out = position.x - axis, depth = 1 + out * deep;
+                position = {middle.x + (axis - middle.x + out * across) / depth, middle.y + (position.y - middle.y) / depth};
             }
         }
 
@@ -861,7 +865,7 @@ namespace MatchLedger::Ui::Detail {
             const auto at = [&](float x, float y) { return ImVec2(stage.Left(x), stage.Bottom(y)); };
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
-            const int leanFrom = HudVertexCount();
+            const int turnFrom = HudVertexCount();
             PanelStreakOver(stage, streak);
             HudPicture(HudArt::Get(Piece::PlayerPlate), at(55, 1021.6f), at(482, 1061.6f), 0.85f);
             if (const ImTextureID portrait = ChampionPortraits::Get(player.champion)) draw->AddImage(portrait, at(55, 921.6f), at(155, 1021.6f), {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
@@ -906,7 +910,7 @@ namespace MatchLedger::Ui::Detail {
                 if (vitals.maxShield > 0) field(301.6f, 397.6f, 916.2f, 16, HudAlign::Left, "/" + std::to_string(vitals.maxShield), ShieldGold);
             }
             SpectatorName(stage, player, blueTeam);
-            CurveSince(leanFrom, k, {stage.Left(264), stage.Bottom(1000)}, -1);
+            TurnSince(turnFrom, stage, stage.Left(55), 28);
             return true;
         }
 
@@ -1014,9 +1018,14 @@ namespace MatchLedger::Ui::Detail {
             // its corner and shows through the 72 by 72 window of the tile.
             const std::array<Square, 4> squares{{{AbilityBar::Lmb, "LMB", nullptr, iconOf(nullptr, 0, table.weapon)}, {AbilityBar::Q, "Q", &hud.abilities[2], iconOf(&hud.abilities[2], 2, table.q)}, {AbilityBar::F, "F", &hud.abilities[3], iconOf(&hud.abilities[3], 3, table.f)}, {AbilityBar::Rmb, "RMB", &hud.abilities[0], iconOf(&hud.abilities[0], 4, table.altFire)}}};
             constexpr float Top = AbilityBar::Top, Icon = 80, Middle = AbilityBar::IconMiddle;
+            // For a ready ultimate the hexagon grows and the squares on either side make room.
+            const bool ready = hud.state && UltReady(*hud.state);
+            constexpr float LayoutSeconds = 0.25f;
+            const float changed = Playback::EaseOut((std::min)(hud.ultAge / LayoutSeconds, 1.0f)), opened = ready ? changed : 1 - changed;
             for (const Square& square : squares) {
-                const float x = square.x;
-                const int leanFrom = HudVertexCount();
+                const bool right = square.x > 960;
+                const float apart = (right ? 20 : -20) * opened, x = square.x + apart;
+                const int turnFrom = HudVertexCount();
                 const ImRect window(at(x + 3, Top + 3.5f), at(x + 75, Top + 75.5f));
                 HudPicture(tile, at(x + 2.35f, Top + 2.4f), at(x + 75.35f, Top + 75.4f));
                 const auto& icon = square.icon;
@@ -1039,7 +1048,7 @@ namespace MatchLedger::Ui::Detail {
                     HudFieldText(stage.Middle(x + 6.35f), stage.Middle(x + 69.8f), stage.Bottom(Top + 19.15f + MovieAscent(HudFace::Timer) * 48), 48 * k, HudAlign::Center, CooldownText(square.ability->cooldownLeft), HudWhite, 1, HudFace::Timer);
                 }
                 if (square.ability && square.ability->active) draw->AddRect(window.Min, window.Max, UiColor::ScaleAlpha(IM_COL32(0xff, 0xff, 0xff, 0xa0), alpha), 0, ImDrawFlags_None, (std::max)(1.5f, 2.5f * k));
-                HudPicture(frame, at(x - 6, Top - 3), at(x + 81, Top + 83));
+                HudPicture(frame, at(right ? x - 3 : x - 6, Top - 3), at(right ? x + 84 : x + 81, Top + 83), 1, right);
                 const int count = square.ability ? (square.ability->charges > 1 ? square.ability->charges : -1) : (hud.state && hud.ammoRecorded ? (std::max)(0, static_cast<int>(hud.state->ammo)) : -1);
                 if (count >= 0) HudFieldText(stage.Middle(x + 8), stage.Middle(x + 73.3f), stage.Bottom(Top + 44.6f + MovieAscent(HudFace::Regular) * 28), 28 * k, HudAlign::Left, std::to_string(count), HudWhite, 1, HudFace::Regular);
                 if (square.ability == &hud.abilities[0] || !square.ability) {
@@ -1047,20 +1056,16 @@ namespace MatchLedger::Ui::Detail {
                 } else {
                     AbilityKey(stage, x + 2, x + 78, Top + 92 + MovieAscent(HudFace::SemiBold) * 18, 18, square.key, HudMuted);
                 }
-                // Bent from 80 either side of the middle, so the hexagon stays upright. Against the hexagon the game's
-                // squares sit 18 higher than the movie's layout puts them.
-                constexpr float BendFrom = 80, HeightThere = 1.057f, Lift = 18;
-                const float outward = x + Middle < 960 ? -1.0f : 1.0f;
-                CurveSince(leanFrom, k, {stage.Middle(960 + outward * BendFrom), stage.Bottom(Top + Middle)}, outward, HeightThere, Lift);
+                TurnSince(turnFrom, stage, stage.Middle((right ? 1201.2f : 721.2f) + apart), right ? -25 : 25);
             }
 
-            // The ultimate's own pixels, placed at (960, 895.05) at a scale of 0.78. Without its charge recorded it shows dimmed, with no percentage.
-            const auto ult = [&](float x, float y) { return at(960 + 0.7816f * x, 895.05f + 0.7811f * y); };
+            // The ultimate's own pixels. Without its charge recorded it shows dimmed, with no percentage.
+            const float ultTop = 895 - 25 * opened, ultScale = 0.78f + 0.12f * opened;
+            const auto ult = [&](float x, float y) { return at(960 + ultScale * x, ultTop + ultScale * y); };
             HudPicture(HudArt::Get(Piece::UltBase), ult(-57, 13.6f), ult(57, 144.6f));
             const std::array<ImVec2, 6> hexagon{ult(-56.8f, 113.3f), ult(-56.8f, 46.95f), ult(-0.3f, 11.95f), ult(58.7f, 45.75f), ult(56.2f, 112.55f), ult(-0.1f, 145.05f)};
             const bool charged = hud.state && hud.state->ultRequired > 0;
             const float share = charged ? std::clamp(static_cast<float>(hud.state->ult) / static_cast<float>(hud.state->ultRequired), 0.0f, 1.0f) : 0;
-            const bool ready = hud.state && UltReady(*hud.state);
             const auto icon = iconOf(&hud.abilities[1], 1, table.ultimate);
             const ImVec2 iconFrom = ult(-60, 18), iconTo = ult(60, 138);
             if (icon && ready) {
@@ -1076,15 +1081,14 @@ namespace MatchLedger::Ui::Detail {
 
             // Its Timer field in $MontserratSemiBold 48 centred over -48 to 48 from a line top of 48.75, the "%" in 14 from
             // 31.55 at 87, and its key in 18 at 163.75, all at the hexagon's scale.
-            constexpr float UltScale = 0.7811f;
             const float ascent = MovieAscent(HudFace::SemiBold);
             if (!ready && charged) {
-                HudFieldText(ult(-48, 0).x, ult(48, 0).x, ult(0, 48.75f + ascent * 48).y, 48 * UltScale * k, HudAlign::Center, std::to_string(static_cast<int>(std::floor(share * 100))), HudWhite);
-                HudFieldText(ult(31.55f, 0).x, ult(50, 0).x, ult(0, 87 + ascent * 14).y, 14 * UltScale * k, HudAlign::Left, "%", HudWhite);
+                HudFieldText(ult(-48, 0).x, ult(48, 0).x, ult(0, 48.75f + ascent * 48).y, 48 * ultScale * k, HudAlign::Center, std::to_string(static_cast<int>(std::floor(share * 100))), HudWhite);
+                HudFieldText(ult(31.55f, 0).x, ult(50, 0).x, ult(0, 87 + ascent * 14).y, 14 * ultScale * k, HudAlign::Left, "%", HudWhite);
             }
             if (hud.abilities[1].active) draw->AddPolyline(hexagon.data(), static_cast<int>(hexagon.size()), UiColor::ScaleAlpha(IM_COL32(0xff, 0xff, 0xff, 0xa0), alpha), ImDrawFlags_Closed, (std::max)(1.5f, 2.5f * k));
             HudPicture(HudArt::Get(Piece::UltFrame), ult(-69, 0), ult(69, 159));
-            AbilityKey(stage, 960 - 48 * UltScale, 960 + 48 * UltScale, 895.05f + UltScale * (163.75f + ascent * 18), 18 * UltScale, "E", ready ? HudWhite : HudMuted);
+            AbilityKey(stage, 960 - 48 * ultScale, 960 + 48 * ultScale, ultTop + ultScale * (163.75f + ascent * 18), 18 * ultScale, "E", ready ? HudWhite : HudMuted);
             return true;
         }
 
@@ -1095,7 +1099,7 @@ namespace MatchLedger::Ui::Detail {
             const auto at = [&](float x, float y) { return ImVec2(stage.Right(x), stage.Bottom(y)); };
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
-            const int leanFrom = HudVertexCount();
+            const int turnFrom = HudVertexCount();
             HudPicture(HudArt::Get(Piece::PlayerPlate), at(1438, 1020), at(1865, 1060), 0.85f, true);
             HudPicture(HudArt::Get(Piece::ItemTrack), at(1520, 1013.1f), at(1836.5f, 1020));
             const auto on = HudArt::Get(Piece::ItemRankOn), off = HudArt::Get(Piece::ItemRankOff);
@@ -1115,7 +1119,7 @@ namespace MatchLedger::Ui::Detail {
                     HudPicture(rank < loadout.itemRanks[index] ? on : off, item(x, 71.65f), item(x + 32.4f, 84.65f));
                 }
             }
-            CurveSince(leanFrom, stage.scale, {stage.Right(1650), stage.Bottom(1000)}, 1);
+            TurnSince(turnFrom, stage, stage.Right(1865), -28);
             return true;
         }
 

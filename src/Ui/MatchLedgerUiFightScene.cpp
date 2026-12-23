@@ -2458,6 +2458,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto upTo = states.first(static_cast<std::size_t>(state - states.data()) + 1);
                 hud.ammoRecorded = std::any_of(upTo.rbegin(), upTo.rend(), [](const PlayerStateRecord& record) { return record.ammo != 0; });
             }
+            hud.ultAge = clock - Playback::UltSince(states, clock);
             hud.streak = Playback::PanelStreakAt(states, clock);
             hud.weapon = WeaponAt(streams->shots.View(), acting);
             if (hud.weapon) hud.clip = ChampionAssets::ReadShotStyle(hud.weapon, 0)->clip;

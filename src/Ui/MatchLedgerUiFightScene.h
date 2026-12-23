@@ -136,6 +136,8 @@ namespace MatchLedger::Ui::Detail {
         std::optional<LoadoutRecord> loadout;
         // Alternate fire, ultimate, Q and F.
         std::array<Playback::AbilityState, 4> abilities{};
+        // Seconds since the ultimate became ready, or not ready, as it is now.
+        float ultAge = 0;
         // Only some players' ammo reaches the recording client; the rest read 0 throughout.
         bool ammoRecorded = false;
         // The weapon by the device its shots carry, 0 before any, and its magazine from the tables, 0 until read.
