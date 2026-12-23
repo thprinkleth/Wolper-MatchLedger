@@ -312,23 +312,26 @@ namespace MatchLedger::ChampionAssets {
                 return found == chains_.end() ? nullptr : found->second;
             }
 
-            void RequestPieces(std::span<const int> ids, bool pets, GameFiles::Priority priority) {
+            void RequestPieces(std::span<const WornPiece> pieces, bool pets, GameFiles::Priority priority) {
                 std::scoped_lock lock(mutex_);
-                for (const int id : ids) {
-                    if (id <= 0) continue;
-                    const std::string key = (pets ? "pet " : "deployable ") + std::to_string(id);
-                    if ((pets ? pets_ : deployables_).try_emplace(id).second) {
-                        Post(key, [this, id, pets, generation = generation_](const Call& call) { LoadPiece(call, id, pets, generation); }, priority, ReadingDeployables);
+                auto& known = pets ? pets_ : deployables_;
+                for (const WornPiece& piece : pieces) {
+                    if (piece.id <= 0) continue;
+                    const auto [entry, added] = known.try_emplace(piece);
+                    if (entry->second) continue;
+                    const std::string key = (pets ? "pet " : "deployable ") + std::to_string(piece.id) + " " + std::to_string(piece.skin) + " " + std::to_string(piece.weaponSkin);
+                    if (added) {
+                        Post(key, [this, piece, pets, generation = generation_](const Call& call) { LoadPiece(call, piece, pets, generation); }, priority, ReadingDeployables);
                     } else {
                         BringForward(key, priority);
                     }
                 }
             }
 
-            std::shared_ptr<const PieceLook> ReadPiece(int id, bool pets) {
+            std::shared_ptr<const PieceLook> ReadPiece(const WornPiece& piece, bool pets) {
                 std::scoped_lock lock(mutex_);
                 const auto& known = pets ? pets_ : deployables_;
-                const auto found = known.find(id);
+                const auto found = known.find(piece);
                 return found == known.end() ? nullptr : found->second;
             }
 
@@ -1345,27 +1348,27 @@ namespace MatchLedger::ChampionAssets {
             }
 
             // One that can't be read draws as a plain marker.
-            void LoadPiece(const Call& call, int id, bool pets, unsigned generation) {
+            void LoadPiece(const Call& call, const WornPiece& piece, bool pets, unsigned generation) {
                 if (!Current(generation)) return;
-                const std::string kept = Baked::Key(pets ? "pet" : "deployable", id);
+                const std::string kept = Baked::Key(pets ? "pet" : "deployable", piece);
                 if (auto known = Baked::Find<PieceLook>(kept)) {
                     std::scoped_lock lock(mutex_);
-                    if (generation == generation_) (pets ? pets_ : deployables_)[id] = std::move(known);
+                    if (generation == generation_) (pets ? pets_ : deployables_)[piece] = std::move(known);
                     return;
                 }
                 const Baked::Steady steady;
                 auto files = std::make_shared<PieceFiles>();
                 try {
-                    *files = pets ? ReadPetFiles(call, id) : ReadDeployableFiles(call, id);
+                    *files = pets ? ReadPetFiles(call, piece) : ReadDeployableFiles(call, piece);
                 } catch (const std::exception&) {
                     files->look = std::make_shared<PieceLook>();
                 }
-                GameFiles::RunAside([this, id, pets, generation, files, kept, steady] {
+                GameFiles::RunAside([this, piece, pets, generation, files, kept, steady] {
                     if (!Current(generation)) return;
                     auto look = BakePiece(*files);
                     if (steady) Baked::Keep(kept, look);
                     std::scoped_lock lock(mutex_);
-                    if (generation == generation_) (pets ? pets_ : deployables_)[id] = std::move(look);
+                    if (generation == generation_) (pets ? pets_ : deployables_)[piece] = std::move(look);
                 });
             }
 
@@ -2479,7 +2482,7 @@ namespace MatchLedger::ChampionAssets {
             std::map<std::pair<Look, int>, std::shared_ptr<const Mount>> mounts_;                       // By look and mount skin, null while being read and when there is none.
             std::map<std::pair<Found, Found>, std::shared_ptr<const ChampionModel::Clips>> mountClips_; // By clip set and mesh.
             std::map<std::pair<Look, MountKind>, std::shared_ptr<const ChampionModel::Clips>> riderClips_;
-            std::map<int, std::shared_ptr<const PieceLook>> deployables_, pets_; // By table row, null while being read.
+            std::map<WornPiece, std::shared_ptr<const PieceLook>> deployables_, pets_; // Null while being read.
             std::map<std::pair<int, int>, std::shared_ptr<const WallPillar>> wallPillars_; // By assembly and skin, null while being read.
         };
 
@@ -2522,12 +2525,12 @@ namespace MatchLedger::ChampionAssets {
         return Instance().ReadChain(assembly);
     }
 
-    void RequestDeployables(std::span<const int> types, GameFiles::Priority priority) {
-        Instance().RequestPieces(types, false, priority);
+    void RequestDeployables(std::span<const WornPiece> deployables, GameFiles::Priority priority) {
+        Instance().RequestPieces(deployables, false, priority);
     }
 
-    std::shared_ptr<const PieceLook> ReadDeployable(int type) {
-        return Instance().ReadPiece(type, false);
+    std::shared_ptr<const PieceLook> ReadDeployable(const WornPiece& deployable) {
+        return Instance().ReadPiece(deployable, false);
     }
 
     void RequestWallPillar(int assembly, int skin, GameFiles::Priority priority) {
@@ -2538,12 +2541,12 @@ namespace MatchLedger::ChampionAssets {
         return Instance().ReadWallPillar(assembly, skin);
     }
 
-    void RequestPets(std::span<const int> bots, GameFiles::Priority priority) {
-        Instance().RequestPieces(bots, true, priority);
+    void RequestPets(std::span<const WornPiece> pets, GameFiles::Priority priority) {
+        Instance().RequestPieces(pets, true, priority);
     }
 
-    std::shared_ptr<const PieceLook> ReadPet(int bot) {
-        return Instance().ReadPiece(bot, true);
+    std::shared_ptr<const PieceLook> ReadPet(const WornPiece& pet) {
+        return Instance().ReadPiece(pet, true);
     }
 
     void RequestHands(const Look& look, GameFiles::Priority priority) {

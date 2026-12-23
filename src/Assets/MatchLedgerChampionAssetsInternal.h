@@ -417,9 +417,9 @@ namespace MatchLedger::ChampionAssets::Detail {
     OverlayMaterials Lowered(OverlayMaterials materials);
     std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special);
     std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special);
-    PieceFiles ReadDeployableFiles(const Call& call, int type);
+    PieceFiles ReadDeployableFiles(const Call& call, const WornPiece& deployable);
     Json SkeletonOf(const Call& call, const Json& bot);
-    PieceFiles ReadPetFiles(const Call& call, int bot);
+    PieceFiles ReadPetFiles(const Call& call, const WornPiece& pet);
     std::shared_ptr<const PieceMesh> BakePieceMesh(std::vector<std::uint8_t> file, const std::vector<std::uint8_t>& image, bool withImages);
     std::shared_ptr<const PieceLook> BakePiece(PieceFiles& files);
     WallPillarFiles ReadWallPillarFiles(const Call& call, int assembly, int skin);
@@ -445,7 +445,12 @@ namespace MatchLedger::ChampionAssets::Detail {
     ProjectileTurn ReadProjectileTurn(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadIntroAndLoop(const Call& call, const Json& assembly);
     std::string ReadArrival(const Call& call, const Json& assembly);
-    std::pair<std::string, std::string> ReadDeployedClips(const Call& call, const Json& assembly);
+
+    struct DeployedClips {
+        std::string intro, loop, outro;
+    };
+
+    DeployedClips ReadDeployedClips(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadLobbyClips(PackageFile& file, const Found& tree);
     std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree);
     std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, MountKind kind, int mountSkin);

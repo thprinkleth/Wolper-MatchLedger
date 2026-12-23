@@ -1480,12 +1480,12 @@ namespace MatchLedger::ChampionAssets::Detail {
         return clips;
     }
 
-    // What a deployable's tree plays while it stands, lowercase: the clip it arrives on and the one it then loops. The
-    // tree's root may first tell standing from destroyed (AnimNodeBlendByProperty on m_bInDestroyedState); what stands is
-    // a sequence chain of the arrival and the loop (Grohk's totem), a node with a child for spawned and one for idle
-    // (TgAnimBlendByDeployable, Vivian's drones) or one clip (Ash's flag). Empty for any other tree.
-    std::pair<std::string, std::string> ReadDeployedClips(const Call& call, const Json& assembly) {
-        std::pair<std::string, std::string> clips;
+    // What a deployable's tree plays, lowercase: the clip it arrives on, the one it then loops and the one it is destroyed
+    // on. The tree's root may first tell standing from destroyed (AnimNodeBlendByProperty on m_bInDestroyedState); what
+    // stands is a sequence chain of the arrival and the loop (Grohk's totem), a node with a child for spawned, idle and
+    // destroyed (TgAnimBlendByDeployable, Vivian's drones) or one clip (Ash's flag). Empty for any other tree.
+    DeployedClips ReadDeployedClips(const Call& call, const Json& assembly) {
+        DeployedClips clips;
         try {
             const auto tree = PosedAssemblyTree(call, assembly);
             if (!tree) return {};
@@ -1497,26 +1497,31 @@ namespace MatchLedger::ChampionAssets::Detail {
                 return -1;
             };
 
-            int standing = childOf(tree->index, {});
+            int standing = childOf(tree->index, {}), destroyed = -1;
             const auto* root = standing >= 0 ? treeFile.At(standing) : nullptr;
-            if (root && root->className == "animnodeblendbyproperty" && Lower(treeFile.NameIn(Field(root->properties, "propertyname"))) == "m_bindestroyedstate") standing = childOf(standing, "false");
+            if (root && root->className == "animnodeblendbyproperty" && Lower(treeFile.NameIn(Field(root->properties, "propertyname"))) == "m_bindestroyedstate") {
+                destroyed = childOf(standing, "true");
+                standing = childOf(standing, "false");
+            }
             const auto* node = standing >= 0 ? treeFile.At(standing) : nullptr;
             if (!node) return {};
             const auto links = reader.Children(standing);
             if (node->className.ends_with("sequencechain") && links.size() >= 2 && links[0].index >= 0 && links[1].index >= 0) {
-                clips.first = reader.FirstClip(links[0].index).first;
-                clips.second = reader.LoopingClip(links[1].index);
+                clips.intro = reader.FirstClip(links[0].index).first;
+                clips.loop = reader.LoopingClip(links[1].index);
             } else if (const int spawned = childOf(standing, "spawned"), idle = childOf(standing, "idle"); spawned >= 0 && idle >= 0) {
-                clips.first = reader.FirstClip(spawned).first;
-                clips.second = reader.FirstClip(idle).first;
+                clips.intro = reader.FirstClip(spawned).first;
+                clips.loop = reader.FirstClip(idle).first;
+                if (destroyed < 0) destroyed = childOf(standing, "destroyed");
             } else if (links.empty()) {
                 const auto [clip, loops] = reader.FirstClip(standing);
-                (loops ? clips.second : clips.first) = clip;
+                (loops ? clips.loop : clips.intro) = clip;
             }
+            if (destroyed >= 0) clips.outro = reader.FirstClip(destroyed).first;
         } catch (const std::exception&) {
             return {};
         }
-        return {Lower(clips.first), Lower(clips.second)};
+        return {Lower(clips.intro), Lower(clips.loop), Lower(clips.outro)};
     }
 
     // The clip a skinned assembly's tree plays once before anything else, lowercase: the first link of a sequence chain

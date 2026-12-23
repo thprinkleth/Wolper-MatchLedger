@@ -363,32 +363,69 @@ namespace MatchLedger::ChampionAssets::Detail {
         return systems;
     }
 
-    // The display groups a deployable shows while it stands, lowercase. Fernando's shield turns its own on natively (FernandoAegis,
-    // Generic2, Generic3, one effect in all three), so a shield without the usual groups shows its first group.
-    const std::set<std::string> UsualAliveGroups{"alwayson", "onwhendeployed", "whilealive"};
-    std::set<std::string> AliveGroupsOf(const Call& call, const Json& assembly, bool shield) {
-        std::set<std::string> alive;
+    // The display groups a deployable's script turns on (TgDeployable), lowercase, each with the list of what shows then.
+    using ShownGroups = std::map<std::string, std::vector<Effects::Placed> PieceLook::*, std::less<>>;
+
+    bool ShowsWhileStanding(std::vector<Effects::Placed> PieceLook::*list) {
+        return list == &PieceLook::always || list == &PieceLook::alive || list == &PieceLook::deployed;
+    }
+
+    // Those of a deployable's own mesh, with what its class's script does otherwise.
+    ShownGroups GroupsOfClass(const std::string& name, std::span<const std::string> chain, bool hiddenAtEnd) {
+        ShownGroups groups{
+            {"alwayson", &PieceLook::always},
+            {"whilealive", &PieceLook::alive},
+            {"onwhendeployed", &PieceLook::deployed},
+            {"deploying", &PieceLook::deploying},
+            {"deployablefizzle", &PieceLook::fading},
+            {"destroyed", &PieceLook::gone},
+            {"destroyedbykill", &PieceLook::killed},
+            {"destroyedbytimeout", &PieceLook::timedOut},
+        };
+        const auto isA = [chain](std::string_view parent) { return std::ranges::find(chain, parent) != chain.end(); };
+        if (isA("tgdeploy_bomb") || isA("tgdeploy_explosion")) {
+            // They skip the usual ends and hang their own blast on themselves.
+            groups["destroyed"] = &PieceLook::fading;
+            groups.erase("destroyedbykill");
+            groups.erase("destroyedbytimeout");
+            groups.erase("deployablefizzle");
+        }
+        // Hiding a mesh hides the effects on it.
+        if (hiddenAtEnd) std::erase_if(groups, [](const auto& group) { return group.second == &PieceLook::fading; });
+        // A Barrage shell's blast is its Generic1 (Generic2 bursts in the air, which isn't recorded), and its scorch
+        // (OnWhenDeployed) comes with the blast rather than with the target mark.
+        if (name == "TgDeploy_Barrage") groups["generic1"] = groups["onwhendeployed"] = &PieceLook::blast;
+        if (name == "TgDeploy_DeathStamp") groups["deathstampspawned"] = &PieceLook::deployed;
+        if (name == "TgDeploy_MoonShardTween") groups["projectileexplosionhitwall"] = &PieceLook::gone;
+        return groups;
+    }
+
+    // Fernando's shield turns its own group on natively (FernandoAegis, Generic2, Generic3, one effect in all three), so a
+    // shield with none of the groups that show while it stands shows its first. Whether it was one of those.
+    bool AddNativeGroup(const Call& call, const Json& assembly, ShownGroups& groups) {
         std::string first;
         for (const auto& effect : assembly.value("DATA_SET_ASM_MESH_FXS", Json::array())) {
             if (!IntOf(effect, "FX_ID")) continue;
             const std::string name = EffectGroupName(call, effect);
-            if (UsualAliveGroups.contains(name)) alive.insert(name);
+            if (const auto group = groups.find(name); group != groups.end() && ShowsWhileStanding(group->second)) return false;
             if (first.empty()) first = name;
         }
-        if (alive.empty() && shield && !first.empty()) alive.insert(first);
-        return alive;
+        if (first.empty()) return false;
+        groups[first] = &PieceLook::alive;
+        return true;
     }
 
     // The first effect mesh of what a deployable shows while alive that isn't one of the game's generic shapes, which are glows:
     // a solid one for a body, a see-through one for a barrier. A see-through copy of the body's own mesh is an outline around
     // it, as Betty's bomb bag's, and no barrier.
-    void ReadEffectMeshes(const Call& call, const Json& assembly, const std::set<std::string>& aliveGroups, PieceFiles& files, bool wantBody, bool wantBarrier) {
+    void ReadEffectMeshes(const Call& call, const Json& assembly, const ShownGroups& groups, const std::map<int, int>& swaps, PieceFiles& files, bool wantBody, bool wantBarrier) {
         const Json effects = assembly.contains("DATA_SET_ASM_MESH_FXS") && assembly.at("DATA_SET_ASM_MESH_FXS").is_array() ? assembly.at("DATA_SET_ASM_MESH_FXS") : Json::array();
         std::string bodyMesh, barrierMesh;
         for (const auto& effect : effects) {
             if (!wantBody && !wantBarrier) return;
-            if (!IntOf(effect, "FX_ID") || !aliveGroups.contains(EffectGroupName(call, effect))) continue;
-            const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", IntOf(effect, "FX_ID"));
+            if (!IntOf(effect, "FX_ID")) continue;
+            if (const auto group = groups.find(EffectGroupName(call, effect)); group == groups.end() || !ShowsWhileStanding(group->second)) continue;
+            const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")));
             for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
                 const auto found = FindResource(call, IntOf(system, "PSC_TEMPLATE_RES_ID"), "ParticleSystem");
                 if (!found) continue;
@@ -644,33 +681,75 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
-    void ReadDeployableEffects(const Call& call, const Json& assembly, const std::set<std::string>& aliveGroups, PieceLook& look);
-    PieceFiles ReadDeployableFiles(const Call& call, int type) {
+    // The particle systems and decals of an assembly's rows in the display groups given, each into its group's list. Every
+    // row of a group shows at once, as the pools' splash beside their standing part. The systems' own scale only: they hang
+    // from the actor, which the mesh's scale doesn't reach. Its effects' decals lie on the ground under it.
+    void ReadGroupEffects(const Call& call, const Json& assembly, const ShownGroups& groups, const std::map<int, int>& swaps, PieceLook& look) {
+        const auto area = AreaParameters(look.radius);
+        for (const auto& effect : assembly.value("DATA_SET_ASM_MESH_FXS", Json::array())) {
+            if (!IntOf(effect, "FX_ID")) continue;
+            const auto group = groups.find(EffectGroupName(call, effect));
+            if (group == groups.end()) continue;
+            std::vector<Effects::Placed>& into = look.*group->second;
+            const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")));
+            for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
+                const std::string name = ResourceName(call, IntOf(system, "PSC_TEMPLATE_RES_ID"));
+                if (!name.empty() && Lower(name) != "none") into.push_back({look.radius > 0 ? Effects::Intern(name, area) : Effects::Intern(name), FloatOf(system, "SCALE", 1)});
+            }
+            const auto decals = DecalsOf(call, special);
+            into.insert(into.end(), decals.begin(), decals.end());
+        }
+    }
+
+    // What its class does as it ends. The ones that hide their mesh then each do so in their own script (DestroyIt,
+    // SwapMeshToDestroyed).
+    void ReadDeployableEnd(const Json& assembly, PieceLook& look) {
+        constexpr std::string_view HideThemselves[] = {"TgDeploy_BombKingStickyBomb", "TgDeploy_ChurchillWard", "TgDeploy_MoonShardTween", "TgDeploy_OppressorMine", "TgDeploy_PoppyBomb", "TgDeploy_ToxicTimeBomb", "TgDeploy_UnstableRift"};
+        constexpr float LeastAfterlife = 0.1f;
+        look.hiddenAtEnd = std::ranges::find(HideThemselves, look.name) != std::end(HideThemselves);
+        look.afterlife = (std::max)(FloatOf(assembly, "LIFE_AFTER_DEATH_SECS", 0), LeastAfterlife);
+    }
+
+    PieceFiles ReadDeployableFiles(const Call& call, const WornPiece& deployable) {
         OpenTables(call);
         PieceFiles files;
         files.look = std::make_shared<PieceLook>();
         auto& look = *files.look;
-        const Json row = RowOf(call, "DATA_SET_DEPLOYABLES", "DEPLOYABLE_ID", type);
+        const Json row = RowOf(call, "DATA_SET_DEPLOYABLES", "DEPLOYABLE_ID", deployable.id);
         if (!row.is_object()) return files;
-        const Json classRow = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(row, "CLASS_RES_ID"));
-        const auto className = classRow.is_object() ? TextOf(classRow, "NAME") : std::string();
+        const int classResource = IntOf(row, "CLASS_RES_ID");
+        const std::string className = ResourceName(call, classResource);
         look.name = className.substr(className.rfind('.') + 1);
         look.illusion = look.name.find("Illusion") != std::string::npos;
         look.setOffBySlot = look.name == "TgDeploy_BombKingStickyBomb" ? StickyBombSetOffBySlot : look.name == "TgDeploy_PoppyBomb" ? PoppyBombSetOffBySlot : std::uint8_t{0};
         ReadOutline(call, IntOf(row, "CLASS_RES_ID"), "m_busesilhouettesoverride", look);
         if (look.illusion || ReadWall(call, row, look)) return files;
-        look.carried = CarriedByOwner(call, type, IntOf(row, "CLASS_RES_ID"));
+        look.carried = CarriedByOwner(call, deployable.id, classResource);
         ReadDeployableFireTimes(call, row, look);
-        const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(row, "ASM_ID"));
+        const auto wornAssembly = [&](int assembly) { return RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", WornAssembly(call, WornAssembly(call, assembly, deployable.weaponSkin), deployable.skin)); };
+        const Json assembly = wornAssembly(IntOf(row, "ASM_ID"));
         if (!assembly.is_object()) return files;
         look.scale = FloatOf(assembly, "SCALE", 1);
-        const Json meshRow = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(assembly, "MESH_RES_ID"));
-        const auto meshName = meshRow.is_object() ? TextOf(meshRow, "NAME") : std::string();
+        ReadDeployableEnd(assembly, look);
+        std::vector<std::string> chain;
+        const float radiusScale = NumberIn(ReadClassDefaults(call, classResource, {"m_fradiusvfxscale"}, &chain), "m_fradiusvfxscale", 1);
+        ShownGroups groups = GroupsOfClass(look.name, chain, look.hiddenAtEnd);
         const bool shield = look.name.find("Shield") != std::string::npos;
-        const auto aliveGroups = AliveGroupsOf(call, assembly, shield);
-        look.effectOnShape = !aliveGroups.empty() && std::ranges::none_of(aliveGroups, [](const std::string& group) { return UsualAliveGroups.contains(group); });
-        ReadArea(call, type, row, look);
-        ReadDeployableEffects(call, assembly, aliveGroups, look);
+        look.effectOnShape = shield && AddNativeGroup(call, assembly, groups);
+        if (look.name == "TgDeploy_Barrage") look.blastLead = 0.2f;
+        ReadArea(call, deployable.id, row, look);
+        // Octavia's field is drawn wider than it acts; Nyx's claw scales only its decals so.
+        if (look.name == "TgDeploy_DistortionField") look.radius *= radiusScale;
+        Look owner;
+        owner.skin = deployable.skin;
+        owner.weaponSkin = deployable.weaponSkin;
+        const auto swaps = SkinEffectSwaps(call, owner);
+        ReadGroupEffects(call, assembly, groups, swaps, look);
+        // The mesh a destroyed one leaves draws nothing itself.
+        if (const int destroyed = IntOf(assembly, "DESTROYED_ASM_ID")) {
+            const Json left = wornAssembly(destroyed);
+            if (left.is_object()) ReadGroupEffects(call, left, {{"alwayson", &PieceLook::fading}, {"deployablefizzle", &PieceLook::fading}}, swaps, look);
+        }
         // A creature of an effect's material, as Mal'Damba's serpent: its material group dresses its skinned mesh, which plays
         // its tree's clips.
         if (const int group = IntOf(assembly, "MATERIAL_RES_GROUP_ID"))
@@ -681,14 +760,16 @@ namespace MatchLedger::ChampionAssets::Detail {
                 look.overlay = Lowered(MaterialVersions(call, group, {}));
                 return files;
             }
-        // One in its own materials whose tree plays clips of its own arrives and stands on them, as Grohk's totem rises and
-        // Vivian's drones hover. Its mesh at rest stands in until the model is read.
+        // One in its own materials whose tree plays clips of its own arrives, stands and falls apart on them, as Grohk's totem
+        // rises and Vivian's drones hover. Its mesh at rest stands in until the model is read.
         if (!IntOf(assembly, "MATERIAL_RES_GROUP_ID"))
-            if (const auto [intro, loop] = ReadDeployedClips(call, assembly); !intro.empty() || !loop.empty()) {
+            if (const auto clips = ReadDeployedClips(call, assembly); !clips.intro.empty() || !clips.loop.empty()) {
                 look.animated = IntOf(assembly, "ASM_ID");
-                look.intro = intro;
-                look.loop = loop;
+                look.intro = clips.intro;
+                look.loop = clips.loop;
+                look.outro = clips.outro;
             }
+        const std::string meshName = ResourceName(call, IntOf(assembly, "MESH_RES_ID"));
         if (!NamesNoMesh(meshName))
             if (const auto mesh = FindAnyMesh(call, meshName)) {
                 if (auto file = ReadPieceMesh(call, *mesh, true); !file.empty()) {
@@ -697,7 +778,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                         files.barrier = std::move(file);
                     } else if (!SeeThroughMesh(call, root)) {
                         files.body = std::move(file);
-                    } else if (look.alive.empty()) {
+                    } else if (!look.ShowsEffects()) {
                         // A surface in an effect's material, as Omen's dash trail: its effects stand for it, or with none it
                         // shows see-through.
                         files.barrier = std::move(file);
@@ -706,49 +787,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 }
             }
         // A shield with a solid body of its own, as Ash's, has its barrier in an effect.
-        ReadEffectMeshes(call, assembly, aliveGroups, files, files.body.empty() && files.barrier.empty(), files.barrier.empty() && (files.body.empty() || shield));
+        ReadEffectMeshes(call, assembly, groups, swaps, files, files.body.empty() && files.barrier.empty(), files.barrier.empty() && (files.body.empty() || shield));
         return files;
-    }
-
-    // The particle systems of the display groups a deployable shows while it stands and when it goes, each group's first row
-    // with a system: other rows are for talents (Barik's bunker, Ash's larger shield), which aren't recorded. The systems'
-    // own scale only, as they are made to the size of the deployable already. Its effects' decals lie on the ground under it.
-    void ReadDeployableEffects(const Call& call, const Json& assembly, const std::set<std::string>& aliveGroups, PieceLook& look) {
-        const auto area = AreaParameters(look.radius);
-        constexpr std::string_view BrokenGroups[] = {"destroyed", "destroyedbykill"};
-        // A Barrage shell's blast is its Generic1 (Generic2 bursts in the air, which isn't recorded), and its scorch
-        // (OnWhenDeployed) comes with the blast rather than with the target mark.
-        const bool barrage = look.name == "TgDeploy_Barrage";
-        if (barrage) look.deployedLead = 0.2f;
-        std::set<std::string> taken;
-        for (const auto& effect : assembly.value("DATA_SET_ASM_MESH_FXS", Json::array())) {
-            if (!IntOf(effect, "FX_ID")) continue;
-            const auto groupName = EffectGroupName(call, effect);
-            const bool broken = std::find(std::begin(BrokenGroups), std::end(BrokenGroups), groupName) != std::end(BrokenGroups);
-            std::vector<Effects::Placed>* into = nullptr;
-            if (broken)
-                into = &look.broken;
-            else if (groupName == "deploying")
-                into = &look.deploying;
-            else if (barrage && (groupName == "generic1" || groupName == "onwhendeployed"))
-                into = &look.deployed;
-            else if (aliveGroups.contains(groupName))
-                into = &look.alive;
-            if (!into || taken.contains(groupName) || (broken && !look.broken.empty())) continue;
-            const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", IntOf(effect, "FX_ID"));
-            for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
-                const Json resource = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(system, "PSC_TEMPLATE_RES_ID"));
-                const std::string name = resource.is_object() ? TextOf(resource, "NAME") : std::string();
-                if (name.empty()) continue;
-                into->push_back({look.radius > 0 ? Effects::Intern(name, area) : Effects::Intern(name), FloatOf(system, "SCALE", 1)});
-                taken.insert(groupName);
-            }
-            if (broken) continue;
-            for (const Effects::Placed& decal : DecalsOf(call, special)) {
-                into->push_back(decal);
-                taken.insert(groupName);
-            }
-        }
     }
 
     // The assembly whose clips a bot moves by: its core skeleton's, or with none its body's own, as Io's Luna and the
@@ -763,24 +803,25 @@ namespace MatchLedger::ChampionAssets::Detail {
         return withClips(IntOf(bot, "BODY_ASM_ID"));
     }
 
-    PieceFiles ReadPetFiles(const Call& call, int bot) {
+    PieceFiles ReadPetFiles(const Call& call, const WornPiece& pet) {
         OpenTables(call);
         PieceFiles files;
         files.look = std::make_shared<PieceLook>();
         auto& look = *files.look;
-        const Json row = RowOf(call, "DATA_SET_BOTS", "BOT_ID", bot);
+        const Json row = RowOf(call, "DATA_SET_BOTS", "BOT_ID", pet.id);
         if (!row.is_object()) return files;
-        const Json classRow = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(row, "PAWN_CLASS_RES_ID"));
-        const auto className = classRow.is_object() ? TextOf(classRow, "NAME") : std::string();
+        const std::string className = ResourceName(call, IntOf(row, "PAWN_CLASS_RES_ID"));
         look.name = className.substr(className.rfind('.') + 1);
         look.champion = SkeletonOf(call, row).is_object() && IntOf(row, "BODY_ASM_ID");
         ReadOutline(call, IntOf(row, "PAWN_CLASS_RES_ID"), "m_busesilhouettes", look);
         if (look.champion && IntOf(row, "CORE_ASM_ID")) return files;
-        const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(row, "BODY_ASM_ID"));
+        const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", WornAssembly(call, IntOf(row, "BODY_ASM_ID"), pet.skin));
         if (!assembly.is_object()) return files;
         look.scale = FloatOf(assembly, "SCALE", 1);
+        Look worn;
+        worn.skin = pet.skin;
         // The payload's team ring round it (PushObjective Prox Active), and a body-only pet's own glow, as Luna's.
-        ReadDeployableEffects(call, assembly, {"alwayson"}, look);
+        ReadGroupEffects(call, assembly, {{"alwayson", &PieceLook::always}}, SkinEffectSwaps(call, worn), look);
         if (const auto mesh = FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh")) files.body = ReadPieceMesh(call, *mesh, true);
         return files;
     }

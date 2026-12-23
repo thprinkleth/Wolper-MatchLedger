@@ -1024,6 +1024,13 @@ namespace MatchLedger::Ui::Detail {
         return {player.profile, player.skin, player.weaponSkin, player.champion};
     }
 
+    ChampionAssets::WornPiece WornDeployable(int type, const Player* owner) {
+        constexpr int DeathStamp = 876;
+        constexpr int CommonStamp = 23189; // Stands in for one that wasn't recorded.
+        if (type == DeathStamp) return {type, owner && owner->deathStamp > 0 ? owner->deathStamp : CommonStamp};
+        return owner ? ChampionAssets::WornPiece{type, owner->skin, owner->weaponSkin} : ChampionAssets::WornPiece{type};
+    }
+
     namespace {
         bool RoleShows(const Effects::ShotEffects* effects, Effects::Role role, float age) {
             if (!effects) return false;
@@ -2592,8 +2599,8 @@ namespace MatchLedger::Ui::Detail {
             std::array<std::array<std::size_t, AbilityEquipSlots.size()>, StreamPlayers> abilities{};
             std::size_t deployables = 0, pieces = 0;
             std::vector<ChampionAssets::AbilityShots> devices, abilityShots;
-            std::vector<int> types, weapons, loadoutDevices, statuses;
-            std::vector<std::pair<int, int>> pets;
+            std::vector<int> weapons, loadoutDevices, statuses;
+            std::vector<ChampionAssets::WornPiece> placed, pets;
             std::vector<ChampionAssets::Look> shapes; // What polymorphs turn players into.
         };
 
@@ -2679,19 +2686,20 @@ namespace MatchLedger::Ui::Detail {
 
         const auto deployables = s.streams->Deployables().View();
         for (std::size_t i = state.deployables; i < deployables.size(); ++i)
-            if (deployables[i].type > 0) add(state.types, deployables[i].type);
+            if (deployables[i].type > 0) add(state.placed, WornDeployable(deployables[i].type, PlayerById(s, PlayerOfSlot(s, deployables[i].owner))));
         state.deployables = deployables.size();
 
-        std::vector<int> types = state.types;
+        auto placed = state.placed;
         // What each champion's abilities make and hang on them, so a first use already has its look, and what they
         // show through their own eyes and on the held weapon, read ahead of need.
         std::vector<Effects::Placed> abilityEffects, ownViewEffects;
-        for (const auto& look : looks) {
+        for (const auto& [away, player] : players) {
+            const auto look = LookOf(*player);
             ChampionAssets::RequestAbilityEffects(look);
             const auto effects = ChampionAssets::ReadAbilityEffects(look);
             if (!effects) continue;
             for (const int type : effects->deployables)
-                add(types, type);
+                add(placed, WornDeployable(type, player));
             for (const auto& list : effects->bySlot)
                 for (const auto& effect : list)
                     abilityEffects.push_back(effect.placed);
@@ -2714,29 +2722,27 @@ namespace MatchLedger::Ui::Detail {
 
         const auto pieces = s.streams->Pieces().View();
         for (std::size_t i = state.pieces; i < pieces.size(); ++i)
-            if (pieces[i].kind >= static_cast<std::uint8_t>(PieceKind::Pet) && pieces[i].bot > 0) add(state.pets, std::pair<int, int>(pieces[i].bot, pieces[i].skin));
+            if (pieces[i].kind >= static_cast<std::uint8_t>(PieceKind::Pet) && pieces[i].bot > 0) add(state.pets, ChampionAssets::WornPiece{pieces[i].bot, pieces[i].skin});
         state.pieces = pieces.size();
 
-        std::vector<int> bots;
-        for (const auto& [bot, skin] : state.pets)
-            if (bots.empty() || bots.back() != bot) bots.push_back(bot);
         // In turn: what the picture shows now asks for its own ahead of these.
         constexpr auto InTurn = GameFiles::Priority::Normal;
         if (state.shields) Effects::Request(std::span(&HeldShieldEffect(), 1), InTurn);
         Effects::Request(abilityEffects, InTurn);
         // An ability's shot shows for a few seconds at most, as Evie's ice storm, too short to wait for an idle tool to read it.
         if (models) ChampionAssets::RequestAbilityShotStyles(state.abilityShots, InTurn);
-        ChampionAssets::RequestDeployables(types);
-        ChampionAssets::RequestPets(bots);
-        for (const int type : types)
-            if (const auto look = ChampionAssets::ReadDeployable(type)) {
-                Effects::Request(look->alive, InTurn);
-                Effects::Request(look->deploying, InTurn);
-                Effects::Request(look->deployed, InTurn);
-                if (look->widenedBy.empty()) continue;
+        ChampionAssets::RequestDeployables(placed);
+        ChampionAssets::RequestPets(state.pets);
+        for (const auto& deployable : placed) {
+            const auto look = ChampionAssets::ReadDeployable(deployable);
+            if (!look) continue;
+            for (const auto systems : look->WhileThere()) {
+                Effects::Request(systems, InTurn);
+                if (look->widenedBy.empty() || systems.empty()) continue;
                 for (const auto& [away, player] : players)
-                    if (const int slot = slotOf(player->id); slot >= 0) Effects::Request(OverItsArea(look->alive, *look, s.streams->Of(slot)), InTurn);
+                    if (const int slot = slotOf(player->id); slot >= 0) Effects::Request(OverItsArea(systems, *look, s.streams->Of(slot)), InTurn);
             }
+        }
         constexpr auto Ahead = GameFiles::Priority::Idle;
         if (models)
             for (const auto& look : looks)
@@ -2762,10 +2768,12 @@ namespace MatchLedger::Ui::Detail {
                     ChampionAssets::RequestEmote(look, item, Ahead);
             state.emotes[slot] = emotes.size();
         }
-        for (const int type : types)
-            if (const auto look = ChampionAssets::ReadDeployable(type)) Effects::Request(look->broken, Ahead);
-        for (const auto& [bot, skin] : state.pets)
-            if (const auto look = ChampionAssets::ReadPet(bot); look && look->champion) ChampionAssets::Request(std::array{ChampionAssets::Look{bot, skin, 0, {}}});
+        for (const auto& deployable : placed)
+            if (const auto look = ChampionAssets::ReadDeployable(deployable))
+                for (const auto systems : look->AtEnd())
+                    Effects::Request(systems, Ahead);
+        for (const auto& pet : state.pets)
+            if (const auto look = ChampionAssets::ReadPet(pet); look && look->champion) ChampionAssets::Request(std::array{ChampionAssets::Look{pet.id, pet.skin, 0, {}}});
         // The pawn a champion's ultimate has them possess, as their weapon's skin wears it, with its breath.
         for (const auto& [away, player] : players)
             if (const auto own = ChampionAssets::Read(LookOf(*player)).model; own && own->possessedBot) {

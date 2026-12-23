@@ -441,6 +441,8 @@ namespace MatchLedger::Ui::Detail {
     Effects::Vec3 EffectVector(const Position& p);
     bool PlaceSystems(std::span<const Effects::Placed> systems, Effects::Placement placement, std::vector<Effects::Placement>& out);
     ChampionAssets::Look LookOf(const Player& player);
+    // A deployable as its owner's skins dress it. The stamp left where someone was killed is an item of its killer's own.
+    ChampionAssets::WornPiece WornDeployable(int type, const Player* owner);
     int PlayerOfSlot(const Snapshot& s, std::uint8_t slot);
     int SlotOfPlayer(const Snapshot& s, int player);
     bool HitCode(const CombatRecord& record);
