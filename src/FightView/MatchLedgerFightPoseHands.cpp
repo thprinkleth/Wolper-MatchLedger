@@ -531,4 +531,30 @@ namespace MatchLedger::FightPose {
         for (const FallSpan& fall : falls.All())
             if (fall.end <= clock && fall.landing > 0) AddShake(land, clock - fall.end, std::clamp(fall.landing / HardLandingSpeed, Weakest, 1.0f), static_cast<std::uint32_t>(fall.end * 1000), out);
     }
+
+    float StrafeTilt(const Track& track, double time) {
+        constexpr float MostTilt = 0.5f, TiltSeconds = 1.5f, ReturnSeconds = 0.2f;
+        constexpr float LookBack = 4, SlowestStrafe = 100;
+        // The sine of a sixteenth of a turn: the keys lead along eighths of one.
+        constexpr float LeastSideways = 0.383f;
+        const auto clock = static_cast<float>(time);
+        const auto tiltAfter = [](float seconds) { return MostTilt * Eased(0, TiltSeconds, seconds); };
+        float tilt = 0, side = 0, since = 0;
+        for (const TrackRecord& from : Window(track.points, clock - LookBack, clock)) {
+            if (&from == &track.points.back()) break;
+            const TrackRecord& to = (&from)[1];
+            const float seconds = to.at - from.at, yaw = static_cast<float>(from.yaw) * std::numbers::pi_v<float> / 180;
+            const float x = to.x - from.x, y = to.y - from.y;
+            const float distance = std::hypot(x, y), right = y * std::cos(yaw) - x * std::sin(yaw);
+            float now = 0;
+            if (seconds > 0 && seconds <= LongestTrackGap && distance > SlowestStrafe * seconds && std::abs(right) > LeastSideways * distance) now = std::copysign(1.0f, right);
+            // In the air they drift on with the key let go, so a strafe only begins on the ground.
+            if (now != side && (Falling(from) || Falling(to))) now = 0;
+            if (now == side) continue;
+            if (const float ago = clock - from.at; ago < ReturnSeconds) tilt += side * tiltAfter(clock - since) * (1 - ago / ReturnSeconds);
+            side = now;
+            since = from.at;
+        }
+        return tilt + side * tiltAfter(clock - since);
+    }
 } // namespace MatchLedger::FightPose

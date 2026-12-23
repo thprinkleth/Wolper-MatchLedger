@@ -2676,11 +2676,14 @@ namespace MatchLedger::Ui::Detail {
             constexpr float Sector = std::numbers::pi_v<float> / 4, FullShakeDamage = 12000, Weakest = 0.25f, AxeHitsFresh = 10;
             constexpr std::uint8_t WeaponEquip = 1, UltimateEquip = 2, FEquip = 4, FireCode = 0x03, Generic1Code = 0x50;
             FightPose::ViewShake shake;
+            const auto own = tracks.find(watching);
+            if (own == tracks.end()) return shake;
+            shake.roll = FightPose::StrafeTilt(own->second, clock);
             if (mayLoad) ChampionAssets::RequestCameraShakes();
             const auto shakes = ChampionAssets::ReadCameraShakes();
-            const auto own = tracks.find(watching);
-            if (!shakes || own == tracks.end() || !s.streams) return shake;
-            FightPose::AddLandings(shakes->land, own->second, clock, shake);
+            if (!shakes || !s.streams) return shake;
+            // TgPawn.Landed: only on foot.
+            if (!FightPose::MountedSince(own->second, clock)) FightPose::AddLandings(shakes->land, own->second, clock, shake);
             const int slot = SlotOfPlayer(s, watching);
             const auto combat = s.streams->Combat().View();
             float longest = (std::max)({shakes->axeFirstHit.duration, shakes->axeHit.duration, shakes->shatterfall.duration, shakes->ownShatterfall.duration, shakes->revive.duration});
@@ -2737,6 +2740,12 @@ namespace MatchLedger::Ui::Detail {
                 FightPose::AddShake(felt, now - event.at, FightPose::RadialShare(felt, distance), seed, shake);
             }
             return shake;
+        }
+
+        // As the engine's camera modifiers do, whatever the player's own camera looks from.
+        void Shake(FightView::Camera& camera, const FightPose::ViewShake& shake) {
+            FightView::Turn(camera, shake.yaw, shake.pitch, shake.roll);
+            camera.fieldOfView += shake.fieldOfView;
         }
 
         struct DeathView {
@@ -2922,10 +2931,10 @@ namespace MatchLedger::Ui::Detail {
         const double acting = clock + ActionsLead(s, player.id);
         const ViewWhileFiring firing = WhileFiringAt(s, player, acting, false);
         eyes->at.z += firing.eyeShift + EyesTrailing(tracks.at(player.id), clock);
-        const FightPose::ViewShake shake = ShakeOfEyes(s, tracks, player.id, clock, false);
-        auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw + shake.yaw, eyes->pitch + shake.pitch);
-        camera.roll = shake.roll * std::numbers::pi_v<float> / 180;
-        camera.fieldOfView = ScopeAt(s, player, acting, false).Narrowed(camera.fieldOfView + shake.fieldOfView + firing.fieldOfView);
+        auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
+        camera.fieldOfView += firing.fieldOfView;
+        Shake(camera, ShakeOfEyes(s, tracks, player.id, clock, false));
+        camera.fieldOfView = ScopeAt(s, player, acting, false).Narrowed(camera.fieldOfView);
         return camera;
     }
 
@@ -2978,10 +2987,8 @@ namespace MatchLedger::Ui::Detail {
                 picture.outsideEyes = out.share > 0;
                 picture.lensShown = out.now == Outside::No;
                 if (track != tracks.end() && !picture.watchedDead) eyes->at.z += EyesTrailing(track->second, clock) * (1 - out.share);
-                const FightPose::ViewShake shake = ShakeOfEyes(s, tracks, watching, clock, mayLoad);
-                picture.camera = FightView::ThroughEyes(eyes->at, eyes->yaw + shake.yaw, eyes->pitch + shake.pitch);
-                picture.camera.roll = shake.roll * std::numbers::pi_v<float> / 180;
-                picture.camera.fieldOfView += shake.fieldOfView + firing.fieldOfView;
+                picture.camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
+                picture.camera.fieldOfView += firing.fieldOfView;
                 const TrackRecord* point = track == tracks.end() ? nullptr : FightPose::PointAt(track->second, clock);
                 mounted = point && ((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
                 penetrates = true;
@@ -3009,6 +3016,8 @@ namespace MatchLedger::Ui::Detail {
                 } else {
                     picture.walkers.erase(watching);
                 }
+
+                if (!picture.deathCam) Shake(picture.camera, ShakeOfEyes(s, tracks, watching, clock, mayLoad));
                 if (!picture.watchedDead && !picture.outsideEyes) {
                     scope = ScopeAt(s, player, acting, mayLoad);
                     picture.camera.fieldOfView = scope.Narrowed(picture.camera.fieldOfView);

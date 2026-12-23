@@ -211,6 +211,10 @@ namespace MatchLedger::FightPose {
     // Adds the landing shakes still playing at a moment, each as strong as the fall was fast (TgPawn's landing: the vertical
     // speed's share of 2000 units a second, from a tenth up).
     void AddLandings(const ChampionAssets::CameraShake& land, const Track& track, double time, ViewShake& out);
+    // How far the view leans toward the side its player strafes to, in degrees, right positive. The game plays the camera
+    // animations PC_Gen.cameras.StrafeRight and StrafeLeft while the key is down (TgControlModule_ThirdPerson.PlayerMove);
+    // the recording has no keys, so here the way the player goes says it.
+    float StrafeTilt(const Track& track, double time);
     // The last point at or before a moment, or nullptr.
     const TrackRecord* PointAt(const Track& track, double time);
 } // namespace MatchLedger::FightPose
