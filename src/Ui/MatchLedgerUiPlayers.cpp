@@ -140,6 +140,11 @@ namespace MatchLedger::Ui::Detail {
             const float line = ImGui::GetTextLineHeight();
             const float nameY = at.y + sizes.height + Px(6);
             const float foot = nameY + line * CardNameScale;
+            if (!loadout.recorded) {
+                TextAt({at.x, at.y + (sizes.height - line) * 0.5f}, width, "The loadout wasn't recorded", Palette::TextMuted);
+                return foot - at.y;
+            }
+
             const float talent = (std::min)(sizes.height, sizes.talentColumn);
             const ImVec2 talentAt(at.x + (sizes.talentColumn - talent) * 0.5f, at.y + (sizes.height - talent) * 0.5f);
             if (loadout.talent > 0) {
@@ -148,7 +153,7 @@ namespace MatchLedger::Ui::Detail {
                 LoadoutHover(loadout.talent, 1, at, {sizes.talentColumn, foot - at.y});
             } else {
                 ImGui::GetWindowDrawList()->AddCircleFilled({talentAt.x + talent * 0.5f, talentAt.y + talent * 0.5f}, talent * 0.5f, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha * 0.5f));
-                CenterText(at.x, sizes.talentColumn, nameY, loadout.recorded ? "No talent" : "Not recorded", Palette::TextFaint, false, CardNameScale);
+                CenterText(at.x, sizes.talentColumn, nameY, "No talent", Palette::TextFaint, false, CardNameScale);
             }
 
             // A long name may run into the gap after its card, as the next name starts at its own card.
@@ -224,6 +229,7 @@ namespace MatchLedger::Ui::Detail {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
             const float killer = KillerPortrait();
+            const bool recorded = ShowsWholeMatch(s);
             const float left = at.x + labelWidth;
             const float width = fullWidth - labelWidth;
             const auto xOf = [&](double seconds) { return left + width * static_cast<float>(std::clamp(seconds / s.seconds, 0.0, 1.0)); };
@@ -252,12 +258,14 @@ namespace MatchLedger::Ui::Detail {
                     return moment;
                 };
                 ImGui::PushID(static_cast<int>(index));
-                if (ImGui::InvisibleButton("##killer", {killer, killer})) WatchDeath(s, killedAt(), by->id);
+                if (ImGui::InvisibleButton("##killer", {killer, killer}) && recorded) WatchDeath(s, killedAt(), by->id);
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    draw->AddRect({portraitAt.x - 1, portraitAt.y - 1}, {portraitAt.x + killer + 1, portraitAt.y + killer + 1}, UiColor::ScaleAlpha(Palette::Text, alpha), PortraitRounding(killer) + 1, 0, 1.5f);
-                    const bool exports = ClipExport::Offered() && !ClipExport::Unavailable(s);
-                    const std::string tooltip = "Killed by " + PlayerName(*by) + " at " + Duration(killedAt()) + "\nClick for the killcam." + (exports ? "\nRight-click to save it as a clip." : "");
+                    if (recorded) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        draw->AddRect({portraitAt.x - 1, portraitAt.y - 1}, {portraitAt.x + killer + 1, portraitAt.y + killer + 1}, UiColor::ScaleAlpha(Palette::Text, alpha), PortraitRounding(killer) + 1, 0, 1.5f);
+                    }
+                    const bool exports = recorded && ClipExport::Offered() && !ClipExport::Unavailable(s);
+                    const std::string tooltip = "Killed by " + PlayerName(*by) + " at " + Duration(killedAt()) + (recorded ? "\nClick for the killcam." : "") + (exports ? "\nRight-click to save it as a clip." : "");
                     UiWidgets::Tooltip(tooltip.c_str());
                     if (exports && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ExportDeath(s, killedAt(), by->id);
                 }
@@ -284,7 +292,11 @@ namespace MatchLedger::Ui::Detail {
             const std::string label = WatchLabel(p, watchRoom);
             const float watchWidth = (std::min)(watchRoom, TextWidth(label, true) + ImGui::GetFontSize() * 1.6f);
             ImGui::SetCursorScreenPos({right - watchWidth, y});
+            const bool recorded = ShowsWholeMatch(s);
+            ImGui::BeginDisabled(!recorded);
             if (UiWidgets::Button(label.c_str(), {watchWidth, height}, UiWidgets::ButtonKind::Primary)) WatchAs(s, p.id);
+            ImGui::EndDisabled();
+            if (!recorded && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip("There is no recording to watch.");
             float left = right - watchWidth;
             if (const float report = ReportButton(p, left - gap, y, height)) left -= gap + report;
             return left;
