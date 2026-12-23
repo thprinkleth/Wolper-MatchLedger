@@ -15,7 +15,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <iterator>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -28,6 +27,7 @@
 #include "Support/MatchLedgerUpkQuery.h"
 #include "src/Game/GamePackage.h"
 #include "src/Game/LoadoutCatalogue.h"
+#include "src/Game/MapPictures.h"
 #ifdef _WIN32
 #include "src/Overlay/OverlayTexture.h"
 #endif
@@ -100,47 +100,8 @@ namespace MatchLedger::HudArt {
         // Loadout art shows up to about 120 menu px wide, so 256px stays sharp at the largest interface sizes.
         constexpr unsigned LoadoutArtWidest = 256;
 
-        constexpr const char* LoadingPackage = "LoadingScreen_SF.upk";
         // Map pictures lie dimmed behind a list row, where half their width is sharp enough.
         constexpr unsigned MapPictureWidest = 640;
-
-        struct MapPictureSource {
-            const char* level;
-            const char* texture;
-        };
-
-        // The game picks a loading screen by the map's ID (TgLobbyHUD's m_MapDetails), which a save doesn't keep, so this
-        // goes by the level's name: the first entry the name contains wins, a rework before its original.
-        constexpr MapPictureSource MapPictures[] = {
-            {"ascensionpeak", "loadingscreen.loading_ascensionpeak"},
-            {"bazaar", "loadingscreen.loading_bazaar"},
-            {"brightmarsh", "loadingscreen.loading_atrium"},
-            {"celestialfortress", "loadingscreen.loading_castle"},
-            {"dawnforge", "loadingscreen.loading_dawnforge"},
-            {"fishmarket", "loadingscreen.loading_spiral"},
-            {"frogisle", "loadingscreen.loading_isle"},
-            {"frozenguard", "loadingscreen.loading_nrigloo"},
-            {"icemines", "loadingscreen.loading_nrmines"},
-            {"jaguarfalls", "loadingscreen.loading_temple"},
-            {"serpentbeach_rw", "loadingscreen.loading_beachv2"},
-            {"serpentbeach", "loadingscreen.loading_beach"},
-            {"shattereddesert", "loadingscreen.loading_shattereddesert"},
-            {"splitstonequarry", "loadingscreen.loading_quarry"},
-            {"stonekeep_v2_day", "loadingscreen.loading_stonekeep_day"},
-            {"stonekeep", "loadingscreen.loading_stonekeep_night"},
-            {"timbermill", "loadingscreen.loading_oldmill"},
-            {"wardersgate", "loadingscreen.loading_wardersgatev1"},
-            {"throne", "loadingscreen.loading_throne"},
-            {"abyss", "loadingscreen.loading_abyss"},
-            {"maraudersport", "loadingscreen.loading_maraudersport"},
-            {"primalcourt", "loadingscreen.loading_tropicalarena"},
-            {"foremansrise", "loadingscreen.loading_quarry_onslaught"},
-            {"archives", "loadingscreen.loading_archives"},
-            {"snowfalljunction", "loadingscreen.loading_icearena"},
-            {"tradedistrict", "loadingscreen.loading_tradedistrict"},
-        };
-
-        constexpr int MapPictureCount = static_cast<int>(std::size(MapPictures));
 
         struct Decoded {
             unsigned width = 0;
@@ -579,8 +540,8 @@ namespace MatchLedger::HudArt {
         }
 
         void ReadMapPicture(Key key) {
-            const std::string name = MapPictures[static_cast<std::size_t>(key.second)].texture;
-            const auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / LoadingPackage, {&name, 1});
+            const std::string name = MapPictures::Sources[static_cast<std::size_t>(key.second)].texture;
+            const auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / (std::string(MapPictures::Package) + ".upk"), {&name, 1});
             const auto image = images.find(name);
             Finish(key, image == images.end() ? std::nullopt : WithLevels(MapBand(image->second), 0, 0, MapPictureWidest));
         }
@@ -744,10 +705,7 @@ namespace MatchLedger::HudArt {
     }
 
     int MapPictureOf(std::string_view level) {
-        const std::string lowered = Text::Lower(level);
-        for (int index = 0; index < MapPictureCount; ++index)
-            if (lowered.find(MapPictures[static_cast<std::size_t>(index)].level) != std::string::npos) return index;
-        return -1;
+        return MapPictures::Find(level);
     }
 
     void RequestMapPictures(std::span<const int> pictures) {
@@ -756,7 +714,7 @@ namespace MatchLedger::HudArt {
         {
             std::scoped_lock lock(state.mutex);
             for (const int picture : pictures)
-                if (picture >= 0 && picture < MapPictureCount && state.entries.try_emplace({Kind::Map, picture}).second) wanted.push_back({Kind::Map, picture});
+                if (picture >= 0 && picture < MapPictures::Count && state.entries.try_emplace({Kind::Map, picture}).second) wanted.push_back({Kind::Map, picture});
         }
         // One job each, so what a page waits on can go between them.
         for (const Key& key : wanted)

@@ -58,6 +58,41 @@ namespace MatchLedger::Ui {
                 draw->AddConcavePolyFilled(points.data(), static_cast<int>(points.size()), color);
             }
 
+            void PeopleIcon(ImDrawList* draw, ImVec2 center, float size, ImU32 color, int) {
+                const auto figure = [&](float x, ImU32 shade) {
+                    draw->AddCircleFilled({x, center.y - size * 0.48f}, size * 0.4f, shade, 20);
+                    draw->PathArcTo({x, center.y + size * 0.86f}, size * 0.72f, IM_PI, IM_PI * 2, 20);
+                    draw->PathFillConvex(shade);
+                };
+                figure(center.x - size * 0.52f, UiColor::ScaleAlpha(color, 0.45f));
+                figure(center.x + size * 0.4f, color);
+            }
+
+            // What hit you, from the most to the least.
+            void HitsIcon(ImDrawList* draw, ImVec2 center, float size, ImU32 color, int) {
+                constexpr std::array<float, 3> Lengths{2.1f, 1.45f, 0.8f};
+                const float left = center.x - size * Lengths[0] * 0.5f;
+                for (std::size_t bar = 0; bar < Lengths.size(); ++bar) {
+                    const float top = center.y + (static_cast<float>(bar) - 1) * size * 0.68f - size * 0.2f;
+                    draw->AddRectFilled({left, top}, {left + size * Lengths[bar], top + size * 0.4f}, color, size * 0.1f);
+                }
+            }
+
+            // Two scores.
+            void ScoreIcon(ImDrawList* draw, ImVec2 center, float size, ImU32 color, int) {
+                for (const float side : {-1.0f, 1.0f}) {
+                    const float x = center.x + side * size * 0.72f;
+                    draw->AddRectFilled({x - size * 0.42f, center.y - size * 0.72f}, {x + size * 0.42f, center.y + size * 0.72f}, color, size * 0.16f);
+                    draw->AddCircleFilled({center.x, center.y + side * size * 0.3f}, size * 0.13f, color, 12);
+                }
+            }
+
+            void ReportIcon(ImDrawList* draw, ImVec2 center, float size, ImU32 color, int) {
+                draw->AddRect({center.x - size * 0.78f, center.y - size}, {center.x + size * 0.78f, center.y + size}, color, size * 0.2f, 0, size * IconLine);
+                for (const float line : {-0.45f, 0.0f, 0.45f})
+                    draw->AddRectFilled({center.x - size * 0.42f, center.y + size * (line - 0.08f)}, {center.x + size * (line > 0 ? 0.08f : 0.42f), center.y + size * (line + 0.08f)}, color);
+            }
+
             void DotsIcon(ImDrawList* draw, ImVec2 center, float size, ImU32 color) {
                 for (const float side : {-1.0f, 0.0f, 1.0f})
                     draw->AddCircleFilled({center.x + side * size * 0.62f, center.y}, size * 0.2f, color, 16);
@@ -100,13 +135,85 @@ namespace MatchLedger::Ui {
                 if (UiWidgets::RingChoice(id, label, choices.data(), static_cast<int>(choices.size()), &value, help)) setting.store(value, std::memory_order_relaxed);
             }
 
-            void MatchCards() {
-                UiWidgets::BeginRings("Match cards", "Each card shows by itself at its moment, for up to 10 seconds.");
-                AtomicRing("Players you know", showRivals, "Before the match starts: who here you have played with or against.");
-                AtomicRing("Death recap", showDeathRecap, "While you are dead: who killed you and what hit you.");
-                AtomicRing("Round summary", showRoundCard, "Between rounds: the score and the round's totals.");
-                AtomicRing("Match report", showReport, "After the match: the result and your highlights.");
-                UiWidgets::EndRings();
+            // A moment of a match, with a colour of its own.
+            struct Moment {
+                const char* title;
+                ImU32 color;
+            };
+
+            constexpr std::array<Moment, 4> Moments{{
+                {"Match starts", Palette::Hue::Sky},
+                {"You die", Palette::Hue::Coral},
+                {"Round ends", Palette::Hue::Yellow},
+                {"Match ends", Palette::Hue::Violet},
+            }};
+
+            // The moment's name behind a dot, and a line on to the next one, which starts at `next`.
+            void MomentTitle(const Moment& moment, std::optional<float> next) {
+                constexpr float Scale = 0.86f;
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const float height = std::round(ImGui::GetFontSize() * Scale);
+                const float middle = std::floor(at.y + height * 0.5f) + 1;
+                const float textLeft = at.x + UiWidgets::RingIndent();
+                const float textWidth = TextWidth(moment.title, true, Scale);
+                ImDrawList* draw = ImGui::GetWindowDrawList();
+                draw->AddCircleFilled({at.x + Px(5), middle}, Px(5), ImGui::GetColorU32(moment.color), 20);
+                TextAt({textLeft, at.y}, textWidth + Px(2), moment.title, moment.color, true, Scale);
+                if (next) draw->AddRectFilled({textLeft + textWidth + Px(12), middle - 1}, {*next - Px(8), middle + 1}, ImGui::GetColorU32(Palette::BorderStrong));
+                ImGui::Dummy({ImGui::GetContentRegionAvail().x, height});
+                ImGui::Dummy({0, Px(6)});
+            }
+
+            void MomentDials(std::size_t moment, bool replays, bool* recording) {
+                UiWidgets::BeginDials(replays || moment == 0 ? 2 : 1);
+                switch (moment) {
+                    case 0:
+                        if (UiWidgets::DialSwitch("Record matches", RecordIcon, 0, recording, "Saved matches stay while it is off.")) Runtime::SetRecording(*recording);
+                        AtomicDial("Players you know", PeopleIcon, showRivals, "A card with who here you have played with or against, for up to 10 seconds.");
+                        break;
+                    case 1:
+                        if (replays) AtomicDial("Killcam", EyeIcon, showKillcam, "Your last seconds through your killer's eyes. Click to skip.");
+                        AtomicDial("Death recap", HitsIcon, showDeathRecap, "A card with who killed you and what hit you, for up to 10 seconds.");
+                        break;
+                    case 2:
+                        if (replays) AtomicDial("Play of the round", PlayIcon, showPotr, "The best play of the round, once you are back in spawn.");
+                        AtomicDial("Round summary", ScoreIcon, showRoundCard, "A card with the score and the round's totals, for up to 10 seconds.");
+                        break;
+                    default:
+                        if (replays) AtomicDial("Play of the game", StarIcon, showPotg, "The best play of the match. Click to skip.");
+                        AtomicDial("Match report", ReportIcon, showReport, "A card with the result and your highlights, for up to 10 seconds.");
+                        break;
+                }
+                UiWidgets::EndDials();
+            }
+
+            // What shows by itself during a match, in the order it comes.
+            void MatchMoments(bool replays, bool* recording) {
+                const float twoDials = ImGui::GetFontSize() * 13.4f;
+                const int fitting = UiWidgets::PageGrid(static_cast<int>(Moments.size()), twoDials).columns;
+                // Three and one under them would look like a mistake.
+                const UiWidgets::Grid grid = UiWidgets::PageGrid(fitting == 3 ? 2 : fitting, twoDials);
+                const std::size_t perRow = static_cast<std::size_t>(grid.columns);
+                const ImVec2 origin = ImGui::GetCursorScreenPos();
+                const float width = ImGui::GetContentRegionAvail().x;
+                const float rowGap = std::round(ImGui::GetFontSize() * 1.2f);
+                float top = origin.y;
+                float bottom = origin.y;
+                for (std::size_t index = 0; index < Moments.size(); ++index) {
+                    const std::size_t column = index % perRow;
+                    if (index > 0 && column == 0) top = bottom + rowGap;
+                    const float left = origin.x + (grid.column + grid.gap) * static_cast<float>(column);
+                    const bool last = index + 1 == Moments.size();
+                    const float next = column + 1 < perRow ? left + grid.column + grid.gap : origin.x + width;
+                    UiWidgets::BeginRegion({left, top}, grid.column);
+                    MomentTitle(Moments[index], last ? std::nullopt : std::optional<float>(next));
+                    UiWidgets::PushAccent(Moments[index].color);
+                    MomentDials(index, replays, recording);
+                    UiWidgets::PopAccent();
+                    bottom = (std::max)(bottom, UiWidgets::EndRegion());
+                }
+                ImGui::SetCursorScreenPos(origin);
+                ImGui::Dummy({width, bottom - origin.y});
             }
 
             void QualityDial() {
@@ -129,6 +236,16 @@ namespace MatchLedger::Ui {
 
                 float volume = SoundPlayer::Volume() * 100;
                 if (UiWidgets::DialAmount("soundVolume", "Replay sound", &volume, 0, 100, volumeText, "Plays in place of the game's sound. Off keeps the game's sound.")) SoundPlayer::SetVolume(std::round(volume) / 100);
+            }
+
+            void WatchingGroup() {
+                UiWidgets::BeginRings("Watching it back", "Replays, the killcam and plays.");
+                ImGui::Dummy({0, Px(6)});
+                UiWidgets::BeginDials(2);
+                QualityDial();
+                SoundDial();
+                UiWidgets::EndDials();
+                UiWidgets::EndRings();
             }
 
             void PlaysGroup() {
@@ -198,28 +315,19 @@ namespace MatchLedger::Ui {
         } // namespace
 
         void OptionsPage(bool* recording) {
-            constexpr int ReplayDials = 5;
             const bool replays = FightView::Supported();
-            UiWidgets::BeginDials(replays ? 1 + ReplayDials : 1);
-            if (UiWidgets::DialSwitch("Record matches", RecordIcon, 0, recording, "Saved matches stay while it is off.")) Runtime::SetRecording(*recording);
-            if (replays) {
-                AtomicDial("Killcam", EyeIcon, showKillcam, "While you are dead, your last seconds through your killer's eyes. Click to skip.");
-                AtomicDial("Play of the round", PlayIcon, showPotr, "Back in spawn between rounds.");
-                AtomicDial("Play of the game", StarIcon, showPotg, "After the match. Click to skip.");
-                QualityDial();
-                SoundDial();
-            }
-            UiWidgets::EndDials();
-            ImGui::Dummy({0, std::round(ImGui::GetFontSize() * 0.8f)});
+            MatchMoments(replays, recording);
+            if (!replays) return;
 
+            ImGui::Dummy({0, std::round(ImGui::GetFontSize() * 1.4f)});
+            UiWidgets::PushAccent(Palette::Hue::Teal);
             UiWidgets::BeginGroups();
-            MatchCards();
-            if (replays) {
-                QualityLevels();
-                ReplaysGroup();
-                PlaysGroup();
-            }
+            WatchingGroup();
+            QualityLevels();
+            ReplaysGroup();
+            PlaysGroup();
             UiWidgets::EndGroups();
+            UiWidgets::PopAccent();
         }
 
 #ifdef _WIN32
