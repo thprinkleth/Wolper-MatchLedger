@@ -137,15 +137,18 @@ namespace MatchLedger::FightPose {
             // By then nothing is left of where it was before.
             const float lookBack = 7 / rate;
             const auto middle = [&](int stretch) { return (ride.From(stretch).at + ride.To(stretch).at) / 2; };
-            const int stretches = ride.Stretches();
-            int first = stretches;
+            const int begun = ride.Stretches();
+            int first = begun;
             std::optional<float> before;
             while (first > 0 && (clock - middle(first) < lookBack || !(before = targetAt(first, 1.0f))))
                 --first;
 
+            // Past the middle of a stretch it is on its way to the next one's.
+            const bool goesOn = begun + 1 < static_cast<int>(ride.points.size()) && Joined(ride.From(begun + 1), ride.To(begun + 1));
+            const int last = goesOn ? begun + 1 : begun;
             float value = before.value_or(start), followed = value;
             float reached = first > 0 ? middle(first) : ride.Start();
-            for (int stretch = first + 1; stretch <= stretches; ++stretch) {
+            for (int stretch = first + 1; stretch <= last && reached < clock; ++stretch) {
                 const float step = (middle(stretch) - reached) / static_cast<float>(steps);
                 for (int each = 1; each <= steps && reached < clock; ++each) {
                     const float seconds = (std::min)(step, clock - reached);
