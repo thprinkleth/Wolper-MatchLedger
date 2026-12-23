@@ -7,6 +7,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <set>
@@ -1298,6 +1299,53 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
+        struct HealGlow {
+            float since = 0;
+            float until = 0;
+        };
+
+        // When a player glows from being healed, worked out once and carried on while a recording grows: for a second from
+        // each heal, one that falls into the glow of the last keeping it up (TgPawn.PlayHeal3P).
+        std::span<const HealGlow> HealGlowsOf(const Snapshot& s, int slot) {
+            constexpr float GlowsFor = 1;
+            // The wells heal once a second, give or take a tick of the server.
+            constexpr float Tick = 0.05f;
+            static std::weak_ptr<const Streams> foundIn;
+            static std::size_t read = 0;
+            static std::map<int, std::vector<HealGlow>> glows;
+            const auto combat = s.streams->Combat().View();
+            if (foundIn.lock() != s.streams || read > combat.size()) {
+                foundIn = s.streams;
+                read = 0;
+                glows.clear();
+            }
+            for (; read < combat.size(); ++read) {
+                const CombatRecord& record = combat[read];
+                if (record.code != static_cast<std::uint8_t>(EventCode::Healed) || record.target == NoStreamPlayer) continue;
+                auto& own = glows[record.target];
+                if (own.empty() || record.at > own.back().until + Tick) own.push_back({record.at});
+                own.back().until = record.at + GlowsFor;
+            }
+            return glows[slot];
+        }
+
+        void PlaceHealGlow(const Snapshot& s, int id, const Effects::Placed& glow, Effects::Vec3 at, Effects::Vec3 forward, float clock, bool mayLoad, Effects::Relation relation, Carrier& carrier, std::vector<Effects::Placement>& out) {
+            constexpr float PlaysOutFor = 3;
+            const int slot = SlotOfPlayer(s, id);
+            if (slot < 0 || !glow.system) return;
+            const auto glows = HealGlowsOf(s, slot);
+            auto shown = std::upper_bound(glows.begin(), glows.end(), clock, [](float moment, const HealGlow& each) { return moment < each.since; });
+            for (; shown != glows.begin() && std::prev(shown)->until + PlaysOutFor > clock; --shown) {
+                const HealGlow& each = *std::prev(shown);
+                const float age = clock - each.since;
+                const float activeFor = each.until - each.since;
+                if (mayLoad) Effects::Request(std::span(&glow, 1));
+                const auto loaded = Effects::Read(glow.system);
+                if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) continue;
+                AddEffects(std::span(&glow, 1), at, forward, age, activeFor, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(each.since * 1000) ^ 0x7800u, relation, out, &carrier);
+            }
+        }
+
         void FindLockedHeads(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, float clock) {
             constexpr int HeadhunterDevice = 13250, UltimateAbility = 3;
             constexpr float TypicalHalfHeight = 55, HeadAbove = 0.85f;
@@ -2589,10 +2637,11 @@ namespace MatchLedger::Ui::Detail {
                         if (loaded.system && Effects::Over(*loaded.system, clock - at, OnceFor)) continue;
                         const auto joint = onJoint(effect);
                         const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(at * 1000) ^ static_cast<std::uint32_t>(0x5000 + each);
-                        AddEffects(std::span(&effect.placed, 1), joint ? joint->first : socketAt(effect.socket), joint ? joint->second : forward, clock - at, OnceFor, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects, &carrier);
+                        AddEffects(std::span(&effect.placed, 1), joint ? joint->first : socketAt(effect.socket), joint ? joint->second : forward, clock - at, OnceFor, 1, seed, relation, picture.effects, &carrier);
                     }
                 }
-            if (effects && !effects->talentMarkers.empty()) PlaceTalentMarker(s, id, *effects, doings, tracks, acting, mayLoad, relationOf(player.team, NoStreamPlayer), picture.effects);
+            if (effects) PlaceHealGlow(s, id, effects->healed, EffectVector(walker.at), forward, clock, mayLoad, relation, carrier, picture.effects);
+            if (effects && !effects->talentMarkers.empty()) PlaceTalentMarker(s, id, *effects, doings, tracks, acting, mayLoad, relation, picture.effects);
             // The weapon's glow rides its socket, and nowhere while the model isn't posed: a guess beside the body would float.
             for (std::size_t each = 0; effects && each < effects->held.size(); ++each) {
                 const auto& effect = effects->held[each];

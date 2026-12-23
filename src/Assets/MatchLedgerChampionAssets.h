@@ -714,6 +714,8 @@ namespace MatchLedger::ChampionAssets {
         // The champion class's c_fFxScaleSize (Grover 1.4, Evie 0.9): how large the effects that go on anyone, as the glow
         // of an ultimate, are on this one.
         float effectSize = 1;
+        // The glow on them while they are healed, as others see it, at their size (TgPawn.PlayHeal3P).
+        Effects::Placed healed;
         // Where the champion's own assemblies put each origin an effect group names (FXORIGIN_Back, lowercase), on the
         // body's joints: Furia's Inflame wings on her shoulder blades.
         MeshSockets origins;

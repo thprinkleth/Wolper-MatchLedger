@@ -2364,8 +2364,10 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& effect : support.firstPerson)
                     ownViewEffects.push_back(effect.effect.placed);
             }
-            for (const auto& effect : effects->alive)
-                abilityEffects.push_back(effect.placed);
+            for (const auto& list : {std::span(effects->alive), std::span(effects->takeHit)})
+                for (const auto& effect : list)
+                    abilityEffects.push_back(effect.placed);
+            abilityEffects.push_back(effects->healed);
             for (const auto& list : effects->firstPerson)
                 for (const auto& effect : list)
                     ownViewEffects.push_back(effect.effect.placed);

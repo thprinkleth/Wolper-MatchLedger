@@ -1481,6 +1481,8 @@ namespace MatchLedger::ChampionAssets {
                 const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"c_ffxscalesize", "c_fnexttakehitdisplaydelay"});
                 if (const auto size = defaults.find("c_ffxscalesize"); size != defaults.end() && size->second.is_number() && size->second.get<float>() > 0) found.effectSize = size->second.get<float>();
                 found.takeHitDelay = NumberIn(defaults, "c_fnexttakehitdisplaydelay", found.takeHitDelay);
+                const Effects::Parameter size{"charactersize", found.effectSize};
+                found.healed.system = Effects::Intern("FX_Generic_Status.Particles.FX_Gen_Stat_Healing_Loop_3P", {&size, 1});
                 std::map<int, std::string> names;
                 const auto nameOf = [&](int resource) -> const std::string& {
                     auto known = names.find(resource);
