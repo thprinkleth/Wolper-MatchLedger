@@ -29,7 +29,7 @@ namespace MatchLedger::FightPose::Detail {
         for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
             if (chains[ability].Any()) hold(static_cast<int>(TreeSlot::Alt) + ability, tree.abilities[ability], ChampionMoves::AbilityEquipSlotOf[ability]);
         if (support.Any()) hold(static_cast<int>(TreeSlot::Support), tree.support, ChampionMoves::SupportEquipSlot);
-        if (!tree.draws.clips.empty()) hold(Draw, tree.draw, NoEquip);
+        if (const auto [play, draws] = DrawFor(tree, doings); !draws.clips.empty()) hold(Draw, play, NoEquip);
         for (const auto& slot : deviceSlots)
             if (slot.chain.Any()) hold(slot.child, slot.play, slot.equip);
     }

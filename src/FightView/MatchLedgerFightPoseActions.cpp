@@ -568,19 +568,38 @@ namespace MatchLedger::FightPose {
             return shown;
         }
 
+        DrawBranch DrawFor(const ChampionMoves::TreePlays& tree, const Doings& doings) {
+            // The camera is back in the eyes this soon after the end of a use that had it outside.
+            constexpr float ComesBack = 0.3f;
+            for (const ChampionMoves::OwnDraw& own : tree.ownDraws) {
+                if (doings.drawn == FLT_MAX) break;
+                const auto use = LatestUse(doings, static_cast<std::size_t>(own.ability), doings.drawn);
+                if (!use || doings.drawn > use->end + ComesBack) continue;
+                const auto tells = [&](const FlashRecord& record) {
+                    constexpr std::uint8_t Generic4 = 0x53;
+                    if (record.player != doings.slot || record.slot != ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(own.ability)]) return false;
+                    return own.after == ChampionMoves::DrawnAfter::Hit ? Is(record, EventCode::Hit) : record.code == Generic4 && (record.packed >> 24) >> 1 == 1;
+                };
+                if (own.after == ChampionMoves::DrawnAfter::Use || std::ranges::any_of(Window(doings.flash, use->start, doings.drawn), tells)) return {own.play, own.clips};
+            }
+            return {tree.draw, tree.draws};
+        }
+
         ChainClip DrawShown(const Clips& clips, const ChampionMoves::TreePlays& tree, const ToggleState& toggle, const Motion& motion, const Doings& doings, float clock) {
             ChainClip shown;
-            if (doings.drawn > clock || tree.draws.clips.empty()) return shown;
+            if (doings.drawn > clock) return shown;
+            const auto [play, draws] = DrawFor(tree, doings);
+            if (draws.clips.empty()) return shown;
             const ReloadEvent event{doings.drawn, 0, AmmoAt(doings, doings.drawn, 0).value_or(-1)};
-            const auto [clip, when] = ReloadClipFor(tree.draws, -1, event, ReloadStateAt(tree.draws, toggle, motion, doings, event, clock));
+            const auto [clip, when] = ReloadClipFor(draws, -1, event, ReloadStateAt(draws, toggle, motion, doings, event, clock));
             const float seconds = SecondsOf(clips, clip);
             if (seconds <= 0) return shown;
             shown.clip = clip;
             shown.time = (std::min)((clock - event.at) * when.rate, LastFrame(seconds));
             shown.began = shown.started = shown.took = event.at;
             shown.left = event.at + seconds / when.rate;
-            shown.blendIn = tree.draw.blendIn;
-            shown.blendOut = tree.draw.blendOut;
+            shown.blendIn = play.blendIn;
+            shown.blendOut = play.blendOut;
             shown.weight = shown.WeightAt(clock);
             return shown;
         }

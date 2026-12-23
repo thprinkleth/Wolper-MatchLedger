@@ -2387,6 +2387,23 @@ namespace MatchLedger::ChampionAssets::Detail {
         return spinners;
     }
 
+    // What a champion's own device-slot node draws the weapon with after an ability (its OnRetrieve).
+    struct OwnDrawRule {
+        std::string_view nodeClass;
+        ChampionMoves::TreeSlot child;
+        int ability; // As AbilityChains.
+        ChampionMoves::DrawnAfter after = ChampionMoves::DrawnAfter::Use;
+    };
+
+    constexpr std::array OwnDrawRules = {
+        OwnDrawRule{"tganimblendbypaladinscharacter_azaan", static_cast<ChampionMoves::TreeSlot>(11), 2},
+        OwnDrawRule{"tganimblendbypaladinscharacter_azaan", static_cast<ChampionMoves::TreeSlot>(12), 3},
+        OwnDrawRule{"tganimblendbypaladinscharacter_flak", static_cast<ChampionMoves::TreeSlot>(11), 2, ChampionMoves::DrawnAfter::Hit},
+        OwnDrawRule{"tganimblendbypaladinscharacter_darklord", static_cast<ChampionMoves::TreeSlot>(14), 3, ChampionMoves::DrawnAfter::Kill},
+        OwnDrawRule{"tganimblendbypaladinscharacter_drogoz", ChampionMoves::TreeSlot::Ultimate, 3},
+        OwnDrawRule{"tganimblendbypaladinscharacter_barriertank", ChampionMoves::TreeSlot::Ultimate, 3},
+    };
+
     // A tree that can't be read leaves every slot empty, which only leaves the abilities without clips.
     ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands) {
         ChampionMoves::TreeSlots slots;
@@ -2447,7 +2464,16 @@ namespace MatchLedger::ChampionAssets::Detail {
                     CollectGaits(file, speeds, {}, 0, seen, slots.gaits);
             }
             if (reload >= 0) reader.Reload(reload, slots.reload);
-            if (hands) reader.Reload(holderOf(ChampionMoves::TreeSlot::Retrieve).second, slots.draw);
+            if (hands && !nodes.empty()) {
+                reader.Reload(holderOf(ChampionMoves::TreeSlot::Retrieve).second, slots.draw);
+                for (const OwnDrawRule& rule : OwnDrawRules) {
+                    if (file.At(nodes.front())->className != rule.nodeClass) continue;
+                    const auto [holder, child] = holderOf(rule.child);
+                    if (child < 0) continue;
+                    slots.ownDraws.push_back({rule.ability, rule.after, playOf(holder, static_cast<std::size_t>(rule.child)), {}});
+                    reader.Reload(child, slots.ownDraws.back().clips);
+                }
+            }
             if (fire >= 0) {
                 slots.shots = reader.Shots(fire);
                 slots.shots.resetsOnReload = reader.GoesToFirstStance(reload);

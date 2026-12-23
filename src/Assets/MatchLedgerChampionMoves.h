@@ -345,6 +345,25 @@ namespace MatchLedger::ChampionMoves {
         DurationFit fit;
     };
 
+    // Which of an ability's uses a draw of its own follows.
+    enum class DrawnAfter : std::uint8_t {
+        Use,
+        Hit,
+        Kill, // By the last hit.
+    };
+
+    // What draws the weapon in place of the retrieve slot as the view comes back from an ability, by the rule of the
+    // champion's device-slot node: a child for nothing else, or the ability's own clip over again.
+    template<typename Branch>
+    struct OwnDrawOf {
+        int ability = -1; // As AbilityChains.
+        DrawnAfter after = DrawnAfter::Use;
+        SlotPlay play;
+        Branch clips;
+    };
+
+    using OwnDrawNames = OwnDrawOf<ReloadNames>;
+
     // First person: what the tree's nodes above its additives switch on, as bits of TreeSlot, or of a champion's own child of
     // the device-slot node (DeviceSlot::child) taken as one. While a slot in stillsRun plays, the run additive (add_run_*)
     // gives way to a still one, and the same for the jump additive (add_jump*, or add_fire_jump's few centimetres); a fall or a
@@ -661,7 +680,8 @@ namespace MatchLedger::ChampionMoves {
         float flyingWindow = 0;
         float flyingBlend = 0;
         ReloadNames reload;
-        ReloadNames draw; // First person only.
+        ReloadNames draw;                   // First person only.
+        std::vector<OwnDrawNames> ownDraws; // First person only.
         ToggleNames toggled;
         // What the shot of a weapon charged by holding plays by how far the charge got (TgAnimBlendByPercent): each clip
         // with its share of a full charge, in the node's order. The same for the support device, as Imani's fire stance.
@@ -828,6 +848,8 @@ namespace MatchLedger::ChampionMoves {
         DurationFit fit;
     };
 
+    using OwnDraw = OwnDrawOf<Reload>;
+
     // The tree's toggles while on. The stance's idle is -1 when the tree has no such stance, and its other clips are the
     // usual stance's where it has none of its own.
     struct Toggled {
@@ -860,6 +882,7 @@ namespace MatchLedger::ChampionMoves {
         // First person: what raises the weapon as the hands come back into view.
         SlotPlay draw;
         Reload draws;
+        std::vector<OwnDraw> ownDraws;
         Toggled toggled;
         SlotPlay support;
         std::vector<std::pair<float, int>> fireByCharge, supportByCharge; // As TreeSlots's.

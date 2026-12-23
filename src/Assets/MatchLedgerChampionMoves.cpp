@@ -606,6 +606,8 @@ namespace MatchLedger::ChampionMoves {
             plays.shots = ReadShots(clips, slots.shots);
             plays.reloads = branchOf(slots.reload);
             plays.draws = branchOf(slots.draw);
+            for (const OwnDrawNames& draw : slots.ownDraws)
+                plays.ownDraws.push_back({draw.ability, draw.after, draw.play, branchOf(draw.clips)});
             plays.stance.idle = find(slots.stance.idle);
             for (int direction = 0; direction < RunDirections; ++direction)
                 plays.stance.run[direction] = find(slots.stance.run[direction]);
@@ -991,6 +993,7 @@ namespace MatchLedger::ChampionMoves {
             split.tree.draw = playOf(TreeSlot::Retrieve);
             split.tree.support = playOf(TreeSlot::Support);
             if (!hasSlot(TreeSlot::Retrieve)) split.tree.draws.clips.clear();
+            split.tree.ownDraws.clear();
             if (hasSlot(TreeSlot::Support)) split.support = moves.support;
             for (std::size_t ability = 0; ability < AbilitySlots; ++ability) {
                 const int child = static_cast<int>(TreeSlot::Alt) + static_cast<int>(ability);

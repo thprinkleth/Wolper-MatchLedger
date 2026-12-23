@@ -471,7 +471,14 @@ namespace MatchLedger::FightPose::Detail {
     ReloadState ReloadStateAt(const ChampionMoves::Reload& reload, const ToggleState& toggle, const Motion& motion, const Doings& doings, const ReloadEvent& event, float clock);
     // A reload's clip from its start, which gives way early at `cutAt`, where something else took its slot over.
     ChainClip ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float clock, float cutAt = FLT_MAX);
-    // What raises the weapon as the camera comes back into the player's eyes (Doings::drawn).
+    // What raises the weapon as the camera comes back into the player's eyes (Doings::drawn): the retrieve slot's branch, or
+    // after some abilities one of their own (TreePlays::ownDraws).
+    struct DrawBranch {
+        const ChampionMoves::SlotPlay& play;
+        const ChampionMoves::Reload& draws;
+    };
+
+    DrawBranch DrawFor(const ChampionMoves::TreePlays& tree, const Doings& doings);
     ChainClip DrawShown(const Clips& clips, const ChampionMoves::TreePlays& tree, const ToggleState& toggle, const Motion& motion, const Doings& doings, float clock);
     std::array<std::optional<DroneLife>, 2> DroneLives(const Doings& doings, float clock);
     void AddDrones(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::Drone>& drones, const Doings& doings, float clock);
