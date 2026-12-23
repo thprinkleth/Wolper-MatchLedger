@@ -25,6 +25,7 @@ namespace MatchLedger {
 
     // Event byte values verified in docs/NativeTelemetry.md.
     enum class EventCode : unsigned {
+        Targeting = 0x01, // The same as a player takes aim with an ability and as they stop.
         BuildUp = 0x02,
         Fire = 0x03,
         Hit = 0x04,

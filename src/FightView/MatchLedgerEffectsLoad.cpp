@@ -166,17 +166,24 @@ namespace MatchLedger::Effects::Detail {
             return sums;
         }
 
-        // A life integral's own integral at the same steps.
-        std::vector<std::array<float, 3>> SumOf(const std::vector<std::array<float, 3>>& integral) {
-            if (integral.empty()) return {};
-            std::vector<std::array<float, 3>> sums{{0, 0, 0}};
-            for (std::size_t i = 1; i < integral.size(); ++i) {
-                std::array<float, 3> next = sums.back();
-                for (std::size_t axis = 0; axis < 3; ++axis)
-                    next[axis] += (integral[i - 1][axis] + integral[i][axis]) * (0.5f / LifeIntegralSteps);
-                sums.push_back(next);
+        // How far a particle has got at the same steps whose speed has grown to `speeds`, evenly with its life when there are
+        // none, and is scaled by a multiplier over that life.
+        std::vector<std::array<float, 3>> ReachOf(const std::vector<std::array<float, 3>>& speeds, const Curve& multiplier) {
+            const auto speedAt = [&](int step) {
+                const float share = static_cast<float>(step) / LifeIntegralSteps;
+                const Vec3 by = VectorAt(multiplier, share, 0.5f, {1, 1, 1});
+                if (speeds.empty()) return by * share;
+                const auto& speed = speeds[static_cast<std::size_t>(step)];
+                return Vec3{speed[0] * by.x, speed[1] * by.y, speed[2] * by.z};
+            };
+
+            std::vector<std::array<float, 3>> reached{{0, 0, 0}};
+            Vec3 sum;
+            for (int i = 1; i <= LifeIntegralSteps; ++i) {
+                sum = sum + (speedAt(i - 1) + speedAt(i)) * (0.5f / LifeIntegralSteps);
+                reached.push_back({sum.x, sum.y, sum.z});
             }
-            return sums;
+            return reached;
         }
 
         // Every particle parameter distribution an emitter's modules name, by the tool's reference and path.
@@ -917,8 +924,10 @@ namespace MatchLedger::Effects::Detail {
                 if (!emitter.velocityLifeAbsolute) emitter.velocityLifeIntegral = LifeIntegral(emitter.velocityLife);
                 emitter.rotationLifeIntegral = LifeIntegral(emitter.rotationRateLife);
                 emitter.meshRotationLifeIntegral = LifeIntegral(emitter.meshRotationRateLife);
+                const Curve speedLife = emitter.velocityLifeAbsolute ? Curve{} : emitter.velocityLife;
+                if (emitter.acceleration.Present() && speedLife.Present()) emitter.accelerationReach = ReachOf({}, speedLife);
                 emitter.accelerationLifeSpeed = LifeIntegral(emitter.accelerationLife);
-                emitter.accelerationLifeReach = SumOf(emitter.accelerationLifeSpeed);
+                if (emitter.accelerationLife.Present()) emitter.accelerationLifeReach = ReachOf(emitter.accelerationLifeSpeed, speedLife);
                 system.collides = system.collides || emitter.collision.on;
                 system.emitters.push_back(std::move(emitter));
                 byName.try_emplace(Lower(name), system.emitters.size() - 1);

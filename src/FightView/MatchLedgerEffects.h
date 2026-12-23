@@ -277,10 +277,12 @@ namespace MatchLedger::Effects {
         // out from its middle this way.
         Curve directLocation, directOffset;
         bool velocityInWorld = false, accelerationInWorld = false;
-        // Velocity over life as a multiplier, with its integral over relative life sampled at even steps for where a particle has got to.
+        // Velocity over life as a multiplier, with its integral over relative life sampled at even steps for where a particle
+        // has got to. It scales what a steady acceleration has added too: accelerationReach is how far that has carried a
+        // particle by each step, per second squared of its life.
         Curve velocityLife;
         bool velocityLifeAbsolute = false;
-        std::vector<std::array<float, 3>> velocityLifeIntegral;
+        std::vector<std::array<float, 3>> velocityLifeIntegral, accelerationReach;
         // Acceleration added over life (ParticleModuleAccelerationOverLifetime), with the speed and the distance it has given
         // by each step of relative life, per second and per second squared of the particle's life: arrows a skin leaves
         // stuck in a wall hang there for half their life, then drop.
@@ -507,10 +509,11 @@ namespace MatchLedger::Effects {
         // them all and checks none.
         float fromEye = 0;
         // What plays on the first-person weapon the game draws through that mesh's own lens (TgSpecialFx.AdjustEffectFOV),
-        // narrower than the view's: seen from lensEye looking along lensAhead (a unit vector), its particles reach this many
-        // times as far across the view and are as many times their size. 1 for anything else.
+        // narrower than the view's: `at` is where the hands show it, and its axes reach this many times as far across the
+        // view, square to lensAhead (a unit vector). 1 for anything else.
         float lens = 1;
-        Vec3 lensEye, lensAhead{1, 0, 0};
+        Vec3 lensAhead{1, 0, 0};
+        bool onHands = false; // On that weapon, which hides only what of it is farther from the eye.
         bool operator==(const Placement&) const = default;
     };
 
@@ -518,7 +521,7 @@ namespace MatchLedger::Effects {
     // own, as the game's shaders take them; FallbackColor gives what the plain drawing paints.
     struct Sprite {
         Vec3 at;
-        Vec3 axis; // Along velocity, or the locked axis; zero for none.
+        Vec3 axis; // How far it went in the game's last frame, or the locked axis; zero for none.
         float width = 0, height = 0, rotation = 0;
         float towardEye = 0; // Engine units it is drawn nearer the eye than it stands, further when negative.
         std::array<float, 4> color{}, dynamic{1, 1, 1, 1};

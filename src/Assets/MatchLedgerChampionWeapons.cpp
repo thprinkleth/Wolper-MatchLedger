@@ -232,7 +232,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         constexpr std::string_view Lettered = "tracerbeam", Numbered = "firemode";
         constexpr std::array MarkGroups = {WallGroup, PlainWallGroup, FireSpitGroup, PyromaniaGroup, GenericGroup};
         AssemblyEffects found;
-        const Json row = assembly ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly) : Json();
+        const Json row = AssemblyWithEffects(call, assembly);
         if (!row.is_object()) return found;
         const auto nameOf = [&](int resource) -> const std::string& {
             auto known = groupNames.find(resource);
@@ -527,7 +527,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // A champion's held weapon, and the slot value its list gives a device of theirs.
 
     bool AssemblyNamesSlot(const Call& call, int assembly, int slotValue) {
-        const Json row = assembly ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly) : Json();
+        const Json row = AssemblyWithEffects(call, assembly);
         if (!row.is_object()) return false;
         const Json rows = row.value("DATA_SET_ASM_MESH_FXS", Json::array());
         return std::any_of(rows.begin(), rows.end(), [slotValue](const Json& effect) { return IntOf(effect, "SLOT_VALUE_ID") == slotValue; });
@@ -553,10 +553,12 @@ namespace MatchLedger::ChampionAssets::Detail {
         const Owner owner = !IntOf(device, ThirdPersonModel) && !IntOf(device, FirstPersonModel) && ownerOf ? ownerOf() : Owner{};
         const bool borrows = owner.weapon.is_object();
         const Json& shownOn = borrows ? owner.weapon : device;
+        const int shownModel = WornAssembly(call, IntOf(shownOn, ThirdPersonModel), skins);
+        const int ownModel = WornAssembly(call, IntOf(shownOn, FirstPersonModel), skins);
         int slotValue = WeaponSlotValue;
         if (borrows) {
             const bool ability = std::find(AbilitySlotValues.begin(), AbilitySlotValues.end(), owner.slotValue) != AbilitySlotValues.end();
-            const bool named = AssemblyNamesSlot(call, IntOf(shownOn, ThirdPersonModel), owner.slotValue) || AssemblyNamesSlot(call, IntOf(shownOn, FirstPersonModel), owner.slotValue);
+            const bool named = AssemblyNamesSlot(call, shownModel, owner.slotValue) || AssemblyNamesSlot(call, ownModel, owner.slotValue);
             if (ability || named) slotValue = owner.slotValue;
         }
 
@@ -581,7 +583,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::map<int, AssemblyEffects> projectileEffects;
         std::optional<AssemblyEffects> weaponEffects, ownWeaponEffects;
         const auto swaps = SkinEffectSwaps(call, skins);
-        const auto wornProjectile = [&](const Json& projectile) { return WornAssembly(call, WornAssembly(call, IntOf(projectile, "ASM_ID"), skins.weaponSkin), skins.skin); };
+        const auto wornProjectile = [&](const Json& projectile) { return WornAssembly(call, IntOf(projectile, "ASM_ID"), skins); };
         const Json formRow = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(device, "DEVICE_FORM_CLASS_RES_ID"));
         const std::string formName = formRow.is_object() ? Lower(TextOf(formRow, "NAME")) : std::string();
         const bool ultimateSwaps = formName.ends_with("tgdeviceform_kinessainhand");
@@ -608,8 +610,8 @@ namespace MatchLedger::ChampionAssets::Detail {
 
         const auto lookOf = [&](ShotStyle& style, bool flies, const Json& projectile, std::size_t modeIndex, ProjectileRows classRows, Laying weaponMarks) {
             try {
-                if (!weaponEffects) weaponEffects = EffectsOfAssembly(call, IntOf(shownOn, ThirdPersonModel), 1, groupNames, swaps, slotValue, scriptTracer);
-                if (!ownWeaponEffects) ownWeaponEffects = EffectsOfAssembly(call, IntOf(shownOn, FirstPersonModel), 1, groupNames, swaps, slotValue, scriptTracer);
+                if (!weaponEffects) weaponEffects = EffectsOfAssembly(call, shownModel, 1, groupNames, swaps, slotValue, scriptTracer);
+                if (!ownWeaponEffects) ownWeaponEffects = EffectsOfAssembly(call, ownModel, 1, groupNames, swaps, slotValue, scriptTracer);
                 const int assembly = flies && projectile.is_object() ? wornProjectile(projectile) : 0;
                 if (assembly && !projectileEffects.contains(assembly)) projectileEffects[assembly] = EffectsOfAssembly(call, assembly, FloatOf(projectile, "DRAW_SCALE", 1), groupNames, swaps);
                 const AssemblyEffects& ofProjectile = assembly ? projectileEffects[assembly] : AssemblyEffects{};

@@ -408,7 +408,7 @@ namespace MatchLedger::Ui::Detail {
             hands.settings.body.push_back(form);
             hands.settings.weapon.push_back(form);
         }
-        if (const auto body = AimingBodyAt(track->second, static_cast<float>(clock))) hands.body = body->at;
+        hands.lit = LightFadeOf(track->second, player.id, clock);
         return hands;
     }
 
@@ -543,10 +543,17 @@ namespace MatchLedger::Ui::Detail {
         return kept.lead;
     }
 
+    namespace {
+        float LastBackInEyes(const FightPose::Doings& doings, double moment);
+    }
+
     FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock) {
         FightPose::Doings doings = DoingsOf(s, id);
         // TgDevice.StartReload gives a reload this much more anywhere but on a dedicated server.
         doings.reloadLonger = 0.1f;
+        // The server's 24 ticks a second, and what the recording's moments may be off.
+        doings.stopsLater = 1.0f / 24 + 0.008f;
+        doings.drawn = LastBackInEyes(doings, clock);
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;
@@ -613,11 +620,35 @@ namespace MatchLedger::Ui::Detail {
             return Outside::No;
         }
 
+        float InSeconds(Outside from) {
+            return from == Outside::Mount ? 0.1f : 0.2f;
+        }
+
+        // When the camera last came back into a player's eyes by a moment, FLT_MAX for not within the time a weapon takes to
+        // raise. TgWeaponMeshActor shows the hands and raises the weapon once the camera is this near to them.
+        float LastBackInEyes(const FightPose::Doings& doings, double moment) {
+            // The shortest the camera stays out is longer than a step.
+            constexpr double LongestDraw = 1.8, Step = 0.3, Settled = 0.001;
+            constexpr float ShownFrom = 0.05f;
+            const FightPose::Track track{doings.points};
+            const auto outside = [&](double at) { return OutsideEyesAt(&track, doings, at, false, std::nullopt) != Outside::No; };
+            if (outside(moment)) return FLT_MAX;
+            double out = std::floor(moment / Step) * Step;
+            for (; !outside(out); out -= Step)
+                if (out < moment - LongestDraw) return FLT_MAX;
+            for (double in = (std::min)(out + Step, moment); in - out > Settled;) {
+                const double middle = (out + in) / 2;
+                (outside(middle) ? out : in) = middle;
+            }
+            const CameraOut left = CameraOutAt(&track, doings, out, false, std::nullopt);
+            return static_cast<float>(out + (std::max)(left.share - ShownFrom, 0.0f) * InSeconds(left.why));
+        }
+
     } // namespace
 
     CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, const std::optional<std::pair<float, float>>& onPawn) {
         constexpr double Step = 1.0 / 60;
-        constexpr float OutSeconds = 0.2f, InSeconds = 0.2f, InOffMountSeconds = 0.1f;
+        constexpr float OutSeconds = 0.2f;
         // Longer than any move, so the share is settled where the walk starts.
         constexpr int Steps = CameraMoveSteps;
         const double last = std::floor(moment / Step);
@@ -628,7 +659,7 @@ namespace MatchLedger::Ui::Detail {
                 out.share = (std::min)(1.0f, out.share + static_cast<float>(seconds) / OutSeconds);
                 out.why = wanted;
             } else {
-                out.share = (std::max)(0.0f, out.share - static_cast<float>(seconds) / (out.why == Outside::Mount ? InOffMountSeconds : InSeconds));
+                out.share = (std::max)(0.0f, out.share - static_cast<float>(seconds) / InSeconds(out.why));
             }
         };
 

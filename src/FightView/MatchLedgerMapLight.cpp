@@ -57,6 +57,10 @@ namespace MatchLedger::MapLight {
             return {0.282095f, -0.488603f * y, 0.488603f * z, -0.488603f * x, 1.092548f * x * y, -1.092548f * y * z, 0.315392f * (3 * z * z - 1), -1.092548f * x * z, 0.546274f * (x * x - y * y)};
         }
 
+        float Brightness(const Color& color) {
+            return 0.3f * color[0] + 0.59f * color[1] + 0.11f * color[2];
+        }
+
         void AddFrom(Harmonics& light, const std::array<float, 3>& from, const Color& color, float weight) {
             const auto basis = Basis(from);
             for (std::size_t channel = 0; channel < 3; ++channel)
@@ -156,6 +160,32 @@ namespace MatchLedger::MapLight {
         Harmonics even{};
         AddSky(even, {Ambient, Ambient, Ambient}, {Ambient, Ambient, Ambient}, 1);
         return Packed({0.4f / length, 0.3f / length, 0.8f / length}, {Sun, Sun, Sun}, even, 1);
+    }
+
+    Light Between(const Light& from, const Light& to, float share) {
+        const float fromStrength = Brightness(from.color) * (1 - share), toStrength = Brightness(to.color) * share;
+        const auto direction = [&](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+            std::array<float, 3> along{};
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                along[axis] = a[axis] * fromStrength + b[axis] * toStrength;
+            const float length = std::sqrt(along[0] * along[0] + along[1] * along[1] + along[2] * along[2]);
+            if (length < 1e-5f) return share < 0.5f ? a : b;
+            for (float& axis : along)
+                axis /= length;
+            return along;
+        };
+
+        Light light;
+        light.toLight = direction(from.toLight, to.toLight);
+        light.toShadowLight = direction(from.toShadowLight, to.toShadowLight);
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            light.color[channel] = std::lerp(from.color[channel], to.color[channel], share);
+            light.shadow[channel] = std::lerp(from.shadow[channel], to.shadow[channel], share);
+        }
+        for (std::size_t row = 0; row < light.harmonics.size(); ++row)
+            for (std::size_t column = 0; column < light.harmonics[row].size(); ++column)
+                light.harmonics[row][column] = std::lerp(from.harmonics[row][column], to.harmonics[row][column], share);
+        return light;
     }
 
     Field::Field(std::vector<Sample> samples, std::vector<Sun> suns, std::vector<Sky> skies, std::vector<Lamp> lamps, const Settings& settings) : samples_(std::move(samples)), suns_(std::move(suns)), skies_(std::move(skies)), lamps_(std::move(lamps)), settings_(settings) {
@@ -324,7 +354,7 @@ namespace MatchLedger::MapLight {
         // The engine takes the strongest direction out as one light and leaves the rest as harmonics.
         std::array<float, 9> brightness{};
         for (std::size_t band = 0; band < 9; ++band)
-            brightness[band] = 0.3f * light[0][band] + 0.59f * light[1][band] + 0.11f * light[2][band];
+            brightness[band] = Brightness({light[0][band], light[1][band], light[2][band]});
         std::array<float, 3> toLight{-brightness[3], -brightness[1], brightness[2]};
         const float lengthSquared = toLight[0] * toLight[0] + toLight[1] * toLight[1] + toLight[2] * toLight[2];
         const float contrast = character ? settings_.lightingContrast : 1;
