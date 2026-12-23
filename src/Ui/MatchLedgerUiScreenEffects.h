@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -22,5 +24,13 @@ namespace MatchLedger::Ui::Detail {
     void PlaceScreenEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad);
     // The systems of low health, healing and the statuses, which any match can show.
     std::span<const Effects::Placed> CommonScreenEffects();
+
+    // The eighth of a turn a hit on the player of a slot came from, counted from the right round by the front, as their
+    // camera sorts it (TgPlayerCamera.TakeHit). None for any other record, or where one of the two places isn't known.
+    std::optional<int> HitSideOf(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int slot, const CombatRecord& record);
+    // What everything drawn at random for a hit comes from.
+    std::uint32_t SeedOfHit(std::span<const CombatRecord> combat, const CombatRecord& record);
+    // Throws a player's own arms about as the last hit on them does (TgWeaponMeshActor.PlayHitReaction).
+    void AddLastHit(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int player, const ChampionAssets::Hands& hands, double moment, ChampionModel::Pose& pose);
 
 } // namespace MatchLedger::Ui::Detail

@@ -1170,6 +1170,19 @@ namespace MatchLedger::FightPose {
                 if (decided[static_cast<std::size_t>(each)].second) pose.Hide(decided[static_cast<std::size_t>(each)].first);
         }
 
+        std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength) {
+            const float half = Looped(360, degrees) * std::numbers::pi_v<float> / 360;
+            const float sr = std::sin(half * axis[0]), cr = std::cos(half * axis[0]);
+            const float sp = std::sin(half * axis[1]), cp = std::cos(half * axis[1]);
+            const float sy = std::sin(half * axis[2]), cy = std::cos(half * axis[2]);
+            const float x = cr * sp * sy - sr * cp * cy, y = -cr * sp * cy - sr * cp * sy, z = cr * cp * sy - sr * sp * cy, w = cr * cp * cy + sr * sp * sy;
+            const float side = w < 0 ? -strength : strength;
+            const std::array<float, 4> turn{-x * side, -z * side, -y * side, 1 - strength + w * side};
+            const float length = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2] + turn[3] * turn[3]);
+            if (length <= 0) return {0, 0, 0, 1};
+            return {turn[0] / length, turn[1] / length, turn[2] / length, turn[3] / length};
+        }
+
         namespace {
             // The aim offset of the tree's branch that plays, and of the standing one, by how calm it is, as much as that one
             // hasn't blended in yet: an ultimate's clip has none, and Imani's flame cannon leans her by a profile of its own.
@@ -1198,21 +1211,6 @@ namespace MatchLedger::FightPose {
 
                 const auto slot = shown.support ? ChampionMoves::TreeSlot::Support : static_cast<ChampionMoves::TreeSlot>(static_cast<int>(ChampionMoves::TreeSlot::Alt) + (std::max)(shown.ability, 0));
                 add(shown.deviceSlot >= 0 ? moves.deviceSlots[static_cast<std::size_t>(shown.deviceSlot)].aim : moves.aims[static_cast<std::size_t>(slot)], share);
-            }
-
-            // The engine's rotator of an angle about a control's axis (roll about its x, pitch about its y, yaw about its z) as
-            // a turn in the exported clips' axes, which swap the engine's y and z, `strength` of the way from none.
-            std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength) {
-                const float half = Looped(360, degrees) * std::numbers::pi_v<float> / 360;
-                const float sr = std::sin(half * axis[0]), cr = std::cos(half * axis[0]);
-                const float sp = std::sin(half * axis[1]), cp = std::cos(half * axis[1]);
-                const float sy = std::sin(half * axis[2]), cy = std::cos(half * axis[2]);
-                const float x = cr * sp * sy - sr * cp * cy, y = -cr * sp * cy - sr * cp * sy, z = cr * cp * sy - sr * sp * cy, w = cr * cp * cy + sr * sp * sy;
-                const float side = w < 0 ? -strength : strength;
-                const std::array<float, 4> turn{-x * side, -z * side, -y * side, 1 - strength + w * side};
-                const float length = std::sqrt(turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2] + turn[3] * turn[3]);
-                if (length <= 0) return {0, 0, 0, 1};
-                return {turn[0] / length, turn[1] / length, turn[2] / length, turn[3] / length};
             }
 
             // The tree's control that rolls a joint as the pawn travels, by as much as its clips show of the whole body.
@@ -1523,8 +1521,7 @@ namespace MatchLedger::FightPose {
         // root by the node's share of the tree, and its aim offsets aim from there).
         const float lag = turned.degrees * turned.share;
         if (lag == 0) return intoPosture({pose, yaw});
-        pose.twistJoint = moves.upperBody;
-        pose.twistDegrees = lag;
+        pose.TurnInModel({moves.upperBody, ControlTurn({0, 0, 1}, lag, 1)});
         return intoPosture({pose, yaw - lag});
     }
 

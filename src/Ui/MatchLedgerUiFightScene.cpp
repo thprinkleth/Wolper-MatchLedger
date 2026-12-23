@@ -2983,7 +2983,7 @@ namespace MatchLedger::Ui::Detail {
         }
 
         FightPose::ViewShake ShakeOfEyes(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int watching, double clock, bool mayLoad) {
-            constexpr float Sector = std::numbers::pi_v<float> / 4, FullShakeDamage = 12000, Weakest = 0.25f, AxeHitsFresh = 10;
+            constexpr float FullShakeDamage = 12000, Weakest = 0.25f, AxeHitsFresh = 10;
             constexpr std::uint8_t WeaponEquip = 1, UltimateEquip = 2, FEquip = 4, FireCode = 0x03, Generic1Code = 0x50;
             FightPose::ViewShake shake;
             const auto own = tracks.find(watching);
@@ -3014,25 +3014,16 @@ namespace MatchLedger::Ui::Detail {
             };
 
             for (const CombatRecord& record : Window(combat, now - longest, now)) {
-                if (!HitCode(record) || record.target != slot || record.source == record.target || record.amount <= 0) continue;
-                const auto seed = static_cast<std::uint32_t>(&record - combat.data());
+                const auto side = HitSideOf(s, tracks, slot, record);
+                if (!side) continue;
+                const auto seed = SeedOfHit(combat, record);
                 if (axeHit(record)) {
                     const auto before = Window(combat, record.at - AxeHitsFresh, std::nextafter(record.at, -FLT_MAX));
                     const bool fresh = std::none_of(before.begin(), before.end(), [&](const CombatRecord& other) { return HitCode(other) && other.source == record.source && other.target == record.target && other.device == record.device; });
                     FightPose::AddShake(fresh ? shakes->axeFirstHit : shakes->axeHit, now - record.at, 1, seed ^ 0x4100u, shake);
                 }
-                const auto source = tracks.find(PlayerOfSlot(s, record.source));
-                const TrackRecord* from = source == tracks.end() ? nullptr : FightPose::PointAt(source->second, record.at);
-                const TrackRecord* at = FightPose::PointAt(own->second, record.at);
-                if (!from || !at) continue;
-                const float yaw = static_cast<float>(at->yaw) * std::numbers::pi_v<float> / 180;
-                const float dx = from->x - at->x, dy = from->y - at->y;
-                const float ahead = dx * std::cos(yaw) + dy * std::sin(yaw), right = dy * std::cos(yaw) - dx * std::sin(yaw);
-                const float turned = std::atan2(ahead, right) / Sector;
-                const int below = static_cast<int>(std::floor(turned));
-                const int side = ((turned - static_cast<float>(below) <= 0.5f ? below : below + 1) % 8 + 8) % 8;
                 const float scale = std::clamp(record.amount / FullShakeDamage, Weakest, 1.0f);
-                FightPose::AddShake(shakes->hits[static_cast<std::size_t>(side)], now - record.at, scale, seed, shake);
+                FightPose::AddShake(shakes->hits[static_cast<std::size_t>(*side)], now - record.at, scale, seed, shake);
             }
             const auto flashes = s.streams->Flash().View();
             for (const FlashRecord& event : Window(flashes, now - longest, now)) {

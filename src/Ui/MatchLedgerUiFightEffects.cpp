@@ -1,6 +1,7 @@
 #include "Ui/MatchLedgerUiFightScene.h"
 #include "Ui/MatchLedgerUiOutlines.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
+#include "Ui/MatchLedgerUiScreenEffects.h"
 
 #include <algorithm>
 #include <array>
@@ -394,6 +395,7 @@ namespace MatchLedger::Ui::Detail {
         const auto doings = HandDoingsOf(s, player.id, acting);
         auto pose = FightPose::ChooseHands(*loaded.hands, track->second, doings, clock, lead);
         if (!pose.count) return std::nullopt;
+        AddLastHit(s, tracks, player.id, *loaded.hands, clock, pose);
         FightView::Hands hands{look, pose};
         hands.fieldOfView = LensOf(*loaded.hands, doings, acting);
         hands.settings = FightPose::ScriptedSettings(player.champion, doings, acting, true, [&] { return ClipAt(s, player, acting); });
@@ -463,8 +465,10 @@ namespace MatchLedger::Ui::Detail {
             auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
             camera.fieldOfView = scope.Narrowed(camera.fieldOfView);
             const auto doings = HandDoingsOf(s, player.id, acting);
-            const auto pose = FightPose::ChooseHands(*seen, track->second, doings, moment, lead);
-            return pose.count ? SocketThroughEyes(camera, *seen, LensOf(*seen, doings, acting) + scope.lensShift, pose, found->second, nullptr, 0, nullptr, behindEyes) : std::nullopt;
+            auto pose = FightPose::ChooseHands(*seen, track->second, doings, moment, lead);
+            if (!pose.count) return std::nullopt;
+            AddLastHit(s, tracks, player.id, *seen, moment, pose);
+            return SocketThroughEyes(camera, *seen, LensOf(*seen, doings, acting) + scope.lensShift, pose, found->second, nullptr, 0, nullptr, behindEyes);
         });
     }
 

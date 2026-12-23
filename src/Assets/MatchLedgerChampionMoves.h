@@ -523,6 +523,40 @@ namespace MatchLedger::ChampionMoves {
         float spinDown = 0;
     };
 
+    // Which way a hit throws a player's own arms, as TgPlayerCamera.TakeHit numbers where it came from.
+    enum class HitFrom {
+        Front,
+        Back,
+        Left,
+        Right,
+        Count
+    };
+
+    // How a hit throws a joint about: waves in the model's space that die out.
+    struct HitWaves {
+        float seconds = 0;
+        std::array<float, 3> turns{};     // Degrees of roll, pitch and yaw.
+        std::array<float, 3> turnRates{}; // Radians a second.
+        std::array<float, 3> moves{};     // Units along the engine's axes.
+        std::array<float, 3> moveRates{};
+    };
+
+    // Each hit draws every value anew between the two.
+    struct HitWavesRange {
+        HitWaves least;
+        HitWaves most;
+    };
+
+    // A control of a first-person tree that throws a joint about with all that hangs from it (TgSkelCon_HitReaction).
+    template <typename Joint>
+    struct HitReactionOf {
+        Joint joint{};
+        std::array<HitWavesRange, static_cast<std::size_t>(HitFrom::Count)> from{}; // By the side a hit comes from.
+    };
+
+    using HitReactionNames = HitReactionOf<std::string>;
+    using HitReaction = HitReactionOf<int>;
+
     // The tree's turn in place (TgAnimTurnInPlace). Standing, the legs keep their facing as the player turns and the upper
     // body turns back to where they look; once the turn passes a transition's angle less the threshold, that transition's
     // clip steps the legs round while the turn left winds down by the angle over the clip. Angles in degrees, right
@@ -618,6 +652,7 @@ namespace MatchLedger::ChampionMoves {
         // First person: the jump additive's fall node. Third person: the fall node of the idle slot's stance.
         FallBlends fallBlends;
         HelplessBlend helplessBlend;          // First person only.
+        std::vector<HitReactionNames> hitReactions; // First person only.
         // First person only: the clip the tree's slow-fall node (TgAnimNodeBlendBySlowFall) puts in the idle's place, as
         // Androxus glides, and the seconds it blends over. Empty without such a node.
         std::string glide;
@@ -986,6 +1021,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<JumpSwap> jumpSwaps; // As TreeSlots::jumpSwaps.
         FallBlends fallBlends;           // As TreeSlots::fallBlends.
         HelplessBlend helplessBlend;     // As TreeSlots::helplessBlend.
+        std::vector<HitReaction> hitReactions;
         int glide = -1;                  // As TreeSlots::glide.
         float glideBlend = 0;
         std::vector<Drone> drones; // As TreeSlots::drones.

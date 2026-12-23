@@ -6,7 +6,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
-#include <numbers>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -748,15 +747,14 @@ namespace MatchLedger::ChampionModel {
             }
         }
 
-        // The model's yaw goes the other way round its up axis (+Y) from a turn of the same angle.
-        void Twist(const Clips& clips, int joint, float degrees, Sample* local) {
-            const float half = -degrees * std::numbers::pi_v<float> / 360;
-            const __m128 about = _mm_setr_ps(0, std::sin(half), 0, std::cos(half));
-            const int parent = clips.parents[joint];
+        void TurnInModel(const Clips& clips, const Pose::ModelSpaceTurn& by, Sample* local) {
+            Sample& joint = local[by.joint];
+            const int parent = clips.parents[by.joint];
             const __m128 above = parent < 0 ? _mm_setr_ps(0, 0, 0, 1) : ModelTurn(clips, parent, [&](int at) { return local[at].rotation; });
             const __m128 undo = _mm_mul_ps(above, _mm_setr_ps(-1, -1, -1, 1));
-            const __m128 turned = MultiplyRotations(MultiplyRotations(MultiplyRotations(undo, about), above), Unit(local[joint].rotation));
-            local[joint].rotation = _mm_mul_ps(turned, _mm_set1_ps(RotationSteps));
+            const __m128 turned = MultiplyRotations(MultiplyRotations(MultiplyRotations(undo, _mm_loadu_ps(by.turn.data())), above), Unit(joint.rotation));
+            joint.rotation = _mm_mul_ps(turned, _mm_set1_ps(RotationSteps));
+            joint.translation = _mm_add_ps(joint.translation, Turned(undo, _mm_setr_ps(by.move[0], by.move[1], by.move[2], 0)));
         }
 
         bool LayeredPose(const Clips& clips, const Pose& pose, Sample* local);
@@ -766,7 +764,8 @@ namespace MatchLedger::ChampionModel {
             if (!LayeredPose(clips, pose, local)) return false;
             for (const PoseAim& aim : pose.aims)
                 if (aim.profile) ApplyAim(clips, *aim.profile, aim.pitch, local);
-            if (pose.twistJoint >= 0 && pose.twistJoint < static_cast<int>(clips.parents.size()) && pose.twistDegrees != 0) Twist(clips, pose.twistJoint, pose.twistDegrees, local);
+            for (int each = 0; each < pose.modelSpaceTurnCount; ++each)
+                if (const auto& turned = pose.modelSpaceTurns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) TurnInModel(clips, turned, local);
             for (int each = 0; each < pose.turnCount; ++each)
                 if (const auto& turned = pose.turns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) local[turned.joint].rotation = MultiplyRotations(local[turned.joint].rotation, _mm_loadu_ps(turned.turn.data()));
             return true;

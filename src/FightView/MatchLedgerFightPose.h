@@ -173,6 +173,9 @@ namespace MatchLedger::FightPose {
     // shows none, as on a mount. The recording has their doings `lead` seconds later than their game showed them
     // (Ui::ActionsLead), but how they moved, looked, jumped and landed as it was.
     ChampionModel::Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time, double lead = 0);
+    // Throws the arms and what they hold about as a hit does that came `since` seconds before. What the game draws at random
+    // for it comes from the seed.
+    void AddHitReaction(ChampionModel::Pose& pose, std::span<const ChampionMoves::HitReaction> reactions, ChampionMoves::HitFrom from, float damage, float since, std::uint32_t seed);
     // The deployables of the drones a player's latest ultimate put out that their first-person model shows instead, as
     // TgPawn_Churchill.DroneSpawned hides them from their own view. None when the hands have no drones.
     std::vector<std::int32_t> OwnDrones(const ChampionAssets::Hands& hands, const Doings& doings, float clock);

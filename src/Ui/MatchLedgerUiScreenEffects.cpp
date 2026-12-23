@@ -283,20 +283,7 @@ namespace MatchLedger::Ui::Detail {
                 AddToLens(status.placed, clock - status.start, status.until - status.start, 1, seed ^ static_cast<std::uint32_t>(status.start * 100) * 40503u, picture, mayLoad, &carrier);
         }
 
-        std::optional<int> HitSideOf(const FightPose::Track& own, const FightPose::Track* source, float at) {
-            constexpr float Sector = std::numbers::pi_v<float> / 4, Aspect = 1.77778f;
-            const TrackRecord* from = source ? FightPose::PointAt(*source, at) : nullptr;
-            const TrackRecord* eye = FightPose::PointAt(own, at);
-            if (!from || !eye) return std::nullopt;
-            const float yaw = static_cast<float>(eye->yaw) * std::numbers::pi_v<float> / 180;
-            const float dx = from->x - eye->x, dy = from->y - eye->y;
-            const float ahead = dx * std::cos(yaw) + dy * std::sin(yaw), right = dy * std::cos(yaw) - dx * std::sin(yaw);
-            const float turned = std::atan2(ahead * Aspect, right) / Sector;
-            const int below = static_cast<int>(std::floor(turned));
-            return ((turned - static_cast<float>(below) <= 0.5f ? below : below + 1) % 8 + 8) % 8;
-        }
-
-        void PlaceHitMarks(const Snapshot& s, int slot, const FightPose::Track& own, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
+        void PlaceHitMarks(const Snapshot& s, int slot, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
             constexpr float DegreesToRadians = 0.017453292f;
             constexpr float HitDistance = 500, HitLookBack = 10, HitLifeSpan = 10, PeakHalfLife = 1.5f, SumHalfLife = 0.6f, DecayStep = 0.07f, SumShare = 0.4f, PerPoint = 0.00125f, Unfelt = 0.15f;
             constexpr float CritSumShare = 0.2f, CritAt = 1000;
@@ -311,9 +298,7 @@ namespace MatchLedger::Ui::Detail {
             const float peakRate = -std::numbers::ln2_v<float> / PeakHalfLife, sumRate = -std::numbers::ln2_v<float> / SumHalfLife;
             const auto combat = s.streams->Combat().View();
             for (const CombatRecord& record : Window(combat, clock - HitLookBack, clock)) {
-                if (!HitCode(record) || record.target != slot || record.source == record.target || record.amount <= 0) continue;
-                const auto source = tracks.find(PlayerOfSlot(s, record.source));
-                const auto at = HitSideOf(own, source == tracks.end() ? nullptr : &source->second, record.at);
+                const auto at = HitSideOf(s, tracks, slot, record);
                 if (!at) continue;
                 // UpdateDecay: a whole second or more decays at once, anything shorter in steps of 0.07 s.
                 Side& side = sides[static_cast<std::size_t>(*at)];
@@ -333,7 +318,7 @@ namespace MatchLedger::Ui::Detail {
                 side.intensity = std::clamp((side.peak + (side.sum - side.peak) * SumShare) * PerPoint - Unfelt, 0.0f, 1.0f);
                 side.critical = side.peak + (side.sum - side.peak) * CritSumShare >= CritAt;
                 side.hitAt = record.at;
-                side.seed = static_cast<std::uint32_t>(&record - combat.data()) * 2654435761u ^ 0x5200u;
+                side.seed = SeedOfHit(combat, record) ^ 0x5200u;
             }
 
             static constexpr const char *Sides = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_CAM_Sides", *Corner = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_Corner_CAM", *Top = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_Top_CAM";
@@ -382,7 +367,45 @@ namespace MatchLedger::Ui::Detail {
             PlaceHealing(healing, seed, picture, mayLoad);
         }
         PlaceLowHealth(own.vitals.View(), healing, picture, mayLoad);
-        PlaceHitMarks(s, slot, track->second, tracks, picture, mayLoad);
+        PlaceHitMarks(s, slot, tracks, picture, mayLoad);
+    }
+
+    std::optional<int> HitSideOf(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int slot, const CombatRecord& record) {
+        constexpr float Sector = std::numbers::pi_v<float> / 4, Aspect = 1.77778f;
+        if (!HitCode(record) || record.target != slot || record.source == record.target || record.amount <= 0) return std::nullopt;
+        const auto own = tracks.find(PlayerOfSlot(s, record.target)), source = tracks.find(PlayerOfSlot(s, record.source));
+        if (own == tracks.end() || source == tracks.end()) return std::nullopt;
+        const TrackRecord* from = FightPose::PointAt(source->second, record.at);
+        const TrackRecord* eye = FightPose::PointAt(own->second, record.at);
+        if (!from || !eye) return std::nullopt;
+        const float yaw = static_cast<float>(eye->yaw) * std::numbers::pi_v<float> / 180;
+        const float dx = from->x - eye->x, dy = from->y - eye->y;
+        const float ahead = dx * std::cos(yaw) + dy * std::sin(yaw), right = dy * std::cos(yaw) - dx * std::sin(yaw);
+        const float turned = std::atan2(ahead * Aspect, right) / Sector;
+        const int below = static_cast<int>(std::floor(turned));
+        return ((turned - static_cast<float>(below) <= 0.5f ? below : below + 1) % 8 + 8) % 8;
+    }
+
+    std::uint32_t SeedOfHit(std::span<const CombatRecord> combat, const CombatRecord& record) {
+        return static_cast<std::uint32_t>(&record - combat.data()) * 2654435761u;
+    }
+
+    void AddLastHit(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int player, const ChampionAssets::Hands& hands, double moment, ChampionModel::Pose& pose) {
+        // Longer than any control throws them about.
+        constexpr float LookBack = 1;
+        using enum ChampionMoves::HitFrom;
+        constexpr std::array<ChampionMoves::HitFrom, 8> BySide{Right, Front, Front, Front, Left, Back, Back, Back};
+        if (hands.moves.hitReactions.empty() || !s.streams) return;
+        const auto clock = static_cast<float>(moment);
+        const int slot = SlotOfPlayer(s, player);
+        const auto combat = s.streams->Combat().View();
+        const auto recent = Window(combat, clock - LookBack, clock);
+        for (auto record = recent.rbegin(); record != recent.rend(); ++record) {
+            const auto side = HitSideOf(s, tracks, slot, *record);
+            if (!side) continue;
+            FightPose::AddHitReaction(pose, hands.moves.hitReactions, BySide[static_cast<std::size_t>(*side)], record->amount, clock - record->at, SeedOfHit(combat, *record) ^ 0x5300u);
+            return;
+        }
     }
 
     std::span<const Effects::Placed> CommonScreenEffects() {
