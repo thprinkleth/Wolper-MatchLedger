@@ -333,6 +333,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         bool plainImpacts = false, genericFlies = false;
         bool genericMarks = false;
         bool setOff = false;
+        // Of its explosion, in table units, 0 for none.
+        float radius = 0;
     };
 
     // How a shot's decal is laid (Effects::ShotMark).
@@ -346,13 +348,22 @@ namespace MatchLedger::ChampionAssets::Detail {
     ModeLook LookOfMode(const AssemblyEffects& weapon, const AssemblyEffects& projectile, bool flies, std::size_t modeIndex, bool firstPerson, ProjectileRows classRows, Laying weaponMarks, bool ultimate = false) {
         ModeLook look;
         auto effects = std::make_shared<Effects::ShotEffects>();
+        // A projectile hands the radius of its explosion to what it shows where it hits, and to a bomb's burst, but not to its
+        // burst in the air (TgProjectile.PlayHitTargetFX, PlayHitWallExplosionFX and GetExplosionFXParams).
+        const auto sized = [&classRows](std::vector<Effects::Placed> systems) {
+            if (!(classRows.radius > 0)) return systems;
+            const auto area = AreaParameters(classRows.radius);
+            for (Effects::Placed& placed : systems)
+                placed.system = Effects::WithParameters(placed.system, area);
+            return systems;
+        };
         const auto take = [&](const AssemblyEffects& from, Effects::Role role) -> const AssemblyEffects::Row* {
             const bool impact = role == Effects::Role::Impact || role == Effects::Role::Hit;
             const bool plain = impact && ((classRows.plainImpacts && &from == &projectile) || (ultimate && &from == &weapon && from.plainImpacts.contains(role)));
             const auto& rows = plain ? from.plainImpacts : from.roles;
             const auto found = rows.find(role);
             if (found == rows.end()) return nullptr;
-            effects->roles[static_cast<std::size_t>(role)] = found->second.systems;
+            effects->roles[static_cast<std::size_t>(role)] = impact ? sized(found->second.systems) : found->second.systems;
             return &found->second;
         };
 
@@ -402,7 +413,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
         if (classRows.setOff) {
             auto& landing = effects->roles[static_cast<std::size_t>(Effects::Role::Impact)];
-            effects->roles[static_cast<std::size_t>(Effects::Role::Detonated)] = projectile.generic1 ? projectile.generic1->systems : landing;
+            effects->roles[static_cast<std::size_t>(Effects::Role::Detonated)] = projectile.generic1 ? sized(projectile.generic1->systems) : landing;
             effects->roles[static_cast<std::size_t>(Effects::Role::Hit)].clear();
             landing.clear();
         } else if (flies && !classRows.genericFlies && projectile.generic1) {
@@ -720,6 +731,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 classRows.genericFlies = OfClass(projectileClass, "tgproj_furiaq");
                 classRows.genericMarks = OfClass(projectileClass, "tgproj_extracolliders");
                 classRows.setOff = style.ballistics.becomes != 0;
+                classRows.radius = style.ballistics.radius / UnitsPerTableUnit;
                 // Pyre Strike starts on the ground where the shot is recorded and runs level the way Furia faces
                 // (TgDevice_FuriaQ's native targeting aim); flown from her eyes it went straight down and lay flat.
                 if (classRows.genericFlies) style.ballistics.hugsGround = true;
