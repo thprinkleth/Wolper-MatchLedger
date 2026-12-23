@@ -417,6 +417,9 @@ namespace MatchLedger::Ui::Detail {
     // A body that fell stays where it was at `fellAt`.
     std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock, double fellAt = DBL_MAX);
     std::optional<FightEyes> EyesAt(const std::map<int, FightPose::Track>& tracks, const Player& player, double time);
+    // Moves a player's eyes from their place on the pawn to where their game has them: they follow stairs and slopes late,
+    // and the recording player's follow late when the server throws them.
+    void TrailPawn(const Snapshot& s, const Player& player, const FightPose::Track& track, double clock, FightEyes& eyes, float share = 1);
     const FightBar* BarOfPlayer(std::span<const FightBar> bars, int player);
     BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float viewHeight);
     bool FightHasHeight(const Snapshot& s, const Fight& fight);

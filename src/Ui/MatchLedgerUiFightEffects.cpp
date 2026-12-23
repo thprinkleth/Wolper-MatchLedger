@@ -459,6 +459,7 @@ namespace MatchLedger::Ui::Detail {
             auto eyes = EyesAt(tracks, player, moment);
             if (!eyes) return std::nullopt;
             eyes->at.z += WhileFiringAt(s, player, acting, false).eyeShift;
+            TrailPawn(s, player, track->second, moment, *eyes);
             auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
             camera.fieldOfView = scope.Narrowed(camera.fieldOfView);
             const auto doings = HandDoingsOf(s, player.id, acting);
