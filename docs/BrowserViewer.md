@@ -122,7 +122,7 @@ The server does no work beyond serving static files. Nothing is converted, trans
 
 | Download | Size | How often |
 | --- | --- | --- |
-| Viewer program | 2.5 MiB brotli-compressed (9.3 MiB plain): `matchledger.wasm` 1.4 MiB, `wolper-reader.wasm` 1.1 MiB, scripts 57 KiB | Once per browser per hour (cache), and again after each new build. |
+| Viewer program | 2.9 MiB brotli-compressed (11.6 MiB plain): `matchledger.wasm` 1.8 MiB, `wolper-reader.wasm` 1.1 MiB, scripts 57 KiB | Once per browser per hour (cache), and again after each new build. |
 | `stats.json` | Median 39 KB, largest 680 KB (356 saved matches) | Once per match opened. |
 | `recording.wls` | Version 2: average 1.6 MB, largest 3.8 MB (19 matches). Version 1: average 2.2 MB, largest 8.1 MB (100 matches) | Once per match opened. |
 
