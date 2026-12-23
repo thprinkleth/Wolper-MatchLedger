@@ -337,6 +337,7 @@ namespace MatchLedger::FightPose {
                     const float slope = slopeTo(last + 2);
                     if (last > first) climb = climbTo(last) - Gravity * secondsTo(last) / 2;
                     fall.end = points[last].at + (std::min)(UntilGround(points[last].z - points[last + 1].z + slope * secondsTo(last + 1), climb - slope), secondsTo(last + 1));
+                    fall.landing = Gravity * (fall.end - points[last].at) - climb;
                 } else if (last + 1 < count) {
                     fall.end = points[last + 1].at;
                 }
