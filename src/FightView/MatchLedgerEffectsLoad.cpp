@@ -16,6 +16,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerGlb.h"
@@ -29,8 +30,6 @@ namespace MatchLedger::Effects::Detail {
         // The share of its picture a decal's shape takes. The plain drawing fades a sprite out toward its square's edge,
         // where a ring's rim is, so the shape is drawn smaller in a picture that much larger.
         constexpr float DecalFill = 0.8f;
-        // EDetailMode's DM_High.
-        constexpr int HighestDetailMode = 2;
 
         std::string Lower(std::string text) {
             return Text::Lower(std::move(text));
@@ -124,6 +123,19 @@ namespace MatchLedger::Effects::Detail {
             for (std::size_t i = chunk; i < entries * chunk && !changes; ++i)
                 changes = curve.values[i] != curve.values[i - chunk];
             return changes && curve.scale > 0 ? curve.start + static_cast<float>(entries - 1) / curve.scale : 0;
+        }
+
+        // The seconds from which on a curve that changes stays below `level`, or Never.
+        float StaysBelow(const Curve& curve, float level) {
+            constexpr int Steps = 64;
+            const float changesUntil = CurveEnd(curve);
+            float from = Never;
+            for (int step = Steps; changesUntil > 0 && step > 0; --step) {
+                const float time = changesUntil * static_cast<float>(step) / Steps;
+                if (FloatAt(curve, time, 0.5f, 0) >= level) break;
+                from = time;
+            }
+            return from;
         }
 
         // Where an emitter's rate changes over its loop, the particles it has made by each step through it: the engine adds
@@ -448,7 +460,6 @@ namespace MatchLedger::Effects::Detail {
             const Files& files;
             System& system;
             IWICImagingFactory* factory;
-            int detailMode = HighestDetailMode;
             std::map<std::string, int> materials, meshes;
             std::map<std::size_t, int> images; // By payload.
             // Emitters that spawn on another's particles (ParticleModuleLocationEmitter), with the other's name, and every
@@ -576,7 +587,9 @@ namespace MatchLedger::Effects::Detail {
                 const Json& p = Properties(module);
                 if (!Flag(Field(p, "benabled"), true)) return;
                 if (kind == "particlemodulelifetime") {
-                    emitter.lifetime = CurveIn(p, "lifetime");
+                    // One fed at run time without a constant lives a second.
+                    Curve lifetime = SizeCurveIn(p, "lifetime");
+                    emitter.lifetimes.push_back(lifetime.Present() ? std::move(lifetime) : Curve{{1}, 1, 1});
                 } else if (kind == "particlemodulesize") {
                     emitter.startSize = SizeCurveIn(p, "startsize");
                 } else if (kind == "particlemodulesizemultiplylife") {
@@ -701,13 +714,22 @@ namespace MatchLedger::Effects::Detail {
                     emitter.facing = Has(lock, "rotate") ? Facing::LockedRoll : Facing::LockedFacing;
                 } else if (kind == "particlemodulespawnperunit") {
                     const float unit = Number(Field(p, "unitscalar"), 50);
-                    emitter.perUnit = unit > 0 ? FloatAt(CurveIn(p, "spawnperunit"), 0, 0.5f, 0) / unit : 0;
+                    const Curve perUnit = CurveIn(p, "spawnperunit");
+                    const float share = FloatAt(perUnit, 0, 0.5f, 0);
+                    // A share below one a unit still comes to one: a particle takes only a single unit off the way the engine
+                    // has saved up for it.
+                    emitter.perUnit = unit > 0 && share > 0 ? (std::max)(share, 1.0f) / unit : 0;
+                    // One that dies away over the loop, as the dust of a dodge roll, soon asks for more way each time than is
+                    // gone by then.
+                    constexpr float TooLittle = 0.2f;
+                    emitter.perUnitUntil = StaysBelow(perUnit, TooLittle);
                     // The engine's distances are a frame's (MovementTolerance x UnitScalar moves it, MaxFrameDistance is a
                     // jump), taken here at 60 frames a second.
                     constexpr float FramesPerSecond = 60;
                     emitter.ownRateOnlyStill = Flag(Field(p, "bignorespawnratewhenmoving"), false);
                     emitter.ownRate = emitter.ownRateOnlyStill || Flag(Field(p, "bprocessspawnrate"), true);
                     emitter.movingSpeed = Number(Field(p, "movementtolerance"), 0.1f) * unit * FramesPerSecond;
+                    emitter.leastSpeed = Number(Field(p, "minframedistance"), 0) * FramesPerSecond;
                     emitter.jumpSpeed = Number(Field(p, "maxframedistance"), 0) * FramesPerSecond;
                     if (!Flag(Field(p, "bprocessburstlist"), true)) emitter.bursts.clear();
                 } else if (kind == "particlemodulemeshmaterial") {
@@ -781,9 +803,11 @@ namespace MatchLedger::Effects::Detail {
                     // A trail that dies with its projectile, as most shots' do, would otherwise hang along the whole flight for its particles' life.
                     // The engine's default is true, which cooked data leaves out.
                     emitter.trailDiesWithSource = Flag(Field(data, "bdeadtrailsondeactivate"), true);
+                    emitter.startsWithOne = Flag(Field(data, "bspawninitialparticle"), false);
                 } else if (type == "particlemoduletypedatabeam2") {
                     emitter.kind = Kind::Beam;
-                    emitter.beamCount = std::clamp(static_cast<int>(Number(Field(data, "maxbeamcount"), 1)), 1, 4);
+                    emitter.beamCount = std::clamp(static_cast<int>(Number(Field(data, "maxbeamcount"), 1)), 1, MostBeams);
+                    emitter.alwaysOn = Flag(Field(data, "balwayson"), false);
                     emitter.beamDistance = CurveIn(data, "distance");
                     // The engine's default is no taper, which cooked data leaves out.
                     const std::string taperMethod = TextValue(Field(data, "tapermethod"));
@@ -802,9 +826,15 @@ namespace MatchLedger::Effects::Detail {
                 }
                 emitter.localSpace = Flag(Field(required, "buselocalspace"), false);
                 emitter.killOnDeactivate = Flag(Field(required, "bkillondeactivate"), false);
-                emitter.duration = Number(Field(required, "emitterduration"), 1);
+                const auto rangeOf = [&required](const char* highest, float otherwise, const char* lowest, const char* ranges) {
+                    const float high = Number(Field(required, highest), otherwise);
+                    const float low = Flag(Field(required, ranges), false) ? Number(Field(required, lowest), 0) : high;
+                    return std::minmax({low, high});
+                };
+                std::tie(emitter.durationLow, emitter.duration) = rangeOf("emitterduration", 1, "emitterdurationlow", "bemitterdurationuserange");
+                std::tie(emitter.delayLow, emitter.delay) = rangeOf("emitterdelay", 0, "emitterdelaylow", "bemitterdelayuserange");
+                emitter.drawsEachLoop = Flag(Field(required, "bdurationrecalceachloop"), false) && (emitter.durationLow < emitter.duration || emitter.delayLow < emitter.delay);
                 emitter.loops = static_cast<int>(Number(Field(required, "emitterloops"), 0));
-                emitter.delay = Number(Field(required, "emitterdelay"), 0);
                 emitter.delayFirstLoopOnly = Flag(Field(required, "bdelayfirstlooponly"), false);
                 // A distance the emitter leaves alone isn't written: it is the class's default (ParticleModuleRequired's
                 // defaultproperties), so culling switched on with none of its own culls at 10 and fades in to 150.
@@ -825,26 +855,17 @@ namespace MatchLedger::Effects::Detail {
                 emitter.rate = CurveIn(spawn, "rate");
                 if (!emitter.rate.Present()) emitter.rate = CurveIn(required, "spawnrate");
                 emitter.rateScale = CurveIn(spawn, "ratescale");
-                // Below DM_High the engine scales the rate, not bursts or spawning by distance, and gives an emitter
-                // scaled to nothing no particles at all.
-                if (detailMode < HighestDetailMode) {
-                    const float detailScale = Number(Field(own, "mediumdetailspawnratescale"), 1);
-                    if (detailScale <= 0) return;
-                    for (float& value : emitter.rate.values)
-                        value *= detailScale;
-                }
+                // The engine's ribbons take no bursts (FParticleRibbonEmitterInstance::Spawn).
                 static const Json none = Json::array();
-                for (const auto& burst : Flag(Field(spawn, "bprocessburstlist"), true) ? Members(Field(spawn, "burstlist")) : none) {
+                for (const auto& burst : emitter.kind != Kind::Ribbon && Flag(Field(spawn, "bprocessburstlist"), true) ? Members(Field(spawn, "burstlist")) : none) {
                     const Json& members = Members(&burst);
                     emitter.bursts.push_back({static_cast<int>(Number(Field(members, "count"), 0)), static_cast<int>(Number(Field(members, "countlow"), -1)), Number(Field(members, "time"), 0)});
                 }
                 // A duration of zero never loops (ParticleModuleRequired.EmitterDuration), as the one mesh of a rocket or
-                // a cannonball: one stretch without end, its bursts all at its start.
+                // a cannonball: one stretch without end.
                 if (emitter.duration <= 0) {
-                    emitter.duration = 1e9f;
+                    emitter.duration = emitter.durationLow = Never;
                     emitter.loops = 1;
-                    for (Burst& burst : emitter.bursts)
-                        burst.time = 0;
                 }
                 SumChangingRate(emitter);
                 otherSource.clear();
@@ -876,8 +897,9 @@ namespace MatchLedger::Effects::Detail {
                 } else {
                     emitter.factory = subImages ? (emitter.dynamic ? Factory::SubUvDynamic : Factory::SubUv) : (emitter.dynamic ? Factory::SpriteDynamic : Factory::Sprite);
                 }
-                // The engine's lifetime of zero keeps a particle for as long as its effect runs, as a shield's dome does.
-                emitter.endless = emitter.lifetime.Present() && Highest(emitter.lifetime, 1) <= 0;
+                // The engine's lifetime of zero, or none at all, keeps a particle for as long as its effect runs, as a
+                // shield's dome does.
+                emitter.endless = MostLifetime(emitter) <= 0;
                 // A colour a little below zero is still one: a hit's screen flash takes green and blue a tenth under to deepen its red.
                 const auto negative = [](const Curve& curve) { return std::any_of(curve.values.begin(), curve.values.end(), [](float value) { return value < -0.25f; }); };
                 emitter.colorIsData = negative(emitter.startColor) || std::any_of(emitter.steps.begin(), emitter.steps.end(), [&](const Step& step) { return (step.what == Step::What::ColorOverLife || step.what == Step::What::ColorScaleOverLife) && negative(step.value); });
@@ -1085,7 +1107,7 @@ namespace MatchLedger::Effects::Detail {
         Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
         if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) throw std::runtime_error("codecs");
         auto system = std::make_shared<System>();
-        Parser parser{files, *system, factory.Get(), limits.detailMode};
+        Parser parser{files, *system, factory.Get()};
         for (const auto& emitter : Child(files.system, "emitters"))
             if (emitter.is_object()) parser.Add(emitter);
         parser.SpawnOnOthers();
@@ -1095,8 +1117,7 @@ namespace MatchLedger::Effects::Detail {
         system->delay = (std::max)(Number(Field(own, "delay"), 0), 0.0f);
         system->delayLow = Flag(Field(own, "busedelayrange"), false) ? std::clamp(Number(Field(own, "delaylow"), 0), 0.0f, system->delay) : system->delay;
         for (const auto& emitter : system->emitters)
-            system->longest = (std::max)(system->longest, (std::min)(LastSpawn(*system, emitter, system->delay), LongestEffect) + LongestLife(emitter));
-        system->longest = (std::min)(system->longest, LongestEffect + LongestParticle);
+            system->longest = (std::max)(system->longest, OneOffSpawning(*system, emitter, system->delay) + LongestLife(emitter));
         return system->emitters.empty() ? nullptr : system;
     }
 
@@ -1165,7 +1186,7 @@ namespace MatchLedger::Effects::Detail {
         if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) throw std::runtime_error("codecs");
         auto system = std::make_shared<System>();
         system->ground = true;
-        system->longest = LongestEffect + LongestParticle;
+        system->longest = EndlessSpawning + EndlessLife;
         for (const auto& variant : files.variants) {
             const Image decoded = DecodeImage(factory.Get(), variant.png.data(), variant.png.size());
             if (decoded.mips.empty()) continue;
@@ -1186,7 +1207,6 @@ namespace MatchLedger::Effects::Detail {
             emitter.killOnDeactivate = true;
             emitter.loops = 1;
             emitter.bursts.push_back({1, -1, 0});
-            emitter.lifetime = Curve{{0}, 1, 1};
             emitter.endless = true;
             emitter.startSize = Curve{{files.width / fill, files.height / fill, 1}, 3, 1};
             system->materials.push_back(std::move(material));

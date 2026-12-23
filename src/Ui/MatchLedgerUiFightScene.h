@@ -26,6 +26,8 @@
 namespace MatchLedger::Ui::Detail {
 
     inline constexpr float UntilItGoes = 1e7f;
+    // How long after an effect set off or was stopped it is still looked for: all but a few of the game's are over by then.
+    inline constexpr float EffectsPlayOutWithin = 6;
     inline ImGuiID floatingTakesClicksId = 0;
 
     struct PotgStatus {

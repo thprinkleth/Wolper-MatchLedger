@@ -24,7 +24,7 @@ namespace MatchLedger::FightView {
             }
 
             Effects::Limits EffectLimits(const Quality::Settings& quality) {
-                return {quality.Textures(quality.effectTextureSize), quality.particleLodBias, quality.detailMode, quality.dynamicDecals, quality.materialQuality};
+                return {quality.Textures(quality.effectTextureSize), quality.particleLodBias, quality.dynamicDecals, quality.materialQuality};
             }
 
             struct StageCost {

@@ -1,24 +1,25 @@
 #include "FightView/MatchLedgerEffectsInternal.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace MatchLedger::Effects {
     namespace {
         using Detail::Dot;
+        using Detail::EndlessLife;
         using Detail::FloatAt;
         using Detail::LastSpawn;
         using Detail::Length;
         using Detail::LivesUntilStopped;
-        using Detail::LongestEffect;
         using Detail::LongestLife;
-        using Detail::LongestParticle;
-        using Detail::LoopDelay;
-        using Detail::LoopStart;
-        using Detail::MostBeamPieces;
-        using Detail::SpawnEnd;
+        using Detail::MostBeams;
+        using Detail::Never;
+        using Detail::OneOffSpawning;
+        using Detail::StopsAt;
         using Detail::Tau;
         using Detail::Turn;
         using Detail::VectorAt;
@@ -27,8 +28,11 @@ namespace MatchLedger::Effects {
         using Detail::operator-;
         using Detail::operator*;
 
-        // Newest first, so the oldest of a long-lived emitter go.
-        constexpr int MostPerEmitter = 160;
+        // Newest first, so the oldest of a long-lived emitter go. The game's own room for an emitter's vertices
+        // (MaxParticleVertexMemory) ends a little above.
+        constexpr int MostPerEmitter = 480;
+        // How far short of a whole number a sum of particles may fall and still have made the next.
+        constexpr double Rounding = 1e-4;
 
         std::uint32_t Hash(std::uint32_t x) {
             x ^= x >> 16;
@@ -190,15 +194,24 @@ namespace MatchLedger::Effects {
             return IntegralAt(integral, age / life) * life;
         }
 
+        // The seconds a particle lives, the first thing its random numbers decide.
+        float LifeOf(const Emitter& emitter, const Placement& placement, Random& random, float loopTime) {
+            if (LivesUntilStopped(emitter, placement)) return Never;
+            if (emitter.endless) return EndlessLife;
+            float life = 0;
+            for (const Curve& lifetime : emitter.lifetimes)
+                life += FloatAt(lifetime, loopTime, random.Next(), 0);
+            return life;
+        }
+
         // A particle born `loopTime` into its loop at `born` seconds into the effect, at the effect's `now`: where the
         // emitter was then, or at `origin` in the world for one made where another emitter's particle was. `startedAt`, when
         // given, is where in the world it was born, as it stands now for a local emitter.
         std::optional<Particle> Evaluate(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, std::uint32_t index, float born, float loopTime, float now, const Vec3* origin = nullptr, Vec3* startedAt = nullptr) {
             Random random(placement.seed, emitterIndex, index);
             const float age = now - born;
-            const float drawn = FloatAt(emitter.lifetime, loopTime, random.Next(), 1);
+            const float life = LifeOf(emitter, placement, random, loopTime);
             const bool untilStopped = LivesUntilStopped(emitter, placement);
-            const float life = untilStopped ? 1e9f : emitter.endless ? LongestParticle : (std::min)(drawn, LongestParticle);
             if (age < 0 || life <= 0 || age >= life || (untilStopped && now >= placement.activeFor)) return std::nullopt;
             // The engine holds an endless particle at the start of its life.
             const float relative = emitter.endless ? 0 : age / life;
@@ -429,7 +442,7 @@ namespace MatchLedger::Effects {
         std::optional<Contact> ContactOf(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, std::uint32_t index, float born, float loopTime, const ShotFlight::Collision& world) {
             constexpr float JustBeforeEnd = 0.999f;
             Random random(placement.seed, emitterIndex, index);
-            const float life = (emitter.endless ? LongestParticle : (std::min)(FloatAt(emitter.lifetime, loopTime, random.Next(), 1), LongestParticle)) * JustBeforeEnd;
+            const float life = (emitter.endless ? EndlessLife : LifeOf(emitter, placement, random, loopTime)) * JustBeforeEnd;
             const float delay = emitter.collision.delay;
             if (life <= delay) return std::nullopt;
             Vec3 startedAt;
@@ -495,40 +508,87 @@ namespace MatchLedger::Effects {
             return paces;
         }
 
-        // The particles an emitter whose rate changes has made by `time` into its loop, with `steady` more a second.
-        float MadeBy(const Emitter& emitter, float time, float steady) {
+        // An emitter's loops as one effect runs them. The game draws a loop's wait and length between least and most, once
+        // for the effect or anew for each loop; drawn ones come round again here.
+        struct Loops {
+            static constexpr int MostDrawn = 32;
+            struct Loop {
+                float begins = 0; // Seconds into the effect, its wait over.
+                float lasts = 0;
+            };
+
+            std::array<Loop, MostDrawn> round{};
+            int drawn = 1;
+            int count = 1 << 20;
+            float lead = 0; // What only the first loop waits.
+            float roundLasts = 0;
+
+            Loops(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, float systemDelay) {
+                constexpr float Shortest = 0.01f;
+                Random random(placement.seed, emitterIndex, 0x1b873593u);
+                const auto between = [&random](float low, float high) { return low < high ? low + (high - low) * random.Next() : high; };
+                if (emitter.loops > 0) count = emitter.loops;
+                if (emitter.drawsEachLoop) drawn = (std::min)(MostDrawn, count);
+                for (int i = 0; i < drawn; ++i) {
+                    const float wait = between(emitter.delayLow, emitter.delay) + systemDelay;
+                    if (!emitter.delayFirstLoopOnly) {
+                        roundLasts += wait;
+                    } else if (i == 0) {
+                        lead = wait;
+                    }
+                    Loop& loop = round[static_cast<std::size_t>(i)];
+                    loop = {roundLasts, (std::max)(between(emitter.durationLow, emitter.duration), Shortest)};
+                    roundLasts += loop.lasts;
+                }
+            }
+
+            Loop At(int loop) const {
+                Loop at = round[static_cast<std::size_t>(loop % drawn)];
+                at.begins += lead + static_cast<float>(loop / drawn) * roundLasts;
+                return at;
+            }
+
+            // The first loop of the round that runs at `time`.
+            int RoundAt(float time) const {
+                return time > lead ? static_cast<int>((time - lead) / roundLasts) * drawn : 0;
+            }
+        };
+
+        // The particles an emitter whose rate changes has made by `time` into its loop.
+        float MadeBy(const Emitter& emitter, float time) {
             const std::size_t steps = emitter.made.size() - 1;
             const float at = std::clamp(time / emitter.madeUntil, 0.0f, 1.0f) * static_cast<float>(steps);
             const std::size_t step = (std::min)(static_cast<std::size_t>(at), steps - 1);
             const float within = emitter.made[step] + (emitter.made[step + 1] - emitter.made[step]) * (at - static_cast<float>(step));
-            return within + (std::max)(0.0f, time - emitter.madeUntil) * emitter.madeAfter + (std::max)(0.0f, time) * steady;
+            return within + (std::max)(0.0f, time - emitter.madeUntil) * emitter.madeAfter;
         }
 
-        // The moment into its loop that such an emitter's particle `index` is born: the first it has made more than that
-        // many by. `step` carries on from the particle before, as they are asked for in order.
-        float BornAt(const Emitter& emitter, float index, float steady, std::size_t& step) {
+        // The moment into its loop that such an emitter has made `amount` by. `step` carries on from the amount before, as
+        // they are asked for in order.
+        float BornAt(const Emitter& emitter, float amount, std::size_t& step) {
             const std::size_t steps = emitter.made.size() - 1;
             const float each = emitter.madeUntil / static_cast<float>(steps);
             for (; step < steps; ++step) {
-                const float before = emitter.made[step] + each * static_cast<float>(step) * steady;
-                const float after = emitter.made[step + 1] + each * static_cast<float>(step + 1) * steady;
-                if (after > index) return each * (static_cast<float>(step) + std::clamp((index - before) / (after - before), 0.0f, 1.0f));
+                const float before = emitter.made[step];
+                const float after = emitter.made[step + 1];
+                if (after > amount) return each * (static_cast<float>(step) + std::clamp((amount - before) / (after - before), 0.0f, 1.0f));
             }
-            const float made = emitter.made.back() + emitter.madeUntil * steady;
-            return emitter.madeUntil + (std::max)(0.0f, index - made) / (std::max)(emitter.madeAfter + steady, 1e-6f);
+            return emitter.madeUntil + (std::max)(0.0f, amount - emitter.made.back()) / (std::max)(emitter.madeAfter, 1e-6f);
         }
 
-        // Every particle alive at `now`, oldest first, calling add(index, born, loopTime) for each birth that may still be
-        // alive, and for those up to `reach` seconds older, which what was made of them may outlive.
+        // Every particle that may still be alive at `now`, oldest first, calling add(index, born, loopTime) for each, and for
+        // those up to `reach` seconds older, which what was made of them may outlive. As the engine's, one is born each time
+        // what the rate has summed to since the effect began, from loop to loop, reaches a whole number, and one each time the
+        // way gone does so on a sum of its own (FParticleEmitterInstance::Spawn, UParticleModuleSpawnPerUnit::GetSpawnAmount).
         template<class Add>
-        void Births(const Emitter& emitter, const Placement& placement, float systemDelay, float now, float reach, Add&& add) {
-            const float duration = (std::max)(emitter.duration, 0.01f);
-            const float stop = (std::min)({SpawnEnd(emitter, systemDelay), placement.activeFor, now});
-            const float oldest = LivesUntilStopped(emitter, placement) ? -1e9f : now - LongestLife(emitter) - reach;
+        void Births(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, float systemDelay, float now, float reach, Add&& add) {
+            const float stop = (std::min)(StopsAt(emitter, placement), now);
             if (stop < 0) return;
-            // Particles a second: its rate and, while it moves, its share per unit travelled.
+            const bool untilStopped = LivesUntilStopped(emitter, placement);
+            const float oldest = untilStopped ? -Never : now - LongestLife(emitter) - reach;
+
             Paces paces;
-            float travelledSince = -1e9f;
+            float pathBegins = -Never;
             const bool movingCounts = emitter.perUnit > 0 || emitter.ownRateOnlyStill;
             if (movingCounts && placement.flight && !placement.flight->legs.empty()) paces = PacesOf(*placement.flight, placement.flightFrom);
             if (movingCounts && placement.carriedBy && placement.carriedBy->ends > 0) {
@@ -536,77 +596,99 @@ namespace MatchLedger::Effects {
                 const ShotFlight::Flight& path = *placement.carriedBy;
                 const float over = std::clamp(placement.age, 0.01f, path.ends);
                 paces.each[0].speed = Travelled(path, path.ends - over, emitter.jumpSpeed) / over;
-                travelledSince = now - path.ends;
+                pathBegins = now - path.ends;
             }
-            const auto usesOwnRate = [&emitter](float speed) { return emitter.ownRateOnlyStill ? speed <= emitter.movingSpeed : emitter.ownRate; };
-            const float delay = LoopDelay(emitter, systemDelay);
-            const int loops = emitter.loops > 0 ? emitter.loops : 1 << 20;
+            const float rate = FloatAt(emitter.rate, 0, 0.5f, 0) * FloatAt(emitter.rateScale, 0, 0.5f, 1);
+            const auto rateByWay = [&emitter](float speed) { return speed >= emitter.leastSpeed ? speed * emitter.perUnit : 0.0f; };
+
+            const Loops loops(emitter, placement, emitterIndex, systemDelay);
             int first = 0;
-            const float period = duration + (emitter.delayFirstLoopOnly ? 0 : delay);
-            if (emitter.loops <= 0 && oldest > delay) first = (std::max)(0, static_cast<int>((oldest - delay) / period) - 1);
+            if (paces.count == 1 && !untilStopped) first = loops.RoundAt(oldest);
             // Particles that live until the effect stops, in an endless loop, would have every loop walked from the start, as
             // a map's effects running since the match began. Only the newest fill the ring, so the walk starts near the end.
-            if (emitter.loops <= 0 && oldest < 0 && stop > delay) first = (std::max)(first, static_cast<int>((stop - delay) / period) - 4 * MostPerEmitter);
+            constexpr int LoopsBack = 640;
+            if (paces.count == 1 && untilStopped && emitter.loops <= 0) first = (std::max)(0, loops.RoundAt(stop) - LoopsBack / loops.drawn * loops.drawn);
+
+            // What the rate has summed to, or the way gone, and the next whole number that makes a particle.
+            struct Sum {
+                double made = 0;
+                long long next = 1;
+                std::uint32_t kind = 0; // In its particles' indices.
+            };
+
+            Sum own;
+            Sum byWay{0, emitter.startsWithOne ? 0 : 1, 0x40000000u};
+            for (int i = 0; i < loops.drawn && first > 0; ++i) {
+                const float lasts = loops.round[static_cast<std::size_t>(i)].lasts;
+                const double rounds = first / loops.drawn;
+                own.made += rounds * (emitter.made.empty() ? rate * lasts : MadeBy(emitter, lasts));
+                byWay.made += rounds * rateByWay(paces.each[0].speed) * (std::min)(lasts, emitter.perUnitUntil);
+            }
+
             struct Birth {
                 std::uint32_t index;
-                float born, loopTime;
+                float born;
+                float loopTime;
             };
 
             Birth births[MostPerEmitter];
             int count = 0;
-            for (int loop = first; loop < loops; ++loop) {
-                const float begins = LoopStart(emitter, loop, systemDelay);
+            for (int loop = first; loop < loops.count; ++loop) {
+                const auto [begins, lasts] = loops.At(loop);
                 if (begins > stop) break;
-                const float ends = (std::min)(begins + duration, stop);
+                const float ends = (std::min)(begins + lasts, stop);
                 const auto keep = [&](std::uint32_t index, float born) {
                     if (born < oldest || born > stop) return;
                     // A ring: past the limit, the newest replace the oldest.
-                    births[count % MostPerEmitter] = {index, born, born - begins};
-                    ++count;
+                    births[count++ % MostPerEmitter] = {index, born, born - begins};
                 };
+                // A particle for each whole number `sum` reaches from `from` to `until`, where madeBy(t) is what t seconds of
+                // the loop make and madeAt(amount) when that much is. One due just as the loop ends waits for the next.
+                const auto spawn = [&](Sum& sum, float from, float until, const auto& madeBy, const auto& madeAt) {
+                    const double before = sum.made - madeBy(from - begins);
+                    const double by = before + madeBy(until - begins);
+                    const double since = before + madeBy(std::clamp(oldest, from, until) - begins);
+                    sum.next = (std::max)({sum.next, static_cast<long long>(std::ceil(since - Rounding)), static_cast<long long>(std::ceil(by)) - MostPerEmitter});
+                    for (; static_cast<double>(sum.next) < by - Rounding; ++sum.next)
+                        keep(sum.kind | (static_cast<std::uint32_t>(sum.next) & 0x3fffffffu), begins + madeAt(static_cast<double>(sum.next) - before));
+                    sum.made = by;
+                };
+                const auto spawnEvenly = [&spawn](Sum& sum, float perSecond, float from, float until) {
+                    if (perSecond > 0 && until > from) spawn(sum, from, until, [perSecond](float time) { return static_cast<double>(time) * perSecond; }, [perSecond](double amount) { return static_cast<float>(amount / perSecond); });
+                };
+
                 for (std::size_t b = 0; b < emitter.bursts.size(); ++b) {
                     const Burst& burst = emitter.bursts[b];
-                    const float born = begins + burst.time * duration;
-                    Random random(placement.seed, 0x5bd1e995u, static_cast<std::uint32_t>(loop * 64 + b));
-                    const int number = burst.countLow >= 0 ? burst.countLow + static_cast<int>(random.Next() * (burst.count - burst.countLow + 1)) : burst.count;
+                    if (burst.time >= lasts) continue;
+                    Random random(placement.seed ^ 0x5bd1e995u, emitterIndex, static_cast<std::uint32_t>(loop * 64 + b));
+                    const int number = burst.countLow >= 0 ? burst.countLow + static_cast<int>(std::lround(random.Next() * static_cast<float>(burst.count - burst.countLow))) : burst.count;
                     for (int i = 0; i < number && i < MostPerEmitter; ++i)
-                        keep(static_cast<std::uint32_t>(loop) << 16 | static_cast<std::uint32_t>(b * 256 + i) | 0x8000u, born);
-                }
-                if (usesOwnRate(paces.each[0].speed) && !emitter.made.empty()) {
-                    const float steady = paces.each[0].speed * emitter.perUnit;
-                    const auto firstIndex = static_cast<long long>(std::ceil(MadeBy(emitter, (std::max)(begins, oldest) - begins, steady)));
-                    const auto lastIndex = static_cast<long long>(std::ceil(MadeBy(emitter, ends - begins, steady) - 1e-4f)) - 1;
-                    std::size_t step = 0;
-                    for (long long i = (std::max)(firstIndex, lastIndex - MostPerEmitter + 1); i <= lastIndex; ++i)
-                        keep(static_cast<std::uint32_t>(loop) << 16 | static_cast<std::uint32_t>(i & 0x7fff), begins + BornAt(emitter, static_cast<float>(i), steady, step));
-                    continue;
+                        keep(0x80000000u | (static_cast<std::uint32_t>(loop) & 0x7fffu) << 16 | (static_cast<std::uint32_t>(b * 512 + i) & 0xffffu), begins + burst.time);
                 }
 
-                const float steadily = FloatAt(emitter.rate, 0, 0.5f, 0) * FloatAt(emitter.rateScale, 0, 0.5f, 1);
-                float from = begins, made = 0;
+                float from = begins;
                 for (std::size_t p = 0; p < paces.count; ++p) {
-                    const auto& pace = paces.each[p];
+                    const Paces::Pace& pace = paces.each[p];
                     const float until = (std::min)(pace.until, ends);
                     if (until <= from) continue;
-                    const float own = usesOwnRate(pace.speed) ? steadily : 0;
-                    if (const float rate = own + pace.speed * emitter.perUnit; rate > 0) {
-                        // What only travel makes was made along the path that is known, not before its body was there.
-                        const float since = (std::max)({from, oldest, own > 0 ? from : travelledSince});
-                        const float madeUntil = made + (until - from) * rate;
-                        const auto firstIndex = static_cast<long long>(std::ceil(made + (since - from) * rate - 1e-4f));
-                        const auto lastIndex = static_cast<long long>(std::floor(madeUntil - 1e-4f));
-                        for (long long i = (std::max)(firstIndex, lastIndex - MostPerEmitter + 1); i <= lastIndex; ++i)
-                            keep(static_cast<std::uint32_t>(loop) << 16 | static_cast<std::uint32_t>(i & 0x7fff), from + (static_cast<float>(i) - made) / rate);
-                        made = madeUntil;
+                    if (emitter.ownRateOnlyStill ? pace.speed <= emitter.movingSpeed : emitter.ownRate) {
+                        std::size_t step = 0;
+                        if (emitter.made.empty()) {
+                            spawnEvenly(own, rate, from, until);
+                        } else {
+                            spawn(own, from, until, [&emitter](float time) { return static_cast<double>(MadeBy(emitter, time)); }, [&emitter, &step](double amount) { return BornAt(emitter, static_cast<float>(amount), step); });
+                        }
                     }
+                    // What travel makes was made along the path that is known, not before its body was there.
+                    spawnEvenly(byWay, rateByWay(pace.speed), (std::max)(from, pathBegins), (std::min)(until, begins + emitter.perUnitUntil));
                     from = until;
                 }
             }
-            const int kept = (std::min)(count, MostPerEmitter);
-            for (int i = count - kept; i < count; ++i) {
-                const Birth& birth = births[i % MostPerEmitter];
+            const std::span kept(births, static_cast<std::size_t>((std::min)(count, MostPerEmitter)));
+            const auto older = [](const Birth& a, const Birth& b) { return a.born != b.born ? a.born < b.born : a.index < b.index; };
+            if (!std::is_sorted(kept.begin(), kept.end(), older)) std::sort(kept.begin(), kept.end(), older);
+            for (const Birth& birth : kept)
                 add(birth.index, birth.born, birth.loopTime);
-            }
         }
 
         // The particles an emitter makes where another's are born or die, as the engine's event modules do: for each such
@@ -622,7 +704,7 @@ namespace MatchLedger::Effects {
                 const ShotFlight::Collision* sourceMeets = CollidesWith(source, placement, world);
                 if (!raises || &source == &emitter || !Shows(source, relation) || (answered.moment == Moment::Death && source.endless) || (answered.moment == Moment::Contact && !sourceMeets)) continue;
                 const auto sourceIndex = static_cast<std::uint32_t>(s);
-                Births(source, placement, systemDelay, now, LongestLife(emitter), [&](std::uint32_t index, float born, float loopTime) {
+                Births(source, placement, sourceIndex, systemDelay, now, LongestLife(emitter), [&](std::uint32_t index, float born, float loopTime) {
                     float at = born;
                     Vec3 where;
                     if (answered.moment == Moment::Contact) {
@@ -632,9 +714,8 @@ namespace MatchLedger::Effects {
                         where = contact->where;
                     } else {
                         if (answered.moment == Moment::Death) {
-                            // Its life as Evaluate draws it.
-                            Random life(placement.seed, sourceIndex, index);
-                            at += (std::min)(FloatAt(source.lifetime, loopTime, life.Next(), 1), LongestParticle);
+                            Random random(placement.seed, sourceIndex, index);
+                            at += LifeOf(source, placement, random, loopTime);
                         }
                         if (at > now) return;
                         const auto from = Evaluate(source, placement, sourceIndex, index, born, loopTime, answered.moment == Moment::Death ? (std::max)(born, at - JustBefore) : at);
@@ -666,76 +747,72 @@ namespace MatchLedger::Effects {
             return (p1 * 2 + (p2 - p0) * t + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * t2 + (p1 * 3 - p0 - p2 * 3 + p3) * t3) * 0.5f;
         }
 
-        // The game's beam emitter keeps at most MaxBeamCount beams alive and drops a spawn while that many live, so a
-        // held beam is a few at a time, each replaced as it dies. Spawns are worked out from far enough back that the beams
-        // alive now are the same wherever the clock came from.
-        void AddBeams(const Emitter& emitter, std::uint32_t emitterIndex, const Placement& placement, float systemDelay, float now, Batch batch, Frame& frame) {
-            const float duration = (std::max)(emitter.duration, 0.01f);
-            const float stop = (std::min)({SpawnEnd(emitter, systemDelay), placement.activeFor, now});
-            const float from = now - 3 * LongestLife(emitter) - duration;
-            struct Birth {
-                std::uint32_t index;
-                float born, loopTime;
-            };
-
-            constexpr std::size_t MostBirths = 512;
-            std::vector<Birth> births;
-            const float delay = LoopDelay(emitter, systemDelay);
-            const int loops = emitter.loops > 0 ? emitter.loops : 1 << 20;
-            const float period = duration + (emitter.delayFirstLoopOnly ? 0 : delay);
-            const int first = from > delay ? (std::max)(0, static_cast<int>((from - delay) / period) - 1) : 0;
-            for (int loop = first; loop < loops && births.size() < MostBirths; ++loop) {
-                const float begins = LoopStart(emitter, loop, systemDelay);
-                if (begins > stop) break;
-                const auto loopIndex = static_cast<std::uint32_t>(loop) << 16;
-                for (std::size_t b = 0; b < emitter.bursts.size(); ++b) {
-                    const Burst& burst = emitter.bursts[b];
-                    Random random(placement.seed, 0x5bd1e995u, static_cast<std::uint32_t>(loop * 64 + b));
-                    const int number = burst.countLow >= 0 ? burst.countLow + static_cast<int>(random.Next() * (burst.count - burst.countLow + 1)) : burst.count;
-                    for (int i = 0; i < number && i < emitter.beamCount; ++i)
-                        births.push_back({loopIndex | static_cast<std::uint32_t>(b * 256 + i) | 0x8000u, begins + burst.time * duration, burst.time * duration});
-                }
-                const float rate = FloatAt(emitter.rate, 0, 0.5f, 0) * FloatAt(emitter.rateScale, 0, 0.5f, 1);
-                // From the first that can matter, as a stretch without end has had any number before it.
-                const int firstOfRate = rate > 0 && from > begins ? static_cast<int>((from - begins) * rate) : 0;
-                for (int i = firstOfRate; rate > 0 && i < firstOfRate + 64; ++i) {
-                    const float born = begins + static_cast<float>(i) / rate;
-                    if (born >= begins + duration || born > stop) break;
-                    births.push_back({loopIndex | static_cast<std::uint32_t>(i), born, born - begins});
-                }
-                // With no rate and no burst the engine's beam emitter still fills up to its beam count as it starts (remembered
-                // from UE3's FParticleBeam2EmitterInstance, not read): Kinessa's and other tracers spawn nothing otherwise.
-                if (rate <= 0 && emitter.bursts.empty())
-                    for (int i = 0; i < emitter.beamCount; ++i)
-                        births.push_back({loopIndex | static_cast<std::uint32_t>(i), begins, 0});
-            }
-
-            std::stable_sort(births.begin(), births.end(), [](const Birth& a, const Birth& b) { return a.born < b.born; });
-            std::array<float, 4> dies{};
+        // The game keeps a running beam emitter lit (FParticleBeam2EmitterInstance::Tick and Spawn): each of its beams is
+        // replaced as it dies, or, where it has a rate, at least one is alive and the rate's come on top while there is room.
+        // Calls add(index, born, loopTime) for each beam alive at `now`.
+        template<class Add>
+        void BeamBirths(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, float systemDelay, float now, Add&& add) {
+            constexpr float ShortestLife = 0.01f;
+            constexpr float LivesInStretch = 16;
+            const float stop = (std::min)(StopsAt(emitter, placement), now);
+            // The engine takes a beam's rate without its scale.
+            const float rate = FloatAt(emitter.rate, 0, 0.5f, 0);
+            const int lit = rate > 0 && !emitter.alwaysOn ? 1 : emitter.beamCount;
+            // Walked from the start of the stretch of time before the running one, so that the beams alive now are the same
+            // whatever moment the clock came from.
+            const float stretchLasts = LivesInStretch * (std::max)(LongestLife(emitter), ShortestLife);
+            const int stretch = LivesUntilStopped(emitter, placement) ? 0 : (std::max)(0, static_cast<int>(stop / stretchLasts) - 1);
+            const Loops loops(emitter, placement, emitterIndex, systemDelay);
+            double at = static_cast<double>(stretch) * stretchLasts;
+            double sum = 0; // What the rate has made since.
+            int next = 1;   // The whole number of it that makes the next beam.
+            std::uint32_t index = static_cast<std::uint32_t>(stretch) << 12;
+            std::array<double, MostBeams> dies{};
             int alive = 0;
-            for (const Birth& birth : births) {
-                if (birth.born > stop) break;
-                alive = static_cast<int>(std::remove_if(dies.begin(), dies.begin() + alive, [&](float end) { return end <= birth.born; }) - dies.begin());
-                if (alive >= emitter.beamCount) continue;
-                // As Evaluate draws it.
-                Random lifeRandom(placement.seed, emitterIndex, birth.index);
-                const float drawn = FloatAt(emitter.lifetime, birth.loopTime, lifeRandom.Next(), 1);
-                const float life = LivesUntilStopped(emitter, placement) ? 1e9f : emitter.endless ? LongestParticle : (std::min)(drawn, LongestParticle);
-                dies[static_cast<std::size_t>(alive++)] = birth.born + life;
-                const auto particle = Evaluate(emitter, placement, emitterIndex, birth.index, birth.born, birth.loopTime, now);
-                if (!particle) continue;
-                const Basis source = BasisAt(placement, placement.flight ? birth.born : now);
+            for (int loop = loops.RoundAt(static_cast<float>(at)); loop < loops.count; ++loop) {
+                const auto [begins, lasts] = loops.At(loop);
+                if (begins > stop) break;
+                const double ends = static_cast<double>(begins) + lasts;
+                at = (std::max)(at, static_cast<double>(begins));
+                // The one born at this very moment counts, give or take a rounding: it takes over from the one that dies now.
+                while (at < ends && at <= stop + Rounding) {
+                    alive = static_cast<int>(std::remove_if(dies.begin(), dies.begin() + alive, [at](double end) { return end <= at; }) - dies.begin());
+                    int wanted = lit - alive;
+                    if (rate > 0 && sum >= next - Rounding) {
+                        wanted = (std::max)(wanted, 1);
+                        ++next;
+                    }
+                    for (; wanted > 0 && alive < emitter.beamCount; --wanted, ++index) {
+                        Random random(placement.seed, emitterIndex, index);
+                        const float born = (std::min)(static_cast<float>(at), stop);
+                        const float life = LifeOf(emitter, placement, random, born - begins);
+                        dies[static_cast<std::size_t>(alive++)] = at + (std::max)(life, ShortestLife);
+                        if (at + life > now + Rounding) add(index, born, born - begins);
+                    }
+                    double until = (std::min)(ends, *std::min_element(dies.begin(), dies.begin() + alive));
+                    if (rate > 0) until = (std::min)(until, at + (next - sum) / rate);
+                    sum += (until - at) * rate;
+                    at = until;
+                }
+            }
+        }
+
+        void AddBeams(const Emitter& emitter, std::uint32_t emitterIndex, const Placement& placement, float systemDelay, float now, Batch batch, Frame& frame) {
+            BeamBirths(emitter, placement, emitterIndex, systemDelay, now, [&](std::uint32_t index, float born, float loopTime) {
+                const auto particle = Evaluate(emitter, placement, emitterIndex, index, born, loopTime, now);
+                if (!particle) return;
+                const Basis source = BasisAt(placement, placement.flight ? born : now);
                 const bool aimed = placement.target != Vec3{};
                 const Vec3 end = aimed ? placement.target : source.at + source.x * (FloatAt(emitter.beamDistance, 0, 0.5f, 1000) * placement.scale);
                 const float length = Length(end - source.at);
-                if (length < 1) continue;
+                if (length < 1) return;
                 const Basis across = Along(source.at, end - source.at);
-                Random shape(placement.seed ^ 0x68e31da4u, emitterIndex, birth.index);
+                Random shape(placement.seed ^ 0x68e31da4u, emitterIndex, index);
                 const auto& noise = emitter.noise;
                 const int noisePoints = noise.points > 0 ? noise.fewest + static_cast<int>(shape.Next() * (noise.points - noise.fewest + 1)) : 0;
                 // Each beam turns its noise about its length by its own amount, so that beams following one another differ.
                 const float roll = shape.Next() * Tau, rollC = std::cos(roll), rollS = std::sin(roll);
-                const float grown = noise.speed > 0 ? (std::min)(1.0f, (now - birth.born) * noise.speed / (std::max)(noise.rangeScale, 1.0f)) : 1;
+                const float grown = noise.speed > 0 ? (std::min)(1.0f, (now - born) * noise.speed / (std::max)(noise.rangeScale, 1.0f)) : 1;
                 const int pieces = (std::max)(emitter.beamPieces, noisePoints * 2);
                 batch.first = static_cast<std::uint32_t>(frame.points.size());
                 for (int i = 0; i <= pieces; ++i) {
@@ -757,7 +834,7 @@ namespace MatchLedger::Effects {
                 batch.count = static_cast<std::uint32_t>(pieces + 1);
                 batch.origin = (source.at + end) * 0.5f;
                 frame.batches.push_back(batch);
-            }
+            });
         }
 
     } // namespace
@@ -802,7 +879,7 @@ namespace MatchLedger::Effects {
     }
 
     bool Over(const System& system, float age, float activeFor) {
-        const bool stops = activeFor < 1e8f;
+        const bool stops = activeFor < PlaysOut;
         if (age > system.longest + (stops ? activeFor : 0)) return true;
         // On the emitters' own clock, as Simulate runs them, their loops held back as long as the system's delay can.
         const float ahead = system.warmup;
@@ -812,7 +889,7 @@ namespace MatchLedger::Effects {
             if (emitter.unseen || (stops && age >= activeFor && (emitter.killOnDeactivate || emitter.trailDiesWithSource))) continue;
             if (emitter.endless && stops && age < activeFor) return false;
             // An effect that stops spawns until then, as Simulate does: Bewitching Evie's AlwaysOn bubbles all match long.
-            const float spawning = (std::min)(LastSpawn(system, emitter, system.delay), (stops ? activeFor : LongestEffect) + ahead);
+            const float spawning = stops ? (std::min)(LastSpawn(system, emitter, system.delay), activeFor + ahead) : OneOffSpawning(system, emitter, system.delay);
             if (now < spawning + LongestLife(emitter)) return false;
         }
         return true;
@@ -883,7 +960,7 @@ namespace MatchLedger::Effects {
         if (ahead != 0) {
             started = given;
             started.age += ahead;
-            if (started.activeFor < 1e8f) started.activeFor += ahead;
+            if (started.activeFor < PlaysOut) started.activeFor += ahead;
             started.flightFrom -= ahead;
         }
         const Placement& placement = ahead != 0 ? started : given;
@@ -962,7 +1039,7 @@ namespace MatchLedger::Effects {
                 }
             };
 
-            Births(emitter, placement, systemDelay, now, 0, [&add](std::uint32_t index, float born, float loopTime) { add(index, born, loopTime, nullptr); });
+            Births(emitter, placement, emitterIndex, systemDelay, now, 0, [&add](std::uint32_t index, float born, float loopTime) { add(index, born, loopTime, nullptr); });
             for (const Emitter::Answered& answered : emitter.answers)
                 Answer(system, emitter, answered, placement, systemDelay, relation, now, world.get(), [&add](std::uint32_t index, float born, float loopTime, const Vec3& where) { add(index, born, loopTime, &where); });
             if (emitter.kind == Kind::Ribbon) {

@@ -2483,7 +2483,7 @@ namespace MatchLedger::Ui::Detail {
 
         template<class Place, class SeedOf>
         void PlaceHandAbilityEffects(const Player& player, const FightPose::Doings& doings, FightPicture& picture, float clock, bool mayLoad, Carrier& carrier, const Place& place, const SeedOf& seedOf) {
-            constexpr float OnceFor = 1, ShotBefore = 0.2f;
+            constexpr float ShotBefore = 0.2f;
             if (mayLoad) ChampionAssets::RequestAbilityEffects(picture.hands->look);
             const auto effects = ChampionAssets::ReadAbilityEffects(picture.hands->look);
             if (!effects) return;
@@ -2502,7 +2502,7 @@ namespace MatchLedger::Ui::Detail {
                 };
                 for (std::size_t each = 0; each < list.size(); ++each) {
                     const auto& effect = list[each];
-                    float since = start, activeFor = OnceFor;
+                    float since = start, activeFor = Effects::PlaysOut;
                     if (effect.when == ChampionAssets::AbilityEffect::When::While || effect.when == ChampionAssets::AbilityEffect::When::Charge) activeFor = end == FLT_MAX ? UntilItGoes : end - start;
                     if (effect.when == ChampionAssets::AbilityEffect::When::Firing) {
                         if (fired == FLT_MAX) continue;
@@ -2767,7 +2767,6 @@ namespace MatchLedger::Ui::Detail {
         }
 
         void PlaceDeathEffects(const Snapshot& s, const std::map<int, double>& dying, int viewersTeam, FightPicture& picture, bool mayLoad) {
-            constexpr float Once = 1;
             for (const auto& [id, killedAt] : dying) {
                 const auto actor = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& each) { return each.player == id; });
                 const Player* player = PlayerById(s, id);
@@ -2782,11 +2781,11 @@ namespace MatchLedger::Ui::Detail {
                     const auto& effect = effects->died[each];
                     const auto loaded = Effects::Read(effect.placed.system);
                     if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                    if (loaded.system && Effects::Over(*loaded.system, age, Once)) continue;
+                    if (loaded.system && Effects::Over(*loaded.system, age, Effects::PlaysOut)) continue;
                     const auto joint = model && actor->pose.count && !effect.joint.empty() ? SocketOnModel(*model, actor->clips ? *actor->clips : *model->clips, actor->pose, actor->where, actor->yaw, {effect.joint, effect.offset, effect.facing}) : std::nullopt;
                     const Effects::Vec3 where{static_cast<float>(actor->where.x), static_cast<float>(actor->where.y), static_cast<float>(actor->where.z)};
                     const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(killedAt * 1000) ^ static_cast<std::uint32_t>(0x6000 + each);
-                    AddEffects(std::span(&effect.placed, 1), joint ? joint->first : where, joint ? joint->second : Facing(actor->yaw, 0), age, Once, 1, seed, relation, picture.effects);
+                    AddEffects(std::span(&effect.placed, 1), joint ? joint->first : where, joint ? joint->second : Facing(actor->yaw, 0), age, Effects::PlaysOut, 1, seed, relation, picture.effects);
                 }
             }
         }

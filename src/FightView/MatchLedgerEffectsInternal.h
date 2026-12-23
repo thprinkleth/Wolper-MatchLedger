@@ -22,11 +22,14 @@ namespace MatchLedger::Effects::Detail {
     using Tint = std::array<float, 3>;
 
     inline constexpr float Tau = 6.2831853f;
-    // A one-off that loops for ever, as a few impacts' glows do, is cut off here, and so is a particle that would live longer.
-    inline constexpr float LongestEffect = 2.0f;
-    inline constexpr float LongestParticle = 5.0f;
+    // Seconds that a one-off nothing ever stops goes on for: its emitters that loop for ever, as a few impacts' glows do,
+    // spawn this long, and its particles that never die live this long.
+    inline constexpr float EndlessSpawning = 2.0f;
+    inline constexpr float EndlessLife = 5.0f;
+    inline constexpr float Never = 1e9f;
     inline constexpr int LifeIntegralSteps = 32;
     inline constexpr int MostBeamPieces = 48;
+    inline constexpr int MostBeams = 16; // Alive at once in an emitter.
     // "decal:<width>|<height>|<everyone>|<owner>|<friendly>|<enemy>", as InternDecal writes it.
     inline constexpr std::string_view DecalPrefix = "decal:";
 
@@ -108,39 +111,37 @@ namespace MatchLedger::Effects::Detail {
         std::vector<Variant> variants;
     };
 
-    // The highest value a curve reaches, for how long its particles can live.
-    inline float Highest(const Curve& curve, float otherwise) {
-        if (!curve.Present()) return otherwise;
-        return *std::max_element(curve.values.begin(), curve.values.end());
+    // The most seconds an emitter's modules give a particle to live, 0 where it never dies.
+    inline float MostLifetime(const Emitter& emitter) {
+        float life = 0;
+        for (const Curve& lifetime : emitter.lifetimes)
+            life += *std::max_element(lifetime.values.begin(), lifetime.values.end());
+        return life;
     }
 
     inline float LongestLife(const Emitter& emitter) {
-        return emitter.endless ? LongestParticle : (std::min)(Highest(emitter.lifetime, 1.0f), LongestParticle);
+        return emitter.endless ? EndlessLife : MostLifetime(emitter);
     }
 
     // An endless particle of an effect that is stopped at a known time lives until then.
     inline bool LivesUntilStopped(const Emitter& emitter, const Placement& placement) {
-        return emitter.endless && placement.activeFor < 1e8f;
+        return emitter.endless && placement.activeFor < PlaysOut;
     }
 
-    // What an emitter waits before a loop: its own delay and the system's, which the game adds to it for each effect
-    // (FParticleEmitterInstance::SetupEmitterDuration takes the component's EmitterDelay with the required module's).
-    inline float LoopDelay(const Emitter& emitter, float systemDelay) {
-        return emitter.delay + systemDelay;
+    // When an emitter has made its last particle whatever its loops say.
+    inline float StopsAt(const Emitter& emitter, const Placement& placement) {
+        return placement.activeFor >= PlaysOut && emitter.loops <= 0 ? EndlessSpawning : placement.activeFor;
     }
 
-    inline float LoopStart(const Emitter& emitter, int loop, float systemDelay) {
-        const float duration = (std::max)(emitter.duration, 0.01f);
-        const float delay = LoopDelay(emitter, systemDelay);
-        return emitter.delayFirstLoopOnly ? delay + loop * duration : loop * (duration + delay) + delay;
-    }
-
-    // When an emitter stops making particles by itself, or never.
+    // The latest an emitter stops making particles by itself, or Never. Before each loop it waits its own delay and the
+    // system's, which the game adds to it for each effect (FParticleEmitterInstance::SetupEmitterDuration).
     inline float SpawnEnd(const Emitter& emitter, float systemDelay) {
-        return emitter.loops > 0 ? LoopStart(emitter, emitter.loops - 1, systemDelay) + (std::max)(emitter.duration, 0.01f) : 1e9f;
+        if (emitter.loops <= 0) return Never;
+        const float loops = static_cast<float>(emitter.loops);
+        return (emitter.delay + systemDelay) * (emitter.delayFirstLoopOnly ? 1 : loops) + emitter.duration * loops;
     }
 
-    // When an emitter last makes a particle, by itself or for another's that it answers, or never.
+    // The latest an emitter makes a particle, by itself or for another's that it answers, or Never.
     inline float LastSpawn(const System& system, const Emitter& emitter, float systemDelay) {
         float last = SpawnEnd(emitter, systemDelay);
         for (const Emitter::Answered& answered : emitter.answers)
@@ -149,6 +150,12 @@ namespace MatchLedger::Effects::Detail {
                 if (raised) last = (std::max)(last, SpawnEnd(other, systemDelay) + (answered.moment != Emitter::Moment::Birth ? LongestLife(other) : 0.0f));
             }
         return last;
+    }
+
+    // How long an emitter of an effect that nothing ever stops makes particles.
+    inline float OneOffSpawning(const System& system, const Emitter& emitter, float systemDelay) {
+        const float last = LastSpawn(system, emitter, systemDelay);
+        return last < Never ? last : EndlessSpawning;
     }
 
     std::optional<Files> ReadFiles(const Call& call, const std::string& asked, int particleLodBias);

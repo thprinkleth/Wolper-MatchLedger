@@ -140,7 +140,7 @@ namespace MatchLedger::Effects {
 
     struct Burst {
         int count = 0, countLow = -1;
-        float time = 0; // Share of the loop.
+        float time = 0; // Seconds into the loop: one past its end never comes.
     };
 
     // A module that sets or scales size or colour, in the emitter's order.
@@ -182,9 +182,13 @@ namespace MatchLedger::Effects {
         bool dynamic = false; // It has dynamic parameters; without, the material sees ones.
         std::array<DynamicParameter, 4> dynamicParameters;
         bool blendFrames = false; // Sub-images blend into the next.
-        bool endless = false;     // A lifetime of zero: a particle lives until the effect stops.
+        bool endless = false;     // A lifetime of zero or none: a particle lives until the effect stops.
         bool localSpace = false, killOnDeactivate = false, delayFirstLoopOnly = false;
-        float duration = 1, delay = 0;
+        // Seconds a loop lasts and waits before it, each at most this and at least its low one: drawn once for an effect, or
+        // for every loop.
+        float duration = 1, durationLow = 1;
+        float delay = 0, delayLow = 0;
+        bool drawsEachLoop = false;
         int loops = 0; // 0 for ever.
         int framesX = 1, framesY = 1;
         bool randomFrame = false;
@@ -198,12 +202,15 @@ namespace MatchLedger::Effects {
         std::vector<float> made;
         float madeUntil = 0;
         float madeAfter = 0;
-        float perUnit = 0; // Particles per unit travelled, 0 for none.
+        float perUnit = 0;          // Particles per unit travelled, 0 for none.
+        float perUnitUntil = 1e9f;  // Seconds into a loop from which it makes none by distance.
+        bool startsWithOne = false; // A ribbon that lays its first point as it starts to move (bSpawnInitialParticle).
         // What its ParticleModuleSpawnPerUnit does to its own rate: none of it at all (bProcessSpawnRate off), or none while
         // it moves faster than movingSpeed units a second (bIgnoreSpawnRateWhenMoving), as a mount's mane makes its own
-        // only standing still. Faster than jumpSpeed is a jump that spawns nothing by distance (MaxFrameDistance), 0 for none.
+        // only standing still. By distance it spawns nothing slower than leastSpeed (MinFrameDistance), nor faster than
+        // jumpSpeed (MaxFrameDistance), 0 for none, as that is a jump.
         bool ownRate = true, ownRateOnlyStill = false;
-        float movingSpeed = 0, jumpSpeed = 0;
+        float movingSpeed = 0, leastSpeed = 0, jumpSpeed = 0;
         std::vector<Burst> bursts;
         // Particles made where another emitter's are born, die or meet the map (ParticleModuleEventGenerator and
         // ParticleModuleEventReceiverSpawn), as the glow and streaks on each of Koga's bullet holes and the bubbles where
@@ -236,8 +243,9 @@ namespace MatchLedger::Effects {
             bool on = false, kills = false;
             float reach = 3.5f, delay = 0, within = 1000;
         } collision;
-        bool unseen = false; // Nothing of it can be drawn: it is kept for the events its particles raise.
-        Curve lifetime, startSize, startColor, startAlpha, startRotation, rotationRate, rotationRateLife;
+        bool unseen = false;          // Nothing of it can be drawn: it is kept for the events its particles raise.
+        std::vector<Curve> lifetimes; // Seconds a particle lives, one for each lifetime module, added up.
+        Curve startSize, startColor, startAlpha, startRotation, rotationRate, rotationRateLife;
         Curve cameraOffset; // Engine units toward the eye, as ParticleModuleCameraOffset.
         std::vector<Step> steps;
         Curve startVelocity, radialVelocity, inheritVelocity, acceleration;
@@ -285,9 +293,10 @@ namespace MatchLedger::Effects {
         // Beams: how far one reaches with no target, and its width along its length when it tapers.
         Curve beamDistance, taper;
         bool tapers = false;
-        int beamCount = 1;  // The most beams alive at once: a spawn while that many live is dropped.
-        int beamPieces = 8; // Points along a beam.
-        int sheets = 1;     // Strips turned evenly about the beam's length, the first facing the eye.
+        int beamCount = 1;     // The most beams alive at once: a spawn while that many live is dropped.
+        bool alwaysOn = false; // All of its beams stay lit, where one with a rate keeps only one so (bAlwaysOn).
+        int beamPieces = 8;    // Points along a beam.
+        int sheets = 1;        // Strips turned evenly about the beam's length, the first facing the eye.
         // Beam noise: points across the beam's length pushed aside by `range` (along x, across y, up z, in the beam's own
         // axes) times rangeScale, moving out from the straight line at `speed` units a second.
         struct Noise {
@@ -378,8 +387,6 @@ namespace MatchLedger::Effects {
         Quality::TextureSizing textures{512};
         // As the engine's ParticleLODBias: each emitter is read at this level of detail, or its last.
         int particleLodBias = 0;
-        // Below the engine's DM_High each emitter spawns at its MediumDetailSpawnRateScale, and one at zero not at all.
-        int detailMode = 2;
         bool dynamicDecals = true;
         int materialQuality = 0; // PackageObjects::ReadMaterial's.
 
@@ -403,6 +410,9 @@ namespace MatchLedger::Effects {
         bool operator==(const Vec3&) const = default;
     };
 
+    // A Placement's activeFor when nothing stops it: it plays to its own end, as an impact does.
+    inline constexpr float PlaysOut = 1e9f;
+
     // One effect at a moment: where its emitters are and how old it is.
     struct Placement {
         SystemId system = 0;
@@ -418,8 +428,8 @@ namespace MatchLedger::Effects {
         // A beam's image runs from its source to its target instead of back, as Seris's heal beam slides its band out to
         // the ally.
         bool imageFromSource = false;
-        float age = 0;          // Seconds since it started.
-        float activeFor = 1e9f; // Seconds it spawns for: a projectile's until it stops.
+        float age = 0;              // Seconds since it started.
+        float activeFor = PlaysOut; // Seconds it spawns for: a projectile's until it stops.
         float scale = 1;
         Vec3 stretch{1, 1, 1}; // Each of its axes' share of the scale while it stays at `at`, as an actor's DrawScale3D gives.
         float fade = 1;        // Scales every particle's colour and opacity, as a shield does with its health.
