@@ -435,6 +435,62 @@ namespace MatchLedger::FightPose {
             return falls;
         }
 
+        Glide GlideAt(std::span<const TrackRecord> points, const Falls& falls, float clock, float blend, float shownSince) {
+            // The glide's share of gravity and its fastest fall (TgPawn_Androxus's m_fAirHangGravityModifier and
+            // m_fJumpHoldMaxFallSpeed).
+            constexpr float GlideGravity = 0.2f * Gravity, FastestGlide = 185;
+            // Between the nether steps of a chain he hangs in the air this long either way.
+            constexpr float StepHangs = 0.3f;
+            // About what the points leave open.
+            constexpr float Unsure = 0.06f;
+            constexpr std::size_t Standing = 0, Gliding = 1;
+            BlendList<2> node(Standing);
+            Glide glide;
+            const auto turnTo = [&](std::size_t child, float at) {
+                if (at <= clock) node.Switch(child, at, at < shownSince ? 0 : blend);
+            };
+            const auto add = [&](float began, float ended) {
+                if (began <= clock) glide.began = began;
+                turnTo(Gliding, began);
+                turnTo(Standing, ended);
+            };
+
+            for (const FallSpan& fall : falls.All()) {
+                const auto first = static_cast<std::size_t>(std::ranges::lower_bound(points, fall.start, {}, &TrackRecord::at) - points.begin());
+                const bool stepped = first > 0 && first < points.size() && Charging(points[first - 1]);
+                std::optional<float> began;
+                bool told = false;
+                float from = fall.start;
+                // Two stretches between points tell how much of the time between their middles he glided.
+                for (std::size_t at = first + 1; at + 1 < points.size() && Falling(points[at + 1]) && points[at + 1].at < fall.end; ++at) {
+                    const float before = points[at].at - points[at - 1].at, after = points[at + 1].at - points[at].at;
+                    const float climb = (points[at + 1].z - points[at].z) / after;
+                    const float lost = (points[at].z - points[at - 1].z) / before - climb;
+                    const float until = points[at].at + after / 2;
+                    // Some heights are whole units.
+                    const bool slow = climb <= 0 && climb >= -FastestGlide - 1 / after;
+                    const float glided = slow ? std::clamp((Gravity - lost / ((before + after) / 2)) / (Gravity - GlideGravity), 0.0f, 1.0f) : 0.0f;
+                    if (glided >= 0.5f && !began) {
+                        began = until - glided * (until - from);
+                    } else if (glided < 0.5f && began) {
+                        const float ended = from + glided * (until - from);
+                        const bool hung = stepped && *began - fall.start < Unsure && std::abs(ended - fall.start - StepHangs) < Unsure;
+                        if (!hung) add(*began, ended);
+                        began.reset();
+                    }
+                    told = true;
+                    from = until;
+                }
+
+                // Of the players whose points tell, nine in ten glide after a step.
+                if (stepped && !told) began = fall.start;
+                if (began) add(*began, fall.end);
+            }
+            node.AdvanceTo(clock);
+            glide.share = node.Weight(Gliding);
+            return glide;
+        }
+
         float ClimbStart(std::span<const TrackRecord> points, int index) {
             int first = index;
             while (first > 0 && Climbing(points[first - 1]) && points[first].at - points[first - 1].at <= LongestTrackGap)

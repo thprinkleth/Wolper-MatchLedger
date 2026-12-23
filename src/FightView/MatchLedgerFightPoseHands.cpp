@@ -255,11 +255,20 @@ namespace MatchLedger::FightPose {
             return order;
         };
 
-        const int standingLayers = pose.count;
         const auto order = settle(node, moves, plays);
         const Falls falls = FallsUntil(points, index, clock);
         // A moment on the doings' clock as the falls have it.
         const auto shownFrom = [&](float moment) { return moment - static_cast<float>(lead); };
+        if (!climbing && moves.glide >= 0) {
+            // The end of the last play that covered the idle slot whole.
+            float shownSince = -FLT_MAX;
+            for (const ChainClip& play : plays)
+                if (play.clip >= 0 && play.took + play.blendIn <= play.left && play.left <= doingsClock) shownSince = (std::max)(shownSince, shownFrom(play.left));
+            const Glide glide = GlideAt(points, falls, clock, moves.glideBlend, shownSince);
+            if (glide.share >= FaintestLayer) AddLooped(pose, clips, moves.glide, clock - glide.began, glide.share);
+        }
+
+        const int standingLayers = pose.count;
         // How much of each slot shows through those that came over it, and the newest that does.
         std::array<float, SlotNode::Children> shares{};
         TreeSlot acting = TreeSlot::Idle;

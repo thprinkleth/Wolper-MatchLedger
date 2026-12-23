@@ -179,6 +179,12 @@ namespace MatchLedger::FightPose::Detail {
         }
     };
 
+    // How far a tree has blended to its glide clip, and since when that plays.
+    struct Glide {
+        float share = 0;
+        float began = 0;
+    };
+
     // A tree's fall node (TgAnimBlendByFall): the clips of its children, -1 for none, and since when it has been in the tree,
     // as one inside a slot is only while the slot plays.
     struct FallNode {
@@ -372,6 +378,10 @@ namespace MatchLedger::FightPose::Detail {
     float RunPhase(const Clips& clips, const Stance& stance, float travelled);
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity.
     Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0);
+    // Androxus glides while he sinks with the jump key held. The key isn't recorded, but how fast he falls tells. A node that
+    // comes back into the tree, as this one did at shownSince, has its child in use whole at once
+    // (bForceChildFullWeightWhenBecomingRelevant).
+    Glide GlideAt(std::span<const TrackRecord> points, const Falls& falls, float clock, float blend, float shownSince);
     // When the climb a climbing point is part of began.
     float ClimbStart(std::span<const TrackRecord> points, int index);
     // What a fall node shows, blending between its children. Differences from `standing` add up; whole poses (-1) blend with

@@ -539,7 +539,11 @@ namespace MatchLedger::ChampionMoves {
         // First person: the jump additive's fall node. Third person: the fall node of the idle slot's stance.
         FallBlends fallBlends;
         HelplessBlend helplessBlend;          // First person only.
-        std::vector<DroneNames> drones;       // First person only, the left first.
+        // First person only: the clip the tree's slow-fall node (TgAnimNodeBlendBySlowFall) puts in the idle's place, as
+        // Androxus glides, and the seconds it blends over. Empty without such a node.
+        std::string glide;
+        float glideBlend = 0;
+        std::vector<DroneNames> drones; // First person only, the left first.
         std::vector<SplitNames> splits;       // First person only.
         // Whether the tree could be read. Without it the plays keep the class's defaults and the rest stays empty.
         bool read = false;
@@ -861,7 +865,9 @@ namespace MatchLedger::ChampionMoves {
         std::vector<JumpSwap> jumpSwaps; // As TreeSlots::jumpSwaps.
         FallBlends fallBlends;           // As TreeSlots::fallBlends.
         HelplessBlend helplessBlend;     // As TreeSlots::helplessBlend.
-        std::vector<Drone> drones;       // As TreeSlots::drones.
+        int glide = -1;                  // As TreeSlots::glide.
+        float glideBlend = 0;
+        std::vector<Drone> drones; // As TreeSlots::drones.
         // As TreeSlots::splits, with what the node plays as this struct has it for the hands'.
         struct Split {
             std::vector<int> joints;

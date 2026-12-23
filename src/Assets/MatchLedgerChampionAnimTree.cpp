@@ -2074,6 +2074,15 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
+    void ReadGlide(PackageFile& file, TreeReader& reader, int tree, ChampionMoves::TreeSlots& slots) {
+        for (const int index : file.Inside(tree, "blendbyslowfall"))
+            for (const auto& child : reader.Children(index)) {
+                if (child.name != "slowfall" || child.index < 0) continue;
+                slots.glide = reader.FirstClip(child.index).first;
+                slots.glideBlend = NumberIn(Field(file.At(index)->properties, "defaultblendtime"), BlendListDefaultTime);
+            }
+    }
+
     // The tree's control that rolls a joint as the pawn travels (TgSkelCon_YagorathSpinner), with the clips of the nodes
     // its strength follows (StrengthAnimNodeNameList). No joint for a tree without one.
     ChampionMoves::RollNames ReadRoll(PackageFile& file, const Found& tree) {
@@ -2394,6 +2403,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             slots.postures = ReadPostures(file, *found, reader, hands);
             if (hands) slots.helplessBlend = ReadHelplessBlend(file, *found);
+            if (hands) ReadGlide(file, reader, found->index, slots);
             if (hands) ReadRunAdditive(file, *found, reader, slots);
             if (hands) slots.abilityRuns = ReadAbilityRuns(file, *found, reader);
         } catch (const std::exception&) {

@@ -836,6 +836,8 @@ namespace MatchLedger::ChampionMoves {
         moves.fallBlends = slots.fallBlends;
         moves.helplessBlend = slots.helplessBlend;
         const auto clipNamed = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
+        moves.glide = clipNamed(slots.glide);
+        moves.glideBlend = slots.glideBlend;
         for (const auto& names : slots.jumpSwaps)
             moves.jumpSwaps.push_back({names.slots, clipNamed(names.up), clipNamed(names.upLoop), clipNamed(names.down), clipNamed(names.land), clipNamed(names.still), names.blends, names.jumpsOnly});
         for (const auto& names : slots.drones) {
