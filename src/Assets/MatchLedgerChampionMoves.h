@@ -293,7 +293,7 @@ namespace MatchLedger::ChampionMoves {
         ReloadWhen when;
     };
 
-    // The reload slot's branch, every clip it can come to in the tree's order.
+    // The reload slot's branch, or the one that draws the weapon: every clip it can come to in the tree's order.
     struct ReloadNames {
         std::vector<ReloadClipName> clips;
         DurationFit fit;
@@ -547,6 +547,7 @@ namespace MatchLedger::ChampionMoves {
         float flyingWindow = 0;
         float flyingBlend = 0;
         ReloadNames reload;
+        ReloadNames draw; // First person only.
         ToggleNames toggled;
         // What the shot of a weapon charged by holding plays by how far the charge got (TgAnimBlendByPercent): each clip
         // with its share of a full charge, in the node's order. The same for the support device, as Imani's fire stance.
@@ -729,6 +730,9 @@ namespace MatchLedger::ChampionMoves {
         bool fireLoops = false; // The fire slot's own clip is a loop, which goes on while the weapon fires.
         Shots shots;            // As TreeSlots::shots. Third person, only where the tree picks among several.
         Reload reloads;
+        // First person: what raises the weapon as the hands come back into view.
+        SlotPlay draw;
+        Reload draws;
         Toggled toggled;
         SlotPlay support;
         std::vector<std::pair<float, int>> fireByCharge, supportByCharge; // As TreeSlots's.

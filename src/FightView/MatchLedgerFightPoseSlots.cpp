@@ -11,6 +11,9 @@ namespace MatchLedger::FightPose::Detail {
     namespace {
         // Records of one moment in different streams, whose times can differ by a rounding.
         constexpr float SameMoment = 0.005f;
+        // The slot that raises the weapon, which the view starts (Doings::drawn) and no device's event.
+        constexpr int Draw = static_cast<int>(TreeSlot::Retrieve);
+        constexpr std::uint8_t NoEquip = 0xff;
 
         bool AtOnce(float one, float other) {
             return std::abs(one - other) < SameMoment;
@@ -26,6 +29,7 @@ namespace MatchLedger::FightPose::Detail {
         for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
             if (chains[ability].Any()) hold(static_cast<int>(TreeSlot::Alt) + ability, tree.abilities[ability], ChampionMoves::AbilityEquipSlotOf[ability]);
         if (support.Any()) hold(static_cast<int>(TreeSlot::Support), tree.support, ChampionMoves::SupportEquipSlot);
+        if (!tree.draws.clips.empty()) hold(Draw, tree.draw, NoEquip);
         for (const auto& slot : deviceSlots)
             if (slot.chain.Any()) hold(slot.child, slot.play, slot.equip);
     }
@@ -61,10 +65,13 @@ namespace MatchLedger::FightPose::Detail {
                 break;
             }
 
-        for (; from != events.end(); ++from)
+        const auto takes = [&](float at, int other) { return other != child && SameNode(child, other) && !(at + SameMoment <= left && LeavesAlone(other, child)); };
+        Takeover taker;
+        if (const float drawn = doings_.drawn; slots_[Draw].play && drawn >= started + SameMoment && drawn <= until && takes(drawn, Draw)) taker = {drawn, Draw};
+        for (; from != events.end() && from->at < taker.at; ++from)
             for (int other = 1; other < Children; ++other)
-                if (other != child && Starts(*from, other) && SameNode(child, other) && !(from->at + SameMoment <= left && LeavesAlone(other, child))) return {from->at, other};
-        return {};
+                if (Starts(*from, other) && takes(from->at, other)) return {from->at, other};
+        return taker;
     }
 
     float SlotNode::GoesUntil(int child, float started, float left, float until) const {

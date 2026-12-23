@@ -357,7 +357,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             return byCharge;
         }
 
-        // Every clip the reload slot's branch can come to, each with what the nodes above it ask for.
+        // Every clip the branch of the reload slot, or of the one that draws the weapon, can come to, each with what the nodes
+        // above it ask for.
         void Reload(int index, ChampionMoves::ReloadNames& reload) {
             CollectReload(index, {}, 0, reload);
         }
@@ -2187,6 +2188,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     CollectGaits(file, speeds, -1, 0, seen, slots.gaits);
             }
             if (reload >= 0) reader.Reload(reload, slots.reload);
+            if (hands) reader.Reload(holderOf(ChampionMoves::TreeSlot::Retrieve).second, slots.draw);
             if (fire >= 0) {
                 slots.shots = reader.Shots(fire);
                 slots.shots.resetsOnReload = reader.GoesToFirstStance(reload);

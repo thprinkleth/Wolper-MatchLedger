@@ -568,6 +568,23 @@ namespace MatchLedger::FightPose {
             return shown;
         }
 
+        ChainClip DrawShown(const Clips& clips, const ChampionMoves::TreePlays& tree, const ToggleState& toggle, const Motion& motion, const Doings& doings, float clock) {
+            ChainClip shown;
+            if (doings.drawn > clock || tree.draws.clips.empty()) return shown;
+            const ReloadEvent event{doings.drawn, 0, AmmoAt(doings, doings.drawn, 0).value_or(-1)};
+            const auto [clip, when] = ReloadClipFor(tree.draws, -1, event, ReloadStateAt(tree.draws, toggle, motion, doings, event, clock));
+            const float seconds = SecondsOf(clips, clip);
+            if (seconds <= 0) return shown;
+            shown.clip = clip;
+            shown.time = (std::min)((clock - event.at) * when.rate, LastFrame(seconds));
+            shown.began = shown.started = shown.took = event.at;
+            shown.left = event.at + seconds / when.rate;
+            shown.blendIn = tree.draw.blendIn;
+            shown.blendOut = tree.draw.blendOut;
+            shown.weight = shown.WeightAt(clock);
+            return shown;
+        }
+
         const ShotRecord* LatestAbilityShot(const Doings& doings, int ability, const Use& use, float clock, std::uint8_t gunEquip) {
             const auto recent = Window(doings.shots, use.start, clock);
             for (auto shot = recent.rbegin(); shot != recent.rend(); ++shot) {

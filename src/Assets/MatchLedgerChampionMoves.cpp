@@ -536,19 +536,27 @@ namespace MatchLedger::ChampionMoves {
 
         TreePlays ReadTreePlays(const ChampionModel::Clips& clips, const TreeSlots& slots, const Stance& usual) {
             const auto find = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
+            const auto branchOf = [&find](const ReloadNames& names) {
+                Reload branch;
+                for (const auto& each : names.clips)
+                    if (const int clip = find(each.name); clip >= 0) branch.clips.push_back({clip, each.when});
+                branch.fit = names.fit;
+                return branch;
+            };
+
             TreePlays plays;
             plays.read = slots.read;
             plays.fire = slots.PlayOf(TreeSlot::Fire);
             plays.reload = slots.PlayOf(TreeSlot::Reload);
+            plays.draw = slots.PlayOf(TreeSlot::Retrieve);
             plays.support = slots.PlayOf(TreeSlot::Support);
             for (std::size_t ability = 0; ability < AbilitySlots; ++ability)
                 plays.abilities[ability] = slots.plays[static_cast<std::size_t>(TreeSlot::Alt) + ability];
             plays.fireFit = slots[TreeSlot::Fire].fit;
             plays.fireLoops = slots[TreeSlot::Fire].startLoops;
             plays.shots = ReadShots(clips, slots.shots);
-            for (const auto& each : slots.reload.clips)
-                if (const int clip = find(each.name); clip >= 0) plays.reloads.clips.push_back({clip, each.when});
-            plays.reloads.fit = slots.reload.fit;
+            plays.reloads = branchOf(slots.reload);
+            plays.draws = branchOf(slots.draw);
             plays.stance.idle = find(slots.stance.idle);
             for (int direction = 0; direction < RunDirections; ++direction)
                 plays.stance.run[direction] = find(slots.stance.run[direction]);

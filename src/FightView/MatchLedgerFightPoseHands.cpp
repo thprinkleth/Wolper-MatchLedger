@@ -232,6 +232,7 @@ namespace MatchLedger::FightPose {
         for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
             plays[static_cast<std::size_t>(TreeSlot::Alt) + ability] = AbilityClipAt(clips, moves.abilities[ability], moves.tree, doings, points, doingsIndex, doingsClock, ability);
         playOf(TreeSlot::Support) = SupportShown(clips, moves.support, moves.tree, doings, doingsClock);
+        playOf(TreeSlot::Retrieve) = DrawShown(clips, moves.tree, toggle, motion, doings, doingsClock);
         for (const auto& slot : moves.deviceSlots)
             if (slot.child > 0 && slot.child < SlotNode::Children) plays[slot.child] = DeviceSlotShown(clips, slot, doings, doingsClock);
 
@@ -374,6 +375,13 @@ namespace MatchLedger::FightPose {
                     const float seconds = SecondsOf(clips, chosen->first) / chosen->second, over = event->at + seconds;
                     const float ends = node ? node->GoesUntil(static_cast<int>(TreeSlot::Reload), event->at, over, clock) : (std::min)(over, ReloadCutAt(abilities, doings, points, index, *event, clock));
                     plays.push_back({chosen->first, event->at, chosen->second, ends, seconds, false, ends});
+                }
+            }
+            if (node && doings.drawn <= clock) {
+                const ChainClip draw = DrawShown(clips, tree, toggle, MotionAt(points, index, clock, facing), doings, clock);
+                if (draw.clip >= 0) {
+                    const float seconds = draw.left - draw.began, ends = node->GoesUntil(static_cast<int>(TreeSlot::Retrieve), draw.began, draw.left, clock);
+                    plays.push_back({draw.clip, draw.began, SecondsOf(clips, draw.clip) / seconds, ends, seconds, false, ends});
                 }
             }
             for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
