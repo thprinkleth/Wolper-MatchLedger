@@ -411,6 +411,21 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::shared_ptr<const WallPillar> BakeWallPillar(WallPillarFiles& files);
 
     // ---- Defined in MatchLedgerChampionAnimTree.cpp ----
+    // One of a tree node's children with its export and name.
+    struct TreeChild {
+        int index = -1; // -1 for an empty slot.
+        std::string name;
+    };
+
+    std::vector<TreeChild> ChildrenOf(const PackageFile& file, const PackageFile::Object* node);
+
+    // A direction node's clips clockwise from straight ahead, and the one it plays standing when it has one.
+    struct DirectionClips {
+        std::array<std::string, ChampionMoves::RunDirections> run;
+        std::string standing;
+    };
+
+    DirectionClips DirectionClipsOf(const PackageFile& file, const PackageFile::Object& node);
     float ReadTreeScale(const Call& call, int treeResource);
     ProjectileTurn ReadProjectileTurn(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadIntroAndLoop(const Call& call, const Json& assembly);
@@ -418,6 +433,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::pair<std::string, std::string> ReadDeployedClips(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadLobbyClips(PackageFile& file, const Found& tree);
     std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree);
+    std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, MountKind kind, int mountSkin);
     std::vector<std::pair<std::string, CameraKick>> ReadCameraKicks(PackageFiles& files, const Found& set);
     std::vector<std::pair<std::string, CameraKick>> ReadTreeCameraKicks(PackageFiles& files, const Found& tree);
     std::vector<PostureCamera> ReadPostureCameras(PackageFiles& files, const Found& tree);
@@ -434,4 +450,6 @@ namespace MatchLedger::ChampionAssets::Detail {
     ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands);
     void AssignDeviceSlots(const Call& call, ChampionMoves::TreeSlots& slots);
 
+    // ---- Defined in MatchLedgerChampionBodyParts.cpp ----
+    void ReadBodyPlays(PackageFile& file, const Found& tree, ChampionMoves::TreeSlots& slots);
 } // namespace MatchLedger::ChampionAssets::Detail

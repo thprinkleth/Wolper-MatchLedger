@@ -606,6 +606,7 @@ namespace MatchLedger::ChampionAssets {
         // The champion's riding clips, baked for the model's body and weapon so that a pose of these fills its palette.
         std::shared_ptr<const ChampionModel::Clips> riderClips;
         ChampionMoves::Ride riderMoves;
+        std::vector<ChampionMoves::ScaleKeys> riderScales; // What the champion's tree puts away of theirs on this mount.
         MountKind kind = MountKind::Horse;
         int seat = -1; // In clips, the joint a rider sits on for MountKind::Seat. The rest are ridden from the pawn's place.
         // A mounted champion takes its class's m_fMountScaleOverride in place of its own scale, which riding clips leave

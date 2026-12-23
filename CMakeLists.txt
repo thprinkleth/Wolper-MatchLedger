@@ -62,6 +62,7 @@ wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightPose.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightPoseActions.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightPoseHands.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightPoseRide.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightView.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightViewCamera.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightViewModels.cpp"
@@ -89,6 +90,8 @@ wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerGlb.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionAssets.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionAnimTree.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionBodyParts.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionBodyPlays.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionPieces.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionScripts.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionWeapons.cpp"
@@ -176,6 +179,7 @@ wolper_add_product(
 
 # The replay viewer in a browser (the web preset). See src/Web.
 set(WOLPER_MATCH_LEDGER_WEB_ASSETS
+    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionBodyPlays.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionModel.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionMoves.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionScripts.cpp"
@@ -196,6 +200,7 @@ set(WOLPER_MATCH_LEDGER_WEB_ASSETS
 set(WOLPER_MATCH_LEDGER_WEB_VIEW
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionAnimTree.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionAssets.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionBodyParts.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionLook.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionPieces.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionWeapons.cpp"
@@ -211,6 +216,7 @@ set(WOLPER_MATCH_LEDGER_WEB_VIEW
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightPose.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightPoseActions.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightPoseHands.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightPoseRide.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightView.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightViewCamera.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerFightViewModels.cpp"

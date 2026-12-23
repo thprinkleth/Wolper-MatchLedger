@@ -400,9 +400,9 @@ namespace MatchLedger::FightPose {
     std::optional<float> PlayReached(const ClipPlay& play, float at, float clock) {
         const float first = play.start + at / play.rate;
         if (first > clock || first >= play.ends) return std::nullopt;
-        if (!play.loops || play.seconds <= 0) return first;
         const float last = (std::min)(clock, std::nextafter(play.ends, -FLT_MAX));
-        return first + play.seconds * std::floor((last - first) / play.seconds);
+        const float reached = play.loops && play.seconds > 0 ? first + play.seconds * std::floor((last - first) / play.seconds) : first;
+        return reached >= play.from ? std::optional(reached) : std::nullopt;
     }
 
     RecoilTurn KickAt(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time) {

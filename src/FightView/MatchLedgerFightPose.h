@@ -127,8 +127,9 @@ namespace MatchLedger::FightPose {
     };
 
     // yaw and pitch are where the player looks at this moment. The id keeps a crowd out of step. An emote is the
-    // clips of the dance going on, when they are read: without them the champion stands as usual.
-    Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote = nullptr);
+    // clips of the dance going on, when they are read: without them the champion stands as usual. The lead is as for
+    // ChooseHands.
+    Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote = nullptr, double lead = 0);
     // What a polymorphed player's body is swapped for: the assembly the game's pawn names for the polymorph a point is in
     // (TgPawn's TG_PAWN_POLYMORPH_CHICKEN_MESH_ID and TG_PAWN_POLYMORPH_RIDER_MESH_ID), and when the stretch began. None
     // while they are themselves.
@@ -142,11 +143,12 @@ namespace MatchLedger::FightPose {
     // clips where the player goes, after the clip its tree plays once as it appears.
     Stand ChoosePolymorphed(const ChampionAssets::Model& shape, const Track& track, int player, double time, float yaw);
     // A possessed pawn `since` seconds after it arrived: as Choose, under the introduction its tree holds and then plays.
-    Stand ChooseArrived(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float since, float yaw, float pitch);
+    Stand ChooseArrived(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float since, float yaw, float pitch, double lead = 0);
     // A champion `since` seconds into a use of an ability that holds them where they stand: the chain's start once, then
     // its hold, as Imani's body through her ultimate.
     ChampionModel::Pose HeldIn(const ChampionAssets::Model& model, std::size_t ability, float since);
-    // A player on their mount: how the rider and the mount stand, in step, and which way both face in degrees.
+    // A player on their mount: how the rider and the mount stand, in step, and which way both face in degrees, which is where
+    // they go or looked last while they did, not where the player looks.
     struct Riding {
         ChampionModel::Pose rider; // Of the mount's riderClips.
         ChampionModel::Pose mount;
@@ -154,7 +156,7 @@ namespace MatchLedger::FightPose {
     };
 
     // Nothing while the player is on foot, as the recorded posture says.
-    std::optional<Riding> Ride(const ChampionAssets::Mount& mount, const Track& track, int player, double time, float yaw);
+    std::optional<Riding> Ride(const ChampionAssets::Mount& mount, const Track& track, double time);
     // The start of the stretch on a mount going on at the moment, as recorded.
     std::optional<float> MountedSince(const Track& track, double time);
 
@@ -176,6 +178,8 @@ namespace MatchLedger::FightPose {
         float start = 0, rate = 1, ends = 0, seconds = 0;
         bool loops = false;
         float lasts = 0;
+        // It starts nothing before this moment, for a loop that goes on where it was as it comes back into its tree.
+        float from = -FLT_MAX;
     };
 
     // The hands' plays a moment may still show the doings of: the weapon's recent shots, its latest reload and each ability's
@@ -183,8 +187,9 @@ namespace MatchLedger::FightPose {
     std::vector<ClipPlay> HandPlays(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
     // The same for the third-person model, whose clips start effects of their own (Omen's ultimate).
     std::vector<ClipPlay> ModelPlays(const ChampionAssets::Model& model, const Track& track, const Doings& doings, double time);
-    // And for a ridden mount, as Ride plays them: its idle, its forward run and its jumps.
-    std::vector<ClipPlay> MountPlays(const ChampionAssets::Mount& mount, const Track& track, int player, double time);
+    // And for a ridden mount, as Ride plays them: its idle, its forward run and its jumps, a loop once for each stretch of
+    // the ride it was in the tree for.
+    std::vector<ClipPlay> MountPlays(const ChampionAssets::Mount& mount, const Track& track, double time);
     // When a play reaches a moment `at` seconds into its clip, at or before the clock and before the play is over, the
     // latest pass for a loop. None when it doesn't.
     std::optional<float> PlayReached(const ClipPlay& play, float at, float clock);
