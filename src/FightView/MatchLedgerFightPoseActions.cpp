@@ -1190,6 +1190,9 @@ namespace MatchLedger::FightPose {
             clip.ability = ability;
             clip.use = use;
             clip.started = clip.took = started;
+            // A play that comes while the clip of the one before still runs only starts the clip over.
+            const bool blendsIn = clock < started + clip.blendIn && chain.start >= 0;
+            if (blendsIn && play.replays && !play.untilStopped && StartsInRow(doings, EquipOf(ability), started, SecondsOf(clips, chain.start)).count > 1) clip.blendIn = 0;
             clip.weight = clip.WeightAt(clock);
             // A shot plays at once over the hold and blends back as the trees blend a shot out.
             constexpr float ShotBlendOut = 0.2f;
