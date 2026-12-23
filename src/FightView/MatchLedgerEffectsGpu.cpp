@@ -226,12 +226,6 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             return blend == EffectLook::Blend::Opaque || blend == EffectLook::Blend::Masked;
         }
 
-        int PlainMaterialOf(const Effects::Emitter& emitter) {
-            if (emitter.material >= 0) return emitter.material;
-            const auto section = std::find_if(emitter.sectionMaterials.begin(), emitter.sectionMaterials.end(), [](int material) { return material >= 0; });
-            return section == emitter.sectionMaterials.end() ? -1 : *section;
-        }
-
         struct CameraConstants {
             float worldToClip[4][4];
             float eye[4]; // Engine units.
@@ -259,9 +253,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
                     if (described && ShadingOf(system, emitter.material, emitter.factory) < 0) mark(material->image);
                     continue;
                 }
-                bool game = emitter.sectionMaterials.empty() && ShadingOf(system, emitter.material, EffectLook::Factory::Mesh) >= 0;
-                for (const int each : emitter.sectionMaterials)
-                    game = game || ShadingOf(system, each, EffectLook::Factory::Mesh) >= 0;
+                const bool game = std::any_of(emitter.sectionMaterials.begin(), emitter.sectionMaterials.end(), [&system](int each) { return ShadingOf(system, each, EffectLook::Factory::Mesh) >= 0; });
                 if (game || emitter.mesh < 0 || static_cast<std::size_t>(emitter.mesh) >= system.meshes.size()) continue;
                 const int meshImage = system.meshes[static_cast<std::size_t>(emitter.mesh)].image;
                 mark(described && material->image >= 0 ? material->image : meshImage);
@@ -754,15 +746,14 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     void Renderer::DrawMeshes(const Effects::Frame& frame, const Effects::Batch& batch, const std::shared_ptr<const Effects::System>& system, const View& view, bool solid) {
         const Effects::Emitter& emitter = system->emitters[static_cast<std::size_t>(batch.emitter)];
         const Effects::Mesh& mesh = system->meshes[static_cast<std::size_t>(emitter.mesh)];
-        const int painted = PlainMaterialOf(emitter);
-        const bool described = painted >= 0 && system->materials[static_cast<std::size_t>(painted)].described;
+        const bool described = emitter.material >= 0 && system->materials[static_cast<std::size_t>(emitter.material)].described;
         if (!described && mesh.image < 0) return;
         const GpuMesh* gpu = MeshOf(system, emitter.mesh);
         if (!gpu || !batch.count) return;
         UseTarget(false);
         std::uint32_t look = 0;
         if (described) {
-            const auto& material = system->materials[static_cast<std::size_t>(painted)];
+            const auto& material = system->materials[static_cast<std::size_t>(emitter.material)];
             const int slice = SliceOf(system, material.image >= 0 ? material.image : mesh.image);
             look = (slice < 0 ? Procedural : static_cast<std::uint32_t>(slice)) | (material.blend == Effects::Blend::Additive ? AdditiveBit : 0) | (solid ? SolidBit : 0) | (material.mirrored ? MirrorBit : 0);
         } else {
@@ -914,7 +905,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         bool written = false;
         UseTarget(true);
         for (std::size_t s = 0; s < mesh.sections.size(); ++s) {
-            const int material = s < emitter.sectionMaterials.size() ? emitter.sectionMaterials[s] : emitter.material;
+            const int material = emitter.sectionMaterials[s];
             const int shading = GameShading(*system, material, EffectLook::Factory::Mesh);
             if (shading < 0) continue;
             const auto& lookMaterial = system->look->materials[static_cast<std::size_t>(system->materials[static_cast<std::size_t>(material)].look)];
@@ -1106,13 +1097,12 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             if (!game) return false;
             for (const int material : emitter.sectionMaterials)
                 if (GameShading(system, material, EffectLook::Factory::Mesh) >= 0) return true;
-            return emitter.sectionMaterials.empty() && GameShading(system, emitter.material, EffectLook::Factory::Mesh) >= 0;
+            return false;
         };
 
         const auto plainSolid = [](const Effects::System& system, const Effects::Emitter& emitter) {
-            const int painted = PlainMaterialOf(emitter);
-            if (painted < 0 || !system.materials[static_cast<std::size_t>(painted)].described) return true;
-            const auto blend = system.materials[static_cast<std::size_t>(painted)].blend;
+            if (emitter.material < 0 || !system.materials[static_cast<std::size_t>(emitter.material)].described) return true;
+            const auto blend = system.materials[static_cast<std::size_t>(emitter.material)].blend;
             return blend == Effects::Blend::Opaque || blend == Effects::Blend::Masked;
         };
 

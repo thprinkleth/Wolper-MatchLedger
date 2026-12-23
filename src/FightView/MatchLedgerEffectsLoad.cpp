@@ -455,7 +455,9 @@ namespace MatchLedger::Effects::Detail {
             // emitter's place by its name. The other's particles move little in their lives, so these spawn where it spawns.
             std::vector<std::pair<std::size_t, std::string>> spawnsOnOther;
             std::map<std::string, std::size_t> byName;
-            std::string otherSource;           // The emitter being read's, while its modules are.
+            // The emitter being read's, while its modules are.
+            std::string otherSource;
+            std::vector<std::string> meshMaterials;
             std::map<std::string, int> events; // An event's number by its name, from 1.
 
             int EventNamed(const std::string& name) {
@@ -709,13 +711,9 @@ namespace MatchLedger::Effects::Detail {
                     emitter.jumpSpeed = Number(Field(p, "maxframedistance"), 0) * FramesPerSecond;
                     if (!Flag(Field(p, "bprocessburstlist"), true)) emitter.bursts.clear();
                 } else if (kind == "particlemodulemeshmaterial") {
-                    const Json& list = Members(Field(p, "meshmaterials"));
-                    if (!list.empty() && emitter.kind == Kind::Mesh) emitter.material = MaterialOf(TextValue(&list[0]));
-                    if (emitter.kind == Kind::Mesh) {
-                        emitter.sectionMaterials.clear();
-                        for (const auto& each : list)
-                            emitter.sectionMaterials.push_back(MaterialOf(TextValue(&each)));
-                    }
+                    meshMaterials.clear();
+                    for (const auto& each : Members(Field(p, "meshmaterials")))
+                        meshMaterials.push_back(TextValue(&each));
                 } else if (kind == "particlemoduleparameterdynamic") {
                     // The engine's beams carry no dynamic parameters, so their materials get ones: taken here, Kinessa's
                     // scoped trail (trailfade -3 while bright) was never visible to her.
@@ -734,6 +732,21 @@ namespace MatchLedger::Effects::Detail {
                         parameter.from = Has(method, "velocityx") ? From::VelocityX : Has(method, "velocityy") ? From::VelocityY : Has(method, "velocityz") ? From::VelocityZ : Has(method, "velocitymag") ? From::Speed : From::Value;
                     }
                 }
+            }
+
+            // Each section of an emitter's mesh in the material the engine gives it (FDynamicMeshEmitterData::FLODInfo): the
+            // mesh material module's, else `overriding`, else the mesh's own. False where none of it can be drawn.
+            bool GiveSectionMaterials(Emitter& emitter, const std::string& overriding) {
+                const auto named = [](const std::string& name) { return !name.empty() && name != "none"; };
+                const Mesh& mesh = system.meshes[static_cast<std::size_t>(emitter.mesh)];
+                bool allUnseen = true;
+                for (std::size_t s = 0; s < mesh.sections.size(); ++s) {
+                    const std::string& material = s < meshMaterials.size() && named(meshMaterials[s]) ? meshMaterials[s] : named(overriding) ? overriding : mesh.sections[s].material;
+                    allUnseen = allUnseen && Unseen(material);
+                    emitter.sectionMaterials.push_back(MaterialOf(material));
+                    if (emitter.material < 0) emitter.material = emitter.sectionMaterials.back();
+                }
+                return !allUnseen && (emitter.material >= 0 || mesh.image >= 0);
             }
 
             void Add(const Json& source) {
@@ -761,7 +774,6 @@ namespace MatchLedger::Effects::Detail {
                     emitter.kind = Kind::Mesh;
                     emitter.mesh = MeshOf(TextValue(Field(data, "mesh")), {Number(Field(data, "pitch"), 0), Number(Field(data, "yaw"), 0), Number(Field(data, "roll"), 0)});
                     if (emitter.mesh < 0) return;
-                    if (Flag(Field(data, "boverridematerial"), false)) emitter.material = MaterialOf(TextValue(Field(required, "material")));
                 } else if (type == "particlemoduletypedataribbon") {
                     emitter.kind = Kind::Ribbon;
                     emitter.tileDistance = Number(Field(data, "tilingdistance"), 0);
@@ -788,7 +800,6 @@ namespace MatchLedger::Effects::Detail {
                 } else if (!type.empty()) {
                     return;
                 }
-                if (emitter.kind != Kind::Mesh) emitter.material = MaterialOf(TextValue(Field(required, "material")));
                 emitter.localSpace = Flag(Field(required, "buselocalspace"), false);
                 emitter.killOnDeactivate = Flag(Field(required, "bkillondeactivate"), false);
                 emitter.duration = Number(Field(required, "emitterduration"), 1);
@@ -837,20 +848,20 @@ namespace MatchLedger::Effects::Detail {
                 }
                 SumChangingRate(emitter);
                 otherSource.clear();
+                meshMaterials.clear();
                 for (const auto& module : Child(lod, "modules"))
                     if (module.is_object()) Module(emitter, module);
-                // One with nothing to draw goes, unless its particles raise events others answer: it is kept unseen.
-                if (emitter.kind != Kind::Mesh && emitter.material < 0) {
-                    if (emitter.raises.empty()) return;
-                    emitter.unseen = true;
-                }
+                const std::string material = TextValue(Field(required, "material"));
+                bool drawn = false;
                 if (emitter.kind == Kind::Mesh) {
-                    const auto& sections = system.meshes[static_cast<std::size_t>(emitter.mesh)].sections;
-                    if (emitter.sectionMaterials.empty() && emitter.material >= 0) emitter.sectionMaterials.assign(sections.size(), emitter.material);
-                    emitter.sectionMaterials.resize(sections.size(), -1);
-                    for (std::size_t s = 0; s < sections.size(); ++s)
-                        if (emitter.sectionMaterials[s] < 0 && !sections[s].material.empty()) emitter.sectionMaterials[s] = MaterialOf(sections[s].material);
+                    drawn = GiveSectionMaterials(emitter, Flag(Field(data, "boverridematerial"), false) ? material : std::string());
+                } else {
+                    emitter.material = MaterialOf(material);
+                    drawn = emitter.material >= 0;
                 }
+                // One with nothing to draw goes, unless its particles raise events others answer: it is kept unseen.
+                if (!drawn && emitter.raises.empty()) return;
+                emitter.unseen = !drawn;
                 const std::string interpolation = TextValue(Field(required, "interpolationmethod"));
                 const bool subImages = emitter.framesX * emitter.framesY > 1 && !interpolation.empty() && !Has(interpolation, "none");
                 emitter.blendFrames = subImages && Has(interpolation, "blend");
@@ -867,11 +878,6 @@ namespace MatchLedger::Effects::Detail {
                 }
                 // The engine's lifetime of zero keeps a particle for as long as its effect runs, as a shield's dome does.
                 emitter.endless = emitter.lifetime.Present() && Highest(emitter.lifetime, 1) <= 0;
-                // A mesh whose own material has no image is a glow or a shape the material alone draws, which only the game's shaders can show.
-                if (emitter.kind == Kind::Mesh && emitter.material < 0 && system.meshes[emitter.mesh].image < 0 && std::all_of(emitter.sectionMaterials.begin(), emitter.sectionMaterials.end(), [](int m) { return m < 0; })) {
-                    if (emitter.raises.empty()) return;
-                    emitter.unseen = true;
-                }
                 // A colour a little below zero is still one: a hit's screen flash takes green and blue a tenth under to deepen its red.
                 const auto negative = [](const Curve& curve) { return std::any_of(curve.values.begin(), curve.values.end(), [](float value) { return value < -0.25f; }); };
                 emitter.colorIsData = negative(emitter.startColor) || std::any_of(emitter.steps.begin(), emitter.steps.end(), [&](const Step& step) { return (step.what == Step::What::ColorOverLife || step.what == Step::What::ColorScaleOverLife) && negative(step.value); });
@@ -929,7 +935,7 @@ namespace MatchLedger::Effects::Detail {
 
             const auto drawn = [&](const Emitter& emitter) {
                 if (emitter.kind != Kind::Mesh) return drawable(emitter.material);
-                return drawable(emitter.material) || system.meshes[static_cast<std::size_t>(emitter.mesh)].image >= 0 || std::any_of(emitter.sectionMaterials.begin(), emitter.sectionMaterials.end(), drawable);
+                return system.meshes[static_cast<std::size_t>(emitter.mesh)].image >= 0 || std::any_of(emitter.sectionMaterials.begin(), emitter.sectionMaterials.end(), drawable);
             };
 
             for (Emitter& emitter : system.emitters)

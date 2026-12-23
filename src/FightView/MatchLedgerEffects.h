@@ -175,7 +175,7 @@ namespace MatchLedger::Effects {
     struct Emitter {
         Kind kind = Kind::Sprite;
         std::uint8_t channels = 0;         // Channel bits, 0 for everyone.
-        int material = -1;                 // In System::materials, -1 draws nothing.
+        int material = -1;                 // In System::materials, -1 for none. A mesh emitter's is its sections' first.
         int mesh = -1;                     // In System::meshes for a mesh emitter.
         std::vector<int> sectionMaterials; // A mesh emitter's material for each section of its mesh, -1 for none.
         EffectLook::Factory factory = EffectLook::Factory::Sprite;
