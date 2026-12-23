@@ -422,6 +422,10 @@ namespace MatchLedger::ChampionAssets {
         // it has deployed: Viktor's Barrage marks where a shell will land, then its blast hits there (TgDeploy_Barrage.TriggerHitFX).
         std::vector<Effects::Placed> deploying, deployed;
         float deployedLead = 0;
+        // The radius it acts in, in table units, 0 for none, and by how much of it each level of a talent or card widens it for
+        // whoever took that device, as Totemic Ward does Grohk's totem.
+        float radius = 0;
+        std::map<int, float> widenedBy;
         // Its device's fire mode, as it fires once deployed: its first shot this many seconds after (Fire Pre-Hit Delay), then
         // one each refire. 0 for a deployable whose device has neither.
         float firstFire = 0, refire = 0;
@@ -437,6 +441,13 @@ namespace MatchLedger::ChampionAssets {
         int wallMiddle = 0, wallEnd = 0;
         float wallRiseSeconds = 0;
     };
+
+    // The parameters by which a deployable's script hands its systems the radius it acts in (TgDeployable.ScaleFXList), which
+    // sizes the rings and columns that mark its area.
+    inline std::array<Effects::Parameter, 2> AreaParameters(float radius) {
+        constexpr float UnitsPerTableUnit = 16;
+        return {{{"damageradius", radius}, {"damageradiusuu", radius * UnitsPerTableUnit}}};
+    }
 
     // DATA_SET_DEPLOYABLES rows, behind any champion waiting.
     void RequestDeployables(std::span<const int> types, GameFiles::Priority priority = GameFiles::Priority::Normal);

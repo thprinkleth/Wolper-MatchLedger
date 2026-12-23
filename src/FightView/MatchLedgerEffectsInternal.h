@@ -30,7 +30,7 @@ namespace MatchLedger::Effects::Detail {
     inline constexpr int LifeIntegralSteps = 32;
     inline constexpr int MostBeamPieces = 48;
     inline constexpr int MostBeams = 16; // Alive at once in an emitter.
-    // "decal:<width>|<height>|<everyone>|<owner>|<friendly>|<enemy>", as InternDecal writes it.
+    // Starts what a decal is interned as (DecalName).
     inline constexpr std::string_view DecalPrefix = "decal:";
 
     inline Vec3 operator+(Vec3 a, Vec3 b) {
@@ -97,18 +97,10 @@ namespace MatchLedger::Effects::Detail {
     };
 
     struct DecalFiles {
-        float width = 0;
-        float height = 0;
-        struct Variant {
-            std::uint8_t channels = 0;
-            std::string material;
-            std::vector<std::uint8_t> png;
-            bool mirrored = false;
-            bool additive = false;
-            Tint tint{1, 1, 1};
-        };
-
-        std::vector<Variant> variants;
+        Decal decal;
+        std::string package;                    // One its materials lie in.
+        std::vector<EffectLook::Wanted> wanted; // Its material for each Relation.
+        std::shared_ptr<const EffectLook::Fetched> startup;
     };
 
     // The most seconds an emitter's modules give a particle to live, 0 where it never dies.
@@ -161,7 +153,11 @@ namespace MatchLedger::Effects::Detail {
     std::optional<Files> ReadFiles(const Call& call, const std::string& asked, int particleLodBias);
     std::vector<std::string> MaterialNamesIn(const Files& files);
     std::shared_ptr<const System> Parse(const Files& files, const std::shared_ptr<const EffectLook::Fetched>& startup, const Limits& limits);
-    std::optional<DecalFiles> ReadDecal(const Call& call, const std::string& name);
-    std::shared_ptr<const System> BuildDecal(const DecalFiles& files);
+
+    // ---- Defined in MatchLedgerDecalsLoad.cpp ----
+    // "decal:" and every field of it, which ReadDecal takes apart again.
+    std::string DecalName(const Decal& decal);
+    std::optional<DecalFiles> ReadDecal(const Call& call, const std::string& name, int materialQuality);
+    std::shared_ptr<const System> BuildDecal(const DecalFiles& files, const Limits& limits);
 
 } // namespace MatchLedger::Effects::Detail

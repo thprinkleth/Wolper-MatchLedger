@@ -33,6 +33,7 @@ namespace MatchLedger::GameShaders {
         constexpr const char* ParticleFactoryNames[ParticleFactoryCount] = {"fparticlevertexfactory", "fparticlesubuvvertexfactory", "fparticledynamicparametervertexfactory", "fparticlesubuvdynamicparametervertexfactory", "fparticlebeamtrailvertexfactory", "fparticlebeamtraildynamicparametervertexfactory", "fparticlepointspritevertexfactory"};
         constexpr std::string_view SkinnedFactoryName = "fgpuskinvertexfactory", SkinnedShaderName = "tbasepasspixelshaderfshlightlightmappolicynoskylight";
         constexpr std::string_view SkinnedSkyShaderName = "tbasepasspixelshaderfdirectionallightlightmappolicyskylight";
+        constexpr std::string_view DecalFactoryName = "flocaldecalvertexfactory";
 
         struct Name {
             std::uint32_t index = 0, number = 0;
@@ -73,7 +74,7 @@ namespace MatchLedger::GameShaders {
             bool localPresent = false;
             std::array<std::uint32_t, ParticleFactoryCount> particleFactory{};
             std::array<bool, ParticleFactoryCount> particlePresent{};
-            std::optional<std::uint32_t> skinnedFactory, skinnedShader, skinnedSkyShader;
+            std::optional<std::uint32_t> skinnedFactory, skinnedShader, skinnedSkyShader, decalFactory;
             std::unordered_map<std::uint32_t, Expression::Kind> expressions;
 
             explicit NameFacts(const std::vector<std::string>& names) {
@@ -111,6 +112,8 @@ namespace MatchLedger::GameShaders {
                         skinnedShader = index;
                     } else if (name == SkinnedSkyShaderName) {
                         skinnedSkyShader = index;
+                    } else if (name == DecalFactoryName) {
+                        decalFactory = index;
                     } else if (const auto particle = std::find(std::begin(ParticleFactoryNames), std::end(ParticleFactoryNames), name); particle != std::end(ParticleFactoryNames)) {
                         const auto at = static_cast<std::size_t>(particle - std::begin(ParticleFactoryNames));
                         particleFactory[at] = index;
@@ -147,6 +150,10 @@ namespace MatchLedger::GameShaders {
 
             [[nodiscard]] bool IsSkinnedSkyShader(const Name& type) const {
                 return skinnedSkyShader && type.number == 0 && type.index == *skinnedSkyShader;
+            }
+
+            [[nodiscard]] bool IsDecalFactory(const Name& factory) const {
+                return decalFactory && factory.number == 0 && factory.index == *decalFactory;
             }
 
             [[nodiscard]] int ParticleFactoryOf(const Name& factory) const {
@@ -283,6 +290,7 @@ namespace MatchLedger::GameShaders {
             bool skinned = false;   // The skinned mesh factory with the one-light-and-harmonics policy, whatever policy says.
             bool unlitSkin = false; // The skinned mesh factory with no light at all, as effect materials laid over a model are.
             bool skyLight = false;  // With skinned: the one-light-and-sky-light policy instead.
+            bool decal = false;     // The factory that projects a decal onto a static mesh.
         };
 
         // The parameters are positional: each shader type writes its own, and the lengths of
@@ -308,10 +316,15 @@ namespace MatchLedger::GameShaders {
             if (!(ReadGuid(reader) == guid) || !(ReadName(reader) == record.type)) return std::nullopt;
             reader.Skip(HeadZeros);
             const Name factory = ReadName(reader);
-            // Particle factories whose shaders compile to the same code share one record, which names the first of them.
-            const bool factoryMatches = wanted.skinned || wanted.unlitSkin ? facts.IsSkinnedFactory(factory) : wanted.particle < 0 ? facts.IsLocalFactory(factory) : facts.ParticleFactoryOf(factory) >= 0;
+            const auto factoryMatches = [&] {
+                if (wanted.skinned || wanted.unlitSkin) return facts.IsSkinnedFactory(factory);
+                if (wanted.decal) return facts.IsDecalFactory(factory);
+                // Particle factories whose shaders compile to the same code share one record, which names the first of them.
+                return wanted.particle < 0 ? facts.IsLocalFactory(factory) : facts.ParticleFactoryOf(factory) >= 0;
+            };
+
             shader.lit = !wanted.unlitSkin;
-            if (!factoryMatches) return std::nullopt;
+            if (!factoryMatches()) return std::nullopt;
             reader.Skip(FactoryHash);
             const std::int32_t factorySkip = reader.Read<std::int32_t>();
             if (factorySkip > 0) return std::nullopt;
@@ -364,6 +377,14 @@ namespace MatchLedger::GameShaders {
                 }
                 if (sky.Failed() || !shader.ambientBase) return std::nullopt;
             }
+            if (wanted.decal) {
+                // Seen in all 671 decal shaders of the packages the game's decals name.
+                static constexpr std::size_t PlanesFromEnd = 108, PlanesBytes = 8;
+                if (record.end - reader.Position() < PlanesFromEnd) return std::nullopt;
+                Reader planes(bytes.first(record.end), record.end - PlanesFromEnd);
+                shader.decalPlanesBase = planes.Read<std::uint16_t>();
+                if (planes.Read<std::uint16_t>() != PlanesBytes || planes.Read<std::uint16_t>() != 0) return std::nullopt;
+            }
             return shader;
         }
 
@@ -381,6 +402,7 @@ namespace MatchLedger::GameShaders {
             if (!known->second.skinnedShader && map.skinnedShader) known->second.skinnedShader = std::move(map.skinnedShader);
             if (!known->second.skinnedSkyShader && map.skinnedSkyShader) known->second.skinnedSkyShader = std::move(map.skinnedSkyShader);
             if (!known->second.unlitSkinnedShader && map.unlitSkinnedShader) known->second.unlitSkinnedShader = std::move(map.unlitSkinnedShader);
+            if (!known->second.decalShader && map.decalShader) known->second.decalShader = std::move(map.decalShader);
         }
     } // namespace
 
@@ -428,7 +450,7 @@ namespace MatchLedger::GameShaders {
             MaterialMap map;
             std::array<std::optional<Guid>, LightPolicyCount> wanted;
             std::array<std::optional<Guid>, ParticleFactoryCount> particleWanted;
-            std::optional<Guid> skinnedWanted, skinnedSkyWanted, unlitSkinnedWanted;
+            std::optional<Guid> skinnedWanted, skinnedSkyWanted, unlitSkinnedWanted, decalWanted;
             SkipEntries(body, 32, MaxTableNodes); // Shaders outside any vertex factory.
             const std::size_t factories = body.ReadSize();
             for (std::size_t f = 0; f < factories && !body.Failed(); ++f) {
@@ -451,6 +473,7 @@ namespace MatchLedger::GameShaders {
                     skinnedSkyWanted = foundSkinnedSky;
                     unlitSkinnedWanted = found[static_cast<std::size_t>(LightPolicy::None)];
                 }
+                if (facts.IsDecalFactory(factory)) decalWanted = found[static_cast<std::size_t>(LightPolicy::None)];
             }
             body.Skip(16); // The material it was first compiled for.
             map.name = body.ReadString();
@@ -490,6 +513,10 @@ namespace MatchLedger::GameShaders {
                 if (unlitSkinnedWanted) {
                     if (const auto record = records.find(*unlitSkinnedWanted); record != records.end()) map.unlitSkinnedShader = ReadPixelShader(exportData, record->second, *unlitSkinnedWanted, facts, {LightPolicy::None, -1, false, true});
                     anyShader = anyShader || map.unlitSkinnedShader.has_value();
+                }
+                if (decalWanted) {
+                    if (const auto record = records.find(*decalWanted); record != records.end()) map.decalShader = ReadPixelShader(exportData, record->second, *decalWanted, facts, {.decal = true});
+                    anyShader = anyShader || map.decalShader.has_value();
                 }
                 if (anyShader) ApplyMap(maps, permutation, std::move(map));
             }

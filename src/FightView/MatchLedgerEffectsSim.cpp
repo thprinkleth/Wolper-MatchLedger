@@ -903,6 +903,7 @@ namespace MatchLedger::Effects {
     }
 
     bool Over(const System& system, float age, float activeFor) {
+        if (system.decal) return age >= (system.decal->lifetime > 0 ? system.decal->lifetime : activeFor + system.decal->fadeOut);
         const bool stops = activeFor < PlaysOut;
         if (age > system.longest + (stops ? activeFor : 0)) return true;
         // On the emitters' own clock, as Simulate runs them, their loops held back as long as the system's delay can.

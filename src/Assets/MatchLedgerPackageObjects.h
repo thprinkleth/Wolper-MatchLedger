@@ -45,6 +45,7 @@ namespace MatchLedger::PackageObjects {
         std::int32_t material = 0; // Package index in the mesh's package.
         std::int32_t slot = 0;     // A placement's material overrides are by this number.
         std::uint32_t firstIndex = 0, triangles = 0;
+        bool collides = false; // Part of the triangles the engine traces against, and so of what its decals lie on.
     };
 
     // The first level of detail. Spans point into data.

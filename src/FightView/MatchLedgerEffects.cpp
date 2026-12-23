@@ -128,15 +128,15 @@ namespace MatchLedger::Effects {
                     if (!limits.dynamicDecals) return Publish(id, generation, nullptr);
                     std::optional<DecalFiles> decal;
                     try {
-                        decal = ReadDecal(call, name);
+                        decal = ReadDecal(call, name, limits.materialQuality);
                     } catch (const std::exception&) {
                     }
                     if (!decal) return PublishMissing(id, generation, kept, steady);
-                    aside([this, id, generation, kept, steady, decal = std::make_shared<DecalFiles>(std::move(*decal))] {
+                    aside([this, id, generation, kept, steady, decal = std::make_shared<DecalFiles>(std::move(*decal)), limits] {
                         if (!Current(generation)) return;
                         std::shared_ptr<const System> system;
                         try {
-                            system = BuildDecal(*decal);
+                            system = BuildDecal(*decal, limits);
                             if (steady) Baked::KeepMaybe(kept, system);
                         } catch (const std::exception&) {
                         }
@@ -203,15 +203,19 @@ namespace MatchLedger::Effects {
 
     SystemId WithParameters(SystemId system, std::span<const Parameter> parameters) {
         const auto name = Instance().NameOf(system);
-        return name ? Intern(*name, parameters) : 0;
+        return name ? Intern(name->substr(0, name->find('?')), parameters) : 0;
     }
 
     std::string NameOf(SystemId system) {
         return Instance().NameOf(system).value_or(std::string());
     }
 
-    SystemId InternDecal(const DecalMaterials& materials, float width, float height) {
-        return Instance().Intern(std::string(DecalPrefix) + std::to_string(width) + '|' + std::to_string(height) + '|' + materials.everyone + '|' + materials.owner + '|' + materials.friendly + '|' + materials.enemy);
+    SystemId InternDecal(const Decal& decal) {
+        return Instance().Intern(Detail::DecalName(decal));
+    }
+
+    bool IsDecal(SystemId system) {
+        return NameOf(system).starts_with(Detail::DecalPrefix);
     }
 
     void Request(const ShotEffects& effects, GameFiles::Priority priority) {

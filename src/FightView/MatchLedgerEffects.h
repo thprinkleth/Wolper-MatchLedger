@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -33,18 +34,25 @@ namespace MatchLedger::Effects {
     };
 
     SystemId Intern(const std::string& name, std::span<const Parameter> parameters);
-    // The same system as `system` with these parameters set, 0 for none. Any thread.
+    // The same system as `system` with these parameters set in place of its own, 0 for none. Any thread.
     SystemId WithParameters(SystemId system, std::span<const Parameter> parameters);
     // What a system was interned as, its parameters with it, which interns it again in any run. Empty for none. Any thread.
     std::string NameOf(SystemId system);
-    // A decal the game projects on the ground under an effect (a DATA_SET_SPECIAL_FX_DECALS row), as a system of its own:
-    // its material's picture lying flat, width by height engine units. One material for everyone, or one each for the
-    // owner, their team and their opponents (the row's material group); empty for none.
-    struct DecalMaterials {
-        std::string everyone, owner, friendly, enemy;
+    // A picture the game lays on the map's surfaces around a point (a DATA_SET_SPECIAL_FX_DECALS row), as a system of its
+    // own (System::decal), which Decals draws. Engine units and seconds.
+    struct Decal {
+        float width = 0, height = 0, thickness = 0;
+        float lifetime = 0;        // 0 for one that shows for as long as its effect goes on.
+        float fadeOut = 0;         // How long such a one takes to go once its effect stops.
+        bool attached = false;     // With a lifetime: goes along with what carries its effect.
+        bool surfaceColor = false; // The surface's own vertex colour counts in its material.
+        // The row's own material, and its group's for the owner, their team and their opponents, empty for none.
+        std::string material, owner, friendly, enemy;
     };
 
-    SystemId InternDecal(const DecalMaterials& materials, float width, float height);
+    SystemId InternDecal(const Decal& decal);
+    // Whether it is one, which is known before it is read. Any thread.
+    bool IsDecal(SystemId system);
 
     // What a weapon's fire mode shows, by when it shows it, each system with its scale.
     enum class Role : std::uint8_t {
@@ -357,9 +365,10 @@ namespace MatchLedger::Effects {
         // Seconds each of its emitters waits more before a loop, somewhere between the two (DelayLow and Delay).
         float delayLow = 0;
         float delay = 0;
-        bool ground = false;                          // A decal: it lies on the floor below where it is placed.
         bool collides = false;                        // An emitter's particles meet the map (Emitter::collision).
         std::shared_ptr<const EffectLook::Look> look; // The game's shaders for its materials, null when none could be read.
+        // A decal, which has no emitters and in `look` one material for each Relation.
+        std::optional<Decal> decal;
     };
 
     // Reads each system not yet asked for: ahead of what the tool has waiting by default, as for a picture that shows it now,

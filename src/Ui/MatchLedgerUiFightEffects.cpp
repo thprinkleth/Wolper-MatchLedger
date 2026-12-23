@@ -23,6 +23,7 @@
 #include "Anticheat/FlashEventLayout.h"
 #include "Assets/MatchLedgerMapScript.h"
 #include "Assets/MatchLedgerObjectiveMap.h"
+#include "FightView/MatchLedgerDecals.h"
 #include "FightView/MatchLedgerFightAim.h"
 #include "FightView/MatchLedgerMapEffects.h"
 #include "FightView/MatchLedgerShotFlight.h"
@@ -1092,15 +1093,8 @@ namespace MatchLedger::Ui::Detail {
             placement.system = placed.system;
             placement.at = at;
             placement.forward = forward;
-            if (loaded.system && loaded.system->ground) {
-                // A decal lies on the floor under its effect, as far down as a standing champion's feet and a step more, and
-                // just over it. Until the map's collision is built it waits.
-                constexpr float Above = 40, Below = 140, Lift = 2;
-                const auto world = ShotFlight::WorldCollision();
-                const auto floor = world ? world->Trace({at.x, at.y, at.z + Above}, {at.x, at.y, at.z - Below}) : std::nullopt;
-                if (!floor) continue;
-                placement.at.z = at.z + Above - (Above + Below) * floor->fraction + Lift;
-                placement.forward = {1, 0, 0};
+            if (loaded.system && loaded.system->decal) {
+                Decals::LayUnder(placement);
             } else if (const float reach = carrier && carrier->track && loaded.system ? Effects::WayNeeded(*loaded.system) : 0; reach > 0) {
                 if (reach > carrier->reaches) {
                     carrier->way = WayOf(*carrier->track, carrier->clock, reach);
@@ -1878,6 +1872,8 @@ namespace MatchLedger::Ui::Detail {
             return nullptr;
         };
 
+        const auto overItsArea = [&](const std::vector<Effects::Placed>& systems, const ChampionAssets::PieceLook& look, std::uint8_t ownerSlot) { return ownerSlot < ids.size() ? OverItsArea(systems, look, streams.Of(ownerSlot)) : systems; };
+
         // A wall's two pillars in its owner's skin, with their effects, once read.
         const auto wallPillars = [&](const ChampionAssets::PieceLook& look, std::uint8_t ownerSlot) -> std::optional<WallPillars> {
             const Player* owner = ownerOf(ownerSlot);
@@ -2012,8 +2008,9 @@ namespace MatchLedger::Ui::Detail {
             // The game's own look of a shield is its effect; the flat collision shape stays only until that is read. An effect
             // alone stands for a deployable with no body, which shows a marker until then, and for one whose body it draws.
             if (look && !look->alive.empty()) {
+                auto systems = overItsArea(look->alive, *look, entry.owner);
                 // Ahead of the rest, as its stand-in is the plainest shape in view.
-                if (mayLoad) Effects::Request(look->alive, GameFiles::Priority::Urgent);
+                if (mayLoad) Effects::Request(systems, GameFiles::Priority::Urgent);
                 // The actor's place and turn, which the effect hangs from, carried along with the mesh between frames. Without a
                 // mesh they are the actor's already. Ash's Siege Shield turns its mesh a quarter from the actor, which faces
                 // the way the shield drives.
@@ -2023,7 +2020,6 @@ namespace MatchLedger::Ui::Detail {
                     actorAt = {at.x + (meshed->x - meshed->mesh.x), at.y + (meshed->y - meshed->mesh.y), at.z + (meshed->z - meshed->mesh.z)};
                     actorYaw += std::remainder(static_cast<float>(meshed->yaw - meshed->mesh.yaw), 360.0f);
                 }
-                std::vector<Effects::Placed> systems(look->alive.begin(), look->alive.end());
                 if (look->effectOnShape && look->barrier) {
                     constexpr int Up = 1;
                     actorAt.z += (look->barrier->low[Up] + look->barrier->high[Up]) / 2 * at.scale * UnitsPerMetre;
@@ -2133,8 +2129,9 @@ namespace MatchLedger::Ui::Detail {
                 }
                 if (!look || look->broken.empty()) continue;
                 const MeshPlace at = place(entry, piecesBefore, {}, look->scale);
-                if (mayLoad) Effects::Request(look->broken);
-                AddEffects(look->broken, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - gone, Effects::PlaysOut, 1, static_cast<std::uint32_t>(entry.id) ^ 0x5bd1e995u, relationOf(team, entry.owner), picture.effects);
+                const auto broken = overItsArea(look->broken, *look, entry.owner);
+                if (mayLoad) Effects::Request(broken);
+                AddEffects(broken, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - gone, Effects::PlaysOut, 1, static_cast<std::uint32_t>(entry.id) ^ 0x5bd1e995u, relationOf(team, entry.owner), picture.effects);
             }
         }
 
@@ -2179,13 +2176,15 @@ namespace MatchLedger::Ui::Detail {
                     const auto relation = relationOf(team, listed.owner);
                     const auto seed = static_cast<std::uint32_t>(listed.id) * 2654435761u;
                     if (clock < deployed && !look->deploying.empty()) {
-                        if (mayLoad) Effects::Request(look->deploying, GameFiles::Priority::Urgent);
-                        AddEffects(look->deploying, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - born, deployed == FLT_MAX ? UntilItGoes : deployed - born, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
+                        const auto deploying = overItsArea(look->deploying, *look, listed.owner);
+                        if (mayLoad) Effects::Request(deploying, GameFiles::Priority::Urgent);
+                        AddEffects(deploying, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - born, deployed == FLT_MAX ? UntilItGoes : deployed - born, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
                     }
                     const float blast = deployed - look->deployedLead;
                     if (deployed == FLT_MAX || look->deployed.empty() || clock - blast >= EffectsPlayOutWithin) continue;
-                    if (mayLoad) Effects::Request(look->deployed, GameFiles::Priority::Urgent);
-                    if (clock >= blast) AddEffects(look->deployed, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - blast, Effects::PlaysOut, 1, seed ^ 0xa54ff53au, relation, picture.effects);
+                    const auto onceDeployed = overItsArea(look->deployed, *look, listed.owner);
+                    if (mayLoad) Effects::Request(onceDeployed, GameFiles::Priority::Urgent);
+                    if (clock >= blast) AddEffects(onceDeployed, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - blast, Effects::PlaysOut, 1, seed ^ 0xa54ff53au, relation, picture.effects);
                 }
             }
         }

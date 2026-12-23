@@ -24,6 +24,7 @@
 #include "Assets/MatchLedgerChampionLook.h"
 #include "Assets/MatchLedgerGameFiles.h"
 #include "FightView/MatchLedgerD3D11Util.h"
+#include "FightView/MatchLedgerDecals.h"
 #include "FightView/MatchLedgerEffectsGpu.h"
 #include "FightView/MatchLedgerFightView.h"
 #include "FightView/MatchLedgerMapEffects.h"
@@ -440,7 +441,7 @@ namespace MatchLedger::FightView::Detail {
         ID3D11ShaderResourceView* FinishedView() const;
         bool SetModelsApart(int width, int height);
         bool Desaturate(float amount, int width, int height);
-        void DrawLook(const Camera& camera, float aspect, int width, int height);
+        void DrawLook(const Camera& camera, std::span<const Effects::Placement> effects, float aspect, int width, int height);
         void UploadModels(std::span<const Actor> actors, const Hands* hands);
         bool UploadBody(const std::shared_ptr<const ChampionModel::Body>& mesh, std::chrono::steady_clock::time_point started);
         void AdoptMadeBody(GpuBody& gpu);
@@ -501,6 +502,8 @@ namespace MatchLedger::FightView::Detail {
         void DrawShots(std::span<const ShotShape> shots);
         void DrawProps();
         bool EffectsArrived(std::span<const Effects::Placement> effects) const;
+        EffectsGpu::Renderer& EffectsRenderer();
+        EffectsGpu::Targets EffectsTargets(int width, int height) const;
         void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, bool foreground);
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
@@ -545,6 +548,7 @@ namespace MatchLedger::FightView::Detail {
         std::vector<PlacedProp> propScratch_;
         UINT propCapacity_ = 0;
         std::unique_ptr<EffectsGpu::Renderer> effects_;
+        Decals::Layer decals_;
         Effects::Frame effectFrame_;
         std::vector<std::shared_ptr<const Effects::System>> effectSystems_;
         std::vector<Effects::Placement> lastEffects_;

@@ -27,10 +27,6 @@ namespace MatchLedger::Effects::Detail {
     namespace {
         using UpkQuery::Found;
 
-        // The share of its picture a decal's shape takes. The plain drawing fades a sprite out toward its square's edge,
-        // where a ring's rim is, so the shape is drawn smaller in a picture that much larger.
-        constexpr float DecalFill = 0.8f;
-
         std::string Lower(std::string text) {
             return Text::Lower(std::move(text));
         }
@@ -261,8 +257,7 @@ namespace MatchLedger::Effects::Detail {
         }
 
         // An instance's colour parameter. A time-varying instance's parameter with a curve takes the curve, whatever its
-        // constant says: the decals' team versions keep a stale constant (the enemy's venom pool green, its curve orange).
-        // The curve's start, as it shows when laid down.
+        // constant says, which is often stale. The curve's start, as it shows when laid down.
         std::optional<Tint> ParameterColor(const Json& members) {
             const Json& points = Members(Field(Members(Field(members, "parametervaluecurve")), "points"));
             if (!points.empty())
@@ -279,7 +274,7 @@ namespace MatchLedger::Effects::Detail {
             std::string name = material;
             for (int depth = 0; depth < Deepest && !name.empty() && name != "none"; ++depth) {
                 auto found = FindObject(call, name, "MaterialInstanceConstant");
-                for (const char* objectClass : {"MaterialInstanceTimeVarying", "Material", "DecalMaterial"})
+                for (const char* objectClass : {"MaterialInstanceTimeVarying", "Material"})
                     if (!found) found = FindObject(call, name, objectClass);
                 if (!found) break;
                 opened.insert(found->package);
@@ -965,29 +960,6 @@ namespace MatchLedger::Effects::Detail {
             std::erase_if(system.emitters, [&](const Emitter& emitter) { return !emitter.unseen && !drawn(emitter); });
         }
 
-        // The game's ring packs hold a quarter of a ring in each colour channel, its middle at the image's far corner: a thin
-        // rim that fades inward in red, which is the one taken, as the decal materials' own choice can't be read.
-        Image WholeRing(const Image& decoded) {
-            Image whole;
-            if (decoded.mips.empty()) return whole;
-            const Mip& quarter = decoded.mips.front();
-            Mip level{ImageSize, ImageSize, std::vector<std::uint8_t>(ImageSize * ImageSize * 4)};
-            for (unsigned y = 0; y < ImageSize; ++y)
-                for (unsigned x = 0; x < ImageSize; ++x) {
-                    const float px = std::abs((static_cast<float>(x) + 0.5f) / ImageSize * 2 - 1) / DecalFill, py = std::abs((static_cast<float>(y) + 0.5f) / ImageSize * 2 - 1) / DecalFill;
-                    std::uint8_t value = 0;
-                    if (px < 1 && py < 1) {
-                        const unsigned sx = (std::min)(quarter.width - 1, static_cast<unsigned>((1 - px) * static_cast<float>(quarter.width))), sy = (std::min)(quarter.height - 1, static_cast<unsigned>((1 - py) * static_cast<float>(quarter.height)));
-                        value = quarter.rgba[(static_cast<std::size_t>(sy) * quarter.width + sx) * 4];
-                    }
-                    std::uint8_t* pixel = &level.rgba[(static_cast<std::size_t>(y) * ImageSize + x) * 4];
-                    pixel[0] = pixel[1] = pixel[2] = value;
-                    pixel[3] = 255;
-                }
-            whole.mips.push_back(std::move(level));
-            return whole;
-        }
-
         // Whether the system names emitters its package doesn't hold: the cook leaves those Startup.upk has out of the
         // copies in maps, as with the spawn gates' curtain.
         bool LacksEmitters(const Json& reply) {
@@ -1118,100 +1090,6 @@ namespace MatchLedger::Effects::Detail {
         system->delayLow = Flag(Field(own, "busedelayrange"), false) ? std::clamp(Number(Field(own, "delaylow"), 0), 0.0f, system->delay) : system->delay;
         for (const auto& emitter : system->emitters)
             system->longest = (std::max)(system->longest, OneOffSpawning(*system, emitter, system->delay) + LongestLife(emitter));
-        return system->emitters.empty() ? nullptr : system;
-    }
-
-    // ---- Decals ----
-
-    // "decal:<width>|<height>|<everyone>|<owner>|<friendly>|<enemy>", as InternDecal writes it.
-
-    std::optional<DecalFiles> ReadDecal(const Call& call, const std::string& name) {
-        std::vector<std::string> parts(1);
-        for (const char c : name.substr(DecalPrefix.size())) {
-            if (c == '|') {
-                parts.emplace_back();
-            } else {
-                parts.back().push_back(c);
-            }
-        }
-        if (parts.size() != 6) return std::nullopt;
-        DecalFiles files;
-        files.width = std::strtof(parts[0].c_str(), nullptr);
-        files.height = std::strtof(parts[1].c_str(), nullptr);
-        constexpr std::uint8_t Channels[] = {0, static_cast<std::uint8_t>(Channel::Owner), static_cast<std::uint8_t>(Channel::Friendly), static_cast<std::uint8_t>(Channel::Enemy)};
-        std::set<std::string> opened;
-        const auto find = [&](const std::string& material, std::initializer_list<const char*> classes) {
-            std::optional<Found> found;
-            for (const char* objectClass : classes)
-                if (!found) found = FindObject(call, material, objectClass);
-            if (found) opened.insert(found->package);
-            return found;
-        };
-
-        for (std::size_t each = 0; each < std::size(Channels); ++each) {
-            const std::string& material = parts[2 + each];
-            const auto found = material.empty() ? std::nullopt : find(material, {"MaterialInstanceConstant", "MaterialInstanceTimeVarying", "DecalMaterial", "Material"});
-            if (!found) continue;
-            auto reply = call("material.preview", {{"path", found->package}, {"index", found->index}});
-            if (!reply.error.empty()) continue;
-            DecalFiles::Variant variant;
-            variant.channels = Channels[each];
-            variant.material = material;
-            for (const auto& texture : reply.result.value("textures", Json::array())) {
-                const auto png = texture.find("png");
-                if (png == texture.end() || !png->is_object() || !png->contains("$bin") || png->at("$bin").get<std::size_t>() >= reply.payloads.size()) continue;
-                variant.png = std::move(reply.payloads[png->at("$bin").get<std::size_t>()]);
-                variant.mirrored = Has(Lower(texture.value("path", std::string())), "mirror");
-                break;
-            }
-            if (variant.png.empty()) continue;
-            // A team's version differs in its colour parameter, as the effects' materials do.
-            if (const auto tint = ReadTint(call, material, opened)) variant.tint = *tint;
-            const Json chain = reply.result.value("chain", Json::array());
-            if (const auto base = chain.empty() ? std::nullopt : find(chain.back().value("object", std::string()), {"DecalMaterial", "Material"})) {
-                auto object = call("object.get", {{"path", base->package}, {"index", base->index}});
-                if (object.error.empty()) variant.additive = Has(TextValue(Field(Properties(object.result), "blendmode")), "additive");
-            }
-            files.variants.push_back(std::move(variant));
-        }
-        for (const auto& package : opened)
-            call("package.close", {{"path", package}});
-        if (files.variants.empty() || files.width <= 0 || files.height <= 0) return std::nullopt;
-        return files;
-    }
-
-    // One flat picture per material, lying across the placement's up for as long as the effect stands.
-    std::shared_ptr<const System> BuildDecal(const DecalFiles& files) {
-        Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
-        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) throw std::runtime_error("codecs");
-        auto system = std::make_shared<System>();
-        system->ground = true;
-        system->longest = EndlessSpawning + EndlessLife;
-        for (const auto& variant : files.variants) {
-            const Image decoded = DecodeImage(factory.Get(), variant.png.data(), variant.png.size());
-            if (decoded.mips.empty()) continue;
-            Material material;
-            material.name = variant.material;
-            material.described = true;
-            material.blend = variant.additive ? Blend::Additive : Blend::Translucent;
-            material.tint = variant.tint;
-            material.image = static_cast<int>(system->images.size());
-            system->images.push_back(variant.mirrored ? Square(WholeRing(decoded), 0) : Square(decoded, -1));
-            const float fill = variant.mirrored ? DecalFill : 1;
-            Emitter emitter;
-            emitter.channels = variant.channels;
-            emitter.material = static_cast<int>(system->materials.size());
-            emitter.facing = Facing::LockedFacing;
-            emitter.lockAxis = 2;
-            emitter.localSpace = true;
-            emitter.killOnDeactivate = true;
-            emitter.loops = 1;
-            emitter.bursts.push_back({1, -1, 0});
-            emitter.endless = true;
-            emitter.startSize = Curve{{files.width / fill, files.height / fill, 1}, 3, 1};
-            system->materials.push_back(std::move(material));
-            system->emitters.push_back(std::move(emitter));
-        }
         return system->emitters.empty() ? nullptr : system;
     }
 

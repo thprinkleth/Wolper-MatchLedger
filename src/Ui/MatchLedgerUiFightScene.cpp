@@ -2396,6 +2396,9 @@ namespace MatchLedger::Ui::Detail {
                 Effects::Request(look->alive, InTurn);
                 Effects::Request(look->deploying, InTurn);
                 Effects::Request(look->deployed, InTurn);
+                if (look->widenedBy.empty()) continue;
+                for (const auto& [away, player] : players)
+                    if (const int slot = slotOf(player->id); slot >= 0) Effects::Request(OverItsArea(look->alive, *look, s.streams->Of(slot)), InTurn);
             }
         constexpr auto Ahead = GameFiles::Priority::Idle;
         if (models)
