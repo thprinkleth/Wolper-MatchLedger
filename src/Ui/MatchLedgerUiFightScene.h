@@ -263,6 +263,8 @@ namespace MatchLedger::Ui::Detail {
         int watching = 0;
         bool watchedDead = false;
         float respawnIn = -1;
+        // How much earlier than the clock everyone but the watched player is shown, as that player's game had them.
+        double othersEarlier = 0;
         // The camera stands behind the watched player, or is on its way there or back, as the game's does for some abilities, emotes and mounts.
         bool outsideEyes = false;
         // Through dead eyes: the game's camera behind their killer or a teammate, whose name is kept for the latter; and
@@ -387,6 +389,8 @@ namespace MatchLedger::Ui::Detail {
     // Turned to where they aim, and as everyone else sees their body turn after that.
     std::optional<FightWalker> AimingBodyAt(const FightPose::Track& track, float clock);
     std::optional<FightWalker> FacingBodyAt(const FightPose::Track& track, float clock);
+    // As a picture shows it: players see their own body turn with their view.
+    std::optional<FightWalker> ShownBodyAt(const FightPose::Track& track, float clock, bool watched);
     std::optional<FightEyes> EyesAt(const std::map<int, FightPose::Track>& tracks, const Player& player, double time);
     const FightBar* BarOfPlayer(std::span<const FightBar> bars, int player);
     BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float viewHeight);
@@ -457,11 +461,15 @@ namespace MatchLedger::Ui::Detail {
     struct Carrier {
         const FightPose::Track* track = nullptr;
         float clock = 0;
+        // Where a socket of its mesh stood at a moment. Unset while the mesh shows what this can't tell, as a dance: what is
+        // on its sockets then goes the body's way.
+        std::function<std::optional<Effects::Stand>(const ChampionAssets::MeshSocket& socket, float moment)> socketAt;
         std::shared_ptr<const Effects::Way> way; // Null while it stands still.
         float reaches = 0;                       // Seconds back that `way` was worked out for.
     };
 
-    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr);
+    // Socket is the one of the carrier's that `stand` is of, if it is one.
+    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr, const ChampionAssets::MeshSocket* socket = nullptr);
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
     // The looks of what the player's ability and support shots put on them for no time (DeviceView::firedGroups), as
     // statuses from each shot.

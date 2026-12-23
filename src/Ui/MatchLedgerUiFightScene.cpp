@@ -299,6 +299,10 @@ namespace MatchLedger::Ui::Detail {
         return Turned(BodyAt(track, clock), FightAim::FacingAt(track, clock));
     }
 
+    std::optional<FightWalker> ShownBodyAt(const FightPose::Track& track, float clock, bool watched) {
+        return watched ? AimingBodyAt(track, clock) : FacingBodyAt(track, clock);
+    }
+
     namespace {
         // Everyone at the moment, but everyone other than the watched player that much earlier.
         std::map<int, FightWalker> FightWalkers(const Snapshot& s, const Fight& fight, double moment, int watching = 0, double othersEarlier = 0) {
@@ -308,8 +312,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto player = s.players.find(id);
                 if (player == s.players.end() || HiddenWhileFightRuns(s, fight, player->second)) continue;
                 const auto clock = static_cast<float>(id == watching ? moment : moment - othersEarlier);
-                // Players see their own body turn with their view.
-                auto walker = id == watching ? AimingBodyAt(track, clock) : FacingBodyAt(track, clock);
+                auto walker = ShownBodyAt(track, clock, id == watching);
                 if (!walker) continue;
                 for (const auto& point : Window(track.points, clock - TrailSeconds, clock))
                     walker->trail.push_back({point.x, point.y, point.z});
@@ -3071,6 +3074,7 @@ namespace MatchLedger::Ui::Detail {
         // When a body is shown: everyone but the watched player as early as the watched player's game had them.
         const auto bodyClock = [&](int id) { return (id == watching ? clock : clock - othersEarlier) + ActionsLead(s, id); };
         FightPicture picture{camera, clock, FightWalkers(s, fight, clock, watching, othersEarlier), {}};
+        picture.othersEarlier = othersEarlier;
         // Paths read from the flat map's height. In 3D they are lines through walls and across the view.
         for (auto& [id, walker] : picture.walkers)
             walker.trail.clear();
