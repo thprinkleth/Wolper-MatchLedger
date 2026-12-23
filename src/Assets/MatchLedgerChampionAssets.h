@@ -427,24 +427,31 @@ namespace MatchLedger::ChampionAssets {
         // scale and around its middle, which puts the bottom edge just over the floor. Around the actor it sank into it.
         bool effectOnShape = false;
         std::string name; // The game's class, for reports.
-        // The game's effects for it: what shows while it stands (a shield's dome is one), and when it breaks.
-        std::vector<Effects::Placed> alive, broken;
-        // While it deploys (TgDeployable's Deploy state, for a recorded deploy time), and once from deployedLead seconds before
-        // it has deployed: Viktor's Barrage marks where a shell will land, then its blast hits there (TgDeploy_Barrage.TriggerHitFX).
-        std::vector<Effects::Placed> deploying, deployed;
-        float deployedLead = 0;
-        // The radius it acts in, in table units, 0 for none, and by how much of it each level of a talent or card widens it for
-        // whoever took that device, as Totemic Ward does Grohk's totem.
+        // The game's effects for it (TgDeployable's display groups) by when they show: from its birth until its actor is gone,
+        // from its birth until it ends, and from when it has deployed until it ends. A shield's dome is one.
+        std::vector<Effects::Placed> always, alive, deployed;
+        // As it ends: `fading` hangs on it and goes with its actor. The others stay behind where it stood: `gone` however it
+        // ended, `killed` when it was brought down and `timedOut` when it wasn't.
+        std::vector<Effects::Placed> fading, gone, killed, timedOut;
+        // While it deploys (TgDeployable's Deploy state, for a recorded deploy time), and once from blastLead seconds before it
+        // has deployed: Viktor's Barrage marks where a shell will land, then its blast hits there (TgDeploy_Barrage.TriggerHitFX).
+        std::vector<Effects::Placed> deploying, blast;
+        float blastLead = 0;
+        // Its actor stays this long after its end, with its mesh unless the class hides that.
+        float afterlife = 0;
+        bool hiddenAtEnd = false;
+        // The radius its script gives its effects, in table units, 0 for none, and by how much of it each level of a talent or
+        // card widens it for whoever took that device, as Totemic Ward does Grohk's totem.
         float radius = 0;
         std::map<int, float> widenedBy;
         // Its device's fire mode, as it fires once deployed: its first shot this many seconds after (Fire Pre-Hit Delay), then
         // one each refire. 0 for a deployable whose device has neither.
         float firstFire = 0, refire = 0;
         // A skinned mesh that plays its tree's clips, drawn as the model AssemblyLook(animated) in its material group's
-        // overlay, its intro once from its birth and then its loop; with no loop it holds the intro's end. Mal'Damba's
-        // serpent plays one clip once. 0 for none.
+        // overlay, its intro once from its birth and then its loop, and its outro once it has ended; with no loop it holds the
+        // intro's end. Mal'Damba's serpent plays one clip once. 0 for none.
         int animated = 0;
-        std::string intro, loop;
+        std::string intro, loop, outro;
         OverlayMaterials overlay;
         // Inara's Impasse (TgDeploy_GeometryBarrierTank): its own mesh is a box nothing draws, along which the game lines up
         // rock pillars of these two assemblies (m_WallMeshIDCenter, m_WallMeshIDEndCap) and raises them over wallRiseSeconds
@@ -458,6 +465,23 @@ namespace MatchLedger::ChampionAssets {
         float opponentsOutlineWithin = 0;
         // A bomb that lies where it stuck until its owner presses the key of this slot (ShotFlight::SetOffAt), 0 for any other.
         std::uint8_t setOffBySlot = 0;
+
+        // Nothing is known of some of the table's rows.
+        bool Empty() const {
+            return name.empty() && !body && !barrier && !ShowsEffects();
+        }
+
+        std::array<std::span<const Effects::Placed>, 5> WhileThere() const {
+            return {always, alive, deployed, deploying, blast};
+        }
+
+        std::array<std::span<const Effects::Placed>, 4> AtEnd() const {
+            return {fading, gone, killed, timedOut};
+        }
+
+        bool ShowsEffects() const {
+            return !always.empty() || !alive.empty() || !deployed.empty();
+        }
     };
 
     // The parameters by which a deployable's script hands its systems the radius it acts in (TgDeployable.ScaleFXList), which
@@ -467,10 +491,19 @@ namespace MatchLedger::ChampionAssets {
         return {{{"damageradius", radius}, {"damageradiusuu", radius * UnitsPerTableUnit}}};
     }
 
+    // A deployable's or pet's table row with the skins that swap its mesh and effects: its owner's for a deployable, their
+    // weapon's ahead of their body's (ATgDeployable::GetMeshOverrideFor), and its own for a pet.
+    struct WornPiece {
+        int id = 0;
+        int skin = 0;
+        int weaponSkin = 0;
+        auto operator<=>(const WornPiece&) const = default;
+    };
+
     // DATA_SET_DEPLOYABLES rows, behind any champion waiting.
-    void RequestDeployables(std::span<const int> types, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    void RequestDeployables(std::span<const WornPiece> deployables, GameFiles::Priority priority = GameFiles::Priority::Normal);
     // Null while being read.
-    std::shared_ptr<const PieceLook> ReadDeployable(int type);
+    std::shared_ptr<const PieceLook> ReadDeployable(const WornPiece& deployable);
 
     // A wall's pillar (PieceLook::wallMiddle, wallEnd) as its owner's skin swaps the assembly, with the effects the game turns
     // on for each pillar: Buildup while the wall deploys, Generic3 as it rises, AlwaysOn while it stands, and as it goes
@@ -485,8 +518,8 @@ namespace MatchLedger::ChampionAssets {
     // Null while being read.
     std::shared_ptr<const WallPillar> ReadWallPillar(int assembly, int skin);
     // DATA_SET_BOTS rows of pets, as their r_nProfileId names them.
-    void RequestPets(std::span<const int> bots, GameFiles::Priority priority = GameFiles::Priority::Normal);
-    std::shared_ptr<const PieceLook> ReadPet(int bot);
+    void RequestPets(std::span<const WornPiece> pets, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    std::shared_ptr<const PieceLook> ReadPet(const WornPiece& pet);
 
     // How the game's camera treats a device in use, from its class's defaults: whether it pulls back to third
     // person while the device fires, and while it is being aimed before that. A scope narrows the view to

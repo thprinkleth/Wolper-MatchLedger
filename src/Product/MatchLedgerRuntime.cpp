@@ -326,6 +326,7 @@ namespace MatchLedger::Runtime {
         static_assert(offsetof(ATgPawn, r_nSkinId) == 0x2828);
         static_assert(offsetof(ATgPawn, r_nWeaponSkinId) == 0x282C);
         static_assert(offsetof(ATgPawn, r_nMountSkinId) == 0x2830);
+        static_assert(offsetof(ATgPawn, r_nDeathStampSkinId) == 0x2838);
         static_assert(offsetof(ATgDeployable, m_CollisionSettings) == 0x3D4);
         static_assert(std::extent_v<decltype(ATgPawn::r_ReplicatedDeviceState)> == EquipSlots);
         static_assert(static_cast<unsigned>(ETG_EQUIP_POINT::EQP_OFFHAND) == 2 && static_cast<unsigned>(ETG_EQUIP_POINT::EQP_OFFHAND01) == 3 && static_cast<unsigned>(ETG_EQUIP_POINT::EQP_OFFHAND02) == 4 && static_cast<unsigned>(ETG_EQUIP_POINT::EQP_ALT_FIRE) == 16);
@@ -886,6 +887,7 @@ namespace MatchLedger::Runtime {
                     player->mountSkin = pawn->r_nMountSkinId;
                 }
 
+                if (lookRead && pawn->r_nDeathStampSkinId > 0) player->deathStamp = pawn->r_nDeathStampSkinId;
                 if (pri->r_nEquippedTitleId > 0) player->title = pri->r_nEquippedTitleId;
                 if (pri->r_nLevel > 0) player->level = pri->r_nLevel;
                 static_assert(offsetof(ATgRepInfo_Player, r_eVoicePref) == 0x1028);

@@ -255,7 +255,7 @@ namespace MatchLedger::Ui::Detail {
             for (const ListIndexRecord& list : Window(index, last ? last->at : press.at, press.at + ListsLag))
                 for (const DeployableRecord& entry : ListAt(index, streams.Deployables().View(), list.at)) {
                     if (entry.owner != press.player || entry.flags & DeployableDestroyed || std::ranges::any_of(found.bombs, [&entry](const SetOffBomb& bomb) { return bomb.id == entry.id; })) continue;
-                    const auto look = ChampionAssets::ReadDeployable(entry.type);
+                    const auto look = ChampionAssets::ReadDeployable(WornDeployable(entry.type, PlayerById(s, PlayerOfSlot(s, entry.owner))));
                     found.known &= look != nullptr;
                     if (!look || look->setOffBySlot != press.slot || ShotFlight::SetOffAt(streams, list, entry, press.slot, press.at) != press.at) continue;
 
