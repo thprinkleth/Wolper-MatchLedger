@@ -1064,6 +1064,17 @@ namespace MatchLedger::FightPose {
                 return false;
             }
 
+            // When a slot is through with a use. A leap plays its landing out where the slot doesn't go with its device, which
+            // stops as the player comes down.
+            float ShownUntil(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, std::span<const TrackRecord> points, int index, float clock) {
+                if (!chain.airOnly || chain.land < 0 || play.untilStopped) return use.end;
+                float until = use.end;
+                const Falls falls = FallsUntil(points, index, clock);
+                for (const FallSpan& fall : falls.All())
+                    if (fall.start < use.end && fall.end > use.start) until = (std::max)(until, fall.end + SecondsOf(clips, chain.land) / chain.fallBlends.RateOf(ChampionMoves::FallState::Land, fall.movesOn));
+                return until;
+            }
+
             // Where a held use's slot plays from: a slot with only a clip to play replays it from each start that follows a shot,
             // as Moji's Spit is thrown again every 0.7 s while held.
             float ReplayedFrom(std::span<const AbilityRecord> stream, const Use& use, float clock) {
@@ -1114,12 +1125,13 @@ namespace MatchLedger::FightPose {
             return clip;
         }
 
-        ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, float clock) {
+        ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock) {
             const auto used = SupportUseOf(doings, slot.equip, clock);
             if (!used) return {};
             const float started = slot.play.replays ? used->latestStart : used->start;
-            const Use use{slot.play.startsOnFire && used->fired != FLT_MAX ? used->fired : started, used->end};
+            Use use{slot.play.startsOnFire && used->fired != FLT_MAX ? used->fired : started, used->end};
             if (clock < use.start) return {};
+            use.end = ShownUntil(clips, slot.chain, slot.play, use, points, index, clock);
             ChainClip clip = ChainAt(clips, slot.chain, slot.play, use, use.end, clock);
             clip.support = true;
             clip.use = use;
@@ -1176,7 +1188,7 @@ namespace MatchLedger::FightPose {
             };
             // A champion's own slot started with a support shot is the one shown, as Strix's flare fires with his pistol.
             for (std::size_t slot = 0; slot < deviceSlots.size(); ++slot) {
-                ChainClip clip = DeviceSlotShown(clips, deviceSlots[slot], doings, clock);
+                ChainClip clip = DeviceSlotShown(clips, deviceSlots[slot], doings, points, index, clock);
                 clip.deviceSlot = static_cast<int>(slot);
                 consider(clip, shown.clip < 0 || clip.began >= shown.began);
             }

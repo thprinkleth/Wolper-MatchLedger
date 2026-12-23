@@ -267,7 +267,7 @@ namespace MatchLedger::FightPose {
             for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
                 each[static_cast<std::size_t>(TreeSlot::Alt) + ability] = abilityPlay(ability, -FLT_MAX);
             for (const auto& slot : part.deviceSlots)
-                if (slot.child > 0 && slot.child < SlotNode::Children) each[slot.child] = DeviceSlotShown(clips, slot, doings, doingsClock);
+                if (slot.child > 0 && slot.child < SlotNode::Children) each[slot.child] = DeviceSlotShown(clips, slot, doings, points, doingsIndex, doingsClock);
 
             // Of a use whose start was ignored, a later one may still get the node: Dredge's second broadside, where the
             // first came while his harpoon's clip played.

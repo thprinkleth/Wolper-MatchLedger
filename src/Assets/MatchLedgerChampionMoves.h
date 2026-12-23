@@ -130,15 +130,22 @@ namespace MatchLedger::ChampionMoves {
         Count
     };
 
-    // The seconds a fall node blends from one of its children to another. The values nearly every first-person tree keeps,
-    // for a tree whose node could not be found.
+    // The seconds a fall node blends from one of its children to another, and how fast the clip of each plays. The values
+    // nearly every first-person tree keeps, for a tree whose node could not be found.
     struct FallBlends {
         static constexpr std::size_t States = static_cast<std::size_t>(FallState::Count);
         using Table = std::array<std::array<float, States>, States>;
         Table seconds = Usual();
+        std::array<float, States> rates{1, 1, 1, 1, 1, 1};
+        // How many times faster than that the landing plays for a player who moves (m_fLandingMovementPlayRate).
+        float landsMoving = 1;
 
         constexpr float Between(FallState from, FallState to) const {
             return seconds[static_cast<std::size_t>(from)][static_cast<std::size_t>(to)];
+        }
+
+        constexpr float RateOf(FallState state, bool moving) const {
+            return rates[static_cast<std::size_t>(state)] * (moving && state == FallState::Land ? landsMoving : 1);
         }
 
         static constexpr void Set(Table& table, FallState from, FallState to, float value) {
@@ -186,7 +193,8 @@ namespace MatchLedger::ChampionMoves {
         std::string startStanding;
         float startTurnRate = 0;
         // What the slot's own fall node plays in its place while the player is in the air and as they land, as Viktor's
-        // Hustle under him. airOnly where it holds nothing on the ground (Ash's leap). A leap's take-off is its start too.
+        // Hustle under him. airOnly where it holds nothing on the ground (Ash's leap). A leap's take-off is its start too,
+        // but for one that begins with a clip of its own (Tiberius's crouch).
         std::string takeOff, jumpUp, jumpDown, land;
         bool airOnly = false;
         // Where the slot begins in the middle of a rise the node plays the rise (m_bForceDownOnRelevantWhileFalling off), and

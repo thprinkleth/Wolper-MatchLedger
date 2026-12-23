@@ -179,6 +179,7 @@ namespace MatchLedger::FightPose::Detail {
         float landing = 0; // Units a second downward as they touch the ground.
         std::array<Rise, MostRises> rises{};
         std::size_t riseCount = 0;
+        bool movesOn = false; // They go on moving where they land.
     };
 
     // The newest falls that had begun by a moment, oldest first: as many as can still show in a pose.
@@ -214,9 +215,10 @@ namespace MatchLedger::FightPose::Detail {
         float shownSince = -FLT_MAX;
         bool jumpsOnly = false;    // As JumpSwapNames::jumpsOnly.
         bool risesOnEntry = false; // As SlotNames::risesOnEntry.
+        bool staysLanded = false;  // With nothing for the ground it holds the end of its landing.
 
         FallNode(const Stance& stance, const ChampionMoves::FallBlends& times, float since = -FLT_MAX) : takeOff(stance.takeOff), rise(stance.jumpUp), fall(stance.jumpDown), land(stance.land), blends(times), shownSince(since) {}
-        FallNode(const ChampionMoves::AbilityClips& chain, float since) : takeOff(chain.takeOff), rise(chain.jumpUp), apex(chain.apex.clip), fall(chain.jumpDown), land(chain.land), blends(chain.fallBlends), shownSince(since), risesOnEntry(chain.risesOnEntry) {}
+        FallNode(const ChampionMoves::AbilityClips& chain, float since) : takeOff(chain.takeOff), rise(chain.jumpUp), apex(chain.apex.clip), fall(chain.jumpDown), land(chain.land), blends(chain.fallBlends), shownSince(since), risesOnEntry(chain.risesOnEntry), staysLanded(chain.airOnly) {}
         FallNode(const ChampionMoves::JumpSwap& swap, float since) : takeOff(swap.up), rise(swap.upLoop), fall(swap.down), land(swap.land), blends(swap.blends), shownSince(since), jumpsOnly(swap.jumpsOnly) {}
     };
 
@@ -456,7 +458,7 @@ namespace MatchLedger::FightPose::Detail {
     // What a slot of the node has come to at the clock in its newest play: the support device's, one of the champion's own
     // and an ability's, whose use plays from its first start from a moment on.
     ChainClip SupportShown(const Clips& clips, const ChampionMoves::AbilityClips& support, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock);
-    ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, float clock);
+    ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock);
     ChainClip AbilityClipAt(const Clips& clips, const ChampionMoves::AbilityClips& own, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability, float from = -FLT_MAX);
     // The newest of those, for a view whose slot node isn't followed. Skipped holds a bit for each ability, by its place in
     // the chains, that shows some other way.

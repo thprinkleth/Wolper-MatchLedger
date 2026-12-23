@@ -99,8 +99,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         return clips;
     }
 
-    // The blend times of a fall node, whose children are told apart by name.
-    ChampionMoves::FallBlends FallBlendsOf(const PackageFile& file, const PackageFile::Object& node) {
+    // The blend times of a fall node, whose children are told apart by name, and the rates of the clips under it.
+    ChampionMoves::FallBlends FallBlendsOf(PackageFile& file, const PackageFile::Object& node) {
         using ChampionMoves::FallState;
         constexpr std::array<std::pair<std::string_view, FallState>, 6> Named = {{{"up", FallState::TakeOff}, {"uploop", FallState::Rise}, {"pre-down", FallState::Apex}, {"down", FallState::Fall}, {"land", FallState::Land}, {"none", FallState::Standing}}};
         const auto children = ChildrenOf(file, &node);
@@ -118,6 +118,18 @@ namespace MatchLedger::ChampionAssets::Detail {
             const auto from = stateAt(IntegerIn(Field(entry, "fromchild"), 0)), to = stateAt(IntegerIn(Field(entry, "tochild"), 0));
             if (from && to) blends.seconds[*from][*to] = NumberIn(Field(entry, "blendtime"), 0);
         });
+
+        // While a landing shows, the node sets the rate of this group of the tree's clips (m_nmNameLandingSynchGroup), which
+        // few landings are in: 1 for a player who stands.
+        constexpr std::string_view LandingGroup = "landingsynch";
+        constexpr float UsualMovingRate = 2;
+        for (std::size_t child = 0; child < children.size(); ++child) {
+            const auto state = stateAt(static_cast<int>(child));
+            const auto* clip = state ? file.At(children[child].index) : nullptr;
+            if (!clip) continue;
+            if (const float rate = NumberIn(Field(clip->properties, "rate"), 1); rate > 0) blends.rates[*state] = rate;
+            if (file.NameIn(Field(clip->properties, "synchgroupname")) == LandingGroup) blends.landsMoving = NumberIn(Field(node.properties, "m_flandingmovementplayrate"), UsualMovingRate);
+        }
         return blends;
     }
 
@@ -997,19 +1009,26 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!slot.start.empty() || !slot.hold.empty()) return slot;
             }
             // One with nothing on the ground plays only in the air, as Ash's leap: it takes off, then rises, falls and lands
-            // as the player does, as Terminus's Shatterfall.
-            if (node && node->className == "tganimblendbyfall" && named({"none"}) < 0)
-                if (const std::string up = loopOf("uploop"); !up.empty()) {
+            // as the player does, as Terminus's Shatterfall. A rise only follows a take-off's clip: without one, as in the
+            // slam of Tiberius's ultimate, they fall from the first.
+            if (node && node->className == "tganimblendbyfall" && named({"none"}) < 0) {
+                const std::string rise = named({"up"}) >= 0 ? loopOf("uploop") : std::string();
+                if (const std::string held = rise.empty() ? loopOf("down") : rise; !held.empty()) {
                     slot.start = clipOf("up");
-                    slot.hold = up;
+                    slot.hold = held;
                     slot.holdLoops = true;
-                    takeFall(up);
                     slot.airOnly = true;
+                    takeFall(rise);
                     return slot;
                 }
+            }
             const auto branches = Branches(node);
             if (node && node->className.ends_with("sequencechain") && branches.size() >= 2) {
                 slot.start = FirstClip(branches[0]).first;
+                if (ChampionMoves::SlotNames leap = Slot(branches[1], depth + 1); leap.airOnly) {
+                    leap.start = slot.start;
+                    return leap;
+                }
                 std::tie(slot.hold, slot.holdLoops) = FirstClip(branches[1]);
                 return slot;
             }
