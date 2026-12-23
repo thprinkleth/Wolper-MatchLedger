@@ -406,8 +406,8 @@ namespace MatchLedger::Ui::Detail {
     void CheckWatching(const Snapshot& s, const Fight& fight);
     std::optional<Position> StandingAt(const FightPose::Track& track, float at);
     std::array<float, 3> AlongJoint(const float (&m)[3][4], const std::array<float, 3>& v);
-    std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnBody(const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, float bodyScale, float feet, const ChampionAssets::MeshSocket& socket);
-    std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnModel(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, const ChampionAssets::MeshSocket& socket);
+    std::optional<Effects::Stand> SocketOnBody(const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, float bodyScale, float feet, const ChampionAssets::MeshSocket& socket);
+    std::optional<Effects::Stand> SocketOnModel(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, const ChampionAssets::MeshSocket& socket);
     std::optional<Position> KeptSocket(const SocketKey& key, bool keep, const std::function<std::optional<Position>()>& work);
     Effects::Vec3 EffectVector(const Position& p);
     bool PlaceSystems(std::span<const Effects::Placed> systems, Effects::Placement placement, std::vector<Effects::Placement>& out);
@@ -461,7 +461,7 @@ namespace MatchLedger::Ui::Detail {
         float reaches = 0;                       // Seconds back that `way` was worked out for.
     };
 
-    bool AddEffects(std::span<const Effects::Placed> systems, Effects::Vec3 at, Effects::Vec3 forward, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr);
+    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr);
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
     // The looks of what the player's ability and support shots put on them for no time (DeviceView::firedGroups), as
     // statuses from each shot.

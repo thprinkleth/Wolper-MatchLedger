@@ -639,10 +639,7 @@ namespace MatchLedger::ChampionAssets {
 
         Effects::Placed placed;
         Socket socket = Socket::Centre;
-        // The mesh socket's joint, empty when the mesh has none of that name, and the socket's place and facing along the
-        // joint's own axes, in engine units. The game attaches the effect there, turning with the joint.
-        std::string joint;
-        std::array<float, 3> offset{}, facing{1, 0, 0};
+        MeshSocket onMesh; // Where the game attaches it. No joint when the mesh has no socket of that name.
         When when = When::While;
         HeldWhen heldWhen = HeldWhen::Always; // In AbilityEffects::held.
         // A beam's: which of the players its ability's shot hit it reaches, in order (Grohk's Tempest2 the second), and

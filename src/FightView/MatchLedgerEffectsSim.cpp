@@ -100,18 +100,18 @@ namespace MatchLedger::Effects {
             return {static_cast<float>(v[0]), static_cast<float>(v[1]), static_cast<float>(v[2])};
         }
 
-        // What carries an effect at a moment of its way.
-        struct Carried {
-            Way::Stand stand;
-            Vec3 velocity;
-            float turning = 0; // Radians a second.
+        // The part of a way from one stand to the next that something was on.
+        struct Stretch {
+            const Stand* from = nullptr;
+            const Stand* to = nullptr;
+            float lasts = 0; // Seconds.
+            float share = 1; // How much of it was behind.
         };
 
-        Carried CarriedAt(const Way& way, float ago) {
-            constexpr float RadiansPerDegree = Tau / 360;
-            const Way::Stand* from = &way.stands.back();
-            const Way::Stand* to = &way.now;
-            float lasts = way.since, left = ago; // The stretch from `from` to `to`, and what is left of it.
+        Stretch StretchAt(const Way& way, float ago) {
+            const Stand* from = &way.stands.back();
+            const Stand* to = &way.now;
+            float lasts = way.since, left = ago;
             if (ago > way.since && way.stands.size() > 1) {
                 const float back = (ago - way.since) / way.step;
                 const std::size_t steps = (std::min)(static_cast<std::size_t>(back), way.stands.size() - 2);
@@ -120,22 +120,24 @@ namespace MatchLedger::Effects {
                 lasts = way.step;
                 left = (back - static_cast<float>(steps)) * way.step;
             }
-            const float share = lasts > 0 ? std::clamp(1 - left / lasts, 0.0f, 1.0f) : 1.0f;
-            const float perSecond = lasts > 0 ? 1 / lasts : 0;
-            const Vec3 moved = to->at - from->at;
-            const float turned = std::remainder(to->yaw - from->yaw, 360.0f);
-            return {{from->at + moved * share, from->yaw + turned * share}, moved * perSecond, turned * perSecond * RadiansPerDegree};
+            return {from, to, lasts, lasts > 0 ? std::clamp(1 - left / lasts, 0.0f, 1.0f) : 1.0f};
+        }
+
+        // Where a carried effect stood when its carrier stood at `carrier`.
+        Stand StoodWith(const Placement& placement, const Stand& carrier) {
+            const Stand& carrierNow = placement.carriedBy->now;
+            const Basis now = Along(carrierNow.at, carrierNow.forward, carrierNow.up), then = Along(carrier.at, carrier.forward, carrier.up);
+            const auto turned = [&](Vec3 v) { return then.ToWorld(now.ToLocal(v)); };
+            return {carrier.at + turned(placement.at - carrierNow.at), turned(placement.forward), turned(placement.up)};
         }
 
         Basis BasisAt(const Placement& placement, float time) {
             if (placement.carriedBy) {
-                const Way& way = *placement.carriedBy;
-                const Carried then = CarriedAt(way, placement.age - (std::max)(time, -placement.flightFrom));
-                const float turned = (then.stand.yaw - way.now.yaw) * Tau / 360, c = std::cos(turned), s = std::sin(turned);
-                const auto turnedBack = [c, s](Vec3 v) { return Vec3{v.x * c - v.y * s, v.x * s + v.y * c, v.z}; };
-                const Vec3 out = turnedBack(placement.at - way.now.at);
-                Basis basis = Along(then.stand.at + out, turnedBack(placement.forward), turnedBack(placement.up));
-                basis.velocity = then.velocity + Vec3{-out.y, out.x, 0} * then.turning;
+                const Stretch on = StretchAt(*placement.carriedBy, placement.age - (std::max)(time, -placement.flightFrom));
+                const Stand from = StoodWith(placement, *on.from), to = StoodWith(placement, *on.to);
+                const auto between = [&on](Vec3 a, Vec3 b) { return a + (b - a) * on.share; };
+                Basis basis = Along(between(from.at, to.at), between(from.forward, to.forward), between(from.up, to.up));
+                if (on.lasts > 0) basis.velocity = (to.at - from.at) * (1 / on.lasts);
                 return basis;
             }
             if (!placement.flight) {
@@ -493,7 +495,10 @@ namespace MatchLedger::Effects {
 
         // How fast a projectile or what carries an effect goes at a moment of the effect.
         float SpeedAt(const Placement& placement, float time) {
-            if (placement.carriedBy) return Length(CarriedAt(*placement.carriedBy, placement.age - time).velocity);
+            if (placement.carriedBy) {
+                const Stretch on = StretchAt(*placement.carriedBy, placement.age - time);
+                return on.lasts > 0 ? Length(on.to->at - on.from->at) / on.lasts : 0;
+            }
             const float at = time + placement.flightFrom;
             if (!placement.flight || at < 0 || at >= placement.flight->ends) return 0;
             return Length(Of(ShotFlight::StateAt(*placement.flight, at).velocity));

@@ -1071,19 +1071,20 @@ namespace MatchLedger::Ui::Detail {
             for (long long step = last; step >= first; --step) {
                 const auto body = BodyAt(track, Step * static_cast<float>(step));
                 if (!body) break;
-                way->stands.push_back({EffectVector(body->at), body->yaw});
+                way->stands.push_back({EffectVector(body->at), Facing(body->yaw, 0)});
             }
             if (way->stands.empty()) return nullptr;
             std::reverse(way->stands.begin(), way->stands.end());
             way->first = last - static_cast<long long>(way->stands.size()) + 1;
             way->since = clock - Step * static_cast<float>(last);
-            way->now = {EffectVector(now->at), now->yaw};
+            way->now = {EffectVector(now->at), Facing(now->yaw, 0)};
             return way;
         }
 
     } // namespace
 
-    bool AddEffects(std::span<const Effects::Placed> systems, Effects::Vec3 at, Effects::Vec3 forward, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier) {
+    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier) {
+        const Effects::Vec3 at = stand.at;
         bool ready = !systems.empty();
         for (const Effects::Placed& placed : systems) {
             const auto loaded = Effects::Read(placed.system);
@@ -1091,7 +1092,8 @@ namespace MatchLedger::Ui::Detail {
             Effects::Placement placement;
             placement.system = placed.system;
             placement.at = at;
-            placement.forward = forward;
+            placement.forward = stand.forward;
+            placement.up = stand.up;
             if (loaded.system && loaded.system->ground) {
                 // A decal lies on the floor under its effect, as far down as a standing champion's feet and a step more, and
                 // just over it. Until the map's collision is built it waits.
@@ -1101,6 +1103,7 @@ namespace MatchLedger::Ui::Detail {
                 if (!floor) continue;
                 placement.at.z = at.z + Above - (Above + Below) * floor->fraction + Lift;
                 placement.forward = {1, 0, 0};
+                placement.up = {0, 0, 1};
             } else if (const float reach = carrier && carrier->track && loaded.system ? Effects::WayNeeded(*loaded.system) : 0; reach > 0) {
                 if (reach > carrier->reaches) {
                     carrier->way = WayOf(*carrier->track, carrier->clock, reach);
@@ -1120,22 +1123,20 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        using SocketSpot = std::pair<Effects::Vec3, Effects::Vec3>;
-
         // Where a socket stood when an effect left unattached (ClipEffect::attached) went off, worked out once: every frame
         // it lasts places it there.
-        std::optional<SocketSpot> KeptSpot(const SocketKey& key, const std::function<std::optional<SocketSpot>()>& work) {
+        std::optional<Effects::Stand> KeptStand(const SocketKey& key, const std::function<std::optional<Effects::Stand>()>& work) {
             constexpr std::size_t MostKept = 1024;
-            static std::map<SocketKey, std::optional<SocketSpot>> kept;
+            static std::map<SocketKey, std::optional<Effects::Stand>> kept;
             if (const auto known = kept.find(key); known != kept.end()) return known->second;
             if (kept.size() >= MostKept) kept.clear();
             return kept.emplace(key, work()).first->second;
         }
 
-        std::optional<SocketSpot> MountSocketAt(const ChampionAssets::Mount& mount, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float moment, const std::string& socket) {
+        std::optional<Effects::Stand> MountSocketAt(const ChampionAssets::Mount& mount, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float moment, const std::string& socket) {
             const auto found = mount.sockets.find(socket);
             if (found == mount.sockets.end()) return std::nullopt;
-            return KeptSpot({&mount, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<SocketSpot> {
+            return KeptStand({&mount, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<Effects::Stand> {
                 const auto body = FacingBodyAt(track, moment);
                 const auto riding = body ? FightPose::Ride(mount, track, player, moment, body->yaw) : std::nullopt;
                 if (!riding) return std::nullopt;
@@ -1143,10 +1144,10 @@ namespace MatchLedger::Ui::Detail {
             });
         }
 
-        std::optional<SocketSpot> ModelSocketAt(const Snapshot& s, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float moment, const std::string& socket) {
+        std::optional<Effects::Stand> ModelSocketAt(const Snapshot& s, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float moment, const std::string& socket) {
             const auto found = model.sockets.find(socket);
             if (found == model.sockets.end()) return std::nullopt;
-            return KeptSpot({&model, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<SocketSpot> {
+            return KeptStand({&model, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<Effects::Stand> {
                 const auto body = FacingBodyAt(track, moment);
                 if (!body) return std::nullopt;
                 const auto stand = FightPose::Choose(model, track, DoingsOf(s, player), player, moment, body->yaw, body->pitch);
@@ -1182,7 +1183,7 @@ namespace MatchLedger::Ui::Detail {
                             const float activeFor = NotifiedFor(play, from);
                             if (from < *since || (loaded.system && Effects::Over(*loaded.system, clock - from, activeFor))) continue;
                             const auto at = effect.attached ? placed : MountSocketAt(mount, model, track, player, from, effect.effect.socket);
-                            if (at) AddEffects(std::span(&effect.effect.placed, 1), at->first, at->second, clock - from, activeFor, 1, seed ^ static_cast<std::uint32_t>(from * 1000) ^ static_cast<std::uint32_t>(0x6000 + each), relation, out, effect.attached ? &carrier : nullptr);
+                            if (at) AddEffects(std::span(&effect.effect.placed, 1), *at, clock - from, activeFor, 1, seed ^ static_cast<std::uint32_t>(from * 1000) ^ static_cast<std::uint32_t>(0x6000 + each), relation, out, effect.attached ? &carrier : nullptr);
                             if (!play.loops) break;
                         }
                     }
@@ -1193,7 +1194,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto& effect = arriving ? mount.arriving[each] : mount.ridden[each - mount.arriving.size()];
                 request(effect.placed);
                 const auto placed = socketAt(effect.socket);
-                AddEffects(std::span(&effect.placed, 1), placed ? placed->first : EffectVector(rider.where), placed ? placed->second : Facing(rider.yaw, 0), clock - *since, arriving ? Effects::PlaysOut : UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(*since * 1000) ^ static_cast<std::uint32_t>(0x6800 + each), relation, out, &carrier);
+                AddEffects(std::span(&effect.placed, 1), placed.value_or(Effects::Stand{EffectVector(rider.where), Facing(rider.yaw, 0)}), clock - *since, arriving ? Effects::PlaysOut : UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(*since * 1000) ^ static_cast<std::uint32_t>(0x6800 + each), relation, out, &carrier);
             }
         }
 
@@ -1215,7 +1216,7 @@ namespace MatchLedger::Ui::Detail {
             const auto at = StandingAt(track->second, setOff);
             if (!at) return;
             if (mayLoad) Effects::Request(marker->second);
-            AddEffects(marker->second, EffectVector(*at), {1, 0, 0}, clock - use->start, use->end == FLT_MAX ? UntilItGoes : use->end - use->start, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ 0x7000u, relation, out);
+            AddEffects(marker->second, {EffectVector(*at)}, clock - use->start, use->end == FLT_MAX ? UntilItGoes : use->end - use->start, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ 0x7000u, relation, out);
         }
 
         float StatusStartedAt(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, const EffectRecord& entry, float clock) {
@@ -1326,7 +1327,7 @@ namespace MatchLedger::Ui::Detail {
                 if (mayLoad) Effects::Request(std::span(&glow, 1));
                 const auto loaded = Effects::Read(glow.system);
                 if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) continue;
-                AddEffects(std::span(&glow, 1), at, forward, age, activeFor, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(each.since * 1000) ^ 0x7800u, relation, out, &carrier);
+                AddEffects(std::span(&glow, 1), {at, forward}, age, activeFor, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(each.since * 1000) ^ 0x7800u, relation, out, &carrier);
             }
         }
 
@@ -1352,7 +1353,7 @@ namespace MatchLedger::Ui::Detail {
                 constexpr float JointToHeadMiddle = 8;
                 const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [target](const FightView::Actor& actor) { return actor.player == target && actor.pose.count && !actor.body; });
                 if (model && model->clips && drawn != picture.actors.end())
-                    if (const auto joint = SocketOnModel(*model, drawn->clips ? *drawn->clips : *model->clips, drawn->pose, drawn->where, drawn->yaw, {"head"})) head = {joint->first.x, joint->first.y, joint->first.z + JointToHeadMiddle};
+                    if (const auto joint = SocketOnModel(*model, drawn->clips ? *drawn->clips : *model->clips, drawn->pose, drawn->where, drawn->yaw, {"head"})) head = {joint->at.x, joint->at.y, joint->at.z + JointToHeadMiddle};
                 if (!world || !world->Trace(eyes->at, head)) picture.lockedHeads.push_back(head);
             }
         }
@@ -1917,13 +1918,13 @@ namespace MatchLedger::Ui::Detail {
                 const Position where = PillarAt(wall, place);
                 const auto seed = static_cast<std::uint32_t>(entry.id) * 2654435761u ^ static_cast<std::uint32_t>(place.along + 2) * 0x9e3779b9u;
                 if (clock < deployed) {
-                    AddEffects(pillar.deploying, EffectVector(where), PillarEffectsAhead, clock - born, deployed - born, 1, seed, relation, picture.effects);
+                    AddEffects(pillar.deploying, {EffectVector(where), PillarEffectsAhead}, clock - born, deployed - born, 1, seed, relation, picture.effects);
                     continue;
                 }
                 const float yaw = wall.yaw + (place.turned ? 180.0f : 0.0f);
                 if (pillar.mesh) picture.pieces.push_back({pillar.mesh, nullptr, where, yaw, 0, 0, pillar.scale, color, strength, showsThroughWalls(team), tall});
-                AddEffects(pillar.standing, EffectVector(where), PillarEffectsAhead, clock - deployed, UntilItGoes, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
-                if (clock - deployed < EffectsPlayOutWithin) AddEffects(pillar.rising, EffectVector(where), PillarEffectsAhead, clock - deployed, Effects::PlaysOut, 1, seed ^ 0xa54ff53au, relation, picture.effects);
+                AddEffects(pillar.standing, {EffectVector(where), PillarEffectsAhead}, clock - deployed, UntilItGoes, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
+                if (clock - deployed < EffectsPlayOutWithin) AddEffects(pillar.rising, {EffectVector(where), PillarEffectsAhead}, clock - deployed, Effects::PlaysOut, 1, seed ^ 0xa54ff53au, relation, picture.effects);
             }
         };
 
@@ -1941,7 +1942,7 @@ namespace MatchLedger::Ui::Detail {
                 const WallPillarPlace& place = wall.pillars[static_cast<std::size_t>(i)];
                 const ChampionAssets::WallPillar& pillar = pillars->Of(place);
                 const auto seed = static_cast<std::uint32_t>(last.id) * 2654435761u ^ static_cast<std::uint32_t>(place.along + 2) * 0x9e3779b9u ^ 0x5bd1e995u;
-                AddEffects(broken ? pillar.broken : pillar.expired, EffectVector(PillarAt(wall, place)), PillarEffectsAhead, clock - gone, Effects::PlaysOut, 1, seed, relation, picture.effects);
+                AddEffects(broken ? pillar.broken : pillar.expired, {EffectVector(PillarAt(wall, place)), PillarEffectsAhead}, clock - gone, Effects::PlaysOut, 1, seed, relation, picture.effects);
             }
         };
 
@@ -2034,7 +2035,7 @@ namespace MatchLedger::Ui::Detail {
                 if (held && entry.lifespan > 0) born = pose ? (std::min)(born, entry.endsAt - entry.lifespan) : entry.endsAt - entry.lifespan;
                 const float age = clock - born;
                 const float activeFor = entry.endsAt > 0 && (pose || held) ? entry.endsAt - born : UntilItGoes;
-                if (AddEffects(systems, actorAt, Facing(actorYaw, at.pitch), age, activeFor, 0.4f + 0.6f * piece.strength, static_cast<std::uint32_t>(entry.id), relationOf(team, entry.owner), picture.effects)) {
+                if (AddEffects(systems, {actorAt, Facing(actorYaw, at.pitch)}, age, activeFor, 0.4f + 0.6f * piece.strength, static_cast<std::uint32_t>(entry.id), relationOf(team, entry.owner), picture.effects)) {
                     if (!piece.body || look->bodyInEffect) return;
                     piece.barrier = nullptr;
                 }
@@ -2134,7 +2135,7 @@ namespace MatchLedger::Ui::Detail {
                 if (!look || look->broken.empty()) continue;
                 const MeshPlace at = place(entry, piecesBefore, {}, look->scale);
                 if (mayLoad) Effects::Request(look->broken);
-                AddEffects(look->broken, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - gone, Effects::PlaysOut, 1, static_cast<std::uint32_t>(entry.id) ^ 0x5bd1e995u, relationOf(team, entry.owner), picture.effects);
+                AddEffects(look->broken, {{at.x, at.y, at.z}, Facing(at.yaw, at.pitch)}, clock - gone, Effects::PlaysOut, 1, static_cast<std::uint32_t>(entry.id) ^ 0x5bd1e995u, relationOf(team, entry.owner), picture.effects);
             }
         }
 
@@ -2180,12 +2181,12 @@ namespace MatchLedger::Ui::Detail {
                     const auto seed = static_cast<std::uint32_t>(listed.id) * 2654435761u;
                     if (clock < deployed && !look->deploying.empty()) {
                         if (mayLoad) Effects::Request(look->deploying, GameFiles::Priority::Urgent);
-                        AddEffects(look->deploying, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - born, deployed == FLT_MAX ? UntilItGoes : deployed - born, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
+                        AddEffects(look->deploying, {{at.x, at.y, at.z}, Facing(at.yaw, at.pitch)}, clock - born, deployed == FLT_MAX ? UntilItGoes : deployed - born, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
                     }
                     const float blast = deployed - look->deployedLead;
                     if (deployed == FLT_MAX || look->deployed.empty() || clock - blast >= EffectsPlayOutWithin) continue;
                     if (mayLoad) Effects::Request(look->deployed, GameFiles::Priority::Urgent);
-                    if (clock >= blast) AddEffects(look->deployed, {at.x, at.y, at.z}, Facing(at.yaw, at.pitch), clock - blast, Effects::PlaysOut, 1, seed ^ 0xa54ff53au, relation, picture.effects);
+                    if (clock >= blast) AddEffects(look->deployed, {{at.x, at.y, at.z}, Facing(at.yaw, at.pitch)}, clock - blast, Effects::PlaysOut, 1, seed ^ 0xa54ff53au, relation, picture.effects);
                 }
             }
         }
@@ -2276,7 +2277,7 @@ namespace MatchLedger::Ui::Detail {
                 // A pet with no skeleton of its own wears its body's always-on effects, as Luna's glow.
                 if (!look->alive.empty() && !destroyed.count) {
                     if (mayLoad) Effects::Request(look->alive);
-                    AddEffects(look->alive, EffectVector(where), Facing(yaw, 0), clock - pet.bornAt, UntilItGoes, 1, static_cast<std::uint32_t>(pet.id) ^ 0x2545f491u, relationOf(team, pet.owner), picture.effects);
+                    AddEffects(look->alive, {EffectVector(where), Facing(yaw, 0)}, clock - pet.bornAt, UntilItGoes, 1, static_cast<std::uint32_t>(pet.id) ^ 0x2545f491u, relationOf(team, pet.owner), picture.effects);
                 }
                 const ChampionAssets::Look petLook{pet.bot, pet.skin, 0, {}};
                 // A body with no collision height of its own (Luna's) has its feet put a capsule's half below the middle;
@@ -2334,7 +2335,7 @@ namespace MatchLedger::Ui::Detail {
                 }
                 if (look && !look->alive.empty()) {
                     if (mayLoad) Effects::Request(look->alive);
-                    AddEffects(look->alive, {place.at[0], place.at[1], place.at[2]}, Facing(yaw, 0), EffectSettled, UntilItGoes, 1, static_cast<std::uint32_t>(bot), relationOf(payload->attackers, NoStreamPlayer), picture.effects);
+                    AddEffects(look->alive, {{place.at[0], place.at[1], place.at[2]}, Facing(yaw, 0)}, EffectSettled, UntilItGoes, 1, static_cast<std::uint32_t>(bot), relationOf(payload->attackers, NoStreamPlayer), picture.effects);
                 }
             }
         }
@@ -2373,7 +2374,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto& ring = Rings[static_cast<std::size_t>(status)];
                 if (mayLoad) Effects::Request(ring);
                 // At the point itself, which stands about 150 units over its floor: the systems' own offsets bring them down to it.
-                AddEffects(ring, {at[0], at[1], at[2]}, {1, 0, 0}, clock - since, UntilItGoes, 1, static_cast<std::uint32_t>(index) * 2654435761u, held ? relationOf(point.controlling, NoStreamPlayer) : Effects::Relation::Friendly, picture.effects);
+                AddEffects(ring, {{at[0], at[1], at[2]}}, clock - since, UntilItGoes, 1, static_cast<std::uint32_t>(index) * 2654435761u, held ? relationOf(point.controlling, NoStreamPlayer) : Effects::Relation::Friendly, picture.effects);
             }
         }
 
@@ -2413,7 +2414,7 @@ namespace MatchLedger::Ui::Detail {
             const VitalsRecord* first = vitals;
             while (first != all.data() && (first - 1)->shield && (first - 1)->health)
                 --first;
-            if (AddEffects(std::span(&ShieldEffect, 1), {static_cast<float>(walker.at.x), static_cast<float>(walker.at.y), static_cast<float>(walker.at.z)}, {1, 0, 0}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
+            if (AddEffects(std::span(&ShieldEffect, 1), {EffectVector(walker.at)}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
             const auto model = ChampionAssets::Read(LookOf(player)).model;
             const float radius = (std::max)(BubbleRadius, model && model->halfHeight > 0 ? model->halfHeight * BubbleOverHead : 0.0f);
             picture.bubbles.push_back({walker.at, radius, ViewTeamColor(s, player, viewersTeam), left, showsThroughWalls(player.team)});
@@ -2440,12 +2441,12 @@ namespace MatchLedger::Ui::Detail {
             // A rider's body sits on the mount's seat, which this doesn't follow.
             const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.pose.count && !actor.mount; });
             const FightView::Actor* body = model && drawn != picture.actors.end() ? &*drawn : nullptr;
-            const auto onJoint = [&](const ChampionAssets::AbilityEffect& effect) -> std::optional<std::pair<Effects::Vec3, Effects::Vec3>> {
+            const auto onSocket = [&](const ChampionAssets::MeshSocket& socket) -> std::optional<Effects::Stand> {
                 if (!body) return std::nullopt;
-                return SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, {effect.joint, effect.offset, effect.facing});
+                return SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, socket);
             };
 
-            const auto socketAt = [&](ChampionAssets::Socket socket) {
+            const auto guessedAt = [&](ChampionAssets::Socket socket) {
                 float ahead = 0, side = 0, up = 0;
                 switch (socket) {
                     case ChampionAssets::Socket::Feet:
@@ -2466,7 +2467,12 @@ namespace MatchLedger::Ui::Detail {
                     case ChampionAssets::Socket::Centre:
                         break;
                 }
-                return Effects::Vec3{static_cast<float>(walker.at.x) + forward.x * ahead + right.x * side, static_cast<float>(walker.at.y) + forward.y * ahead + right.y * side, static_cast<float>(walker.at.z) + up};
+                return Effects::Stand{{static_cast<float>(walker.at.x) + forward.x * ahead + right.x * side, static_cast<float>(walker.at.y) + forward.y * ahead + right.y * side, static_cast<float>(walker.at.z) + up}, forward};
+            };
+
+            const auto standOf = [&](const ChampionAssets::AbilityEffect& effect) {
+                const auto placed = onSocket(effect.onMesh);
+                return placed ? *placed : guessedAt(effect.socket);
             };
 
             // A beam, as Seris's heal or Vora's latch, reaches what endOf finds from where it starts, and isn't drawn without it.
@@ -2474,14 +2480,13 @@ namespace MatchLedger::Ui::Detail {
                 const auto loaded = Effects::Read(effect.placed.system);
                 if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
                 if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
-                const auto joint = onJoint(effect);
-                const Effects::Vec3 where = joint ? joint->first : socketAt(effect.socket);
+                const Effects::Stand stand = standOf(effect);
                 if (!beamEnd && loaded.system && std::any_of(loaded.system->emitters.begin(), loaded.system->emitters.end(), [](const Effects::Emitter& emitter) { return emitter.kind == Effects::Kind::Beam; })) {
-                    beamEnd = endOf(where);
+                    beamEnd = endOf(stand.at);
                     if (!beamEnd) return;
                 }
                 const std::size_t placed = picture.effects.size();
-                AddEffects(std::span(&effect.placed, 1), where, joint ? joint->second : forward, age, activeFor, 1, seed, relation, picture.effects, &carrier);
+                AddEffects(std::span(&effect.placed, 1), stand, age, activeFor, 1, seed, relation, picture.effects, &carrier);
                 if (picture.effects.size() == placed) return;
                 if (beamEnd) picture.effects.back().target = *beamEnd;
             };
@@ -2503,7 +2508,7 @@ namespace MatchLedger::Ui::Detail {
                 if (!aiming) return;
                 const Effects::Vec3 from{static_cast<float>(aiming->at.x), static_cast<float>(aiming->at.y), static_cast<float>(aiming->at.z)}, aim = Facing(aiming->yaw, aiming->pitch);
                 const std::size_t placed = picture.effects.size();
-                AddEffects(std::span(&effect.placed, 1), from, aim, acting - at, Effects::PlaysOut, 1, seed, relation, picture.effects);
+                AddEffects(std::span(&effect.placed, 1), {from, aim}, acting - at, Effects::PlaysOut, 1, seed, relation, picture.effects);
                 if (picture.effects.size() > placed) picture.effects.back().target = {from.x + aim.x * effect.aimedReach, from.y + aim.y * effect.aimedReach, from.z + aim.z * effect.aimedReach};
             };
 
@@ -2607,8 +2612,7 @@ namespace MatchLedger::Ui::Detail {
             for (std::size_t each = 0; effects && each < effects->alive.size(); ++each) {
                 const auto& effect = effects->alive[each];
                 if (mayLoad && Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                const auto joint = onJoint(effect);
-                AddEffects(std::span(&effect.placed, 1), joint ? joint->first : socketAt(effect.socket), joint ? joint->second : forward, clock, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x1000 + each), relation, picture.effects, &carrier);
+                AddEffects(std::span(&effect.placed, 1), standOf(effect), clock, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x1000 + each), relation, picture.effects, &carrier);
             }
 
             // What they play when hurt, never on whoever's view this is, as the game shows no player their own.
@@ -2619,9 +2623,8 @@ namespace MatchLedger::Ui::Detail {
                         const auto loaded = Effects::Read(effect.placed.system);
                         if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
                         if (loaded.system && Effects::Over(*loaded.system, clock - at, Effects::PlaysOut)) continue;
-                        const auto joint = onJoint(effect);
                         const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(at * 1000) ^ static_cast<std::uint32_t>(0x5000 + each);
-                        AddEffects(std::span(&effect.placed, 1), joint ? joint->first : socketAt(effect.socket), joint ? joint->second : forward, clock - at, Effects::PlaysOut, 1, seed, relation, picture.effects, &carrier);
+                        AddEffects(std::span(&effect.placed, 1), standOf(effect), clock - at, Effects::PlaysOut, 1, seed, relation, picture.effects, &carrier);
                     }
                 }
             if (effects) PlaceHealGlow(s, id, effects->healed, EffectVector(walker.at), forward, clock, mayLoad, relation, carrier, picture.effects);
@@ -2631,9 +2634,9 @@ namespace MatchLedger::Ui::Detail {
                 const auto& effect = effects->held[each];
                 if (mayLoad && Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
                 const auto since = HeldShowsSince(effect.heldWhen, doings, acting);
-                const auto joint = effect.joint.empty() || !since ? std::nullopt : onJoint(effect);
-                if (!joint || (body && body->pose.dying)) continue;
-                AddEffects(std::span(&effect.placed, 1), joint->first, joint->second, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relation, picture.effects, &carrier);
+                const auto placed = since ? onSocket(effect.onMesh) : std::nullopt;
+                if (!placed || body->pose.dying) continue;
+                AddEffects(std::span(&effect.placed, 1), *placed, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relation, picture.effects, &carrier);
             }
 
             // What the model's own clips start while it is posed in them: on its sockets as it stands now, or where they stood
@@ -2653,7 +2656,7 @@ namespace MatchLedger::Ui::Detail {
                         const auto placed = effect.attached ? SocketOnModel(*model, *model->clips, body->pose, body->where, body->yaw, socket->second) : ModelSocketAt(s, *model, track->second, id, *started, effect.effect.socket);
                         if (!placed) continue;
                         const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
-                        AddEffects(std::span(&effect.effect.placed, 1), placed->first, placed->second, acting - *started, activeFor, 1, seed, relation, picture.effects, effect.attached ? &carrier : nullptr);
+                        AddEffects(std::span(&effect.effect.placed, 1), *placed, acting - *started, activeFor, 1, seed, relation, picture.effects, effect.attached ? &carrier : nullptr);
                     }
                 }
             }
@@ -2679,8 +2682,8 @@ namespace MatchLedger::Ui::Detail {
                     const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(each);
                     // On the joint the champion's assemblies put its origin on, turning with it, as the game attaches it.
                     const auto origin = effects->origins.find(system.origin);
-                    const auto joint = body && origin != effects->origins.end() ? SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, origin->second) : std::nullopt;
-                    AddEffects(std::span(&system.placed, 1), joint ? joint->first : socketAt(system.socket), joint ? joint->second : forward, since, span.lasted, 1, seed, relation, picture.effects, &carrier);
+                    const auto placed = origin != effects->origins.end() ? onSocket(origin->second) : std::nullopt;
+                    AddEffects(std::span(&system.placed, 1), placed ? *placed : guessedAt(system.socket), since, span.lasted, 1, seed, relation, picture.effects, &carrier);
                 }
             }
         }

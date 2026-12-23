@@ -410,14 +410,16 @@ namespace MatchLedger::Effects {
         bool operator==(const Vec3&) const = default;
     };
 
+    // Where something stands, where its x points and where its z leans, square to that.
+    struct Stand {
+        Vec3 at;
+        Vec3 forward{1, 0, 0};
+        Vec3 up{0, 0, 1};
+    };
+
     // The way that what carries an effect went until now, for what the effect leaves in the world, as Evie's flight trail:
     // where it stood at even steps of the match's clock, so that every picture finds the same places, and stands now.
     struct Way {
-        struct Stand {
-            Vec3 at;
-            float yaw = 0; // Degrees.
-        };
-
         float step = 1;            // Seconds from one stand to the next.
         int countedEvery = 1;      // Steps of the clock after which its length is counted anew: its beginning may be long ago.
         long long first = 0;       // The step of the clock that the first stand is at.

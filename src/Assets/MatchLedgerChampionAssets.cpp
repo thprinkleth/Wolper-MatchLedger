@@ -1593,12 +1593,8 @@ namespace MatchLedger::ChampionAssets {
                             added.when = when;
                             added.beamTarget = beamTarget.value_or(0);
                             added.beamNeedsTarget = beamTarget.has_value();
-                            if (onMesh) {
-                                added.joint = onMesh->joint;
-                                added.offset = onMesh->offset;
-                                added.facing = onMesh->facing;
-                            }
-                            if (std::none_of(list.begin(), list.end(), [&added](const AbilityEffect& other) { return other.placed == added.placed && other.socket == added.socket && other.joint == added.joint && other.offset == added.offset && other.when == added.when && other.beamTarget == added.beamTarget; })) list.push_back(added);
+                            if (onMesh) added.onMesh = *onMesh;
+                            if (std::none_of(list.begin(), list.end(), [&added](const AbilityEffect& other) { return other.placed == added.placed && other.socket == added.socket && other.onMesh.joint == added.onMesh.joint && other.onMesh.offset == added.onMesh.offset && other.when == added.when && other.beamTarget == added.beamTarget; })) list.push_back(added);
                         }
                     };
                     // Beams a form's script makes from an effect of its own (a TgBeamHelper) rather than a display group,
