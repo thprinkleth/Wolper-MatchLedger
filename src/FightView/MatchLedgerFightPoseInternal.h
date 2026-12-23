@@ -160,6 +160,8 @@ namespace MatchLedger::FightPose::Detail {
         // From a jump, or a push up in the air, until they sink.
         struct Rise {
             float from = 0, until = FLT_MAX;
+            // When the player came down before it, for a jump off ground that no point saw them on.
+            float landed = FLT_MAX;
         };
 
         static constexpr std::size_t MostRises = 4;

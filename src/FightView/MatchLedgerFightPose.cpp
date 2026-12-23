@@ -348,6 +348,10 @@ namespace MatchLedger::FightPose {
                 constexpr float LeastLaunch = 100;
                 // A climb this much over what gravity leaves of the one before is a jump in the air or a push.
                 constexpr float LeastPush = 300;
+                // Jumps off steps and slopes seem that much faster or slower. Maeve's in the air has 600.
+                constexpr float JumpSpread = 100;
+                // How long players mostly stand between two jumps, of the times no point caught them at it.
+                constexpr float BetweenJumps = 0.05f;
                 const int count = static_cast<int>(points.size());
                 const auto secondsTo = [&](int at) { return points[at].at - points[at - 1].at; };
                 const auto climbTo = [&](int at) { return (points[at].z - points[at - 1].z) / secondsTo(at); };
@@ -388,18 +392,29 @@ namespace MatchLedger::FightPose {
                 for (int to = first + 1; to <= last; ++to) {
                     const float middle = points[to].at - secondsTo(to) / 2, climbing = climbTo(to);
                     const float left = climbed - Gravity * (middle - from);
-                    if (climbing > sinksBelow && climbing - left > LeastPush && fall.riseCount < FallSpan::MostRises) {
+                    float leaves = climbing;
+                    // As it goes on from here. One who only brushes a step or a ledge while falling sinks on after it.
+                    const float whole = to < last ? climbTo(to + 1) + Gravity * (secondsTo(to + 1) + secondsTo(to)) / 2 : climbing;
+                    if ((std::min)(climbing, whole) > sinksBelow && climbing - left > LeastPush && fall.riseCount < FallSpan::MostRises) {
                         // The more of it this stretch shows, the earlier in it the push came.
-                        const float whole = to < last ? climbTo(to + 1) + Gravity * (secondsTo(to + 1) + secondsTo(to)) / 2 : climbing;
                         const float share = whole > climbing ? (climbing - left) / (whole - left) : 1.0f;
-                        fall.rises[fall.riseCount++] = {points[to].at - share * secondsTo(to)};
+                        FallSpan::Rise rise{points[to].at - share * secondsTo(to)};
+                        // One who sinks and then climbs as after a jump came down in between and jumped again.
+                        const float gained = Gravity * (middle - rise.from);
+                        if (to < last && left + gained < 0 && std::abs(whole + gained - JumpSpeed) < JumpSpread) {
+                            rise.landed = rise.from - BetweenJumps / 2;
+                            rise.from += BetweenJumps / 2;
+                        }
+                        fall.rises[fall.riseCount++] = rise;
                         rising = true;
+                        // Not its own climb, a part of which was before the push: the next stretch would seem another one.
+                        leaves = whole;
                     } else if (rising && climbing <= sinksBelow) {
                         fall.rises[fall.riseCount - 1].until = from + (climbed - sinksBelow) / (climbed - climbing) * (middle - from);
                         rising = false;
                     }
                     from = middle;
-                    climbed = climbing;
+                    climbed = leaves;
                 }
 
                 if (joined(last + 1)) {
@@ -551,6 +566,7 @@ namespace MatchLedger::FightPose {
                     const float ends = since + SecondsOf(clips, ClipOf(node, state));
                     if (ends < before) enter(next, ends);
                 };
+                const auto comeDown = [&](float at) { enter(state == FallState::Fall && node.land >= 0 ? FallState::Land : FallState::Standing, at); };
 
                 for (const FallSpan& fall : falls.All()) {
                     if (fall.end <= node.shownSince || (node.jumpsOnly && fall.riseCount == 0)) continue;
@@ -558,16 +574,17 @@ namespace MatchLedger::FightPose {
                     const bool within = fall.start < node.shownSince;
                     if (within || fall.riseCount == 0) enter(FallState::Fall, (std::max)(fall.start, node.shownSince), within);
                     for (std::size_t rise = 0; rise < fall.riseCount; ++rise) {
-                        const auto [from, until] = fall.rises[rise];
+                        const auto [from, until, landed] = fall.rises[rise];
                         const bool entered = from < node.shownSince;
                         if (entered && !(node.risesOnEntry && node.shownSince < until)) continue;
-                        const float next = rise + 1 < fall.riseCount ? fall.rises[rise + 1].from : fall.end;
+                        if (landed < from && landed > node.shownSince) comeDown(landed);
+                        const float next = rise + 1 < fall.riseCount ? (std::min)(fall.rises[rise + 1].from, fall.rises[rise + 1].landed) : fall.end;
                         enter(node.takeOff >= 0 ? FallState::TakeOff : FallState::Rise, (std::max)(from, node.shownSince), entered);
                         if (state == FallState::TakeOff) follow(FallState::Rise, (std::min)(until, next));
                         enter(node.apex >= 0 ? FallState::Apex : FallState::Fall, until);
                         if (state == FallState::Apex) follow(FallState::Fall, next);
                     }
-                    enter(state == FallState::Fall && node.land >= 0 ? FallState::Land : FallState::Standing, fall.end);
+                    comeDown(fall.end);
                 }
                 if (state == FallState::Land) follow(FallState::Standing, FLT_MAX);
             }
