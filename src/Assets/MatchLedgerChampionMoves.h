@@ -18,10 +18,15 @@ namespace MatchLedger::ChampionMoves {
     // How a tree goes between standing and running and from one way of running to another: its speed node
     // (TgAnimBlendBySpeed) and the direction node under it (TgAnimNodeBlendAnimsByDirection). The defaults are most trees'.
     struct Gait {
-        float above = 0;                    // Units a second along the floor. A player no faster than this stands.
+        float above = 0;                    // Units a second along the floor. A player no faster than this stands, or keeps to a slower run.
         float toRun = 0.2f, toStand = 0.4f; // The seconds each blend takes.
         float turnRate = 8;                 // How fast each direction's share follows where the player goes (m_BlendSpeed).
         float rate = 1;                     // What the runs play at, however fast the player goes.
+    };
+
+    struct FasterRun {
+        std::array<int, RunDirections> run{-1, -1, -1, -1, -1, -1, -1, -1};
+        Gait gait;
     };
 
     // What a champion does while holding one weapon or form.
@@ -42,6 +47,8 @@ namespace MatchLedger::ChampionMoves {
         bool stunnedOnce = false;
         int climb = -1; // What the tree plays in PHYS_Custom: Koga's wall climb.
         Gait gait;
+        // In a tree with a run for each speed `run` is the slowest, and these take over one after another: Ruckus's.
+        std::vector<FasterRun> fasterRuns;
     };
 
     // Evie's flight, whose clips the tree plays by how she moves and turns.
@@ -85,6 +92,7 @@ namespace MatchLedger::ChampionMoves {
     struct StanceNames {
         std::string idle, takeOff, jumpUp, jumpDown, land;
         std::array<std::string, RunDirections> run;
+        std::vector<std::array<std::string, RunDirections>> fasterRuns;
     };
 
     // What a tree's fall node (TgAnimBlendByFall) can be at, each a child of its own. Apex is its pre-down, which only a

@@ -299,7 +299,8 @@ namespace MatchLedger::FightPose::Detail {
     inline constexpr float SurelyGoing = 60;
     Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, bool inAir = false);
     // The times are the standing clip's and the run's. Share is how far the stance has taken over from what the pose holds.
-    void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share = 1);
+    // `faster` holds how far the player is up to each of the stance's faster runs.
+    void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share = 1, std::span<const Running> faster = {});
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity.
     Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0);
     // When the climb a climbing point is part of began.

@@ -208,6 +208,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             stance.idle = FirstClip(index).first;
             std::set<int> seen;
             if (const int runs = RunNode(index, 0, seen); runs >= 0) stance.run = DirectionClipsOf(file_, *file_.At(runs)).run;
+            stance.fasterRuns = FasterRuns(index);
             if (const int fall = StanceFall(index); fall >= 0) {
                 stance.takeOff = FallClip(fall, "up");
                 stance.jumpUp = FallClip(fall, "uploop");
@@ -215,6 +216,19 @@ namespace MatchLedger::ChampionAssets::Detail {
                 stance.land = FallClip(fall, "land");
             }
             return stance;
+        }
+
+        // The runs after the slowest of the first speed node under a slot that has one for each of several speeds.
+        std::vector<std::array<std::string, ChampionMoves::RunDirections>> FasterRuns(int index) {
+            for (const int speeds : NodesLike(index, "blendbyspeed")) {
+                std::vector<std::array<std::string, ChampionMoves::RunDirections>> runs;
+                for (const auto& child : Children(speeds))
+                    if (const auto* node = file_.At(child.index); node && node->className == "tganimnodeblendanimsbydirection") runs.push_back(DirectionClipsOf(file_, *node).run);
+                if (runs.size() < 2) continue;
+                runs.erase(runs.begin());
+                return runs;
+            }
+            return {};
         }
 
         // The fall node of the stance under a slot, as Stance takes its jump from. -1 for none.
@@ -988,14 +1002,22 @@ namespace MatchLedger::ChampionAssets::Detail {
         return clips;
     }
 
-    // What a speed node and a direction node on its running side go by. The numbers here are the classes' own, for a node that
-    // keeps none.
-    ChampionMoves::Gait GaitOf(PackageFile& file, int speed, const PackageFile::Object& runs) {
+    // A child of a speed node. Its first is what the node plays standing.
+    struct SpeedChild {
+        int node = -1;
+        std::size_t child = 0;
+    };
+
+    // What such a child and a direction node under it go by. The numbers here are the classes' own, for a node that keeps none.
+    ChampionMoves::Gait GaitOf(PackageFile& file, const SpeedChild& speed, const PackageFile::Object& runs) {
         constexpr float ClassBlend = 0.1f, ClassDownShare = 0.2f, ClassTurnRate = 10;
-        const auto& properties = file.At(speed)->properties;
-        const auto constraints = SpeedConstraints(file, speed);
+        const auto& properties = file.At(speed.node)->properties;
+        const auto constraints = SpeedConstraints(file, speed.node);
         ChampionMoves::Gait gait;
-        if (constraints.size() >= 2) gait.above = constraints[0] + (constraints[1] - constraints[0]) * NumberIn(Field(properties, "blenddownperc"), ClassDownShare);
+        if (speed.child < constraints.size()) {
+            const float below = constraints[speed.child - 1];
+            gait.above = below + (constraints[speed.child] - below) * NumberIn(Field(properties, "blenddownperc"), ClassDownShare);
+        }
         gait.toRun = NumberIn(Field(properties, "blenduptime"), ClassBlend);
         gait.toStand = NumberIn(Field(properties, "blenddowntime"), ClassBlend);
         gait.turnRate = NumberIn(Field(runs.properties, "m_blendspeed"), ClassTurnRate);
@@ -1005,21 +1027,20 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // The gaits of the runs under a node, each run's by the speed node next above it. Of several that go ahead on one clip
     // the first counts.
-    void CollectGaits(PackageFile& file, int index, int speed, int depth, std::set<int>& seen, std::map<std::string, ChampionMoves::Gait>& gaits) {
+    void CollectGaits(PackageFile& file, int index, const SpeedChild& speed, int depth, std::set<int>& seen, std::map<std::string, ChampionMoves::Gait>& gaits) {
         constexpr int Deepest = 16;
         const auto* node = file.At(index);
         if (!node || depth > Deepest || !seen.insert(index).second) return;
         if (node->className == "tganimnodeblendanimsbydirection") {
             const std::string ahead = DirectionClipsOf(file, *node).run[0];
-            if (speed >= 0 && !ahead.empty()) gaits.try_emplace(ahead, GaitOf(file, speed, *node));
+            if (speed.node >= 0 && !ahead.empty()) gaits.try_emplace(ahead, GaitOf(file, speed, *node));
             return;
         }
 
-        // A speed node's first child is what it plays standing.
         const bool bySpeed = node->className.find("blendbyspeed") != std::string::npos;
         const auto children = ChildrenOf(file, node);
         for (std::size_t child = 0; child < children.size(); ++child)
-            CollectGaits(file, children[child].index, bySpeed && child > 0 ? index : speed, depth + 1, seen, gaits);
+            CollectGaits(file, children[child].index, bySpeed && child > 0 ? SpeedChild{index, child} : speed, depth + 1, seen, gaits);
     }
 
     // A first-person tree's speed node over its run additive: the node switches from standing to running at its
@@ -2070,9 +2091,9 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (!hands) {
                 ReadFlying(file, reader, found->index, slots);
                 std::set<int> seen;
-                CollectGaits(file, idle, -1, 0, seen, slots.gaits);
+                CollectGaits(file, idle, {}, 0, seen, slots.gaits);
                 for (const int speeds : file.Inside(found->index, "blendbyspeed"))
-                    CollectGaits(file, speeds, -1, 0, seen, slots.gaits);
+                    CollectGaits(file, speeds, {}, 0, seen, slots.gaits);
             }
             if (reload >= 0) reader.Reload(reload, slots.reload);
             if (fire >= 0) slots.fireByCharge = reader.ByCharge(fire);

@@ -199,13 +199,13 @@ namespace MatchLedger::FightPose {
         namespace {
             // How far through its cycle a run is. The node keeps one time for all its clips and plays them at one rate, however
             // fast the player goes.
-            float StrideAt(const Clips& clips, const Stance& stance, float time) {
-                if (stance.run[0] < 0) return 0;
-                return Looped(1, time * stance.gait.rate / (std::max)(SecondsOf(clips, stance.run[0]), 0.01f));
+            float StrideAt(const Clips& clips, const std::array<int, ChampionMoves::RunDirections>& run, const ChampionMoves::Gait& gait, float time) {
+                if (run[0] < 0) return 0;
+                return Looped(1, time * gait.rate / (std::max)(SecondsOf(clips, run[0]), 0.01f));
             }
         } // namespace
 
-        void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share) {
+        void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share, std::span<const Running> faster) {
             // Layers go over one another, so each goes in by its part of all there is with it.
             float held = 1 - share;
             const auto add = [&](int clip, float at, float part) {
@@ -217,10 +217,30 @@ namespace MatchLedger::FightPose {
             const float runs = stance.run[0] < 0 ? 0 : stance.idle < 0 ? 1 : running.share;
             if (stance.idle >= 0) add(stance.idle, Looped(SecondsOf(clips, stance.idle), idleTime), share * (1 - runs));
             if (runs <= 0) return;
-            const float stride = StrideAt(clips, stance, runTime);
-            for (std::size_t direction = 0; direction < stance.run.size(); ++direction)
-                add(stance.run[direction], stride * SecondsOf(clips, stance.run[direction]), share * runs * running.toward[direction]);
+
+            const auto addRun = [&](const std::array<int, ChampionMoves::RunDirections>& run, const ChampionMoves::Gait& gait, const Running& going, float part) {
+                const float stride = StrideAt(clips, run, gait, runTime);
+                for (std::size_t direction = 0; direction < run.size(); ++direction)
+                    add(run[direction], stride * SecondsOf(clips, run[direction]), share * part * going.toward[direction]);
+            };
+            // Each run has what the next faster one leaves of it.
+            const auto shareOf = [&](std::size_t each) { return each < faster.size() ? faster[each].share : 0.0f; };
+            addRun(stance.run, stance.gait, running, runs - shareOf(0));
+            for (std::size_t each = 0; each < faster.size(); ++each)
+                addRun(stance.fasterRuns[each].run, stance.fasterRuns[each].gait, faster[each], shareOf(each) - shareOf(each + 1));
         }
+
+        namespace {
+            // The legs of a stance on the ground, with each of its faster runs as far as the player is up to it.
+            void AddLegs(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, std::span<const TrackRecord> points, int index, float clock, float time) {
+                constexpr std::size_t MostFasterRuns = 2;
+                std::array<Running, MostFasterRuns> faster{};
+                const std::size_t count = (std::min)(faster.size(), stance.fasterRuns.size());
+                for (std::size_t each = 0; each < count; ++each)
+                    faster[each] = RunningAt(points, index, clock, stance.fasterRuns[each].gait);
+                AddLocomotion(pose, clips, stance, running, time, time, 1, std::span(faster).first(count));
+            }
+        } // namespace
 
         namespace {
             // How far the tree's booster node has blended to its flying child. The node has that child up while the booster
@@ -1081,7 +1101,7 @@ namespace MatchLedger::FightPose {
         const float idleTime = clock + (player % DifferentIds) * IdleOffsetPerId;
         const auto* inTree = held < 0 ? TreePosture(moves.treePostures, *now) : left ? TreePosture(moves.treePostures, *left) : nullptr;
         const Stance& moving = posture >= 0 ? moves.postures[static_cast<std::size_t>(posture)] : inTree ? inTree->stance : stance;
-        BodyPlays plays(pose, clips, moves, StrideAt(clips, moving, idleTime));
+        BodyPlays plays(pose, clips, moves, StrideAt(clips, moving.run, moving.gait, idleTime));
         TurnShown turned;
         if (flying < 1) {
             if (Climbing(*now) && stance.climb >= 0) {
@@ -1093,7 +1113,7 @@ namespace MatchLedger::FightPose {
                 if (moving.idle < 0 && moving.run[0] < 0 && moves.tree.stanceBySpeed.size() > 1)
                     AddBySpeed(pose, clips, moves.tree.stanceBySpeed, motion, clock);
                 else if (boosting < 1)
-                    AddLocomotion(pose, clips, moving, running, idleTime, idleTime);
+                    AddLegs(pose, clips, moving, running, points, index, clock, idleTime);
                 if (boosting > 0) AddLocomotion(pose, clips, moves.tree.flying, RunningAt(points, index, clock, moves.tree.flying.gait), idleTime, idleTime, boosting);
                 const float airborne = AddAir(pose, clips, FallNode(moving, moves.fallBlends), FallsUntil(points, index, clock), clock);
                 // The turn in place is the tree's standing in its usual posture. Its clip steps the legs round under the

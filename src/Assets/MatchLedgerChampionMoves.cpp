@@ -509,6 +509,20 @@ namespace MatchLedger::ChampionMoves {
             return postures;
         }
 
+        // The runs the tree names for a stance. `find` finds a clip by its name.
+        template<typename FindClip>
+        void TakeRuns(Stance& stance, const StanceNames& names, const FindClip& find) {
+            const auto clipsOf = [&](const std::array<std::string, RunDirections>& run) {
+                std::array<int, RunDirections> clips{};
+                std::transform(run.begin(), run.end(), clips.begin(), find);
+                return WithEveryDirection(clips);
+            };
+            stance.run = clipsOf(names.run);
+            stance.fasterRuns.clear();
+            for (const auto& faster : names.fasterRuns)
+                stance.fasterRuns.push_back({clipsOf(faster)});
+        }
+
         // A stance the tree names, as the toggles switch to, with the usual stance's clips where it names none of its own. Its
         // aim poses are named after its idle, as "ability_04_idle" and "ability_04_aim_cc". A tree that layers an additive
         // ("add_drawn_jump_apex") plays its whole clip here where the set has one, as the stance's own moves are whole.
@@ -523,11 +537,7 @@ namespace MatchLedger::ChampionMoves {
             Stance stance = usual;
             stance.idle = find(names.idle);
             if (stance.idle < 0 || stance.idle == usual.idle) return Stance{};
-            if (find(names.run[0]) >= 0) {
-                for (int direction = 0; direction < RunDirections; ++direction)
-                    stance.run[direction] = find(names.run[direction]);
-                stance.run = WithEveryDirection(stance.run);
-            }
+            if (find(names.run[0]) >= 0) TakeRuns(stance, names, find);
             if (const int clip = find(names.takeOff); clip >= 0) stance.takeOff = clip;
             if (const int clip = find(names.jumpUp); clip >= 0) stance.jumpUp = clip;
             if (const int clip = find(names.jumpDown); clip >= 0) stance.jumpDown = clip;
@@ -605,10 +615,15 @@ namespace MatchLedger::ChampionMoves {
         }
 
         void TakeGaits(Moves& moves, const ChampionModel::Clips& clips, const std::map<std::string, Gait>& gaits) {
+            const auto takeRun = [&](const std::array<int, RunDirections>& run, Gait& gait) {
+                if (run[0] < 0) return;
+                const auto found = gaits.find(clips.all[static_cast<std::size_t>(run[0])].name);
+                if (found != gaits.end()) gait = found->second;
+            };
             const auto take = [&](Stance& stance) {
-                if (stance.run[0] < 0) return;
-                const auto found = gaits.find(clips.all[static_cast<std::size_t>(stance.run[0])].name);
-                if (found != gaits.end()) stance.gait = found->second;
+                takeRun(stance.run, stance.gait);
+                for (FasterRun& faster : stance.fasterRuns)
+                    takeRun(faster.run, faster.gait);
             };
 
             for (Stance* stance : {&moves.stance, &moves.swapped, &moves.tree.toggled.stance, &moves.tree.flying})
@@ -697,6 +712,8 @@ namespace MatchLedger::ChampionMoves {
         // A single clip is a way of travelling and not a stance, so it says nothing about the other moves.
         const std::string stance = usual && !moves.facesMovement ? usual->first : std::string();
         moves.stance = ReadStance(names, stance, usual ? WithEveryDirection(usual->second.clips) : Stance{}.run);
+        // The names alone don't tell that a tree has a run for each speed.
+        if (!slots.stance.fasterRuns.empty() && clips.Find(slots.stance.run[0]) >= 0) TakeRuns(moves.stance, slots.stance, [&clips](const std::string& name) { return clips.Find(name); });
         if (const auto* swapped = usual ? SwappedFamily(names, families, usual->first) : nullptr) moves.swapped = ReadStance(names, swapped->first, WithEveryDirection(swapped->second.clips));
         TakeClimb(moves.stance, moves.swapped, clips, slots);
 
