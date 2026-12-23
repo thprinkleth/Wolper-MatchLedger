@@ -2688,6 +2688,7 @@ namespace MatchLedger::Ui::Detail {
         void PlaceWoundEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
             constexpr float DegreesToRadians = 0.017453292f, Aspect = 1.77778f;
             constexpr float HitDistance = 500, HitLookBack = 10, HitLifeSpan = 10, PeakHalfLife = 1.5f, SumHalfLife = 0.6f, DecayStep = 0.07f, SumShare = 0.4f, PerPoint = 0.00125f, Unfelt = 0.15f;
+            constexpr float CritSumShare = 0.2f, CritAt = 1000;
             const PlayerStreams* own = s.StreamsOf(player.id);
             const auto track = tracks.find(player.id);
             if (!own || track == tracks.end()) return;
@@ -2698,6 +2699,7 @@ namespace MatchLedger::Ui::Detail {
             if (!s.streams || slot < 0) return;
             struct Side {
                 float peak = 0, sum = 0, decayedAt = -FLT_MAX, intensity = 0, hitAt = -FLT_MAX;
+                bool critical = false;
                 std::uint32_t seed = 0;
             };
 
@@ -2725,6 +2727,7 @@ namespace MatchLedger::Ui::Detail {
                 side.sum += record.amount;
                 side.peak = (std::max)(side.peak, record.amount);
                 side.intensity = std::clamp((side.peak + (side.sum - side.peak) * SumShare) * PerPoint - Unfelt, 0.0f, 1.0f);
+                side.critical = side.peak + (side.sum - side.peak) * CritSumShare >= CritAt;
                 side.hitAt = record.at;
                 side.seed = static_cast<std::uint32_t>(&record - combat.data()) * 2654435761u ^ 0x5200u;
             }
@@ -2748,7 +2751,7 @@ namespace MatchLedger::Ui::Detail {
                 const float turn = static_cast<float>(each) * std::numbers::pi_v<float> / 4, c = std::cos(turn), sn = std::sin(turn);
                 const Effects::Vec3 forward = inView(0, -c, -sn), up = inView(0, sn, -c);
                 // In quarters, as each value is a system of its own.
-                const Effects::Parameter parameters[] = {{"Intensity", std::round(side.intensity * 4) / 4}};
+                const Effects::Parameter parameters[] = {{"Intensity", std::round(side.intensity * 4) / 4}, {"Crit", side.critical ? 1.0f : 0.0f}};
                 const Effects::Placed placed{Effects::Intern(Systems[each], parameters), 1};
                 if (mayLoad) Effects::Request(std::span(&placed, 1), GameFiles::Priority::Urgent);
                 const auto loaded = Effects::Read(placed.system);
