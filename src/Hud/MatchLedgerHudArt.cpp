@@ -28,6 +28,9 @@
 #include "Support/MatchLedgerUpkQuery.h"
 #include "src/Game/GamePackage.h"
 #include "src/Game/LoadoutCatalogue.h"
+#ifdef _WIN32
+#include "src/Overlay/OverlayTexture.h"
+#endif
 #include "src/Runtime/ProductExtension.h"
 
 namespace MatchLedger::HudArt {
@@ -241,6 +244,9 @@ namespace MatchLedger::HudArt {
 
         struct Uploaded {
             ComPtr<ID3D11ShaderResourceView> view;
+#ifdef _WIN32
+            OverlayTexture plain; // In place of the view with D3D9.
+#endif
             Picture picture;
         };
 
@@ -255,7 +261,8 @@ namespace MatchLedger::HudArt {
             std::array<std::optional<std::vector<MovieLayer>>, ArtCount> art;
 
             // Presentation thread only.
-            ID3D11Device* device = nullptr;
+            IUnknown* uploadedTo = nullptr;
+            ID3D11Device* device = nullptr; // Null with D3D9.
             unsigned resets = 0;
             std::map<Key, Uploaded> uploaded;
             std::array<std::optional<std::vector<MovieLayer>>, ArtCount> uploadedArt;
@@ -592,6 +599,15 @@ namespace MatchLedger::HudArt {
         }
 
         Uploaded Upload(ID3D11Device* device, const Decoded& decoded) {
+#ifdef _WIN32
+            if (!device) {
+                Uploaded uploaded;
+                uploaded.plain = OverlayTexture::Create(decoded.levels.front().data(), decoded.width, decoded.height);
+                if (uploaded.plain) uploaded.picture = {uploaded.plain.Id(), decoded.shownWidth, decoded.shownHeight, decoded.uv1};
+                return uploaded;
+            }
+#endif
+
             std::vector<D3D11_SUBRESOURCE_DATA> levels;
             levels.reserve(decoded.levels.size());
             unsigned width = decoded.width;
@@ -619,21 +635,21 @@ namespace MatchLedger::HudArt {
             return uploaded;
         }
 
-        // Presentation thread only. Avoids locking except on initial setup or device reset.
-        ID3D11Device* CurrentDevice() {
+        // Brings the state's device up to date; false before there is one. Presentation thread only. Avoids locking
+        // except on initial setup or device reset.
+        bool HasDevice() {
             static int askedFrame = -1;
             static ProductGraphicsDevice graphics;
             if (ImGui::GetFrameCount() != askedFrame) {
                 askedFrame = ImGui::GetFrameCount();
                 graphics = ProductExtension::GraphicsDevice();
             }
-            if (graphics.renderer != ProductRenderer::D3D11 || !graphics.device) return nullptr;
+            if (!graphics.device) return false;
 
-            auto* device = static_cast<ID3D11Device*>(graphics.device);
             State& state = Shared();
-            if (state.device != device) {
+            if (state.uploadedTo != graphics.device) {
                 std::scoped_lock lock(state.mutex);
-                if (state.device) {
+                if (state.uploadedTo) {
                     state.uploaded.clear();
                     state.uploadedArt = {};
                     state.addBlend.Reset();
@@ -643,15 +659,15 @@ namespace MatchLedger::HudArt {
                     std::erase_if(state.entries, [](const auto& entry) { return entry.second.done; });
                     ++state.resets;
                 }
-                state.device = device;
+                state.uploadedTo = graphics.device;
+                state.device = graphics.renderer == ProductRenderer::D3D11 ? static_cast<ID3D11Device*>(graphics.device) : nullptr;
             }
-            return device;
+            return true;
         }
 
         // Presentation thread only. Steady-state hits read state.uploaded without taking state.mutex.
         Picture Find(Key key) {
-            ID3D11Device* device = CurrentDevice();
-            if (!device) return {};
+            if (!HasDevice()) return {};
 
             State& state = Shared();
             if (const auto uploaded = state.uploaded.find(key); uploaded != state.uploaded.end()) {
@@ -667,7 +683,7 @@ namespace MatchLedger::HudArt {
                 entry->second.decoded.reset();
             }
 
-            Uploaded uploaded = decoded ? Upload(device, *decoded) : Uploaded{};
+            Uploaded uploaded = decoded ? Upload(state.device, *decoded) : Uploaded{};
             return state.uploaded.emplace(key, std::move(uploaded)).first->second.picture;
         }
 
@@ -780,7 +796,7 @@ namespace MatchLedger::HudArt {
 
     void AddBlend(const ImDrawList*, const ImDrawCmd*) {
 #ifdef _WIN32
-        // Not CurrentDevice: another module's renderer may run this, when ImGui has no context in this one. The pictures
+        // Not HasDevice: another module's renderer may run this, when ImGui has no context in this one. The pictures
         // drawn around it have already brought the device up to date.
         State& state = Shared();
         if (!state.device) return;
@@ -856,7 +872,7 @@ namespace MatchLedger::HudArt {
     }
 
     std::vector<MovieLayer> MovieLayers(MovieArt::Art art) {
-        if (!CurrentDevice()) return {};
+        if (!HasDevice()) return {};
 
         State& state = Shared();
         const auto index = static_cast<std::size_t>(art);
