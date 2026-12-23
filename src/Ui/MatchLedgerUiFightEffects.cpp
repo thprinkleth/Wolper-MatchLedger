@@ -2363,6 +2363,9 @@ namespace MatchLedger::Ui::Detail {
             if (self != picture.actors.end()) bodies.emplace(picture.watching, FightWalker{{}, self->where, self->yaw, self->pitch});
         }
 
+        // An effect on the watched player shows its owner's side, whoever put it there (UTgSpecialFx::IsLocal).
+        const auto relationTo = [&](const Player& player) { return player.id == picture.watching ? Effects::Relation::Owner : relationOf(player.team, NoStreamPlayer); };
+
         // Whatever shield a player holds, from their vitals: Torvald's, a heal's overshield, their own, fading with what is left.
         const Effects::Placed& ShieldEffect = HeldShieldEffect();
         for (const auto& [id, walker] : bodies) {
@@ -2378,7 +2381,7 @@ namespace MatchLedger::Ui::Detail {
             const VitalsRecord* first = vitals;
             while (first != all.data() && (first - 1)->shield && (first - 1)->health)
                 --first;
-            if (AddEffects(std::span(&ShieldEffect, 1), {static_cast<float>(walker.at.x), static_cast<float>(walker.at.y), static_cast<float>(walker.at.z)}, {1, 0, 0}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationOf(player.team, NoStreamPlayer), picture.effects)) continue;
+            if (AddEffects(std::span(&ShieldEffect, 1), {static_cast<float>(walker.at.x), static_cast<float>(walker.at.y), static_cast<float>(walker.at.z)}, {1, 0, 0}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
             const auto model = ChampionAssets::Read(LookOf(player)).model;
             const float radius = (std::max)(BubbleRadius, model && model->halfHeight > 0 ? model->halfHeight * BubbleOverHead : 0.0f);
             picture.bubbles.push_back({walker.at, radius, ViewTeamColor(s, player, viewersTeam), left, showsThroughWalls(player.team)});
@@ -2394,6 +2397,7 @@ namespace MatchLedger::Ui::Detail {
             if (mayLoad) ChampionAssets::RequestAbilityEffects(look);
             const auto effects = ChampionAssets::ReadAbilityEffects(look);
             const auto doings = DoingsOf(s, id);
+            const auto relation = relationTo(player);
             // Their uses and shots at acting; where they stood, what hit them and what is on them at the clock.
             const float acting = clock + static_cast<float>(ActionsLead(s, id));
             const auto model = ChampionAssets::Read(look).model;
@@ -2445,7 +2449,7 @@ namespace MatchLedger::Ui::Detail {
                     if (!beamEnd) return;
                 }
                 const std::size_t placed = picture.effects.size();
-                AddEffects(std::span(&effect.placed, 1), where, joint ? joint->second : forward, age, activeFor, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects, &carrier);
+                AddEffects(std::span(&effect.placed, 1), where, joint ? joint->second : forward, age, activeFor, 1, seed, relation, picture.effects, &carrier);
                 if (picture.effects.size() == placed) return;
                 if (beamEnd) picture.effects.back().target = *beamEnd;
             };
@@ -2467,14 +2471,14 @@ namespace MatchLedger::Ui::Detail {
                 if (!aiming) return;
                 const Effects::Vec3 from{static_cast<float>(aiming->at.x), static_cast<float>(aiming->at.y), static_cast<float>(aiming->at.z)}, aim = Facing(aiming->yaw, aiming->pitch);
                 const std::size_t placed = picture.effects.size();
-                AddEffects(std::span(&effect.placed, 1), from, aim, acting - at, OnceFor, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects);
+                AddEffects(std::span(&effect.placed, 1), from, aim, acting - at, OnceFor, 1, seed, relation, picture.effects);
                 if (picture.effects.size() > placed) picture.effects.back().target = {from.x + aim.x * effect.aimedReach, from.y + aim.y * effect.aimedReach, from.z + aim.z * effect.aimedReach};
             };
 
             // A material over the whole of them in place of their own, in the version this viewer sees: an effect's on them, as
             // Mal'Damba's Slither, or an ability's while it fires, as Grohk's Ghost Walk.
             const auto overlaidWith = [&](const ChampionAssets::OverlayMaterials& materials) {
-                const std::string& material = materials.For(relationOf(player.team, NoStreamPlayer));
+                const std::string& material = materials.For(relation);
                 if (material.empty()) return;
                 if (mayLoad) ChampionAssets::RequestOverlay(material);
                 const auto overlay = ChampionAssets::ReadOverlay(material);
@@ -2572,7 +2576,6 @@ namespace MatchLedger::Ui::Detail {
                 const auto& effect = effects->alive[each];
                 if (mayLoad && Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
                 const auto joint = onJoint(effect);
-                const auto relation = id == picture.watching ? Effects::Relation::Owner : relationOf(player.team, NoStreamPlayer);
                 AddEffects(std::span(&effect.placed, 1), joint ? joint->first : socketAt(effect.socket), joint ? joint->second : forward, clock, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x1000 + each), relation, picture.effects, &carrier);
             }
 
@@ -2597,7 +2600,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto since = HeldShowsSince(effect.heldWhen, doings, acting);
                 const auto joint = effect.joint.empty() || !since ? std::nullopt : onJoint(effect);
                 if (!joint || (body && body->pose.dying)) continue;
-                AddEffects(std::span(&effect.placed, 1), joint->first, joint->second, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relationOf(player.team, NoStreamPlayer), picture.effects, &carrier);
+                AddEffects(std::span(&effect.placed, 1), joint->first, joint->second, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relation, picture.effects, &carrier);
             }
 
             // What the model's own clips start while it is posed in them: on its sockets as it stands now, or where they stood
@@ -2617,12 +2620,12 @@ namespace MatchLedger::Ui::Detail {
                         const auto placed = effect.attached ? SocketOnModel(*model, *model->clips, body->pose, body->where, body->yaw, socket->second) : ModelSocketAt(s, *model, track->second, id, *started, effect.effect.socket);
                         if (!placed) continue;
                         const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
-                        AddEffects(std::span(&effect.effect.placed, 1), placed->first, placed->second, acting - *started, activeFor, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects, effect.attached ? &carrier : nullptr);
+                        AddEffects(std::span(&effect.effect.placed, 1), placed->first, placed->second, acting - *started, activeFor, 1, seed, relation, picture.effects, effect.attached ? &carrier : nullptr);
                     }
                 }
             }
             const auto rider = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.mount; });
-            if (model && rider != picture.actors.end() && ownTrack != tracks.end()) PlaceMountEffects(*rider, *model, ownTrack->second, id, clock, mayLoad, relationOf(player.team, NoStreamPlayer), carrier, picture.effects);
+            if (model && rider != picture.actors.end() && ownTrack != tracks.end()) PlaceMountEffects(*rider, *model, ownTrack->second, id, clock, mayLoad, relation, carrier, picture.effects);
             // What the effects on them show while they last, from the recorded list: stuns, burning, curses, marks, glows,
             // at the champion's own size once that is read.
             const PlayerStreams* own = s.StreamsOf(id);
@@ -2644,7 +2647,7 @@ namespace MatchLedger::Ui::Detail {
                     // On the joint the champion's assemblies put its origin on, turning with it, as the game attaches it.
                     const auto origin = effects->origins.find(system.origin);
                     const auto joint = body && origin != effects->origins.end() ? SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, origin->second) : std::nullopt;
-                    AddEffects(std::span(&system.placed, 1), joint ? joint->first : socketAt(system.socket), joint ? joint->second : forward, since, span.lasted, 1, seed, relationOf(player.team, NoStreamPlayer), picture.effects, &carrier);
+                    AddEffects(std::span(&system.placed, 1), joint ? joint->first : socketAt(system.socket), joint ? joint->second : forward, since, span.lasted, 1, seed, relation, picture.effects, &carrier);
                 }
             }
         }
