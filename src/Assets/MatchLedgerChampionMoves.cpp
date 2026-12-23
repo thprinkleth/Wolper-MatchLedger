@@ -440,6 +440,12 @@ namespace MatchLedger::ChampionMoves {
             return posture;
         }
 
+        // Whether the shot found by its name is the alternate fire's: Grover's "fire_01", whose axe has an ability's name.
+        bool NamedAlternateFire(const Stance& stance, const ChampionModel::Clips& clips, const TreeSlots& slots) {
+            const std::string& alternate = slots[TreeSlot::Alt].start;
+            return stance.fires > 0 && !alternate.empty() && alternate != slots[TreeSlot::Fire].start && clips.Find(alternate) == stance.fire[0];
+        }
+
         // A weapon fired by holding plays the tree's channel through a burst, as a fire mode's chain does, where names alone
         // found a clip nothing plays (Raum's "fire_singletick"). A plain slot's clip is often a running one, which names beat.
         // Some third-person trees' fire slots hold an ability's clips ("ability_rmb_..."), and the weapon's own aren't named so.
@@ -450,6 +456,12 @@ namespace MatchLedger::ChampionMoves {
             const SlotNames& slot = slots[TreeSlot::Fire];
             if (!fireModes.empty() || (firstPerson && !slot.channel)) return;
             const AbilityClips chain = ChainOf(clips, slot, stance.idle);
+            if (!firstPerson && !slot.channel && chain.start >= 0 && NamedAlternateFire(stance, clips, slots)) {
+                stance.fires = 1;
+                stance.fire[0] = chain.start;
+                return;
+            }
+
             const auto notShot = [&names](int clip) { return clip >= 0 && std::any_of(names[clip].begin(), names[clip].end(), [](const std::string& word) { return word != "fire" && IsOtherAction(word); }); };
             if (!firstPerson && !slot.channel && (notShot(chain.start) || notShot(chain.hold) || notShot(chain.end))) return;
             // A chain of single shots is the stance's shots in turn (TakeFireChain), and holds nothing.
