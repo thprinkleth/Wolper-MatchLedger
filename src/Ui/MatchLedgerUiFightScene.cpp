@@ -753,7 +753,7 @@ namespace MatchLedger::Ui::Detail {
             return KeptSocket({model.get(), track.points.data(), static_cast<float>(moment), 0.0f, socket}, keep, [&]() -> std::optional<Position> {
                 const auto body = FacingBodyAt(track, static_cast<float>(moment));
                 if (!body) return std::nullopt;
-                const auto stand = FightPose::Choose(*model, track, DoingsOf(s, player.id), player.id, moment + ActionsLead(s, player.id), body->yaw, body->pitch);
+                const auto stand = FightPose::Choose(*model, track, DoingsOf(s, player.id), player.id, moment, body->yaw, body->pitch, nullptr, ActionsLead(s, player.id));
                 const auto placed = stand.pose.count ? SocketOnModel(*model, *model->clips, stand.pose, body->at, stand.yaw, found->second) : std::nullopt;
                 if (!placed) return std::nullopt;
                 return Position{placed->first.x, placed->first.y, placed->first.z};
@@ -1019,7 +1019,7 @@ namespace MatchLedger::Ui::Detail {
             // The champion's abilities are their own body's.
             FightPose::Doings doings = DoingsOf(s, player.id);
             doings.abilities = {};
-            const auto chosen = FightPose::ChooseArrived(*stand.model, own, doings, player.id, clock, static_cast<float>(clock) - own.points.front().at, body->yaw, body->pitch);
+            const auto chosen = FightPose::ChooseArrived(*stand.model, own, doings, player.id, clock, static_cast<float>(clock) - own.points.front().at, body->yaw, body->pitch, ActionsLead(s, player.id));
             stand.pose = chosen.pose;
             stand.yaw = chosen.yaw;
             stand.where.x += std::cos(stand.yaw * Radians) * stand.model->ahead;
@@ -3071,7 +3071,7 @@ namespace MatchLedger::Ui::Detail {
         const Player* watched = watching ? PlayerById(s, watching) : nullptr;
         const double othersEarlier = watched && asTheySawIt.load(std::memory_order_relaxed) ? SeenEarlier(s, *watched) : 0;
         // When a body is shown: everyone but the watched player as early as the watched player's game had them.
-        const auto bodyClock = [&](int id) { return (id == watching ? clock : clock - othersEarlier) + ActionsLead(s, id); };
+        const auto bodyClock = [&](int id) { return id == watching ? clock : clock - othersEarlier; };
         FightPicture picture{camera, clock, FightWalkers(s, fight, clock, watching, othersEarlier), {}};
         // Paths read from the flat map's height. In 3D they are lines through walls and across the view.
         for (auto& [id, walker] : picture.walkers)
@@ -3192,7 +3192,8 @@ namespace MatchLedger::Ui::Detail {
         std::vector<Effects::Placement> pawnEffects;
         for (const auto& [id, walker] : picture.walkers) {
             const Player& player = KnownPlayer(s, id);
-            const double shownAt = bodyClock(id);
+            // How they go and what is done to them at shownAt, what they do at acting.
+            const double shownAt = bodyClock(id), lead = ActionsLead(s, id), acting = shownAt + lead;
             // On a pawn they possess the player is two bodies: the pawn where their points have it, and their own where it
             // stood when they left it, held in their ultimate.
             if (const auto track = walker.mayBeOnPawn ? tracks.find(id) : tracks.end(); track != tracks.end())
@@ -3212,7 +3213,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.hitPulse = HitPulseAt(s, id, picture.watching, killed == dying.end() ? std::nullopt : std::optional<double>(killed->second), clock);
                         if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
                         const auto relation = id == picture.watching ? Effects::Relation::Owner : player.team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
-                        if (const PlayerStreams* streams = s.StreamsOf(id)) PlaceBreath(streams->shots.View(), id, *possessed, *pawn, track->second.points[possessed->span.first].at, static_cast<float>(shownAt), relation, mayLoad, pawnEffects);
+                        if (const PlayerStreams* streams = s.StreamsOf(id)) PlaceBreath(streams->shots.View(), id, *possessed, *pawn, track->second.points[possessed->span.first].at, static_cast<float>(acting), relation, mayLoad, pawnEffects);
                         picture.actors.push_back(std::move(actor));
                     }
                     if (const TrackRecord* stood = possessed->span.body; stood && !hiddenByCamera(0, {stood->x, stood->y, stood->z}, LookOf(player), shownAt)) {
@@ -3223,8 +3224,8 @@ namespace MatchLedger::Ui::Detail {
                         actor.player = id;
                         const auto doings = DoingsOf(s, id);
                         const auto use = FightPose::LatestUse(doings.abilities[Ultimate], stood->at);
-                        actor.pose = FightPose::HeldIn(*possessed->own, Ultimate, static_cast<float>(shownAt) - (use ? use->start : stood->at));
-                        actor.settings = FightPose::ScriptedSettings(player.champion, doings, shownAt, false, [&] { return ClipAt(s, player, shownAt); });
+                        actor.pose = FightPose::HeldIn(*possessed->own, Ultimate, static_cast<float>(acting) - (use ? use->start : stood->at));
+                        actor.settings = FightPose::ScriptedSettings(player.champion, doings, acting, false, [&] { return ClipAt(s, player, acting); });
                         picture.actors.push_back(std::move(actor));
                     }
                     continue;
@@ -3271,7 +3272,7 @@ namespace MatchLedger::Ui::Detail {
                 }
             if (const auto track = tracks.find(id); loaded.model && track != tracks.end()) {
                 const auto doings = DoingsOf(s, id);
-                actor.settings = FightPose::ScriptedSettings(player.champion, doings, shownAt, false, [&] { return ClipAt(s, player, shownAt); });
+                actor.settings = FightPose::ScriptedSettings(player.champion, doings, acting, false, [&] { return ClipAt(s, player, acting); });
                 // Every equipped dance, so that one is there when it starts, and the mount ahead of the next ride.
                 if (const auto* equipped = mayLoad ? LastAt(doings.emotes, static_cast<float>(clock)) : nullptr)
                     for (const int item : equipped->items)
@@ -3287,9 +3288,9 @@ namespace MatchLedger::Ui::Detail {
                     actor.mountPose = riding->mount;
                 }
                 if (!actor.pose.count) {
-                    const auto dance = FightPose::EmoteAt(doings, static_cast<float>(shownAt));
+                    const auto dance = FightPose::EmoteAt(doings, static_cast<float>(acting));
                     const auto emote = dance && dance->emote ? ChampionAssets::ReadEmote(actor.look, dance->emote) : nullptr;
-                    const auto stand = FightPose::Choose(*loaded.model, track->second, doings, id, shownAt, walker.yaw, walker.pitch, emote.get());
+                    const auto stand = FightPose::Choose(*loaded.model, track->second, doings, id, shownAt, walker.yaw, walker.pitch, emote.get(), lead);
                     actor.pose = stand.pose;
                     actor.yaw = stand.yaw;
                     if (stand.danced) actor.clips = emote->clips;
@@ -3297,7 +3298,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.body = loaded.model->ultimateForm->body;
                         actor.clips = loaded.model->ultimateForm->clips;
                     }
-                    if (const auto ride = stand.danced || stand.inUltimateForm ? std::nullopt : RideAt(*loaded.model, doings, stand.pose, walker.at, stand.yaw, shownAt)) {
+                    if (const auto ride = stand.danced || stand.inUltimateForm ? std::nullopt : RideAt(*loaded.model, doings, stand.pose, walker.at, stand.yaw, acting)) {
                         picture.pieces.push_back(*ride);
                         picture.pieces.back().color = actor.color;
                         picture.pieces.back().throughWalls = actor.throughWalls;

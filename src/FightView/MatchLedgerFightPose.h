@@ -127,8 +127,9 @@ namespace MatchLedger::FightPose {
     };
 
     // yaw and pitch are where the player looks at this moment. The id keeps a crowd out of step. An emote is the
-    // clips of the dance going on, when they are read: without them the champion stands as usual.
-    Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote = nullptr);
+    // clips of the dance going on, when they are read: without them the champion stands as usual. The lead is as for
+    // ChooseHands.
+    Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote = nullptr, double lead = 0);
     // What a polymorphed player's body is swapped for: the assembly the game's pawn names for the polymorph a point is in
     // (TgPawn's TG_PAWN_POLYMORPH_CHICKEN_MESH_ID and TG_PAWN_POLYMORPH_RIDER_MESH_ID), and when the stretch began. None
     // while they are themselves.
@@ -142,7 +143,7 @@ namespace MatchLedger::FightPose {
     // clips where the player goes, after the clip its tree plays once as it appears.
     Stand ChoosePolymorphed(const ChampionAssets::Model& shape, const Track& track, int player, double time, float yaw);
     // A possessed pawn `since` seconds after it arrived: as Choose, under the introduction its tree holds and then plays.
-    Stand ChooseArrived(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float since, float yaw, float pitch);
+    Stand ChooseArrived(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float since, float yaw, float pitch, double lead = 0);
     // A champion `since` seconds into a use of an ability that holds them where they stand: the chain's start once, then
     // its hold, as Imani's body through her ultimate.
     ChampionModel::Pose HeldIn(const ChampionAssets::Model& model, std::size_t ability, float since);

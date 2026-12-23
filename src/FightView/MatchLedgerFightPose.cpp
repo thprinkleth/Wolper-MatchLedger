@@ -862,7 +862,15 @@ namespace MatchLedger::FightPose {
                 return static_cast<int>(TreeSlot::Alt) + ability.ability;
             }
 
-            void AddDevicePlays(Pose& pose, BodyPlays& plays, const Clips& clips, const Moves& moves, const Stance& stance, const ToggleState& toggle, const ChainClip& ability, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, const Motion& motion) {
+            // A moment and the newest of a player's points by then.
+            struct Moment {
+                float clock = 0;
+                int index = 0;
+            };
+
+            // `acting` is the moment in what they do, `moving` the one in how they go.
+            void AddDevicePlays(Pose& pose, BodyPlays& plays, const Clips& clips, const Moves& moves, const Stance& stance, const ToggleState& toggle, const ChainClip& ability, const Doings& doings, std::span<const TrackRecord> points, const Moment& acting, const Moment& moving, const Motion& motion) {
+                const auto [clock, index] = acting;
                 Action shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, index, clock);
                 std::optional<ChainClip> byMode;
                 if (shown.burst && shown.clip != moves.tree.toggled.fire) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
@@ -889,7 +897,10 @@ namespace MatchLedger::FightPose {
                     // A slot with a fall node of its own rises, falls and lands as the player does: over what it holds on the
                     // ground, or all through where that is a leap, as Terminus's Shatterfall.
                     const bool falls = chain && chain->jumpUp >= 0 && chain->jumpDown >= 0 && (ability.clip == chain->hold || ability.clip == chain->takeOff);
-                    const auto addFalls = [&] { AddAir(pose, clips, FallNode(*chain, ability.use.start), FallsUntil(points, index, clock, chain->apex.velocity), clock, ability.weight); };
+                    const auto addFalls = [&] {
+                        const float shownSince = ability.use.start - (acting.clock - moving.clock);
+                        AddAir(pose, clips, FallNode(*chain, shownSince), FallsUntil(points, moving.index, moving.clock, chain->apex.velocity), moving.clock, ability.weight);
+                    };
                     const bool leaps = falls && chain->takeOff == chain->start;
                     if (leaps) {
                         const int before = pose.count;
@@ -924,12 +935,12 @@ namespace MatchLedger::FightPose {
                 plays.Add(TreeSlot::Idle, {clip, (std::min)(toggle.since, length), Blended(toggled.blend, toggle.since) * (1 - left)});
             }
 
-            // The ability whose posture the body is in at the clock, -1 for none.
-            int PostureAt(const Moves& moves, const Doings& doings, std::span<const TrackRecord> points, int index, float clock) {
+            // The ability whose posture the body is in at the moment, -1 for none.
+            int PostureAt(const Moves& moves, const Doings& doings, std::span<const TrackRecord> points, const Moment& acting) {
                 for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
                     if (moves.postures[static_cast<std::size_t>(ability)].run[0] < 0) continue;
-                    const auto use = AbilityUse(doings, points, index, clock, ability);
-                    if (use && clock >= use->start && clock < use->end) return ability;
+                    const auto use = AbilityUse(doings, points, acting.index, acting.clock, ability);
+                    if (use && acting.clock >= use->start && acting.clock < use->end) return ability;
                 }
                 return -1;
             }
@@ -1174,16 +1185,18 @@ namespace MatchLedger::FightPose {
         using namespace Detail;
     } // namespace
 
-    Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote) {
+    Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote, double lead) {
         const auto clock = static_cast<float>(time);
         const TrackRecord* now = PointAt(track, time);
         if (!now || Polymorphed(*now)) return {{}, yaw};
         const auto& points = track.points;
         const int index = static_cast<int>(now - points.data());
+        // The moment their doings are read at: the toggles, shots, reloads, abilities and emotes.
+        const Moment acting = lead > 0 ? Moment{static_cast<float>(time + lead), static_cast<int>(PointAt(track, time + lead) - points.data())} : Moment{clock, index};
         const Moves& moves = model.moves;
         const Clips& clips = *model.clips;
         // Switched off, the toggles leave their stance at once, and the clip back plays over the usual one.
-        const ToggleState toggle = ToggledAt(clips, moves.tree.toggled, doings, *now, clock);
+        const ToggleState toggle = ToggledAt(clips, moves.tree.toggled, doings, points[acting.index], acting.clock);
         const bool toggled = InToggledStance(clips, moves.tree.toggled, toggle) && (toggle.on || toggle.since < moves.tree.toggled.blend);
         const Stance& stance = toggled ? moves.tree.toggled.stance : StanceAt(moves, *now);
         Pose pose;
@@ -1221,10 +1234,10 @@ namespace MatchLedger::FightPose {
         if (model.ultimateForm && model.ultimateForm->clips) {
             // The champion turns into the form at the Start; the build-up before it plays on their own body.
             constexpr int UltimateAbility = 3;
-            const auto use = RecordedUse(doings, points, index, clock, UltimateAbility);
-            if (use && clock >= use->start && clock < use->end) {
+            const auto use = RecordedUse(doings, points, acting.index, acting.clock, UltimateAbility);
+            if (use && acting.clock >= use->start && acting.clock < use->end) {
                 const auto& ult = *model.ultimateForm;
-                const float into = clock - use->start;
+                const float into = acting.clock - use->start;
                 const float introSeconds = ult.intro >= 0 ? SecondsOf(*ult.clips, ult.intro) : 0;
                 Pose ultPose;
                 if (ult.intro >= 0 && into < introSeconds)
@@ -1235,11 +1248,11 @@ namespace MatchLedger::FightPose {
             }
         }
 
-        const auto dance = EmoteAt(doings, clock);
-        if (dance && emote) return {DancePose(*emote, clock - dance->start, motion.speed), yaw, true};
+        const auto dance = EmoteAt(doings, acting.clock);
+        if (dance && emote) return {DancePose(*emote, acting.clock - dance->start, motion.speed), yaw, true};
         const Flight flight = moves.soar.idle >= 0 ? FlightAt(points, index, clock) : Flight{};
         const float flying = flight.on ? Eased(0, FadeSeconds, flight.since) : 0;
-        const int posture = PostureAt(moves, doings, points, index, clock);
+        const int posture = PostureAt(moves, doings, points, acting);
         constexpr int DifferentIds = 97;
         constexpr float IdleOffsetPerId = 0.37f;
         const float idleTime = clock + (player % DifferentIds) * IdleOffsetPerId;
@@ -1255,7 +1268,7 @@ namespace MatchLedger::FightPose {
                 AddLooped(pose, clips, stance.climb, clock - ClimbStart(points, index));
             } else {
                 // The booster's clips stand in for the usual stance's alone, under the same fall node.
-                const float boosting = &moving == &stance ? BoosterShare(moves.tree, doings, clock) : 0;
+                const float boosting = &moving == &stance ? BoosterShare(moves.tree, doings, acting.clock) : 0;
                 const Running running = RunningAt(points, index, clock, moving.gait);
                 const Falls falls = FallsUntil(points, index, clock);
                 float airborne = 0;
@@ -1294,18 +1307,18 @@ namespace MatchLedger::FightPose {
         }
         if (moves.soar.outro >= 0) AddSoarOutro(pose, clips, moves.soar.outro, flight.ended);
         if (moves.emote >= 0 && dance) {
-            AddLooped(pose, clips, moves.emote, clock - dance->start);
+            AddLooped(pose, clips, moves.emote, acting.clock - dance->start);
             return intoPosture({pose, yaw});
         }
 
         // Evie's soar has its own clips above, as a posture of the whole body has.
         const bool wholePosture = posture >= 0 && moves.abilities[static_cast<std::size_t>(posture)].overJoint < 0;
         const unsigned skipped = (moves.soar.idle >= 0 ? 1u << MovementAbility : 0u) | (wholePosture ? 1u << posture : 0u);
-        const ChainClip ability = AbilityShown(clips, moves.abilities, moves.support, moves.deviceSlots, moves.tree, doings, points, index, clock, skipped);
-        AddDevicePlays(pose, plays, clips, moves, stance, toggle, ability, doings, points, index, clock, motion);
+        const ChainClip ability = AbilityShown(clips, moves.abilities, moves.support, moves.deviceSlots, moves.tree, doings, points, acting.index, acting.clock, skipped);
+        AddDevicePlays(pose, plays, clips, moves, stance, toggle, ability, doings, points, acting, {clock, index}, motion);
         AddAim(pose, moves, stance, calm.share, ability, pitch);
         AddRoll(pose, moves.roll, TravelledAt(track, index, clock));
-        AddSpinners(pose, moves.spinners, doings, clock);
+        AddSpinners(pose, moves.spinners, doings, acting.clock);
         HideScaled(pose, clips, moves.scales);
         // A dash faces where the pawn does, as anything else: the trees' TgSkelCon_RotateToVelocity is on only in a moving
         // emote, so a player who turns round in the air charges backwards.
@@ -1352,11 +1365,11 @@ namespace MatchLedger::FightPose {
         return {pose, yaw};
     }
 
-    Stand ChooseArrived(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float since, float yaw, float pitch) {
+    Stand ChooseArrived(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float since, float yaw, float pitch, double lead) {
         // TgPawn_ImaniAvatar's tick readies the introduction as the pawn arrives (ScriptPrepareIntroAnim sets
         // c_fIntroPreparationTime), holding its first frame, and plays it once that time is up.
         constexpr float Readied = 1;
-        Stand stand = Choose(model, track, doings, player, time, yaw, pitch);
+        Stand stand = Choose(model, track, doings, player, time, yaw, pitch, nullptr, lead);
         const int introduction = model.moves.tree.introduction;
         if (introduction >= 0 && since < Readied + SecondsOf(*model.clips, introduction)) stand.pose.Add({introduction, (std::max)(since - Readied, 0.0f)});
         return stand;

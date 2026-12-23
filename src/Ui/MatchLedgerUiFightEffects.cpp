@@ -1143,13 +1143,15 @@ namespace MatchLedger::Ui::Detail {
             });
         }
 
+        // The moment is one of what they did.
         std::optional<SocketSpot> ModelSocketAt(const Snapshot& s, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float moment, const std::string& socket) {
             const auto found = model.sockets.find(socket);
             if (found == model.sockets.end()) return std::nullopt;
             return KeptSpot({&model, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<SocketSpot> {
-                const auto body = FacingBodyAt(track, moment);
+                const double lead = ActionsLead(s, player), shownAt = moment - lead;
+                const auto body = FacingBodyAt(track, static_cast<float>(shownAt));
                 if (!body) return std::nullopt;
-                const auto stand = FightPose::Choose(model, track, DoingsOf(s, player), player, moment, body->yaw, body->pitch);
+                const auto stand = FightPose::Choose(model, track, DoingsOf(s, player), player, shownAt, body->yaw, body->pitch, nullptr, lead);
                 return stand.pose.count ? SocketOnModel(model, *model.clips, stand.pose, body->at, stand.yaw, found->second) : std::nullopt;
             });
         }
