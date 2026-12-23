@@ -17,31 +17,23 @@ namespace MatchLedger::EffectsGpu {
         using Microsoft::WRL::ComPtr;
 
         constexpr float MetresPerUnit = 0.01f;
-        constexpr std::uint32_t Procedural = 0xffff, AdditiveBit = 1u << 16, StripBit = 1u << 17, SolidBit = 1u << 18, MirrorBit = 1u << 19, GroundBit = 1u << 20;
+        constexpr std::uint32_t Procedural = 0xffff, AdditiveBit = 1u << 16, StripBit = 1u << 17, SolidBit = 1u << 18, MirrorBit = 1u << 19;
         constexpr UINT MipLevels = 9; // 256 down to 1.
         constexpr UINT MostQuads = 1 << 16, FirstSlices = 32, MostSlices = 1024;
         constexpr UINT TextureSlots = 16, SamplerSlots = 16;
         static_assert(Effects::ImageSize == 1u << (MipLevels - 1));
 
         const char ShaderSource[] = R"(
-// The fight view's own: its eye and rays in the map's axes and metres, and how its depth turns into distance.
+// The fight view's own, of which this is the start.
 cbuffer Scene : register(b0) {
     row_major float4x4 worldToClip;
-    float4 eyeAndLook;
-    float4 rayForward;
-    float4 rayRight;
-    float4 rayUp;
-    float4 depthToView;
 };
 cbuffer Look : register(b1) {
     uint meshLook;
 };
 Texture2DArray images : register(t0);
-Texture2D<float> frameDepth : register(t1);
 SamplerState wrap : register(s0);
-static const uint Procedural = 0xffff, AdditiveBit = 1u << 16, StripBit = 1u << 17, SolidBit = 1u << 18, MirrorBit = 1u << 19, GroundBit = 1u << 20;
-// Metres a decal reaches above and below its own plane onto the map.
-static const float DecalThickness = 0.3;
+static const uint Procedural = 0xffff, AdditiveBit = 1u << 16, StripBit = 1u << 17, SolidBit = 1u << 18, MirrorBit = 1u << 19;
 static const float3 sun = normalize(float3(0.4, 0.8, 0.3));
 // The shape the loader left in the image's alpha, or a soft round shape where a material has no image.
 // A mirrored image holds the quarter of its shape whose middle is the image's far corner.
@@ -85,16 +77,8 @@ QuadOutput QuadVS(QuadInput input) {
     return output;
 }
 // A sprite fades out toward its square's edge, where the game's own masks have faded, so that a mask read from the
-// wrong channel doesn't show the square. A decal shows only where the map lies within its thickness above or below it,
-// as the game projects decals onto what is under them, so none of it hangs in the air past an edge.
+// wrong channel doesn't show the square.
 float4 QuadPS(QuadOutput input) : SV_Target {
-    if (input.look & GroundBit) {
-        const float2 across = float2(input.position.x * depthToView.z * 2 - 1, 1 - input.position.y * depthToView.w * 2);
-        const float upward = rayForward.y + rayRight.y * across.x + rayUp.y * across.y;
-        const float own = depthToView.x / (depthToView.y + input.position.z);
-        const float scene = depthToView.x / (depthToView.y + frameDepth.Load(int3(input.position.xy, 0)));
-        if (abs((scene - own) * upward) > DecalThickness) discard;
-    }
     const float edge = saturate((1 - length(input.corner)) * 6);
     return Shown(Blended(Mask(input.uv, input.look) * edge, input.color, input.look));
 }
@@ -125,6 +109,11 @@ void ScreenVS(uint vertex : SV_VertexID, out float4 position : SV_Position) {
     const float2 uv = float2((vertex << 1) & 2, vertex & 2);
     position = float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1);
 }
+// A decal's own triangles, placed by the same sums as its material's vertex shader places them, so that both cover the
+// same samples.
+float4 DecalVS(float3 position : POSITION) : SV_Position {
+    return mul(worldToClip, float4(float3(position.x, position.z, position.y) * 0.01, 1));
+}
 // The scene's depth as the game's soft particles read it, one sample of each pixel.
 Texture2D<float> sceneDepth : register(t0);
 float DepthPS(float4 position : SV_Position) : SV_Target {
@@ -148,6 +137,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             QuadVs,
             MeshVs,
             ScreenVs,
+            DecalVs,
             QuadPs,
             MeshPs,
             DepthPs,
@@ -167,7 +157,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         // Compiled once and away from the presentation thread, as the fight view's own are.
         const std::shared_future<Compiled>& CompiledAway() {
             static const auto* compiled = new std::shared_future<Compiled>(std::async(std::launch::async, [] {
-                                                                               static constexpr const char* Entries[ShaderCount] = {"QuadVS", "MeshVS", "ScreenVS", "QuadPS", "MeshPS", "DepthPS", "DepthMsPS", "CopyPS", "CopyMsPS", "QuadPS", "MeshPS"};
+                                                                               static constexpr const char* Entries[ShaderCount] = {"QuadVS", "MeshVS", "ScreenVS", "DecalVS", "QuadPS", "MeshPS", "DepthPS", "DepthMsPS", "CopyPS", "CopyMsPS", "QuadPS", "MeshPS"};
                                                                                static const D3D_SHADER_MACRO Plain[] = {{"LINEAR", "0"}, {nullptr, nullptr}}, Linear[] = {{"LINEAR", "1"}, {nullptr, nullptr}};
                                                                                Compiled result;
                                                                                for (int id = 0; id < ShaderCount && SUCCEEDED(result.result); ++id)
@@ -406,7 +396,8 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const auto blob = [&code](Shader id) { return code.code[id].Get(); };
         const auto vertexShader = [&](Shader id, ComPtr<ID3D11VertexShader>& out) { return SUCCEEDED(device_->CreateVertexShader(blob(id)->GetBufferPointer(), blob(id)->GetBufferSize(), nullptr, &out)); };
         const auto pixelShader = [&](Shader id, ComPtr<ID3D11PixelShader>& out) { return SUCCEEDED(device_->CreatePixelShader(blob(id)->GetBufferPointer(), blob(id)->GetBufferSize(), nullptr, &out)); };
-        if (!vertexShader(QuadVs, quadVs_) || !vertexShader(MeshVs, meshVs_) || !vertexShader(ScreenVs, screenVs_) || !pixelShader(QuadPs, quadPs_) || !pixelShader(MeshPs, meshPs_) || !pixelShader(DepthPs, depthPs_) || !pixelShader(DepthMsPs, depthMsPs_) || !pixelShader(CopyPs, copyPs_) || !pixelShader(CopyMsPs, copyMsPs_) || !pixelShader(QuadLinearPs, quadLinearPs_) || !pixelShader(MeshLinearPs, meshLinearPs_))
+        if (!vertexShader(QuadVs, quadVs_) || !vertexShader(MeshVs, meshVs_) || !vertexShader(ScreenVs, screenVs_) || !vertexShader(DecalVs, decalVs_) || !pixelShader(QuadPs, quadPs_) || !pixelShader(MeshPs, meshPs_) || !pixelShader(DepthPs, depthPs_) || !pixelShader(DepthMsPs, depthMsPs_) || !pixelShader(CopyPs, copyPs_) || !pixelShader(CopyMsPs, copyMsPs_) ||
+            !pixelShader(QuadLinearPs, quadLinearPs_) || !pixelShader(MeshLinearPs, meshLinearPs_))
             return false;
         static_assert(sizeof(Vertex) == 40 && sizeof(MeshInstance) == 64 && sizeof(MapScene::Vertex) == 24 && sizeof(EffectLook::MeshInstance) == 48);
         const D3D11_INPUT_ELEMENT_DESC quad[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -418,6 +409,8 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const D3D11_INPUT_ELEMENT_DESC mesh[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},  {"NORMAL", 0, DXGI_FORMAT_R8G8B8A8_SNORM, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},     {"ROW", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
                                                  {"ROW", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1}, {"ROW", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1}, {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1}};
         if (FAILED(device_->CreateInputLayout(mesh, 7, blob(MeshVs)->GetBufferPointer(), blob(MeshVs)->GetBufferSize(), &meshLayout_))) return false;
+        // Only the start of an EffectLook::ParticleVertex.
+        if (FAILED(device_->CreateInputLayout(quad, 1, blob(DecalVs)->GetBufferPointer(), blob(DecalVs)->GetBufferSize(), &decalLayout_))) return false;
 
         look_ = D3D11Util::CreateConstantBuffer(device_.Get(), 16);
         camera_ = D3D11Util::CreateConstantBuffer(device_.Get(), sizeof(CameraConstants));
@@ -491,8 +484,10 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         quadIndices_.Reset();
         meshInstances_.Reset();
         gameInstances_.Reset();
+        decalVertices_.Reset();
         constants_.Reset();
-        quadCapacity_ = gameCapacity_ = indexCapacity_ = instanceCapacity_ = gameInstanceCapacity_ = constantsCapacity_ = 0;
+        quadCapacity_ = gameCapacity_ = indexCapacity_ = instanceCapacity_ = gameInstanceCapacity_ = decalCapacity_ = constantsCapacity_ = 0;
+        decalsUploaded_ = 0;
     }
 
     int Renderer::SliceOf(const std::shared_ptr<const Effects::System>& system, int image) {
@@ -552,7 +547,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     std::uint32_t Renderer::LookOf(const std::shared_ptr<const Effects::System>& system, const Effects::Emitter& emitter, bool strip) {
         const Effects::Material& material = system->materials[static_cast<std::size_t>(emitter.material)];
         const int slice = SliceOf(system, material.image);
-        return (slice < 0 ? Procedural : static_cast<std::uint32_t>(slice)) | (material.blend == Effects::Blend::Additive ? AdditiveBit : 0) | (strip ? StripBit : 0) | (material.mirrored ? MirrorBit : 0) | (system->ground ? GroundBit : 0);
+        return (slice < 0 ? Procedural : static_cast<std::uint32_t>(slice)) | (material.blend == Effects::Blend::Additive ? AdditiveBit : 0) | (strip ? StripBit : 0) | (material.mirrored ? MirrorBit : 0);
     }
 
     int Renderer::GameShading(const Effects::System& system, int material, EffectLook::Factory factory) const {
@@ -576,12 +571,14 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const bool hasAxis = Dot(axis, axis) > 1e-8f;
         switch (sprite.facing) {
             case Effects::Facing::Velocity:
-            case Effects::Facing::LockedRoll:
-                if (hasAxis) {
-                    up = Normal(axis, cameraUp);
-                    right = Normal(Cross(up, eye - center), cameraRight);
-                }
+            case Effects::Facing::LockedRoll: {
+                // The game's vertex shader makes no length under a tenth a whole one: what has hardly moved since the last frame
+                // is that much shorter, and what is seen nearly end on narrower.
+                const auto normalized = [](Point v) { return v * (1 / (std::max)(std::sqrt(Dot(v, v)), 0.1f)); };
+                up = normalized(axis);
+                right = normalized(Cross(up, Normal(eye - center, cameraRight)));
                 break;
+            }
             case Effects::Facing::LockedFacing:
                 if (hasAxis) {
                     const Point n = Normal(axis, {0, 1, 0});
@@ -642,13 +639,15 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     void Renderer::AddSheet(std::span<const Effects::StripPoint> points, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, float turn, bool game) {
         const Point eye{view.eye[0], view.eye[1], view.eye[2]};
         const float turnCos = std::cos(turn), turnSin = std::sin(turn);
+        const bool beam = emitter.kind == Effects::Kind::Beam;
         // A beam in one piece faces the eye as its source does, as the engine's does: a flat strip, not one twisting
         // between its ends, which close to the eye fanned out into a curve.
-        const bool onePiece = emitter.kind == Effects::Kind::Beam && points.size() == 2;
+        const bool onePiece = beam && points.size() == 2;
         const auto sideAt = [&](std::size_t i) {
             const Point at = ToMap(points[onePiece ? 0 : i].at);
             const Point before = ToMap(points[i == 0 ? 0 : i - 1].at), after = ToMap(points[(std::min)(i + 1, points.size() - 1)].at);
-            const Point facing = Normal(Cross(after - before, eye - at), {0, 1, 0});
+            // The top of a beam's image is on the other side of its way than that of a trail's.
+            const Point facing = Normal(Cross(after - before, beam ? at - eye : eye - at), {0, 1, 0});
             const Point turned = facing * turnCos + Cross(Normal(after - before, {1, 0, 0}), facing) * turnSin;
             return turned * (points[i].width * MetresPerUnit * 0.5f);
         };
@@ -730,10 +729,6 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         context_->VSSetConstantBuffers(0, 1, callerCamera_.GetAddressOf());
         context_->PSSetShader(floatCopy_ ? quadLinearPs_.Get() : quadPs_.Get(), nullptr, 0);
         context_->PSSetShaderResources(0, 1, arrayView_ ? arrayView_.GetAddressOf() : &nothing);
-        // For decals: the fight view's rays and the scene's depth.
-        ID3D11ShaderResourceView* const depth = depthForFrame_ ? depthForFrame_ : farDepth_.Get();
-        context_->PSSetShaderResources(1, 1, &depth);
-        context_->PSSetConstantBuffers(0, 1, callerCamera_.GetAddressOf());
         context_->PSSetSamplers(0, 1, sampler_.GetAddressOf());
         context_->RSSetState(callerRaster_.Get());
         context_->OMSetDepthStencilState(testOnly_.Get(), 0);
@@ -801,9 +796,29 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     }
 
     bool Renderer::BindGame(const Effects::System& system, int material, int shading, float age, const std::array<float, 3>& ambient, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic) {
+        const EffectLook::Shading& own = system.look->shadings[static_cast<std::size_t>(shading)];
+        const EffectLook::Material& lookMaterial = system.look->materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)];
+        if (!BindShading(system, lookMaterial, shading, age)) return false;
+        if (own.moving.empty() && own.ambientRegister < 0) {
+            const ComPtr<ID3D11Buffer>& constants = MadeOf(system)->constants[static_cast<std::size_t>(shading)];
+            if (!own.constants.empty() && !constants) return false;
+            context_->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+            return true;
+        }
+        EffectLook::Constants(lookMaterial, own, age, meshColor, meshDynamic, parameterScratch_, constantScratch_);
+        if (own.ambientRegister >= 0 && static_cast<std::size_t>(own.ambientRegister) < constantScratch_.size()) constantScratch_[static_cast<std::size_t>(own.ambientRegister)] = {ambient[0], ambient[1], ambient[2], 0};
+        return BindConstants(constantScratch_);
+    }
+
+    bool Renderer::BindConstants(const std::vector<std::array<float, 4>>& constants) {
+        if (!D3D11Util::WriteDynamicBuffer(device_.Get(), context_.Get(), constants_, constantsCapacity_, constants.data(), constants.size() * sizeof(constants[0]), D3D11_BIND_CONSTANT_BUFFER, 4096)) return false;
+        context_->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
+        return true;
+    }
+
+    bool Renderer::BindShading(const Effects::System& system, const EffectLook::Material& lookMaterial, int shading, float seconds) {
         const EffectLook::Look& look = *system.look;
         const EffectLook::Shading& own = look.shadings[static_cast<std::size_t>(shading)];
-        const EffectLook::Material& lookMaterial = look.materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)];
         const MadeSystem* made = MadeOf(system);
         if (!made) return false;
         const MadeSystem& gpu = *made;
@@ -840,21 +855,10 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             ID3D11ShaderResourceView* depth = depthForFrame_ ? depthForFrame_ : farDepth_.Get();
             context_->PSSetShaderResources(1, 1, &depth);
         }
-
-        if (own.moving.empty() && own.ambientRegister < 0) {
-            if (!own.constants.empty() && !gpu.constants[static_cast<std::size_t>(shading)]) return false;
-            context_->PSSetConstantBuffers(0, 1, gpu.constants[static_cast<std::size_t>(shading)].GetAddressOf());
-        } else {
-            EffectLook::Constants(lookMaterial, own, age, meshColor, meshDynamic, parameterScratch_, constantScratch_);
-            if (own.ambientRegister >= 0 && static_cast<std::size_t>(own.ambientRegister) < constantScratch_.size()) constantScratch_[static_cast<std::size_t>(own.ambientRegister)] = {ambient[0], ambient[1], ambient[2], 0};
-            const UINT bytes = static_cast<UINT>(constantScratch_.size() * sizeof(constantScratch_[0]));
-            if (!D3D11Util::WriteDynamicBuffer(device_.Get(), context_.Get(), constants_, constantsCapacity_, constantScratch_.data(), bytes, D3D11_BIND_CONSTANT_BUFFER, 4096)) return false;
-            context_->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
-        }
         if (own.readsGlobals) {
-            if (age != globalsAge_) {
-                globalsAge_ = age;
-                globalValues_[9] = {age, age, age, age};
+            if (seconds != globalsAge_) {
+                globalsAge_ = seconds;
+                globalValues_[9] = {seconds, seconds, seconds, seconds};
                 context_->UpdateSubresource(globals_.Get(), 0, nullptr, globalValues_.data(), 0, 0);
             }
             context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
@@ -1036,6 +1040,25 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         context_->PSSetShaderResources(0, 1, &none);
     }
 
+    void Renderer::SetCamera(const View& view, float nearer) {
+        CameraConstants camera{};
+        std::memcpy(camera.worldToClip, view.worldToClip, sizeof(camera.worldToClip));
+        for (int column = 0; column < 4; ++column)
+            camera.worldToClip[2][column] -= camera.worldToClip[3][column] * nearer;
+        camera.eye[0] = view.eye[0] / MetresPerUnit;
+        camera.eye[1] = view.eye[2] / MetresPerUnit;
+        camera.eye[2] = view.eye[1] / MetresPerUnit;
+        camera.eye[3] = 1;
+        context_->UpdateSubresource(camera_.Get(), 0, nullptr, &camera, 0, 0);
+        // As the map's look sets them: the screen's scale and bias, depth to distance in engine units, no colour override.
+        globalValues_ = {};
+        globalValues_[0] = {0.5f, -0.5f, 0.5f, 0.5f};
+        globalValues_[1] = {0, 0, -(view.farPlane - view.nearPlane) / (100 * view.nearPlane * view.farPlane), -1 / (100 * view.nearPlane)};
+        globalValues_[3] = {0, 0, 0, 1};
+        globalValues_[4] = {0, 0, 0, 1};
+        globalsAge_ = -1;
+    }
+
     void Renderer::Draw(const Effects::Frame& frame, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets) {
         quads_ = 0;
         draws_ = 0;
@@ -1063,21 +1086,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         context_->PSGetSamplers(0, 1, &callerSampler_);
         context_->RSGetState(&callerRaster_);
         const bool game = targets.linear != nullptr;
-
-        CameraConstants camera{};
-        std::memcpy(camera.worldToClip, view.worldToClip, sizeof(camera.worldToClip));
-        camera.eye[0] = view.eye[0] / MetresPerUnit;
-        camera.eye[1] = view.eye[2] / MetresPerUnit;
-        camera.eye[2] = view.eye[1] / MetresPerUnit;
-        camera.eye[3] = 1;
-        context_->UpdateSubresource(camera_.Get(), 0, nullptr, &camera, 0, 0);
-        // As the map's look sets them: the screen's scale and bias, depth to distance in engine units, no colour override.
-        globalValues_ = {};
-        globalValues_[0] = {0.5f, -0.5f, 0.5f, 0.5f};
-        globalValues_[1] = {0, 0, -(view.farPlane - view.nearPlane) / (100 * view.nearPlane * view.farPlane), -1 / (100 * view.nearPlane)};
-        globalValues_[3] = {0, 0, 0, 1};
-        globalValues_[4] = {0, 0, 0, 1};
-        globalsAge_ = -1;
+        SetCamera(view, 0);
 
         const Point eye{view.eye[0], view.eye[1], view.eye[2]};
         order_.resize(frame.batches.size());
@@ -1151,7 +1160,6 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             }
             if (emitter.material < 0 || !system.materials[static_cast<std::size_t>(emitter.material)].described) continue;
             const std::uint32_t look = LookOf(*holder, emitter, strip);
-            depthWanted = depthWanted || (look & GroundBit);
             const auto first = static_cast<std::uint32_t>(scratch_.size() / 4);
             if (strip) {
                 AddStrip(std::span(frame.points).subspan(batch.first, batch.count), system, emitter, look, view, false);

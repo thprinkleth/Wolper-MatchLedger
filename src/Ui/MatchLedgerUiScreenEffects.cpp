@@ -112,7 +112,7 @@ namespace MatchLedger::Ui::Detail {
             if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
             const auto [at, forward] = LensPlace(picture.camera);
             const std::size_t before = picture.effects.size();
-            AddEffects(std::span(&placed, 1), at, forward, age, activeFor, fade, seed, Effects::Relation::Owner, picture.effects, carrier);
+            AddEffects(std::span(&placed, 1), {at, forward}, age, activeFor, fade, seed, Effects::Relation::Owner, picture.effects, carrier);
             for (std::size_t added = before; added < picture.effects.size(); ++added)
                 picture.effects[added].foreground = true;
         }
@@ -362,11 +362,9 @@ namespace MatchLedger::Ui::Detail {
                 const float age = clock - side.hitAt;
                 if (loaded.system && Effects::Over(*loaded.system, age, HitLifeSpan)) continue;
                 const std::size_t before = picture.effects.size();
-                AddEffects(std::span(&placed, 1), at, forward, age, HitLifeSpan, 1, side.seed, Effects::Relation::Owner, picture.effects);
-                for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added) {
-                    added->up = up;
+                AddEffects(std::span(&placed, 1), {at, forward, up}, age, HitLifeSpan, 1, side.seed, Effects::Relation::Owner, picture.effects);
+                for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added)
                     added->foreground = true;
-                }
             }
         }
     } // namespace

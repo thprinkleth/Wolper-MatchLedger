@@ -32,6 +32,9 @@ namespace MatchLedger::MapLight {
     // The same everywhere, for a map whose light can't be read or hasn't been yet.
     Light Plain();
 
+    // `share` of the way from one light to the other, coming from between the two directions, nearer the stronger's.
+    Light Between(const Light& from, const Light& to, float share);
+
     // What a light environment lights with instead of the harmonics when the game's SHSecondaryLighting is off: a sky
     // light, its upper colour taken from them first and its lower colour from what that leaves.
     struct SkyLight {

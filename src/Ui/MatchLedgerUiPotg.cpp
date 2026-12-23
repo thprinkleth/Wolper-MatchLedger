@@ -1486,7 +1486,7 @@ namespace MatchLedger::Ui::Detail {
         // Where the head joint is, at the base of the skull. Yagorath's is head_bn.
         std::optional<Position> PotgHeadAt(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yaw) {
             for (const char* joint : {"head", "head_bn"})
-                if (const auto head = SocketOnModel(model, clips, pose, where, yaw, {joint})) return Position{head->first.x, head->first.y, head->first.z};
+                if (const auto head = SocketOnModel(model, clips, pose, where, yaw, {joint})) return Position{head->at.x, head->at.y, head->at.z};
             return std::nullopt;
         }
 
@@ -1532,7 +1532,7 @@ namespace MatchLedger::Ui::Detail {
                 ChampionModel::Pose pose;
                 pose.Add({clip, time});
                 for (const auto& head : heads)
-                    if (const auto at = SocketOnModel(model, clips, pose, show.spot, show.facing, {head})) top = (std::max)(top.value_or(0.0f), static_cast<float>(at->first.z - show.spot.z) + HeadJointToTop);
+                    if (const auto joint = SocketOnModel(model, clips, pose, show.spot, show.facing, {head})) top = (std::max)(top.value_or(0.0f), static_cast<float>(joint->at.z - show.spot.z) + HeadJointToTop);
             };
             if (!show.matchIntro || show.dance->loop < 0)
                 for (float time = seconds * SettledShare; time < seconds; time += Step)
@@ -1581,7 +1581,7 @@ namespace MatchLedger::Ui::Detail {
                     if (socket == model.sockets.end()) continue;
                     if (Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
                     const auto placed = SocketOnModel(model, clips, actor.pose, show.spot, actor.yaw, socket->second);
-                    if (placed) AddEffects(std::span(&effect.placed, 1), placed->first, placed->second, since + AlwaysOnSettled, UntilItGoes, 1, static_cast<std::uint32_t>(seeds + each), Effects::Relation::Friendly, out);
+                    if (placed) AddEffects(std::span(&effect.placed, 1), *placed, since + AlwaysOnSettled, UntilItGoes, 1, static_cast<std::uint32_t>(seeds + each), Effects::Relation::Friendly, out);
                 }
             };
             addLobbyEffects(model.lobbyEffects, 0x7000);
@@ -1603,7 +1603,7 @@ namespace MatchLedger::Ui::Detail {
                     const auto placed = SocketOnModel(model, clips, actor.pose, show.spot, actor.yaw, socket->second);
                     if (!placed) continue;
                     const auto seed = static_cast<std::uint32_t>(*started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
-                    AddEffects(std::span(&effect.effect.placed, 1), placed->first, placed->second, since - *started, activeFor, 1, seed, Effects::Relation::Friendly, out);
+                    AddEffects(std::span(&effect.effect.placed, 1), *placed, since - *started, activeFor, 1, seed, Effects::Relation::Friendly, out);
                 }
             }
         }

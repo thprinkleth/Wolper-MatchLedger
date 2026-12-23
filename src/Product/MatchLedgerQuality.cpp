@@ -38,6 +38,8 @@ namespace MatchLedger::Quality {
         constexpr unsigned MapLayerTextureSizes[] = {256, 512, FullSize};
         constexpr unsigned MapLightMapSizes[] = {1024, 2048, 4096};
         constexpr unsigned MapCubeFaceSizes[] = {128, 128, 256};
+        // Of what a settings file can ask for. The game's own presets have 50 at most.
+        constexpr int MostActiveDecals = 1000;
 
         constexpr std::string_view TextureGroupNames[TextureGroupCount] = {"world",
                                                                            "worldnormalmap",
@@ -94,6 +96,7 @@ namespace MatchLedger::Quality {
             const volatile LONG* maxAnisotropy = nullptr;
             const volatile LONG* allowFog = nullptr;
             const volatile LONG* dynamicDecals = nullptr;
+            const volatile LONG* maxActiveDecals = nullptr;
             const volatile LONG* materialQuality = nullptr;
             const volatile LONG* shSecondaryLighting = nullptr;
             const volatile BYTE* textureGroups = nullptr;
@@ -187,6 +190,7 @@ namespace MatchLedger::Quality {
             out.maxAnisotropy = static_cast<unsigned>(std::clamp(live.maxAnisotropy, 0, 16));
             out.fog = live.fog;
             out.dynamicDecals = live.dynamicDecals;
+            out.maxActiveDecals = live.maxActiveDecals;
             out.materialQuality = live.materialQuality;
             out.shSecondaryLighting = live.shSecondaryLighting;
             if (!live.textureGroups) return;
@@ -303,6 +307,7 @@ namespace MatchLedger::Quality {
                     {L"MaxAnisotropy", reinterpret_cast<const volatile void**>(&systemSettingGlobals.maxAnisotropy)},
                     {L"bAllowFog", reinterpret_cast<const volatile void**>(&systemSettingGlobals.allowFog)},
                     {L"DynamicDecals", reinterpret_cast<const volatile void**>(&systemSettingGlobals.dynamicDecals)},
+                    {L"MaxActiveDecals", reinterpret_cast<const volatile void**>(&systemSettingGlobals.maxActiveDecals)},
                     {L"MaterialQualityLevel", reinterpret_cast<const volatile void**>(&systemSettingGlobals.materialQuality)},
                     {L"SHSecondaryLighting", reinterpret_cast<const volatile void**>(&systemSettingGlobals.shSecondaryLighting)},
                     {L"OnlyStreamInTextures", reinterpret_cast<const volatile void**>(&onlyStreamInTextures)},
@@ -497,6 +502,7 @@ namespace MatchLedger::Quality {
             if (ReadVolatileGlobal(systemSettingGlobals.maxAnisotropy, &value) && value >= 0 && value <= 64) live.maxAnisotropy = static_cast<int>(value);
             if (ReadVolatileGlobal(systemSettingGlobals.allowFog, &value)) live.fog = value != 0;
             if (ReadVolatileGlobal(systemSettingGlobals.dynamicDecals, &value)) live.dynamicDecals = value != 0;
+            if (ReadVolatileGlobal(systemSettingGlobals.maxActiveDecals, &value)) live.maxActiveDecals = std::clamp(static_cast<int>(value), 0, MostActiveDecals);
             // As the engine holds a material's quality level: below zero the highest.
             if (ReadVolatileGlobal(systemSettingGlobals.materialQuality, &value)) live.materialQuality = std::clamp(static_cast<int>(value), 0, 2);
             if (ReadVolatileGlobal(systemSettingGlobals.shSecondaryLighting, &value)) live.shSecondaryLighting = value != 0;
@@ -632,6 +638,8 @@ namespace MatchLedger::Quality {
                 live.fog = IniFlag(value);
             } else if (key == "dynamicdecals") {
                 live.dynamicDecals = IniFlag(value);
+            } else if (key == "maxactivedecals") {
+                live.maxActiveDecals = std::clamp(IniNumber(value), 0, MostActiveDecals);
             } else if (key == "materialqualitylevel") {
                 live.materialQuality = std::clamp(IniNumber(value), 0, 2);
             } else if (key == "shsecondarylighting") {
@@ -669,6 +677,7 @@ namespace MatchLedger::Quality {
             live.maxAnisotropy = fromIni->maxAnisotropy;
             live.fog = fromIni->fog;
             live.dynamicDecals = fromIni->dynamicDecals;
+            live.maxActiveDecals = fromIni->maxActiveDecals;
             live.materialQuality = fromIni->materialQuality;
             live.shSecondaryLighting = fromIni->shSecondaryLighting;
             live.textureGroups = fromIni->textureGroups;

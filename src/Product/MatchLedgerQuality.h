@@ -61,6 +61,7 @@ namespace MatchLedger::Quality {
         int maxAnisotropy = 4;
         bool fog = true;
         bool dynamicDecals = true;
+        int maxActiveDecals = 50;
         int materialQuality = 0;
         bool shSecondaryLighting = true;
 
@@ -98,6 +99,7 @@ namespace MatchLedger::Quality {
         unsigned maxAnisotropy = 4;
         bool fog = true;
         bool dynamicDecals = true;
+        int maxActiveDecals = 50; // The most that shots leave on the map at once.
         // The engine's MaterialQualityLevel: 0 high, 1 low, 2 medium, which materials with a quality switch draw at.
         int materialQuality = 0;
         // The engine's SHSecondaryLighting: characters lit by harmonics, else by a sky light.

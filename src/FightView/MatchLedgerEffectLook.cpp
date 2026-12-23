@@ -148,12 +148,16 @@ Out main(In input) {
             return compiled;
         }
 
+        bool IsInstance(const std::string& className) {
+            return className.starts_with("materialinstance");
+        }
+
         using Catalogue = std::unordered_map<std::string, std::size_t>; // By lowercase path and by last name.
         void AddToCatalogues(const GamePackage::Package& package, Catalogue& materials, Catalogue& textures, std::vector<std::size_t>* caches) {
             for (std::size_t i = 0; i < package.exports.size(); ++i) {
                 const auto& entry = package.exports[i];
                 const std::string className = package.ClassName(entry);
-                if (className == "material" || className.starts_with("materialinstance")) {
+                if (className == "material" || className == "decalmaterial" || IsInstance(className)) {
                     materials.try_emplace(Lower(package.ObjectPath(entry)), i);
                     materials.try_emplace(entry.name, i);
                 } else if (className == "texture2d") {
@@ -223,6 +227,17 @@ Out main(In input) {
             std::string chain; // The objects walked, for notes.
         };
 
+        // One of the objects a material is an instance of, with what it sets itself.
+        struct Link {
+            ObjectRef object;
+            Objects::Material material;
+            std::optional<MaterialCurves::Instance> curves; // Of a time-varying instance.
+        };
+
+        // The names a decal's script sets on its own instance (UTgSpecialFx::LoadDecalMaterial, InitDecalFadeOut).
+        constexpr const char* TeamColor = "teamcolor";
+        constexpr const char* Opacity = "alpha";
+
         Blend BlendOfName(const std::string& name) {
             if (name == "blend_translucent" || name == "blend_alphacomposite") return Blend::Translucent;
             if (name == "blend_additive") return Blend::Additive;
@@ -259,7 +274,9 @@ Out main(In input) {
                 std::vector<Pending> pending;
                 for (std::size_t i = 0; i < wanted.size(); ++i) {
                     if (!wanted[i].factories) continue;
-                    const ObjectRef start = MaterialNamed(*home, Lower(wanted[i].material));
+                    const bool decal = (wanted[i].factories & Bit(Factory::Decal)) != 0;
+                    const ObjectRef named = MaterialIn(wanted[i].package, wanted[i].material);
+                    const ObjectRef start = decal ? DecalParent(named, MaterialIn(wanted[i].rowPackage, wanted[i].rowMaterial)) : named;
                     const Resolved* resolved = Resolve(start);
                     if (!start || !resolved || !resolved->shaders || !resolved->shaders->table) {
                         if (resolved && !resolved->shaders && !resolved->base.empty() && start.opened->maps && !start.opened->maps->empty()) look_->materials[i].uncompiled = !BaseCompiled(start, resolved->base);
@@ -270,6 +287,7 @@ Out main(In input) {
                     material.twoSided = resolved->twoSided;
                     material.table = std::make_shared<const Shaders::UniformTable>(*resolved->shaders->table);
                     material.values = resolved->values;
+                    if (decal) SetDecalValues(material, start, TeamColorOf(named));
                     for (const auto& node : material.table->nodes) {
                         if (node.kind != Shaders::Expression::Kind::VectorParameter) continue;
                         if (node.name == "meshemittervertexcolor") material.meshColor = node.name;
@@ -289,10 +307,16 @@ Out main(In input) {
                 if (!Shaders::ReadCode(folder_, guids, code)) return nullptr;
                 std::map<std::pair<const Shaders::PixelShader*, const Resolved*>, int> shadingOf;
                 for (const Pending& each : pending) {
+                    int& shading = look_->materials[each.material].shadings[static_cast<std::size_t>(each.factory)];
+                    // Two versions of a decal can share a parent and differ in their team colour.
+                    if (each.factory == Factory::Decal) {
+                        shading = Bind(*each.shader, *each.resolved, look_->materials[each.material], code, false, wanted[each.material].reach);
+                        continue;
+                    }
                     const auto key = std::make_pair(each.shader, each.resolved);
                     auto known = shadingOf.find(key);
                     if (known == shadingOf.end()) known = shadingOf.emplace(key, Bind(*each.shader, *each.resolved, look_->materials[each.material], code, each.factory == Factory::Mesh)).first;
-                    look_->materials[each.material].shadings[static_cast<std::size_t>(each.factory)] = known->second;
+                    shading = known->second;
                 }
                 return look_;
             }
@@ -357,6 +381,98 @@ Out main(In input) {
                 return {};
             }
 
+            // In a file of its own, or in the system's where none is given.
+            ObjectRef MaterialIn(const std::string& file, const std::string& name) {
+                Opened* opened = file.empty() ? home_ : Open(fs::path(std::u8string(file.begin(), file.end())));
+                return opened && !name.empty() ? MaterialNamed(*opened, Lower(name)) : ObjectRef{};
+            }
+
+            // The material and what it is an instance of, nearest first.
+            std::vector<Link> LinksOf(ObjectRef at) {
+                std::vector<Link> links;
+                while (at && links.size() < 16) {
+                    const auto& package = *at.opened->package;
+                    const auto& entry = package.exports[at.index];
+                    const std::string className = package.ClassName(entry);
+                    const auto data = at.opened->Data(at.index);
+                    auto object = data ? Objects::ReadMaterial(package, entry, *data, IsInstance(className), materialQuality_) : std::nullopt;
+                    if (!object) break;
+                    const std::int32_t parent = object->parent;
+                    Link link{at, std::move(*object)};
+                    if (className == "materialinstancetimevarying") link.curves = MaterialCurves::Read(package, entry, *data);
+                    links.push_back(std::move(link));
+                    at = parent ? At(*at.opened, parent, false) : ObjectRef{};
+                }
+                return links;
+            }
+
+            // What the game makes a decal's own instance from: the time-varying one that the version for who looks is, or is
+            // an instance of, else the one the row's own material is; without any, the version as it stands.
+            ObjectRef DecalParent(const ObjectRef& version, const ObjectRef& row) {
+                for (const ObjectRef& each : {version, row}) {
+                    const auto links = LinksOf(each);
+                    for (std::size_t i = 0; i < links.size() && i < 2; ++i)
+                        if (links[i].curves) return links[i].object;
+                }
+                return version ? version : row;
+            }
+
+            // The version's team colour, which the game copies to the decal's own instance.
+            std::optional<std::array<float, 4>> TeamColorOf(const ObjectRef& version) {
+                const auto links = LinksOf(version);
+                const auto in = [](const std::vector<MaterialCurves::Parameter>& parameters) -> std::optional<std::array<float, 4>> {
+                    for (const auto& parameter : parameters)
+                        if (parameter.name == TeamColor && (parameter.keys.empty() || parameter.active)) return MaterialCurves::ValueAt(parameter, 0);
+                    return std::nullopt;
+                };
+
+                for (const Link& link : links) {
+                    if (!link.curves) break;
+                    if (const auto color = in(link.curves->colors)) return color;
+                }
+                for (const Link& link : links) {
+                    if (link.curves) {
+                        if (const auto color = in(link.curves->vectors)) return color;
+                        continue;
+                    }
+                    for (const auto& [name, value] : link.material.vectors)
+                        if (name == TeamColor) return value;
+                }
+                return std::nullopt;
+            }
+
+            // A decal's values: its own instance has the team colour alone, and of a time-varying parent only what it has
+            // started counts, the rest coming from further up.
+            void SetDecalValues(Material& material, const ObjectRef& parent, const std::optional<std::array<float, 4>>& teamColor) {
+                material.values = {};
+                if (teamColor) material.values.vectors[TeamColor] = *teamColor;
+                const auto take = [](const std::vector<MaterialCurves::Parameter>& parameters, auto& values, std::vector<MaterialCurves::Parameter>& aging, auto valueOf) {
+                    for (const auto& parameter : parameters) {
+                        const bool nearer = values.contains(parameter.name) || std::any_of(aging.begin(), aging.end(), [&](const auto& each) { return each.name == parameter.name; });
+                        if (!parameter.active || nearer) continue;
+                        if (parameter.keys.empty()) {
+                            values.emplace(parameter.name, valueOf(parameter.value));
+                        } else {
+                            aging.push_back(parameter);
+                        }
+                    }
+                };
+
+                const auto links = LinksOf(parent);
+                const auto still = std::find_if(links.begin(), links.end(), [](const Link& link) { return !link.curves; });
+                const auto whole = [](const MaterialCurves::Value& value) { return value; };
+                for (auto link = links.begin(); link != still; ++link)
+                    take(link->curves->colors, material.values.vectors, material.agingVectors, whole);
+                for (auto link = links.begin(); link != still; ++link) {
+                    take(link->curves->vectors, material.values.vectors, material.agingVectors, whole);
+                    take(link->curves->scalars, material.values.scalars, material.agingScalars, [](const MaterialCurves::Value& value) { return value[0]; });
+                }
+                for (auto link = still; link != links.end(); ++link) {
+                    material.values.scalars.insert(link->material.scalars.begin(), link->material.scalars.end());
+                    material.values.vectors.insert(link->material.vectors.begin(), link->material.vectors.end());
+                }
+            }
+
             // Whether a cache the game loads the material with holds shaders of its base material in any permutation. With
             // none, the game itself can't draw it (Evie's Witch trail, mat_procedural_gradient_a).
             bool BaseCompiled(const ObjectRef& start, const std::string& base) {
@@ -393,7 +509,7 @@ Out main(In input) {
                     const auto& package = *at.opened->package;
                     const auto& entry = package.exports[at.index];
                     const auto data = at.opened->Data(at.index);
-                    const auto object = data ? Objects::ReadMaterial(package, entry, *data, package.ClassName(entry) != "material", materialQuality_) : std::nullopt;
+                    const auto object = data ? Objects::ReadMaterial(package, entry, *data, IsInstance(package.ClassName(entry)), materialQuality_) : std::nullopt;
                     result.chain += " " + at.opened->name + ":" + entry.name + (data ? "" : "(no data)") + (object && object->hasResource ? "(resource)" : "");
                     if (!object) break;
                     for (const auto& [name, value] : object->scalars)
@@ -433,6 +549,7 @@ Out main(In input) {
             // parameter it wasn't compiled with is left out, as the game itself would draw it then.
             static const Shaders::PixelShader* ShaderFor(const Shaders::MaterialMap& map, Factory factory) {
                 if (factory == Factory::Mesh) return map.shaders[static_cast<std::size_t>(Shaders::LightPolicy::None)] ? &*map.shaders[static_cast<std::size_t>(Shaders::LightPolicy::None)] : nullptr;
+                if (factory == Factory::Decal) return map.decalShader ? &*map.decalShader : nullptr;
                 std::vector<ParticleFactory> order;
                 switch (factory) {
                     case Factory::SubUvDynamic:
@@ -506,8 +623,8 @@ Out main(In input) {
                 return MaterialUtil::ClampStoredImage(std::move(stored), Objects::LargestSize(textures_, lod));
             }
 
-            // The shading's index, or -1 when what the cache says doesn't match the code.
-            int Bind(const Shaders::PixelShader& shader, const Resolved& resolved, const Material& material, const std::unordered_map<Shaders::Guid, Shaders::Bytes, Shaders::GuidHash>& code, bool mesh) {
+            // The shading's index, or -1 when what the cache says doesn't match the code. reach is a decal's.
+            int Bind(const Shaders::PixelShader& shader, const Resolved& resolved, const Material& material, const std::unordered_map<Shaders::Guid, Shaders::Bytes, Shaders::GuidHash>& code, bool mesh, float reach = 0) {
                 const Shaders::UniformTable& table = *material.table;
                 const auto stored = code.find(shader.guid);
                 const Shaders::Bytes* bytes = !shader.code.empty() ? &shader.code : stored != code.end() ? &stored->second : nullptr;
@@ -531,7 +648,13 @@ Out main(In input) {
                     if (base % 16 || base / 16u >= declared->buffer0Registers) return std::nullopt;
                     return base / 16u;
                 };
-                const auto moves = [&](int root) { return Shaders::ReadsTime(table, root) || (!material.meshColor.empty() && Shaders::ReadsVector(table, root, material.meshColor)) || (!material.meshDynamic.empty() && Shaders::ReadsVector(table, root, material.meshDynamic)); };
+                const auto ages = [&](int root) {
+                    if (!shader.decalPlanesBase) return false;
+                    if (Shaders::ReadsScalar(table, root, Opacity)) return true;
+                    return std::any_of(material.agingScalars.begin(), material.agingScalars.end(), [&](const auto& each) { return Shaders::ReadsScalar(table, root, each.name); }) || std::any_of(material.agingVectors.begin(), material.agingVectors.end(), [&](const auto& each) { return Shaders::ReadsVector(table, root, each.name); });
+                };
+
+                const auto moves = [&](int root) { return Shaders::ReadsTime(table, root) || (!material.meshColor.empty() && Shaders::ReadsVector(table, root, material.meshColor)) || (!material.meshDynamic.empty() && Shaders::ReadsVector(table, root, material.meshDynamic)) || ages(root); };
                 for (const auto& vector : shader.vectors) {
                     const auto reg = registerOf(vector.base);
                     if (!reg || vector.expression >= table.vectors.size()) return -1;
@@ -551,6 +674,11 @@ Out main(In input) {
                     }
                 }
                 if (shader.objectBoundsBase && !registerOf(shader.objectBoundsBase)) return -1;
+                if (shader.decalPlanesBase) {
+                    const auto planes = registerOf(*shader.decalPlanesBase);
+                    if (!planes) return -1;
+                    shading.constants[*planes] = {-reach, reach, 0, 0};
+                }
                 if (const auto ambient = shader.ambientBase ? registerOf(shader.ambientBase) : std::nullopt) shading.ambientRegister = static_cast<int>(*ambient);
                 for (const auto& texture : shader.textures) {
                     const int root = table.textures[texture.expression];
@@ -729,7 +857,7 @@ Out main(In input) {
         }
     } // namespace
 
-    std::shared_ptr<const Fetched> Prefetch(const GameFiles::Call& call, const std::string& homePackage, const std::vector<std::string>& materials, int materialQuality) {
+    std::shared_ptr<const Fetched> Prefetch(const GameFiles::Call& call, const std::string& homePackage, const std::vector<std::string>& materials, int materialQuality, const std::shared_ptr<const Fetched>& before) {
         const auto started = std::chrono::steady_clock::now();
         StartupState& state = StartupKept();
         std::scoped_lock lock(state.mutex);
@@ -744,7 +872,7 @@ Out main(In input) {
         }
         if (!state.table) return nullptr;
         const StartupTable& table = *state.table;
-        auto fetched = std::make_shared<Fetched>();
+        auto fetched = before ? std::make_shared<Fetched>(*before) : std::make_shared<Fetched>();
         fetched->table = state.table;
         const auto bytesOf = [&](std::size_t index) -> std::shared_ptr<const Shaders::Bytes> {
             auto known = state.exports.find(index);
@@ -794,7 +922,7 @@ Out main(In input) {
                 if (inHome) {
                     const auto& entry = home.exports[*inHome];
                     const auto data = home.ExportData(*inHome);
-                    const auto object = data ? Objects::ReadMaterial(home, entry, *data, home.ClassName(entry) != "material", materialQuality) : std::nullopt;
+                    const auto object = data ? Objects::ReadMaterial(home, entry, *data, IsInstance(home.ClassName(entry)), materialQuality) : std::nullopt;
                     if (!object) break;
                     for (const auto& [unused, texture] : object->textures)
                         if (const auto index = startupImport(texture, table.textures)) textureOf(*index);
@@ -812,7 +940,7 @@ Out main(In input) {
                 const auto data = bytesOf(*at);
                 if (!data) break;
                 const auto& entry = package.exports[*at];
-                const auto object = Objects::ReadMaterial(package, entry, *data, package.ClassName(entry) != "material", materialQuality);
+                const auto object = Objects::ReadMaterial(package, entry, *data, IsInstance(package.ClassName(entry)), materialQuality);
                 if (!object) break;
                 for (const auto& [unused, texture] : object->textures)
                     if (const auto index = indexOf(texture, table.textures)) textureOf(*index);
@@ -844,22 +972,46 @@ Out main(In input) {
         state.tried = false;
     }
 
+    namespace {
+        void WriteMoving(const Material& material, const Shading& shading, GameShaders::ParameterValues& values, std::vector<std::array<float, 4>>& out) {
+            values.under = &material.values;
+            for (const Moving& moving : shading.moving) {
+                if (moving.reg >= out.size()) continue;
+                const auto value = GameShaders::Evaluate(*material.table, moving.root, values);
+                if (moving.lane < 0) {
+                    out[moving.reg] = value;
+                } else {
+                    out[moving.reg][static_cast<std::size_t>(moving.lane)] = value[0];
+                }
+            }
+        }
+    } // namespace
+
     void Constants(const Material& material, const Shading& shading, float age, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out) {
         out.assign(shading.constants.begin(), shading.constants.end());
         if (shading.moving.empty() || !material.table) return;
         scratch.vectors.clear();
         scratch.time = age;
-        scratch.under = &material.values;
         if (meshColor && !material.meshColor.empty()) scratch.vectors[material.meshColor] = *meshColor;
         if (meshDynamic && !material.meshDynamic.empty()) scratch.vectors[material.meshDynamic] = *meshDynamic;
-        for (const Moving& moving : shading.moving) {
-            if (moving.reg >= out.size()) continue;
-            const auto value = GameShaders::Evaluate(*material.table, moving.root, scratch);
-            if (moving.lane < 0) {
-                out[moving.reg] = value;
-            } else {
-                out[moving.reg][static_cast<std::size_t>(moving.lane)] = value[0];
-            }
+        WriteMoving(material, shading, scratch, out);
+    }
+
+    void DecalConstants(const Material& material, const Shading& shading, float seconds, float age, const float* opacity, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out) {
+        out.assign(shading.constants.begin(), shading.constants.end());
+        if (shading.moving.empty() || !material.table) return;
+        // Marks of one material come one after another and set the same names, which then need no clearing away.
+        if (scratch.under != &material.values) {
+            scratch.scalars.clear();
+            scratch.vectors.clear();
         }
+        scratch.time = seconds;
+        for (const auto& scalar : material.agingScalars)
+            scratch.scalars[scalar.name] = MaterialCurves::ValueAt(scalar, age)[0];
+        for (const auto& vector : material.agingVectors)
+            scratch.vectors[vector.name] = MaterialCurves::ValueAt(vector, age);
+        if (opacity) scratch.scalars[Opacity] = *opacity;
+        WriteMoving(material, shading, scratch, out);
+        if (opacity) scratch.scalars.erase(Opacity);
     }
 } // namespace MatchLedger::EffectLook

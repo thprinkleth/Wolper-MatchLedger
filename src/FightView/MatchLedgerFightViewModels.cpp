@@ -930,7 +930,7 @@ namespace MatchLedger::FightView::Detail {
         actorLights_.resize(actors.size());
         for (std::size_t i = 0; i < actors.size(); ++i) {
             if (!posed_[i].gpu) continue;
-            actorLights_[i] = LightAt(actors[i].where, MapLight::Receiver::Character);
+            actorLights_[i] = PawnLight(actors[i].lit, actors[i].where);
             if (actors[i].skyLight) KeepSkyLight(actorLights_[i]);
         }
 
@@ -995,11 +995,10 @@ namespace MatchLedger::FightView::Detail {
         lens.scale = AcrossScale(hands.fieldOfView > 0 ? hands.fieldOfView : seen->fieldOfView);
         WriteScene(lens, aspect);
         BindLitInputs();
-        const MapLight::Light light = LightAt(hands.body.value_or(camera.target), MapLight::Receiver::Character);
+        const MapLight::Light light = PawnLight(hands.lit, camera.target);
         WriteModelLight(light, hands.glow, eye, lights, eye);
         const MapLight::Light gameLight = WithPointLights(light, eye, lights);
         const MapLight::Light* const game = modelLightTarget_ && hands.glow == Glow{} ? &gameLight : nullptr;
-        context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
         if (modelLightTarget_) context_->OMSetRenderTargets(1, modelLightTarget_.GetAddressOf(), depthView_.Get());
         context_->OMSetDepthStencilState(depthWriteMarked_.Get(), StencilFirstModel);
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);

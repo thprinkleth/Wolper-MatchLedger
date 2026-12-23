@@ -81,7 +81,8 @@ namespace MatchLedger::PackageObjects {
             for (std::size_t i = 0; i < sectionCount; ++i) {
                 MeshSection section;
                 section.material = reader.Read<std::int32_t>();
-                reader.Skip(12); // collision and shadow flags
+                section.collides = reader.Read<std::int32_t>() != 0;
+                reader.Skip(8); // another collision flag and the shadow's
                 section.firstIndex = reader.Read<std::uint32_t>();
                 section.triangles = reader.Read<std::uint32_t>();
                 reader.Skip(8); // vertex range

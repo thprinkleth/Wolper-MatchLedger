@@ -434,6 +434,20 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
+    namespace {
+        // The rows of a table, within others' or not, that hold this value in a field.
+        std::vector<Json> RowsWith(const Call& call, const char* table, const char* field, int value) {
+            std::vector<Json> rows;
+            const auto uses = call("mcts.usages", {{"field", field}, {"value", value}});
+            for (const auto& use : uses.error.empty() ? uses.result.value("usages", Json::array()) : Json::array()) {
+                const Json path = use.value("path", Json::array());
+                if (path.empty() || !path.back().is_array() || path.back().empty() || path.back()[0] != table) continue;
+                rows.push_back(Ask(call, "mcts.rowFull", {{"path", path}}));
+            }
+            return rows;
+        }
+    } // namespace
+
     // A shield the game bases on the pawn that made it: its class collides as a shield, and either is a blocker that moves
     // (m_bMovableProjBlocker: Fernando's, Khan's, Vivian's), or a fire mode that makes it puts it at its owner's own place,
     // by targeting its user or by deploying on its owner (Makoa's shell). One that moves itself, whose place the server
@@ -447,12 +461,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const bool shield = std::any_of(settings->second.begin(), settings->second.end(), [](const Json& member) { return Lower(member.value("name", std::string())) == "mcollisionmode" && member.value("value", Json::object()).value("v", Json()) == "ACM_Shield"; });
         if (!shield) return false;
         if (const auto movable = collision.find("m_bmovableprojblocker"); movable != collision.end() && movable->second == true) return true;
-        const auto uses = call("mcts.usages", {{"field", "DEPLOYABLE_ID"}, {"value", type}});
-        if (!uses.error.empty()) return false;
-        for (const auto& use : uses.result.value("usages", Json::array())) {
-            const Json path = use.value("path", Json::array());
-            if (path.empty() || !path.back().is_array() || path.back().empty() || path.back()[0] != "DATA_SET_DEVICE_MODES") continue;
-            const Json mode = Ask(call, "mcts.rowFull", {{"path", path}});
+        for (const Json& mode : RowsWith(call, "DATA_SET_DEVICE_MODES", "DEPLOYABLE_ID", type)) {
             if (IntOf(mode, "TARGET_TYPE_VALUE_ID") == TargetsSelf) return true;
             const auto fire = ReadClassDefaults(call, IntOf(mode, "CLASS_RES_ID"), {"m_bdeployonownerlocation"});
             if (const auto found = fire.find("m_bdeployonownerlocation"); found != fire.end() && found->second == true) return true;
@@ -465,21 +474,28 @@ namespace MatchLedger::ChampionAssets::Detail {
         return row.is_object() ? TextOf(row, "NAME") : std::string();
     }
 
+    namespace {
+        // MATERIAL_RES_TYPE_VALUE_ID.
+        constexpr int OwnersVersion = 10007;
+        constexpr int FriendlyVersion = 511;
+        constexpr int EnemyVersion = 747;
+
+        // A material group's versions in its own order, each with whom it is for. Names as the resources hold them.
+        std::vector<std::pair<int, std::string>> VersionsIn(const Call& call, int group) {
+            std::vector<std::pair<int, std::string>> versions;
+            if (!group) return versions;
+            for (const Json& version : RowsWith(call, "DATA_SET_MATERIAL_RESOURCES", "MATERIAL_RES_GROUP_ID", group))
+                versions.emplace_back(IntOf(version, "MATERIAL_RES_TYPE_VALUE_ID"), ResourceName(call, IntOf(version, "RES_ID")));
+            return versions;
+        }
+    } // namespace
+
     // A material group's versions for the owner, their team and their opponents, and the row's own material for whoever
     // the group has none for. Names as the resources hold them.
     OverlayMaterials MaterialVersions(const Call& call, int group, const std::string& own) {
-        constexpr int OwnersVersion = 10007, FriendlyVersion = 511, EnemyVersion = 747; // MATERIAL_RES_TYPE_VALUE_ID.
         OverlayMaterials materials;
-        if (group) {
-            const auto uses = call("mcts.usages", {{"field", "MATERIAL_RES_GROUP_ID"}, {"value", group}});
-            for (const auto& use : uses.error.empty() ? uses.result.value("usages", Json::array()) : Json::array()) {
-                const Json path = use.value("path", Json::array());
-                if (path.empty() || !path.back().is_array() || path.back().empty() || path.back()[0] != "DATA_SET_MATERIAL_RESOURCES") continue;
-                const Json version = Ask(call, "mcts.rowFull", {{"path", path}});
-                const int type = IntOf(version, "MATERIAL_RES_TYPE_VALUE_ID");
-                if (std::string* which = type == OwnersVersion ? &materials.owner : type == FriendlyVersion ? &materials.friendly : type == EnemyVersion ? &materials.enemy : nullptr) *which = ResourceName(call, IntOf(version, "RES_ID"));
-            }
-        }
+        for (auto& [type, name] : VersionsIn(call, group))
+            if (std::string* which = type == OwnersVersion ? &materials.owner : type == FriendlyVersion ? &materials.friendly : type == EnemyVersion ? &materials.enemy : nullptr) *which = std::move(name);
         if (materials.owner.empty() && materials.friendly.empty() && materials.enemy.empty()) {
             materials.everyone = own;
         } else {
@@ -495,19 +511,45 @@ namespace MatchLedger::ChampionAssets::Detail {
         return materials;
     }
 
-    // The decals a special effect lays on the ground under it (TgSpecialFx's c_DecalList), each as an effect of its own.
-    // A row's size is in table units. Its material group holds the versions the owner, their team and their opponents see,
-    // and whoever has none there sees the row's own material.
-    std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special) {
+    // The decals a special effect lays on the map (TgSpecialFx's c_DecalList).
+    std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special) {
         constexpr float UnitsPerTableUnit = 16;
-        std::vector<Effects::Placed> decals;
-        for (const auto& decal : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_DECALS", Json::array()) : Json::array()) {
-            const OverlayMaterials versions = MaterialVersions(call, IntOf(decal, "MATERIAL_RES_GROUP_ID"), ResourceName(call, IntOf(decal, "MIC_RES_ID")));
-            const Effects::DecalMaterials materials{versions.everyone, versions.owner, versions.friendly, versions.enemy};
-            const float width = FloatOf(decal, "DECAL_WIDTH", 0) * UnitsPerTableUnit, height = FloatOf(decal, "DECAL_HEIGHT", 0) * UnitsPerTableUnit;
-            if (width > 0 && height > 0 && !(materials.everyone.empty() && materials.friendly.empty() && materials.enemy.empty())) decals.push_back({Effects::InternDecal(materials, width, height), 1});
+        std::vector<Effects::Decal> decals;
+        for (const auto& row : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_DECALS", Json::array()) : Json::array()) {
+            Effects::Decal decal;
+            decal.width = FloatOf(row, "DECAL_WIDTH") * UnitsPerTableUnit;
+            decal.height = FloatOf(row, "DECAL_HEIGHT") * UnitsPerTableUnit;
+            decal.thickness = FloatOf(row, "DECAL_THICKNESS");
+            decal.lifetime = FloatOf(row, "LIFETIME_SEC");
+            decal.fadeOut = FloatOf(row, "FADE_OUT_TIME_SECS");
+            decal.attached = TextOf(row, "ATTACH_FLAG") == "y";
+            decal.surfaceColor = TextOf(row, "NO_CLIP_FLAG") == "y";
+            decal.material = ResourceName(call, IntOf(row, "MIC_RES_ID"));
+            // The game takes the first of several for friends, and the last for the others.
+            for (auto& [type, name] : VersionsIn(call, IntOf(row, "MATERIAL_RES_GROUP_ID"))) {
+                if (type == OwnersVersion) decal.owner = std::move(name);
+                if (type == EnemyVersion) decal.enemy = std::move(name);
+                if (type == FriendlyVersion && decal.friendly.empty()) decal.friendly = std::move(name);
+            }
+            const bool named = !decal.material.empty() || !decal.owner.empty() || !decal.friendly.empty() || !decal.enemy.empty();
+            if (decal.width > 0 && decal.height > 0 && named) decals.push_back(std::move(decal));
         }
         return decals;
+    }
+
+    // The same, each as an effect of its own.
+    std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special) {
+        std::vector<Effects::Placed> placed;
+        for (const Effects::Decal& decal : DecalRowsOf(call, special))
+            placed.push_back({Effects::InternDecal(decal), 1});
+        return placed;
+    }
+
+    // 0 for a mode without the property.
+    float ModeValue(const Json& mode, int propertyId) {
+        for (const auto& property : mode.value("DATA_SET_DEVICE_MODE_PROPERTIES", Json::array()))
+            if (IntOf(property, "PROP_ID") == propertyId) return FloatOf(property, "BASE_VALUE");
+        return 0;
     }
 
     // A property of the fire modes a deployable acts through: its device's first mode with the property above 0. 0 for none.
@@ -517,15 +559,41 @@ namespace MatchLedger::ChampionAssets::Detail {
         Json modes = device.value("DATA_SET_DEVICE_MODES", Json::array());
         std::stable_sort(modes.begin(), modes.end(), [](const Json& a, const Json& b) { return IntOf(a, "FIRE_MODE_SEQUENCE") < IntOf(b, "FIRE_MODE_SEQUENCE"); });
         for (const auto& mode : modes)
-            for (const auto& property : mode.value("DATA_SET_DEVICE_MODE_PROPERTIES", Json::array()))
-                if (IntOf(property, "PROP_ID") == propertyId && FloatOf(property, "BASE_VALUE", 0) > 0) return FloatOf(property, "BASE_VALUE", 0);
+            if (const float value = ModeValue(mode, propertyId); value > 0) return value;
         return 0;
     }
 
-    // The effect radius of the fire mode a deployable acts through, in table units.
-    float DeployableRadius(const Call& call, const Json& deployable) {
-        constexpr int EffectRadius = 6;
-        return DeployableModeValue(call, deployable, EffectRadius);
+    constexpr int EffectRadius = 6; // PROP_ID, in table units.
+
+    // How much wider each level of a talent or card makes the area of what the ability it is for sets down: by the totem's
+    // own script (TgDevice_WindTotem.ActivateTotemMod), as a multiple of the area's radius
+    // (TgDevice_DeployMod_PropertyMult), or as an effect on it. 0 for one that doesn't.
+    float WidensArea(const Call& call, const Json& device) {
+        constexpr int CustomValue2 = 1050, Percent = 68;
+        const std::string form = ResourceName(call, IntOf(device, "FORM_CLASS_RES_ID"));
+        for (const auto& mode : device.value("DATA_SET_DEVICE_MODES", Json::array())) {
+            if (form.ends_with(".TgDevice_WindTotem")) return ModeValue(mode, CustomValue2) / 100;
+            if (form.ends_with(".TgDevice_DeployMod_PropertyMult"))
+                if (const float times = ModeValue(mode, EffectRadius); times > 0) return times - 1;
+            for (const auto& link : mode.value("DATA_SET_DEVICE_MODE_EFFECT_GROUPS", Json::array())) {
+                const Json group = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", IntOf(link, "EFFECT_GROUP_ID"));
+                for (const auto& effect : group.is_object() ? group.value("DATA_SET_EFFECTS", Json::array()) : Json::array())
+                    if (IntOf(effect, "PROP_ID") == EffectRadius && IntOf(effect, "CALC_METHOD_VALUE_ID") == Percent && ResourceName(call, IntOf(effect, "CLASS_RES_ID")).ends_with(".TgEffectModifyProperty_Child")) return FloatOf(effect, "BASE_VALUE") / 100;
+            }
+        }
+        return 0;
+    }
+
+    // The radius a deployable acts in, and what its owner can take to widen it.
+    void ReadArea(const Call& call, int type, const Json& deployable, PieceLook& look) {
+        look.radius = DeployableModeValue(call, deployable, EffectRadius);
+        if (!(look.radius > 0)) return;
+        std::set<int> abilities;
+        for (const Json& mode : RowsWith(call, "DATA_SET_DEVICE_MODES", "DEPLOYABLE_ID", type))
+            abilities.insert(IntOf(mode, "DEVICE_ID"));
+        for (const int ability : abilities)
+            for (const Json& device : RowsWith(call, "DATA_SET_DEVICES", "REF_DEVICE_ID", ability))
+                if (const float share = WidensArea(call, device); share > 0) look.widenedBy[IntOf(device, "DEVICE_ID")] = share;
     }
 
     // Inara's Impasse: the pillar assemblies its class lines up, and the seconds it rises over. False for any other.
@@ -576,7 +644,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
-    void ReadDeployableEffects(const Call& call, const Json& assembly, const std::set<std::string>& aliveGroups, PieceLook& look, float radius);
+    void ReadDeployableEffects(const Call& call, const Json& assembly, const std::set<std::string>& aliveGroups, PieceLook& look);
     PieceFiles ReadDeployableFiles(const Call& call, int type) {
         OpenTables(call);
         PieceFiles files;
@@ -588,6 +656,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const auto className = classRow.is_object() ? TextOf(classRow, "NAME") : std::string();
         look.name = className.substr(className.rfind('.') + 1);
         look.illusion = look.name.find("Illusion") != std::string::npos;
+        look.setOffBySlot = look.name == "TgDeploy_BombKingStickyBomb" ? StickyBombSetOffBySlot : look.name == "TgDeploy_PoppyBomb" ? PoppyBombSetOffBySlot : std::uint8_t{0};
         ReadOutline(call, IntOf(row, "CLASS_RES_ID"), "m_busesilhouettesoverride", look);
         if (look.illusion || ReadWall(call, row, look)) return files;
         look.carried = CarriedByOwner(call, type, IntOf(row, "CLASS_RES_ID"));
@@ -600,7 +669,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         const bool shield = look.name.find("Shield") != std::string::npos;
         const auto aliveGroups = AliveGroupsOf(call, assembly, shield);
         look.effectOnShape = !aliveGroups.empty() && std::ranges::none_of(aliveGroups, [](const std::string& group) { return UsualAliveGroups.contains(group); });
-        ReadDeployableEffects(call, assembly, aliveGroups, look, DeployableRadius(call, row));
+        ReadArea(call, type, row, look);
+        ReadDeployableEffects(call, assembly, aliveGroups, look);
         // A creature of an effect's material, as Mal'Damba's serpent: its material group dresses its skinned mesh, which plays
         // its tree's clips.
         if (const int group = IntOf(assembly, "MATERIAL_RES_GROUP_ID"))
@@ -642,12 +712,9 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // The particle systems of the display groups a deployable shows while it stands and when it goes, each group's first row
     // with a system: other rows are for talents (Barik's bunker, Ash's larger shield), which aren't recorded. The systems'
-    // own scale only, as they are made to the size of the deployable already. The deployable's script hands its systems
-    // the radius it acts in (TgDeployable.ScaleFXList: DamageRadius in table units, DamageRadiusUU in engine units), which
-    // sizes the rings and columns that mark its area, and its effects' decals lie on the ground under it.
-    void ReadDeployableEffects(const Call& call, const Json& assembly, const std::set<std::string>& aliveGroups, PieceLook& look, float radius) {
-        constexpr float UnitsPerTableUnit = 16;
-        const std::array<Effects::Parameter, 2> area{{{"damageradius", radius}, {"damageradiusuu", radius * UnitsPerTableUnit}}};
+    // own scale only, as they are made to the size of the deployable already. Its effects' decals lie on the ground under it.
+    void ReadDeployableEffects(const Call& call, const Json& assembly, const std::set<std::string>& aliveGroups, PieceLook& look) {
+        const auto area = AreaParameters(look.radius);
         constexpr std::string_view BrokenGroups[] = {"destroyed", "destroyedbykill"};
         // A Barrage shell's blast is its Generic1 (Generic2 bursts in the air, which isn't recorded), and its scorch
         // (OnWhenDeployed) comes with the blast rather than with the target mark.
@@ -673,7 +740,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 const Json resource = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(system, "PSC_TEMPLATE_RES_ID"));
                 const std::string name = resource.is_object() ? TextOf(resource, "NAME") : std::string();
                 if (name.empty()) continue;
-                into->push_back({radius > 0 ? Effects::Intern(name, area) : Effects::Intern(name), FloatOf(system, "SCALE", 1)});
+                into->push_back({look.radius > 0 ? Effects::Intern(name, area) : Effects::Intern(name), FloatOf(system, "SCALE", 1)});
                 taken.insert(groupName);
             }
             if (broken) continue;
@@ -713,7 +780,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (!assembly.is_object()) return files;
         look.scale = FloatOf(assembly, "SCALE", 1);
         // The payload's team ring round it (PushObjective Prox Active), and a body-only pet's own glow, as Luna's.
-        ReadDeployableEffects(call, assembly, {"alwayson"}, look, 0);
+        ReadDeployableEffects(call, assembly, {"alwayson"}, look);
         if (const auto mesh = FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh")) files.body = ReadPieceMesh(call, *mesh, true);
         return files;
     }

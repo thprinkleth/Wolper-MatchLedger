@@ -110,6 +110,7 @@ namespace MatchLedger::MapLook {
         std::array<int, 2> lightMap{-1, -1}; // Textures for lightMapSlot and the one after it.
         int constants = -1;                  // In Scene::constantBlocks. -1 for a fallback.
         bool flipped = false;                // The placement mirrors its mesh, so its front face changes side.
+        bool takesDecals = false;            // Never set with Limits::decals off.
         // A sphere around the placement, in game units.
         std::array<float, 3> center{};
         float radius = 0;
@@ -253,6 +254,7 @@ namespace MatchLedger::MapLook {
         int detailMode = 2;
         bool fog = true;
         int materialQuality = 0; // PackageObjects::ReadMaterial's.
+        bool decals = true;      // Whether Decals needs to know what they lie on.
 
         bool operator==(const Limits&) const = default;
     };

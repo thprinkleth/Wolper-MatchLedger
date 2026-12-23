@@ -27,10 +27,6 @@ namespace MatchLedger::Effects::Detail {
     namespace {
         using UpkQuery::Found;
 
-        // The share of its picture a decal's shape takes. The plain drawing fades a sprite out toward its square's edge,
-        // where a ring's rim is, so the shape is drawn smaller in a picture that much larger.
-        constexpr float DecalFill = 0.8f;
-
         std::string Lower(std::string text) {
             return Text::Lower(std::move(text));
         }
@@ -170,17 +166,24 @@ namespace MatchLedger::Effects::Detail {
             return sums;
         }
 
-        // A life integral's own integral at the same steps.
-        std::vector<std::array<float, 3>> SumOf(const std::vector<std::array<float, 3>>& integral) {
-            if (integral.empty()) return {};
-            std::vector<std::array<float, 3>> sums{{0, 0, 0}};
-            for (std::size_t i = 1; i < integral.size(); ++i) {
-                std::array<float, 3> next = sums.back();
-                for (std::size_t axis = 0; axis < 3; ++axis)
-                    next[axis] += (integral[i - 1][axis] + integral[i][axis]) * (0.5f / LifeIntegralSteps);
-                sums.push_back(next);
+        // How far a particle has got at the same steps whose speed has grown to `speeds`, evenly with its life when there are
+        // none, and is scaled by a multiplier over that life.
+        std::vector<std::array<float, 3>> ReachOf(const std::vector<std::array<float, 3>>& speeds, const Curve& multiplier) {
+            const auto speedAt = [&](int step) {
+                const float share = static_cast<float>(step) / LifeIntegralSteps;
+                const Vec3 by = VectorAt(multiplier, share, 0.5f, {1, 1, 1});
+                if (speeds.empty()) return by * share;
+                const auto& speed = speeds[static_cast<std::size_t>(step)];
+                return Vec3{speed[0] * by.x, speed[1] * by.y, speed[2] * by.z};
+            };
+
+            std::vector<std::array<float, 3>> reached{{0, 0, 0}};
+            Vec3 sum;
+            for (int i = 1; i <= LifeIntegralSteps; ++i) {
+                sum = sum + (speedAt(i - 1) + speedAt(i)) * (0.5f / LifeIntegralSteps);
+                reached.push_back({sum.x, sum.y, sum.z});
             }
-            return sums;
+            return reached;
         }
 
         // Every particle parameter distribution an emitter's modules name, by the tool's reference and path.
@@ -261,8 +264,7 @@ namespace MatchLedger::Effects::Detail {
         }
 
         // An instance's colour parameter. A time-varying instance's parameter with a curve takes the curve, whatever its
-        // constant says: the decals' team versions keep a stale constant (the enemy's venom pool green, its curve orange).
-        // The curve's start, as it shows when laid down.
+        // constant says, which is often stale. The curve's start, as it shows when laid down.
         std::optional<Tint> ParameterColor(const Json& members) {
             const Json& points = Members(Field(Members(Field(members, "parametervaluecurve")), "points"));
             if (!points.empty())
@@ -279,7 +281,7 @@ namespace MatchLedger::Effects::Detail {
             std::string name = material;
             for (int depth = 0; depth < Deepest && !name.empty() && name != "none"; ++depth) {
                 auto found = FindObject(call, name, "MaterialInstanceConstant");
-                for (const char* objectClass : {"MaterialInstanceTimeVarying", "Material", "DecalMaterial"})
+                for (const char* objectClass : {"MaterialInstanceTimeVarying", "Material"})
                     if (!found) found = FindObject(call, name, objectClass);
                 if (!found) break;
                 opened.insert(found->package);
@@ -665,14 +667,29 @@ namespace MatchLedger::Effects::Detail {
                     emitter.meshRotationRate = CurveIn(p, "startrotationrate");
                 } else if (kind == "particlemodulemeshrotationratemultiplylife") {
                     emitter.meshRotationRateLife = CurveIn(p, "lifemultiplier");
+                } else if (kind == "particlemodulebeamsource") {
+                    emitter.beamSource.at = CurveIn(p, "source");
+                    emitter.beamSource.stays = Flag(Field(p, "blocksource"), false);
+                } else if (kind == "particlemodulebeamtarget") {
+                    emitter.beamTarget.at = CurveIn(p, "target");
+                    emitter.beamTarget.stays = Flag(Field(p, "blocktarget"), false);
+                    // A point in the world only makes sense as one the game sets for each effect, by the parameter that feeds it
+                    // or the actor it names.
+                    emitter.reaches = Flag(Field(p, "btargetabsolute"), false) ? Emitter::Reaches::Given : Emitter::Reaches::Own;
+                } else if (kind == "particlemodulebeammodifier") {
+                    const bool target = Has(TextValue(Field(p, "modifiertype")), "target");
+                    if (Flag(Field(Members(Field(p, "positionoptions")), "bmodify"), false)) (target ? emitter.beamTarget : emitter.beamSource).added = CurveIn(p, "position");
                 } else if (kind == "particlemodulebeamnoise") {
+                    if (!Flag(Field(p, "blowfreq_enabled"), false)) return;
                     auto& noise = emitter.noise;
-                    noise.points = std::clamp(static_cast<int>(Number(Field(p, "frequency"), 0)), 0, MostBeamPieces / 2);
-                    noise.fewest = Flag(Field(p, "blowfreq_enabled"), false) ? std::clamp(static_cast<int>(Number(Field(p, "frequency_lowrange"), 0)), 0, noise.points) : noise.points;
+                    noise.points = std::clamp(static_cast<int>(Number(Field(p, "frequency"), 0)), 0, MostBeamPieces);
+                    const int fewest = static_cast<int>(Number(Field(p, "frequency_lowrange"), 0));
+                    noise.fewest = fewest > 0 ? (std::min)(fewest, noise.points) : noise.points;
                     noise.range = CurveIn(p, "noiserange");
-                    noise.rangeScale = FloatAt(CurveIn(p, "noiserangescale"), 0, 0.5f, 1);
-                    noise.speed = Length(VectorAt(CurveIn(p, "noisespeed"), 0, 0.5f, {}));
-                    if (!noise.range.Present()) noise.points = 0;
+                    noise.rangeScale = CurveIn(p, "noiserangescale");
+                    noise.lasts = (std::max)(Number(Field(p, "noiselocktime"), 0), 0.0f);
+                    noise.each = Number(Field(p, "frequencydistance"), 0);
+                    if (Flag(Field(p, "bapplynoisescale"), false)) noise.shortScale = CurveIn(p, "noisescale");
                 } else if (kind == "particlemodulesubuv") {
                     emitter.subImage = CurveIn(p, "subimageindex");
                 } else if (kind == "particlemodulesubuvmovie") {
@@ -808,19 +825,17 @@ namespace MatchLedger::Effects::Detail {
                     emitter.kind = Kind::Beam;
                     emitter.beamCount = std::clamp(static_cast<int>(Number(Field(data, "maxbeamcount"), 1)), 1, MostBeams);
                     emitter.alwaysOn = Flag(Field(data, "balwayson"), false);
-                    emitter.beamDistance = CurveIn(data, "distance");
+                    emitter.beamAhead = FloatAt(CurveIn(data, "distance"), 0, 0.5f, 25);
+                    emitter.beamSpeed = Number(Field(data, "speed"), 10);
                     // The engine's default is no taper, which cooked data leaves out.
                     const std::string taperMethod = TextValue(Field(data, "tapermethod"));
                     emitter.tapers = !taperMethod.empty() && !Has(taperMethod, "none");
                     emitter.taper = CurveIn(data, "taperfactor");
-                    // Without interpolation points the engine draws one straight piece, tapered at its two ends only.
-                    emitter.beamPieces = std::clamp(static_cast<int>(Number(Field(data, "interpolationpoints"), 0)), 1, MostBeamPieces);
-                    emitter.sheets = std::clamp(static_cast<int>(Number(Field(data, "sheets"), 1)), 1, 4);
+                    emitter.taperScale = CurveIn(data, "taperscale");
+                    emitter.beamPieces = std::clamp(static_cast<int>(Number(Field(data, "interpolationpoints"), 0)), 0, MostBeamPieces);
+                    constexpr int MostSheets = 8;
+                    emitter.sheets = std::clamp(static_cast<int>(Number(Field(data, "sheets"), 1)), 1, MostSheets);
                     emitter.tileDistance = Number(Field(data, "texturetiledistance"), 0);
-                    // A tile count of 0, as Kinessa's tracers have, draws the image once: taken as is, the whole beam showed
-                    // only the image's first edge, which their materials fade out.
-                    const float tiles = Number(Field(data, "texturetile"), 1);
-                    emitter.tiles = tiles > 0 ? tiles : 1;
                 } else if (!type.empty()) {
                     return;
                 }
@@ -872,6 +887,8 @@ namespace MatchLedger::Effects::Detail {
                 meshMaterials.clear();
                 for (const auto& module : Child(lod, "modules"))
                     if (module.is_object()) Module(emitter, module);
+                // A beam of a set length takes no target.
+                if (Has(TextValue(Field(data, "beammethod")), "distance")) emitter.reaches = Emitter::Reaches::Ahead;
                 const std::string material = TextValue(Field(required, "material"));
                 bool drawn = false;
                 if (emitter.kind == Kind::Mesh) {
@@ -880,8 +897,9 @@ namespace MatchLedger::Effects::Detail {
                     emitter.material = MaterialOf(material);
                     drawn = emitter.material >= 0;
                 }
-                // One with nothing to draw goes, unless its particles raise events others answer: it is kept unseen.
-                if (!drawn && emitter.raises.empty()) return;
+                // One with nothing to draw goes, unless its particles raise events others answer or it is a beam others may
+                // sit at the end of: it is kept unseen.
+                if (!drawn && emitter.raises.empty() && emitter.kind != Kind::Beam) return;
                 emitter.unseen = !drawn;
                 const std::string interpolation = TextValue(Field(required, "interpolationmethod"));
                 const bool subImages = emitter.framesX * emitter.framesY > 1 && !interpolation.empty() && !Has(interpolation, "none");
@@ -906,8 +924,10 @@ namespace MatchLedger::Effects::Detail {
                 if (!emitter.velocityLifeAbsolute) emitter.velocityLifeIntegral = LifeIntegral(emitter.velocityLife);
                 emitter.rotationLifeIntegral = LifeIntegral(emitter.rotationRateLife);
                 emitter.meshRotationLifeIntegral = LifeIntegral(emitter.meshRotationRateLife);
+                const Curve speedLife = emitter.velocityLifeAbsolute ? Curve{} : emitter.velocityLife;
+                if (emitter.acceleration.Present() && speedLife.Present()) emitter.accelerationReach = ReachOf({}, speedLife);
                 emitter.accelerationLifeSpeed = LifeIntegral(emitter.accelerationLife);
-                emitter.accelerationLifeReach = SumOf(emitter.accelerationLifeSpeed);
+                if (emitter.accelerationLife.Present()) emitter.accelerationLifeReach = ReachOf(emitter.accelerationLifeSpeed, speedLife);
                 system.collides = system.collides || emitter.collision.on;
                 system.emitters.push_back(std::move(emitter));
                 byName.try_emplace(Lower(name), system.emitters.size() - 1);
@@ -922,6 +942,15 @@ namespace MatchLedger::Effects::Detail {
                         if (found == byName.end() || found->second == index) continue;
                         const Emitter& from = system.emitters[found->second];
                         Emitter& to = system.emitters[index];
+                        if (from.kind == Kind::Beam) {
+                            // Whose particle the engine keeps at its target (UParticleModuleTypeDataBeam2::Update).
+                            to.onBeamsEnd = true;
+                            to.reaches = from.reaches;
+                            to.beamSource = from.beamSource;
+                            to.beamTarget = from.beamTarget;
+                            to.beamAhead = from.beamAhead;
+                            continue;
+                        }
                         to.startLocations = from.startLocations;
                         to.spheres = from.spheres;
                         to.cylinders = from.cylinders;
@@ -961,31 +990,9 @@ namespace MatchLedger::Effects::Detail {
             };
 
             for (Emitter& emitter : system.emitters)
-                if (!emitter.raises.empty() && !drawn(emitter)) emitter.unseen = true;
-            std::erase_if(system.emitters, [&](const Emitter& emitter) { return !emitter.unseen && !drawn(emitter); });
-        }
-
-        // The game's ring packs hold a quarter of a ring in each colour channel, its middle at the image's far corner: a thin
-        // rim that fades inward in red, which is the one taken, as the decal materials' own choice can't be read.
-        Image WholeRing(const Image& decoded) {
-            Image whole;
-            if (decoded.mips.empty()) return whole;
-            const Mip& quarter = decoded.mips.front();
-            Mip level{ImageSize, ImageSize, std::vector<std::uint8_t>(ImageSize * ImageSize * 4)};
-            for (unsigned y = 0; y < ImageSize; ++y)
-                for (unsigned x = 0; x < ImageSize; ++x) {
-                    const float px = std::abs((static_cast<float>(x) + 0.5f) / ImageSize * 2 - 1) / DecalFill, py = std::abs((static_cast<float>(y) + 0.5f) / ImageSize * 2 - 1) / DecalFill;
-                    std::uint8_t value = 0;
-                    if (px < 1 && py < 1) {
-                        const unsigned sx = (std::min)(quarter.width - 1, static_cast<unsigned>((1 - px) * static_cast<float>(quarter.width))), sy = (std::min)(quarter.height - 1, static_cast<unsigned>((1 - py) * static_cast<float>(quarter.height)));
-                        value = quarter.rgba[(static_cast<std::size_t>(sy) * quarter.width + sx) * 4];
-                    }
-                    std::uint8_t* pixel = &level.rgba[(static_cast<std::size_t>(y) * ImageSize + x) * 4];
-                    pixel[0] = pixel[1] = pixel[2] = value;
-                    pixel[3] = 255;
-                }
-            whole.mips.push_back(std::move(level));
-            return whole;
+                if (!drawn(emitter)) emitter.unseen = true;
+            // What sits at a beam's end has all it needs of that beam by now.
+            std::erase_if(system.emitters, [](const Emitter& emitter) { return emitter.unseen && emitter.raises.empty(); });
         }
 
         // Whether the system names emitters its package doesn't hold: the cook leaves those Startup.upk has out of the
@@ -1118,100 +1125,6 @@ namespace MatchLedger::Effects::Detail {
         system->delayLow = Flag(Field(own, "busedelayrange"), false) ? std::clamp(Number(Field(own, "delaylow"), 0), 0.0f, system->delay) : system->delay;
         for (const auto& emitter : system->emitters)
             system->longest = (std::max)(system->longest, OneOffSpawning(*system, emitter, system->delay) + LongestLife(emitter));
-        return system->emitters.empty() ? nullptr : system;
-    }
-
-    // ---- Decals ----
-
-    // "decal:<width>|<height>|<everyone>|<owner>|<friendly>|<enemy>", as InternDecal writes it.
-
-    std::optional<DecalFiles> ReadDecal(const Call& call, const std::string& name) {
-        std::vector<std::string> parts(1);
-        for (const char c : name.substr(DecalPrefix.size())) {
-            if (c == '|') {
-                parts.emplace_back();
-            } else {
-                parts.back().push_back(c);
-            }
-        }
-        if (parts.size() != 6) return std::nullopt;
-        DecalFiles files;
-        files.width = std::strtof(parts[0].c_str(), nullptr);
-        files.height = std::strtof(parts[1].c_str(), nullptr);
-        constexpr std::uint8_t Channels[] = {0, static_cast<std::uint8_t>(Channel::Owner), static_cast<std::uint8_t>(Channel::Friendly), static_cast<std::uint8_t>(Channel::Enemy)};
-        std::set<std::string> opened;
-        const auto find = [&](const std::string& material, std::initializer_list<const char*> classes) {
-            std::optional<Found> found;
-            for (const char* objectClass : classes)
-                if (!found) found = FindObject(call, material, objectClass);
-            if (found) opened.insert(found->package);
-            return found;
-        };
-
-        for (std::size_t each = 0; each < std::size(Channels); ++each) {
-            const std::string& material = parts[2 + each];
-            const auto found = material.empty() ? std::nullopt : find(material, {"MaterialInstanceConstant", "MaterialInstanceTimeVarying", "DecalMaterial", "Material"});
-            if (!found) continue;
-            auto reply = call("material.preview", {{"path", found->package}, {"index", found->index}});
-            if (!reply.error.empty()) continue;
-            DecalFiles::Variant variant;
-            variant.channels = Channels[each];
-            variant.material = material;
-            for (const auto& texture : reply.result.value("textures", Json::array())) {
-                const auto png = texture.find("png");
-                if (png == texture.end() || !png->is_object() || !png->contains("$bin") || png->at("$bin").get<std::size_t>() >= reply.payloads.size()) continue;
-                variant.png = std::move(reply.payloads[png->at("$bin").get<std::size_t>()]);
-                variant.mirrored = Has(Lower(texture.value("path", std::string())), "mirror");
-                break;
-            }
-            if (variant.png.empty()) continue;
-            // A team's version differs in its colour parameter, as the effects' materials do.
-            if (const auto tint = ReadTint(call, material, opened)) variant.tint = *tint;
-            const Json chain = reply.result.value("chain", Json::array());
-            if (const auto base = chain.empty() ? std::nullopt : find(chain.back().value("object", std::string()), {"DecalMaterial", "Material"})) {
-                auto object = call("object.get", {{"path", base->package}, {"index", base->index}});
-                if (object.error.empty()) variant.additive = Has(TextValue(Field(Properties(object.result), "blendmode")), "additive");
-            }
-            files.variants.push_back(std::move(variant));
-        }
-        for (const auto& package : opened)
-            call("package.close", {{"path", package}});
-        if (files.variants.empty() || files.width <= 0 || files.height <= 0) return std::nullopt;
-        return files;
-    }
-
-    // One flat picture per material, lying across the placement's up for as long as the effect stands.
-    std::shared_ptr<const System> BuildDecal(const DecalFiles& files) {
-        Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
-        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) throw std::runtime_error("codecs");
-        auto system = std::make_shared<System>();
-        system->ground = true;
-        system->longest = EndlessSpawning + EndlessLife;
-        for (const auto& variant : files.variants) {
-            const Image decoded = DecodeImage(factory.Get(), variant.png.data(), variant.png.size());
-            if (decoded.mips.empty()) continue;
-            Material material;
-            material.name = variant.material;
-            material.described = true;
-            material.blend = variant.additive ? Blend::Additive : Blend::Translucent;
-            material.tint = variant.tint;
-            material.image = static_cast<int>(system->images.size());
-            system->images.push_back(variant.mirrored ? Square(WholeRing(decoded), 0) : Square(decoded, -1));
-            const float fill = variant.mirrored ? DecalFill : 1;
-            Emitter emitter;
-            emitter.channels = variant.channels;
-            emitter.material = static_cast<int>(system->materials.size());
-            emitter.facing = Facing::LockedFacing;
-            emitter.lockAxis = 2;
-            emitter.localSpace = true;
-            emitter.killOnDeactivate = true;
-            emitter.loops = 1;
-            emitter.bursts.push_back({1, -1, 0});
-            emitter.endless = true;
-            emitter.startSize = Curve{{files.width / fill, files.height / fill, 1}, 3, 1};
-            system->materials.push_back(std::move(material));
-            system->emitters.push_back(std::move(emitter));
-        }
         return system->emitters.empty() ? nullptr : system;
     }
 

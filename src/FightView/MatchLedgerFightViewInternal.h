@@ -24,6 +24,7 @@
 #include "Assets/MatchLedgerChampionLook.h"
 #include "Assets/MatchLedgerGameFiles.h"
 #include "FightView/MatchLedgerD3D11Util.h"
+#include "FightView/MatchLedgerDecals.h"
 #include "FightView/MatchLedgerEffectsGpu.h"
 #include "FightView/MatchLedgerFightView.h"
 #include "FightView/MatchLedgerMapEffects.h"
@@ -51,8 +52,16 @@ namespace MatchLedger::FightView::Detail {
     inline constexpr float LookFarPlane = 9000;
     // Eyes get close to walls.
     inline constexpr float EyesNearPlane = 0.1f;
-    // Hands come right up to the eye, with nothing else in the depth buffer to share its range.
+    // Hands come right up to the eye, with nothing but what plays on them in the depth buffer to share its range.
     inline constexpr float HandsNearPlane = 0.02f, HandsFarPlane = 100;
+
+    // Which of a picture's effects are drawn at once, each against a depth buffer of its own.
+    enum class EffectPass {
+        World,
+        Lens,
+        Hands
+    };
+
     // The pawn's collision cylinder, in map metres.
     inline constexpr float CapsuleRadius = 0.35f, CapsuleHalfHeight = 0.68f;
     inline constexpr std::uint64_t IdleReleaseMs = 30000;
@@ -430,6 +439,7 @@ namespace MatchLedger::FightView::Detail {
         void UnbindLitInputs();
         void WriteScene(const EyeFrame& eye, float aspect);
         MapLight::Light LightAt(const Position& where, MapLight::Receiver receiver, bool ownSunlight = true);
+        MapLight::Light PawnLight(const std::optional<LightFade>& lit, const Position& otherwise);
         void WriteModelLight(const MapLight::Light& light, const Glow& glow, Float3 at, std::span<const PointLight> lights, Float3 origin = {});
         HRESULT CreateGameShadingObjects(const CompiledShaders& compiled);
         [[nodiscard]] bool GameShading() const;
@@ -456,7 +466,7 @@ namespace MatchLedger::FightView::Detail {
         ID3D11ShaderResourceView* FinishedView() const;
         bool SetModelsApart(int width, int height);
         bool Desaturate(float amount, int width, int height);
-        void DrawLook(const Camera& camera, float aspect, int width, int height);
+        void DrawLook(const Camera& camera, std::span<const Effects::Placement> effects, float aspect, int width, int height);
         void UploadModels(std::span<const Actor> actors, const Hands* hands);
         bool UploadBody(const std::shared_ptr<const ChampionModel::Body>& mesh, std::chrono::steady_clock::time_point started);
         void AdoptMadeBody(GpuBody& gpu);
@@ -518,7 +528,9 @@ namespace MatchLedger::FightView::Detail {
         void DrawShots(std::span<const ShotShape> shots);
         void DrawProps();
         bool EffectsArrived(std::span<const Effects::Placement> effects) const;
-        void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, bool foreground);
+        EffectsGpu::Renderer& EffectsRenderer();
+        EffectsGpu::Targets EffectsTargets(int width, int height) const;
+        void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass);
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
         bool WriteHandInstances(const EyeFrame& eye, std::size_t armsEntries, float lowered);
@@ -562,6 +574,7 @@ namespace MatchLedger::FightView::Detail {
         std::vector<PlacedProp> propScratch_;
         UINT propCapacity_ = 0;
         std::unique_ptr<EffectsGpu::Renderer> effects_;
+        Decals::Layer decals_;
         Effects::Frame effectFrame_;
         std::vector<std::shared_ptr<const Effects::System>> effectSystems_;
         std::vector<Effects::Placement> lastEffects_;

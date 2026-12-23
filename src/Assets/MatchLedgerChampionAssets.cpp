@@ -880,6 +880,7 @@ namespace MatchLedger::ChampionAssets {
                 float fastest = 0; // The speed the tree's roll turns at its full rate at.
                 bool supportIsBooster = false;
                 std::uint8_t abilityGunEquip = 0;
+                std::uint32_t haltingDashes = 0;
                 try {
                     PackageFiles packages;
                     clipEffects = ReadClipEffects(packages, *job.set, look);
@@ -898,6 +899,7 @@ namespace MatchLedger::ChampionAssets {
                     supportChargeSeconds = ChargeSecondsOf(support);
                     supportIsBooster = Lower(FormClassOf(call, support)) == "tgdeviceform_booster";
                     abilityGunEquip = AbilityGunEquipOf(call, bot);
+                    haltingDashes = HaltingDashesOf(call, bot);
                     if (!facts.slots.roll.joint.empty()) {
                         // TgPawn_Yagorath.GetTravelFormSpeedMultPercent: her speed's multiple of the bot's own over the most it gets to.
                         const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"m_travelformmaxspeedmult"});
@@ -905,8 +907,8 @@ namespace MatchLedger::ChampionAssets {
                         if (most != defaults.end() && most->second.is_number()) fastest = FloatOf(bot, "DEFAULT_SPEED") * most->second.get<float>();
                     }
                 } catch (const std::exception&) {
-                    // A charged shot then plays the stance's own clip, the booster's clips stay out, and nothing rolls or
-                    // spins with the weapon's form.
+                    // A charged shot then plays the stance's own clip, the booster's clips stay out, nothing rolls or spins
+                    // with the weapon's form, and no dash ends in a landing.
                 }
                 std::scoped_lock lock(mutex_);
                 const auto entry = entries_.find(look);
@@ -916,6 +918,7 @@ namespace MatchLedger::ChampionAssets {
                 model->moves.tree.chargeSeconds = chargeSeconds;
                 model->moves.tree.supportChargeSeconds = supportChargeSeconds;
                 model->moves.tree.abilityGunEquip = abilityGunEquip;
+                model->moves.tree.haltingDashes = haltingDashes;
                 if (fastest > 0) model->moves.roll.degreesPerUnit = model->moves.roll.degreesPerSecond / fastest;
                 if (supportIsBooster) model->moves.tree.flyingEquip = ChampionMoves::SupportEquipSlot;
                 model->moves.scales = ChampionMoves::FindScales(*model->clips, facts.scales, model->moves.abilities, model->moves.postures, model->moves.treePostures, model->moves.stance);
@@ -1054,6 +1057,7 @@ namespace MatchLedger::ChampionAssets {
                 Found mesh, set;
                 std::string seat;
                 std::vector<std::uint8_t> body, clips, rider;
+                std::vector<ChampionMoves::ScaleNames> riderScales;
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
                 Limits limits;
                 Baked::Steady steady;
@@ -1101,7 +1105,7 @@ namespace MatchLedger::ChampionAssets {
             // A mount that can't be read stays null, and its champion rides on foot as before.
             void LoadMount(const Call& call, const Look& look, int mountSkin, unsigned generation) {
                 std::shared_ptr<const Model> model;
-                Found body;
+                WornBody rider;
                 Limits limits;
                 {
                     std::scoped_lock lock(mutex_);
@@ -1109,7 +1113,7 @@ namespace MatchLedger::ChampionAssets {
                     const auto found = wornBodies_.find(look);
                     if (generation != generation_ || entry == entries_.end() || !entry->second.model || found == wornBodies_.end()) return;
                     model = entry->second.model;
-                    body = found->second.mesh;
+                    rider = found->second;
                     limits = limits_;
                 }
                 const std::string kept = Baked::Key("mount", look, mountSkin, limits);
@@ -1117,7 +1121,7 @@ namespace MatchLedger::ChampionAssets {
                 auto files = std::make_shared<MountFiles>();
                 files->limits = limits;
                 try {
-                    files->mount = ReadMountFiles(call, look, mountSkin, body, generation, *files);
+                    files->mount = ReadMountFiles(call, look, mountSkin, rider, generation, *files);
                 } catch (const std::exception&) {
                     files->mount = nullptr;
                 }
@@ -1136,7 +1140,7 @@ namespace MatchLedger::ChampionAssets {
                 });
             }
 
-            std::shared_ptr<Mount> ReadMountFiles(const Call& call, const Look& look, int mountSkin, const Found& body, unsigned generation, MountFiles& files) {
+            std::shared_ptr<Mount> ReadMountFiles(const Call& call, const Look& look, int mountSkin, const WornBody& rider, unsigned generation, MountFiles& files) {
                 OpenTables(call);
                 const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                 if (!bot.is_object()) return nullptr;
@@ -1164,13 +1168,14 @@ namespace MatchLedger::ChampionAssets {
                 const auto known = Known(bodies_, *mesh, generation, BodyKept(*mesh, files.limits));
                 if (!known) files.body = ReadMesh(call, *mesh, files.limits.lod, files.limits.textures.largest);
                 if (mount->kind != MountKind::Seat) mount->kind = KindOfSkeleton(known ? RootJointName(*known) : RootJointName(files.body));
-                const auto rider = FindRiderSet(call, bot, mount->kind);
-                if (!rider) return nullptr;
+                const auto riderSet = FindRiderSet(call, bot, mount->kind);
+                if (!riderSet) return nullptr;
                 if (!Known(mountClips_, std::pair(*set, *mesh), generation, MountClipsKept(*set, *mesh, files.limits))) files.clips = ReadClips(call, *set, *mesh);
-                if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *rider, body);
+                if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *riderSet, rider.mesh);
                 mount->sockets = AlignedSockets(call, *mesh, *mesh);
+                PackageFiles packages;
+                if (const auto tree = rider.tree ? FindResource(call, rider.tree, "AnimTree") : std::nullopt) files.riderScales = ReadRiderScales(packages, *riderSet, *tree, mount->kind, mountSkin);
                 try {
-                    PackageFiles packages;
                     files.clipEffects = ReadClipEffects(packages, *set, {0, mountSkin, 0, {}});
                 } catch (const std::exception&) {
                     // Its clips then start no effects.
@@ -1189,8 +1194,8 @@ namespace MatchLedger::ChampionAssets {
                 }
                 call("package.close", {{"path", mesh->package}});
                 call("package.close", {{"path", set->package}});
-                call("package.close", {{"path", rider->package}});
-                call("package.close", {{"path", body.package}});
+                call("package.close", {{"path", riderSet->package}});
+                call("package.close", {{"path", rider.mesh.package}});
 
                 const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"m_fmountzoomoverride", "m_fmountscaleoverride"});
                 const auto number = [&defaults](const char* name) {
@@ -1213,8 +1218,9 @@ namespace MatchLedger::ChampionAssets {
                 mount.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, files.limits.textures, files.limits.materialQuality, files.limits.skyLight)); });
                 mount.clips = Shared(mountClips_, std::pair(files.set, files.mesh), generation, MountClipsKept(files.set, files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clips), *mount.body, nullptr, ChampionModel::Viewpoint::ThirdPerson, std::span(&files.seat, 1)); });
                 mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get()); });
-                mount.moves = ChampionMoves::FindRide(*mount.clips);
-                mount.riderMoves = ChampionMoves::FindRide(*mount.riderClips);
+                mount.moves = ChampionMoves::FindMountRide(*mount.clips, mount.kind == MountKind::Seat);
+                mount.riderMoves = ChampionMoves::FindRiderRide(*mount.riderClips, mount.moves);
+                mount.riderScales = ChampionMoves::FindScales(*mount.riderClips, files.riderScales);
                 if (!files.seat.empty()) mount.seat = mount.clips->FindJoint(files.seat);
                 if (mount.moves.stance.idle < 0 || mount.riderMoves.stance.idle < 0 || (mount.kind == MountKind::Seat && mount.seat < 0)) return nullptr;
                 for (auto& [name, effect] : files.clipEffects) {
@@ -1406,6 +1412,7 @@ namespace MatchLedger::ChampionAssets {
                 TreeFacts tree;
                 float chargeSeconds = 0, supportChargeSeconds = 0;
                 std::uint8_t abilityGunEquip = 0;
+                std::uint32_t haltingDashes = 0;
                 std::optional<ChampionModel::ShownOnDemand> onDemand; // Of the held model.
                 std::vector<std::pair<std::string, CameraKick>> kicks;
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
@@ -1517,9 +1524,7 @@ namespace MatchLedger::ChampionAssets {
                 const std::string pawnClass = Lower(pawnName.substr(pawnName.rfind('.') + 1));
                 std::vector<int> assemblies = {IntOf(bot, "CORE_ASM_ID"), IntOf(bot, "BODY_ASM_ID")};
                 const auto swaps = SkinEffectSwaps(call, look);
-                // The weapon's place in assemblies, and the assembly its skin wears, whose mesh holds the sockets.
-                std::size_t weaponAt = SIZE_MAX;
-                int wornWeapon = 0;
+                std::size_t weaponAt = SIZE_MAX; // In assemblies.
                 SetupGroups weaponSetUp;
                 // The third-person clips are exported against the worn body, whose joints the sockets are put in terms of.
                 const auto bodyMesh = FindWornMesh(call, IntOf(bot, "BODY_ASM_ID"), look.skin);
@@ -1533,8 +1538,6 @@ namespace MatchLedger::ChampionAssets {
                         if (IntOf(property, "PROP_ID") == RangeProperty) return FloatOf(property, "BASE_VALUE", 0) * UnitsPerTableUnit;
                     return 0.0f;
                 };
-                // Table slot, equip slot.
-                constexpr std::array<std::pair<int, std::uint8_t>, 3> SupportSlots = {{{500, 12}, {502, 14}, {998, 18}}};
                 struct SupportForm {
                     int slot;
                     std::uint8_t equip;
@@ -1563,7 +1566,6 @@ namespace MatchLedger::ChampionAssets {
                     if (const int model = IntOf(device, ThirdPersonModel)) {
                         if (slot == WeaponSlot && weaponAt == SIZE_MAX) {
                             weaponAt = assemblies.size();
-                            wornWeapon = WornAssembly(call, model, look.weaponSkin);
                             weaponSetUp = WeaponSetupGroups(call, device);
                         }
                         assemblies.push_back(model);
@@ -1579,14 +1581,14 @@ namespace MatchLedger::ChampionAssets {
                 for (std::size_t which = 0; which < assemblies.size(); ++which) {
                     const int assembly = assemblies[which];
                     constexpr std::size_t OwnAssemblies = 2; // The core and the body lead the list.
-                    const Json row = assembly ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly) : Json();
+                    const Json row = AssemblyWithEffects(call, WornAssembly(call, assembly, look));
                     if (!row.is_object()) continue;
-                    // The rows' sockets are the assembly's own mesh's, read once something asks for them.
+                    // The rows' sockets are the worn assembly's own mesh's, read once something asks for them.
                     std::optional<std::map<std::string, MeshSocket>> sockets;
                     const auto socketOf = [&](const std::string& name) -> const MeshSocket* {
                         if (!sockets) {
-                            auto mesh = which == weaponAt ? FindMesh(call, wornWeapon) : std::nullopt;
-                            if (!mesh) mesh = FindResource(call, IntOf(row, "MESH_RES_ID"), "SkeletalMesh");
+                            auto mesh = FindResource(call, IntOf(row, "MESH_RES_ID"), "SkeletalMesh");
+                            if (!mesh) mesh = FindMesh(call, assembly);
                             sockets = mesh ? AlignedSockets(call, *mesh, bodyMesh ? *bodyMesh : *mesh) : std::map<std::string, MeshSocket>();
                             if (mesh) call("package.close", {{"path", mesh->package}});
                         }
@@ -1614,12 +1616,8 @@ namespace MatchLedger::ChampionAssets {
                             added.when = when;
                             added.beamTarget = beamTarget.value_or(0);
                             added.beamNeedsTarget = beamTarget.has_value();
-                            if (onMesh) {
-                                added.joint = onMesh->joint;
-                                added.offset = onMesh->offset;
-                                added.facing = onMesh->facing;
-                            }
-                            if (std::none_of(list.begin(), list.end(), [&added](const AbilityEffect& other) { return other.placed == added.placed && other.socket == added.socket && other.joint == added.joint && other.offset == added.offset && other.when == added.when && other.beamTarget == added.beamTarget; })) list.push_back(added);
+                            if (onMesh) added.onMesh = *onMesh;
+                            if (std::none_of(list.begin(), list.end(), [&added](const AbilityEffect& other) { return other.placed == added.placed && other.socket == added.socket && other.onMesh.joint == added.onMesh.joint && other.onMesh.offset == added.onMesh.offset && other.when == added.when && other.beamTarget == added.beamTarget; })) list.push_back(added);
                         }
                     };
                     // Beams a form's script makes from an effect of its own (a TgBeamHelper) rather than a display group,
@@ -1686,7 +1684,7 @@ namespace MatchLedger::ChampionAssets {
                 // The first-person held model's rows for each ability's and support device's slot, and those its form's script
                 // turns on there, as Imani's flame cannon.
                 const Json heldOwn = HeldDevice(call, bot, FirstPersonModel);
-                const Json heldOwnRow = heldOwn.is_object() && IntOf(heldOwn, FirstPersonModel) ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(heldOwn, FirstPersonModel)) : Json();
+                const Json heldOwnRow = heldOwn.is_object() ? AssemblyWithEffects(call, WornAssembly(call, IntOf(heldOwn, FirstPersonModel), look)) : Json();
                 for (const auto& effect : heldOwnRow.is_object() ? heldOwnRow.value("DATA_SET_ASM_MESH_FXS", Json::array()) : Json::array()) {
                     using When = AbilityEffect::When;
                     const int rowSlot = IntOf(effect, "SLOT_VALUE_ID");
@@ -2228,7 +2226,8 @@ namespace MatchLedger::ChampionAssets {
             }
 
             // A mesh's sockets in terms of the joints of the clips exported against another mesh (or the same one), each mesh's
-            // joints read once.
+            // joints read once. The game hangs a held weapon on the body's bones of the same names, so it is the posed mesh's
+            // bind pose that counts for both; a weapon's own often turns those bones another way.
             MeshSockets AlignedSockets(const Call& call, const Found& socketMesh, const Found& exportedMesh) {
                 MeshSockets sockets = SocketsOf(call, socketMesh);
                 if (sockets.empty()) return sockets;
@@ -2241,7 +2240,7 @@ namespace MatchLedger::ChampionAssets {
                     std::scoped_lock lock(readsMutex_);
                     return known.try_emplace(mesh, std::move(axes)).first->second;
                 };
-                const JointAxes engine = cached(engineAxes_, socketMesh, [&] { return EngineJointAxes(socketMesh); });
+                const JointAxes engine = cached(engineAxes_, exportedMesh, [&] { return EngineJointAxes(exportedMesh); });
                 const JointAxes exported = cached(exportedAxes_, exportedMesh, [&] { return ExportedJointAxes(call, exportedMesh); });
                 AlignSockets(sockets, engine, exported);
                 return sockets;
@@ -2302,6 +2301,7 @@ namespace MatchLedger::ChampionAssets {
                 files.chargeSeconds = ChargeSecondsOf(device);
                 files.supportChargeSeconds = ChargeSecondsOf(SupportDeviceOf(call, bot));
                 files.abilityGunEquip = AbilityGunEquipOf(call, bot);
+                files.haltingDashes = HaltingDashesOf(call, bot);
                 try {
                     PackageFiles packages;
                     files.kicks = ReadFromSets(packages, sets, [&](const Found& set) { return ReadCameraKicks(packages, set); });
@@ -2322,7 +2322,8 @@ namespace MatchLedger::ChampionAssets {
                 const std::string pawnName = resourceName(IntOf(bot, "PAWN_CLASS_RES_ID"));
                 const std::string pawnClass = Lower(pawnName.substr(pawnName.rfind('.') + 1));
                 const auto setUp = WeaponSetupGroups(call, device);
-                for (const auto& effect : assembly.value("DATA_SET_ASM_MESH_FXS", Json::array())) {
+                const Json shown = AssemblyWithEffects(call, wornAssembly);
+                for (const auto& effect : shown.is_object() ? shown.value("DATA_SET_ASM_MESH_FXS", Json::array()) : Json::array()) {
                     const std::string group = Lower(resourceName(IntOf(effect, "DISPLAY_GROUP_RES_ID")));
                     const auto ammoShare = AmmoShareOf(group);
                     const auto when = ammoShare ? HeldWhen::AmmoAbove : HeldWhenOf(group, pawnClass, setUp.held);
@@ -2367,7 +2368,9 @@ namespace MatchLedger::ChampionAssets {
                 hands.moves.tree.chargeSeconds = files.chargeSeconds;
                 hands.moves.tree.supportChargeSeconds = files.supportChargeSeconds;
                 hands.moves.tree.abilityGunEquip = files.abilityGunEquip;
+                hands.moves.tree.haltingDashes = files.haltingDashes;
                 hands.moves.scales = ChampionMoves::FindScales(*hands.clips, files.tree.scales, hands.moves.abilities, {}, hands.moves.treePostures);
+                hands.moves.splits = ChampionMoves::FindSplits(*hands.clips, files.tree.slots, hands.moves);
                 for (auto& [name, kick] : files.kicks) {
                     kick.clip = hands.clips->Find(name);
                     if (kick.clip >= 0) hands.kicks.push_back(std::move(kick));

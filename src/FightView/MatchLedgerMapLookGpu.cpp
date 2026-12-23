@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include "FightView/MatchLedgerD3D11Util.h"
+#include "FightView/MatchLedgerFrustum.h"
 #include "Support/MatchLedgerStageProbe.h"
 
 namespace MatchLedger::MapLookGpu {
@@ -725,7 +726,7 @@ namespace MatchLedger::MapLookGpu {
         return true;
     }
 
-    void Renderer::Draw(const View& view, const Targets& targets, float seconds) {
+    void Renderer::Draw(const View& view, const Targets& targets, float seconds, const std::function<void()>& onSolid) {
         if (!lookupBuilt_) BuildLookup();
         seconds_ = seconds;
 
@@ -759,41 +760,25 @@ namespace MatchLedger::MapLookGpu {
         globals[9] = {seconds, seconds, seconds, seconds};
         context_->UpdateSubresource(globals_.Get(), 0, nullptr, globals.data(), 0, 0);
 
-        struct Plane {
-            float x, y, z, w;
-        };
-
-        Plane planes[6];
-        const auto& m = view.worldToClip;
-        const auto makePlane = [&m](int a, float sign, int b, Plane& plane) {
-            plane = {m[a][0] + sign * m[b][0], m[a][1] + sign * m[b][1], m[a][2] + sign * m[b][2], m[a][3] + sign * m[b][3]};
-            const float length = std::sqrt(plane.x * plane.x + plane.y * plane.y + plane.z * plane.z);
-            if (length > 0) plane = {plane.x / length, plane.y / length, plane.z / length, plane.w / length};
-        };
-
-        makePlane(3, 1, 0, planes[0]);
-        makePlane(3, -1, 0, planes[1]);
-        makePlane(3, 1, 1, planes[2]);
-        makePlane(3, -1, 1, planes[3]);
-        makePlane(2, 0, 0, planes[4]);
-        makePlane(3, -1, 2, planes[5]);
         WriteMovers();
-        const auto inView = [this, &planes](const Item& item) {
+        const auto inView = [this, frustum = Frustum(view.worldToClip)](const Item& item) {
             if (item.mover >= 0 && movers_[static_cast<std::size_t>(item.mover)].hidden) return false;
             const auto center = CenterOf(item);
-            for (const Plane& plane : planes)
-                if (plane.x * center[0] + plane.y * center[1] + plane.z * center[2] + plane.w < -item.radius) return false;
-            return true;
+            return frustum.Sees({center[0], center[1], center[2]}, item.radius);
+        };
+
+        const auto bindScene = [this] {
+            context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            const UINT stride = sizeof(MapLook::Vertex), offset = 0;
+            context_->IASetVertexBuffers(0, 1, vertices_.GetAddressOf(), &stride, &offset);
+            context_->IASetIndexBuffer(indices_.Get(), DXGI_FORMAT_R32_UINT, 0);
+            context_->VSSetConstantBuffers(0, 1, camera_.GetAddressOf());
+            context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
         };
 
         const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(targets.width), static_cast<float>(targets.height), 0, 1};
         context_->RSSetViewports(1, &viewport);
-        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const UINT stride = sizeof(MapLook::Vertex), offset = 0;
-        context_->IASetVertexBuffers(0, 1, vertices_.GetAddressOf(), &stride, &offset);
-        context_->IASetIndexBuffer(indices_.Get(), DXGI_FORMAT_R32_UINT, 0);
-        context_->VSSetConstantBuffers(0, 1, camera_.GetAddressOf());
-        context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
+        bindScene();
         context_->OMSetRenderTargets(1, &targets.linear, targets.depth);
         context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
@@ -805,6 +790,11 @@ namespace MatchLedger::MapLookGpu {
             if (!inView(items_[i])) continue;
             WriteLive(items_[i]);
             DrawItem(items_[i], bound);
+        }
+        if (onSolid) {
+            StageProbe::Mark(context_, "look-decals");
+            onSolid();
+            bindScene();
         }
 
         StageProbe::Mark(context_, "look-fog");
