@@ -427,26 +427,55 @@ namespace MatchLedger::Ui::Detail {
             CenterText(left, room, top + line * AmountScale, note, Palette::TextMuted, false, NoteScale);
         }
 
-        // The damage as one ring in the middle of `size`, a part for each ability with its icon and amount around it and
-        // its share on it. Pointing at a part or its icon puts its numbers in the middle.
+        struct RingPlace {
+            ImVec2 center;
+            float outer = 0;
+            std::vector<ImVec2> labels;
+        };
+
+        // The largest ring in `size` whose labels, each beside the middle of its part, still fit around it. Clear room
+        // is left only on the sides that have labels.
+        RingPlace PlaceRing(const std::vector<float>& middles, ImVec2 label, float labelGap, ImVec2 at, ImVec2 size) {
+            constexpr float Step = 2;
+            const float always = std::floor((std::min)(size.x * 0.5f - label.x, size.y * 0.5f - label.y) - labelGap);
+            const float diagonal = std::sqrt(label.x * label.x + label.y * label.y);
+            RingPlace place;
+            for (place.outer = std::floor((std::min)(size.x, size.y) * 0.5f);; place.outer = (std::max)(always, place.outer - Step)) {
+                std::vector<float> angles = middles;
+                const float nearest = place.outer + labelGap + (std::min)(label.x, label.y) * 0.5f;
+                SpreadAngles(angles, 2 * std::asin((std::min)(1.0f, diagonal / (2 * nearest))));
+
+                float above = place.outer;
+                float below = place.outer;
+                float beside = place.outer;
+                place.labels.clear();
+                for (const float angle : angles) {
+                    const ImVec2 toward = Direction(angle);
+                    const float reach = place.outer + labelGap + std::fabs(toward.x) * label.x * 0.5f + std::fabs(toward.y) * label.y * 0.5f;
+                    const ImVec2 middle(toward.x * reach, toward.y * reach);
+                    above = (std::max)(above, label.y * 0.5f - middle.y);
+                    below = (std::max)(below, label.y * 0.5f + middle.y);
+                    beside = (std::max)(beside, label.x * 0.5f + std::fabs(middle.x));
+                    place.labels.push_back(middle);
+                }
+                if (place.outer > always && (above + below > size.y || beside * 2 > size.x)) continue;
+
+                place.center = {std::round(at.x + size.x * 0.5f), std::round(at.y + (size.y + above - below) * 0.5f)};
+                return place;
+            }
+        }
+
+        // The damage as one ring in `size`, a part for each ability with its icon and amount around it and its share on
+        // it. Pointing at a part or its icon puts its numbers in the middle.
         void DamageRing(const std::vector<Source>& sources, double total, ImVec2 at, ImVec2 size) {
             auto* draw = ImGui::GetWindowDrawList();
             const float line = ImGui::GetTextLineHeight();
-            const ImVec2 center(std::round(at.x + size.x * 0.5f), std::round(at.y + size.y * 0.5f));
             const float icon = Px(28);
             const float thickness = Px(25);
             const float labelGap = Px(7);
             ImVec2 label(icon, icon + Px(2) + line * RingLabelScale);
             for (const Source& source : sources)
                 label.x = (std::max)(label.x, TextWidth(source.device > 0 ? Number(source.amount) : source.name, true, RingLabelScale) + 2);
-            const float outer = std::floor((std::min)(size.x * 0.5f - label.x, size.y * 0.5f - label.y) - labelGap);
-            const float radius = outer - thickness * 0.5f;
-            const float middle = (outer - thickness) * 1.8f;
-            if (sources.empty()) {
-                draw->AddCircle(center, radius, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha), 0, thickness);
-                RingMiddle(center, middle, 0, nullptr);
-                return;
-            }
 
             std::vector<UiWidgets::RingShare> shares;
             std::vector<float> middles;
@@ -456,18 +485,22 @@ namespace MatchLedger::Ui::Detail {
                 middles.push_back(static_cast<float>((before + source.amount * 0.5) / total) * IM_PI * 2);
                 before += source.amount;
             }
-            std::vector<float> angles = middles;
-            const float nearest = outer + labelGap + (std::min)(label.x, label.y) * 0.5f;
-            const float diagonal = std::sqrt(label.x * label.x + label.y * label.y);
-            SpreadAngles(angles, 2 * std::asin((std::min)(1.0f, diagonal / (2 * nearest))));
+            const RingPlace place = PlaceRing(middles, label, labelGap, at, size);
+            const ImVec2 center = place.center;
+            const float outer = place.outer;
+            const float radius = outer - thickness * 0.5f;
+            const float middle = (outer - thickness) * 1.8f;
+            if (sources.empty()) {
+                draw->AddCircle(center, radius, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha), 0, thickness);
+                RingMiddle(center, middle, 0, nullptr);
+                return;
+            }
 
             // The icons first, as the ring's square reaches under the ones at its corners.
             int lit = -1;
             std::vector<ImVec2> corners;
             for (std::size_t index = 0; index < sources.size(); ++index) {
-                const ImVec2 toward = Direction(angles[index]);
-                const float reach = outer + labelGap + std::fabs(toward.x) * label.x * 0.5f + std::fabs(toward.y) * label.y * 0.5f;
-                corners.push_back({std::round(center.x + toward.x * reach - label.x * 0.5f), std::round(center.y + toward.y * reach - label.y * 0.5f)});
+                corners.push_back({std::round(center.x + place.labels[index].x - label.x * 0.5f), std::round(center.y + place.labels[index].y - label.y * 0.5f)});
                 ImGui::PushID(static_cast<int>(index));
                 ImGui::SetCursorScreenPos(corners.back());
                 ImGui::InvisibleButton("##ability", label);
