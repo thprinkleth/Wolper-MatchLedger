@@ -668,6 +668,17 @@ namespace MatchLedger::ChampionMoves {
             for (PostureStance& posture : moves.treePostures)
                 take(posture.stance);
         }
+
+        void TakeIdleBreaks(Moves& moves, const ChampionModel::Clips& clips, const std::map<std::string, IdleBreakNames>& breaks) {
+            for (Stance* stance : {&moves.stance, &moves.swapped, &moves.calm.stance, &moves.tree.toggled.stance}) {
+                const auto found = stance->idle < 0 ? breaks.end() : breaks.find(clips.all[static_cast<std::size_t>(stance->idle)].name);
+                if (found == breaks.end()) continue;
+                const IdleBreakNames& names = found->second;
+                stance->breaks = {{}, names.soonest, names.latest, names.blendIn, names.blendOut};
+                for (const auto& choice : names.choices)
+                    if (const int clip = clips.Find(choice.clip); clip >= 0) stance->breaks.choices.push_back({clip, clips.Find(choice.loop), choice.chance});
+            }
+        }
     } // namespace
 
     float ScaleKeys::At(float seconds) const {
@@ -788,6 +799,9 @@ namespace MatchLedger::ChampionMoves {
         ShootByTree(moves.stance, moves.tree);
         moves.calm = ReadCalm(clips, slots.calm, moves.stance);
         TakeGaits(moves, clips, slots.gaits);
+        TakeIdleBreaks(moves, clips, slots.idleBreaks);
+        for (const std::string& name : slots.aimless)
+            if (const int clip = clips.Find(name); clip >= 0) moves.aimless.push_back(clip);
         moves.fallBlends = slots.fallBlends;
         moves.roll = {slots.roll.joint.empty() ? -1 : clips.FindJoint(slots.roll.joint), slots.roll.axis, slots.roll.degreesPerSecond};
         for (const std::string& name : slots.roll.clips)

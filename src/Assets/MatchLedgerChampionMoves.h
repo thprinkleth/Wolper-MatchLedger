@@ -45,6 +45,25 @@ namespace MatchLedger::ChampionMoves {
         float blend = 0; // Seconds, from each to what follows it.
     };
 
+    // What breaks a stance's idle now and then (TgAnimNodeFidget). As the idle comes round after a time drawn for this stand,
+    // one of the choices plays in its place and the idle begins anew. No choices where nothing breaks it.
+    template<typename Clip>
+    struct IdleBreaksOf {
+        struct Choice {
+            Clip clip{};
+            Clip loop{}; // Goes on after it for as long as they stand. Empty, or -1, for the idle again.
+            float chance = 1;
+        };
+        std::vector<Choice> choices; // Never the same twice in a row where there are several.
+        float soonest = 0;           // All times in seconds.
+        float latest = 0;
+        float blendIn = 0;
+        float blendOut = 0;
+    };
+
+    using IdleBreakNames = IdleBreaksOf<std::string>;
+    using IdleBreaks = IdleBreaksOf<int>;
+
     // What a champion does while holding one weapon or form.
     struct Stance {
         // Clockwise from straight ahead. A direction without a clip uses the nearest that has one.
@@ -64,6 +83,7 @@ namespace MatchLedger::ChampionMoves {
         int climb = -1; // What the tree plays in PHYS_Custom: Koga's wall climb.
         Gait gait;
         Settling settling;
+        IdleBreaks breaks;
         RunLeadIn leadIn;
         // In a tree with a run for each speed `run` is the slowest, and these take over one after another: Ruckus's.
         std::vector<FasterRun> fasterRuns;
@@ -554,7 +574,7 @@ namespace MatchLedger::ChampionMoves {
     // body turns back to where they look; once the turn passes a transition's angle less the threshold, that transition's
     // clip steps the legs round while the turn left winds down by the angle over the clip. Angles in degrees, right
     // positive; times in seconds. No transitions where the tree has no such node or turns nothing.
-    template <typename Clip>
+    template<typename Clip>
     struct TurnInPlaceOf {
         struct Transition {
             float degrees = 0;
@@ -576,7 +596,7 @@ namespace MatchLedger::ChampionMoves {
     // What a champion stands, runs and jumps in while out of combat, where the tree keeps that apart
     // (TgAnimNodeBlendByCombatWithTransition): Azaan comes down to the ground and Vora lets her scythe hang. The stance's
     // idle is empty, or -1, for none.
-    template <typename StanceKind, typename Turn>
+    template<typename StanceKind, typename Turn>
     struct CalmOf {
         StanceKind stance;
         Turn turn;
@@ -658,6 +678,8 @@ namespace MatchLedger::ChampionMoves {
         CalmNames calm;     // Third person only.
         // Third person only: by the clip a stance runs straight ahead on.
         std::map<std::string, Gait> gaits;
+        // Third person only: by the idle they break.
+        std::map<std::string, IdleBreakNames> idleBreaks;
         // Third person only: what the idle slot's speed node plays where its children are plain loops (AnimNodeBlendBySpeed),
         // each with the speed along the floor it plays whole at, as Imani's dragon flies slower and faster. And the clip
         // of the tree's introduction node (TgAnimNodeBlendByIntroduction), which a pawn plays once as it arrives.
@@ -695,6 +717,9 @@ namespace MatchLedger::ChampionMoves {
         std::vector<AimNames> aims;
         std::array<int, static_cast<std::size_t>(TreeSlot::Count)> slotAims{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
         int calmAim = -1; // The idle slot's out of combat.
+        // Third person only: the clips of the idle slot that don't follow the aim, as many that break an idle: its aim node
+        // gives way while they show (TgAnimBlendByNodeName).
+        std::vector<std::string> aimless;
         // Third person only: what of the body each slot's clips show on.
         std::vector<PartBlend> partBlends;
         std::vector<std::vector<BlendSides>> places;
@@ -953,6 +978,7 @@ namespace MatchLedger::ChampionMoves {
         std::array<std::shared_ptr<const ChampionModel::AimProfile>, static_cast<std::size_t>(TreeSlot::Count)> aims;
         std::shared_ptr<const ChampionModel::AimProfile> calmAim; // The idle slot's out of combat.
         bool aimsRead = false;
+        std::vector<int> aimless; // As TreeSlots::aimless.
         // Where a clip for the upper body starts. -1 when the body has no spine, as Yagorath's.
         int upperBody = -1;
         // Which parts of the body the slots' clips show on, and the part of a clip the tree doesn't have: all of a body that

@@ -253,7 +253,7 @@ namespace MatchLedger::FightPose {
             running.share = Math::Smoothstep(pace.running);
 
             Pose pose;
-            AddLocomotion(pose, clips, moves.stance, running, pace.idleTime, pace.runTime);
+            AddLocomotion(pose, clips, moves.stance, running, {pace.idleTime}, pace.runTime);
             AddAir(pose, clips, FallNode(moves.stance, moves.fallBlends, ride.Start()), falls, clock);
             const int side = lean >= 0 ? moves.leanRight : moves.leanLeft;
             const float leans = (std::min)(std::abs(lean), 1.0f) * (moves.seated ? 1 : pace.leaning);

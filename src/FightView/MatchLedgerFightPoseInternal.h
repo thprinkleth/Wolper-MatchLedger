@@ -156,6 +156,15 @@ namespace MatchLedger::FightPose::Detail {
         std::array<float, ChampionMoves::RunDirections> toward{};
     };
 
+    // What a stance shows standing: the time of its loop, counted from the end of what it plays before that where it has such
+    // clips, and the clip that breaks it (ChampionMoves::IdleBreaks), as far as that has taken over.
+    struct Standing {
+        float idle = 0;
+        int breakClip = -1;
+        float breakTime = 0;
+        float broken = 0;
+    };
+
     struct Motion {
         float speed = 0;     // Units a second along the floor.
         float direction = 0; // Degrees clockwise from where the player faces.
@@ -401,10 +410,9 @@ namespace MatchLedger::FightPose::Detail {
     // players back where the server has them again and again, which cancels out.
     inline constexpr float SurelyGoing = 60;
     Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, bool inAir = false);
-    // The times are the standing clip's and the run's, each counted from the end of what the stance plays before it, where
-    // it has such clips. Share is how far the stance has taken over from what the pose holds. `faster` holds how far the
-    // player is up to each of the stance's faster runs.
-    void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share = 1, std::span<const Running> faster = {});
+    // The run's time counts from the end of its lead-in, where it has one. Share is how far the stance has taken over from
+    // what the pose holds. `faster` holds how far the player is up to each of the stance's faster runs.
+    void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, const Standing& standing, float runTime, float share = 1, std::span<const Running> faster = {});
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity. A dash that moves as in
     // flight leaves the player falling, on the ground as well (TgPawn.EndPhysCharge). There a halting one is a fall for a
     // moment; one that goes on at a part of its speed comes down before the tree looks again.

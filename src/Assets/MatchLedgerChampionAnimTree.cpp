@@ -427,6 +427,37 @@ namespace MatchLedger::ChampionAssets::Detail {
             return shots;
         }
 
+        // What a break node plays in place of its idle: one of its random node's children, or the one clip or chain it has,
+        // whose last clip loops.
+        ChampionMoves::IdleBreakNames Breaks(int node) {
+            constexpr float ClassWait = 5;
+            constexpr float ClassBlend = 0.2f;
+            const auto children = Children(node);
+            if (children.size() < 2 || children[1].index < 0) return {};
+
+            const auto& properties = file_.At(node)->properties;
+            ChampionMoves::IdleBreakNames breaks;
+            breaks.soonest = NumberIn(Field(properties, "minimumidletimebeforefidgeting"), ClassWait);
+            breaks.latest = NumberIn(Field(properties, "maximumidletimebeforefidgeting"), ClassWait);
+            breaks.blendIn = NumberIn(Field(properties, "blendtofidgetduration"), ClassBlend);
+            breaks.blendOut = NumberIn(Field(properties, "blendfromfidgetduration"), ClassBlend);
+
+            const int random = FindNodeLike(children[1].index, "noderandom");
+            if (random < 0) {
+                std::vector<std::string> clips;
+                CollectChain(children[1].index, 0, clips);
+                if (!clips.empty()) breaks.choices.push_back({clips.front(), clips.size() > 1 ? clips.back() : std::string()});
+                return breaks;
+            }
+
+            const auto picks = Children(random);
+            std::vector<float> chances;
+            file_.ForEachStruct(Field(file_.At(random)->properties, "randominfo"), [&](const Members& entry) { chances.push_back(NumberIn(Field(entry, "chance"), 1)); });
+            for (std::size_t pick = 0; pick < picks.size() && pick < chances.size(); ++pick)
+                breaks.choices.push_back({FirstClip(picks[pick].index).first, {}, chances[pick]});
+            return breaks;
+        }
+
         // What the idle slot plays standing, by which a slot's side that only holds the body up is told. Before any slot is read.
         void StandsOn(int idleSlot) {
             standing_ = FirstClip(idleSlot).first;
@@ -2272,6 +2303,28 @@ namespace MatchLedger::ChampionAssets::Detail {
         return reader.Failed() ? ChampionMoves::AimNames{} : bones;
     }
 
+    // The clips under the nodes that turn a tree's blend by node name from its aim node to the same branch without one.
+    std::vector<std::string> ReadAimless(PackageFile& file, const Found& tree) {
+        std::set<std::string> wanted;
+        for (const int index : file.Inside(tree.index, "tganimblendbynodename")) {
+            const auto* node = file.At(index);
+            const auto children = ChildrenOf(file, node);
+            const auto aims = [&](std::size_t child) {
+                const auto* object = child < children.size() ? file.At(children[child].index) : nullptr;
+                return object && object->className == "tganimnodeaimoffset";
+            };
+            if (!aims(0)) continue;
+            file.ForEachStruct(Field(node->properties, "m_nodenametochildindex"), [&](const Members& entry) {
+                if (const int child = IntegerIn(Field(entry, "childindex"), 0); child > 0 && !aims(static_cast<std::size_t>(child))) wanted.insert(file.NameIn(Field(entry, "nodename")));
+            });
+        }
+
+        std::vector<std::string> aimless;
+        for (const auto& [name, clips] : ReadNodeClips(file, tree, wanted))
+            aimless.insert(aimless.end(), clips.begin(), clips.end());
+        return aimless;
+    }
+
     // The PHYS_Custom child of the tree's physics node (TgAnimNodeBlendByPhysics keeps its children's EPhysics by name),
     // and an ability node's firing side under it.
     std::pair<std::string, std::string> ReadClimb(PackageFile& file, TreeReader& reader, int tree) {
@@ -2475,6 +2528,9 @@ namespace MatchLedger::ChampionAssets::Detail {
                 CollectGaits(file, idle, {}, 0, seen, slots.gaits);
                 for (const int speeds : file.Inside(found->index, "blendbyspeed"))
                     CollectGaits(file, speeds, {}, 0, seen, slots.gaits);
+                for (const int node : file.Inside(found->index, "tganimnodefidget"))
+                    slots.idleBreaks.try_emplace(reader.FirstClip(node).first, reader.Breaks(node));
+                slots.aimless = ReadAimless(file, *found);
             }
             if (reload >= 0) reader.Reload(reload, slots.reload);
             if (hands) reader.Reload(holderOf(ChampionMoves::TreeSlot::Retrieve).second, slots.draw);
