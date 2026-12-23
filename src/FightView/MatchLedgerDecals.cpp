@@ -85,6 +85,18 @@ namespace MatchLedger::Decals {
             opacity = 1 - stopped / decal.fadeOut;
             return true;
         }
+
+        // The box's middle plane, for one that isn't cut out of the map.
+        std::vector<EffectLook::ParticleVertex> Square(const Box& box) {
+            constexpr std::array<std::array<float, 2>, 6> Corners{{{-1, -1}, {-1, 1}, {1, 1}, {-1, -1}, {1, 1}, {1, -1}}};
+            const Point at = PointOf(box.at), right = PointOf(box.axes[0]), up = PointOf(box.axes[1]);
+            std::vector<EffectLook::ParticleVertex> out;
+            for (const auto& [across, along] : Corners) {
+                const Point place = at + right * (across * box.half[0]) + up * (along * box.half[1]);
+                out.push_back({{place.x, place.y, place.z}, {0.5f + across / 2, 0.5f - along / 2, 1, 0}, {1, 1, 1, 1}, {1, 1, 1, 1}, {right.x, right.y, right.z}, {-up.x, -up.y, -up.z}, 0});
+            }
+            return out;
+        }
     } // namespace
 
     Surfaces::Surfaces(const MapLook::Scene& scene) {
@@ -299,7 +311,7 @@ namespace MatchLedger::Decals {
             if (!Shows(decal, placement, mark.opacity)) continue;
             mark.material = static_cast<int>(placement.relation);
             if (loaded.system->look->materials[static_cast<std::size_t>(mark.material)].shadings[static_cast<std::size_t>(EffectLook::Factory::Decal)] < 0) continue;
-            if (!surfaces_) {
+            if (!decal.flat && !surfaces_) {
                 owed_ = true;
                 continue;
             }
@@ -311,7 +323,8 @@ namespace MatchLedger::Decals {
             Kept& kept = found->second;
             if (added) {
                 const Point right = Cross(PointOf(up), PointOf(forward));
-                kept.vertices = surfaces_->Cut({placement.at, {Vec3{right.x, right.y, right.z}, up, forward}, half}, decal);
+                const Box box{placement.at, {Vec3{right.x, right.y, right.z}, up, forward}, half};
+                kept.vertices = decal.flat ? Square(box) : surfaces_->Cut(box, decal);
                 kept.cut = ++cutsMade_;
                 if (!kept.vertices.empty()) {
                     const Point start = PointOf(kept.vertices.front().position);

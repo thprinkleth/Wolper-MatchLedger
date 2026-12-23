@@ -62,6 +62,7 @@ namespace MatchLedger::Quality {
         bool fog = true;
         bool dynamicDecals = true;
         int maxActiveDecals = 50;
+        bool dropShadows = true;
         int materialQuality = 0;
         bool shSecondaryLighting = true;
 
@@ -100,6 +101,7 @@ namespace MatchLedger::Quality {
         bool fog = true;
         bool dynamicDecals = true;
         int maxActiveDecals = 50; // The most that shots leave on the map at once.
+        bool dropShadows = false; // A round shadow under everyone's feet, the game's while it casts none.
         // The engine's MaterialQualityLevel: 0 high, 1 low, 2 medium, which materials with a quality switch draw at.
         int materialQuality = 0;
         // The engine's SHSecondaryLighting: characters lit by harmonics, else by a sky light.

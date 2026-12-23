@@ -122,6 +122,7 @@ namespace MatchLedger::EffectLook {
         // before and behind itself it is drawn, in engine units.
         std::string rowMaterial, rowPackage;
         float reach = 0;
+        bool ofMesh = false; // Its material is a mesh's, compiled for no decal.
     };
 
     // What some materials need of Startup.upk, the package every map loads and generic effects take their materials

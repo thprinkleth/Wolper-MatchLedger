@@ -46,6 +46,7 @@ namespace MatchLedger::Effects {
         float fadeOut = 0;         // How long such a one takes to go once its effect stops.
         bool attached = false;     // With a lifetime: goes along with what carries its effect.
         bool surfaceColor = false; // The surface's own vertex colour counts in its material.
+        bool flat = false;         // A flat mesh's stand-in, not cut out of the map: a drop shadow.
         // The row's own material, and its group's for the owner, their team and their opponents, empty for none.
         std::string material, owner, friendly, enemy;
     };
@@ -433,7 +434,7 @@ namespace MatchLedger::Effects {
         Quality::TextureSizing textures{512};
         // As the engine's ParticleLODBias: each emitter is read at this level of detail, or its last.
         int particleLodBias = 0;
-        bool dynamicDecals = true;
+        bool decals = true;      // Those of play or drop shadows.
         int materialQuality = 0; // PackageObjects::ReadMaterial's.
 
         bool operator==(const Limits&) const = default;

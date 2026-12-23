@@ -24,7 +24,7 @@ namespace MatchLedger::Effects::Detail {
                     parts.back().push_back(c);
                 }
             }
-            if (parts.size() != 11) return std::nullopt;
+            if (parts.size() != 11 && parts.size() != 12) return std::nullopt;
             const auto number = [&parts](std::size_t part) { return std::strtof(parts[part].c_str(), nullptr); };
             Decal decal;
             decal.width = number(0);
@@ -38,6 +38,7 @@ namespace MatchLedger::Effects::Detail {
             decal.owner = parts[8];
             decal.friendly = parts[9];
             decal.enemy = parts[10];
+            decal.flat = parts.size() == 12;
             return decal;
         }
     } // namespace
@@ -46,7 +47,9 @@ namespace MatchLedger::Effects::Detail {
         std::string name(DecalPrefix);
         for (const float number : {decal.width, decal.height, decal.thickness, decal.lifetime, decal.fadeOut, decal.attached ? 1.0f : 0.0f, decal.surfaceColor ? 1.0f : 0.0f})
             name += std::to_string(number) + '|';
-        return name + decal.material + '|' + decal.owner + '|' + decal.friendly + '|' + decal.enemy;
+        name += decal.material + '|' + decal.owner + '|' + decal.friendly + '|' + decal.enemy;
+        // Kept loads hold the names of the others, which must stay as they are.
+        return decal.flat ? name + "|flat" : name;
     }
 
     std::optional<DecalFiles> ReadDecal(const Call& call, const std::string& name, int materialQuality) {
@@ -65,6 +68,7 @@ namespace MatchLedger::Effects::Detail {
             wanted.rowMaterial = decal->material;
             wanted.rowPackage = packageOf[decal->material];
             wanted.reach = decal->thickness / 2;
+            wanted.ofMesh = decal->flat;
             wanted.factories = EffectLook::Bit(EffectLook::Factory::Decal);
             files.wanted.push_back(std::move(wanted));
         }

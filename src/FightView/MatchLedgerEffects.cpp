@@ -124,8 +124,7 @@ namespace MatchLedger::Effects {
                 // champion's bake of hundreds.
                 const auto aside = *priority == GameFiles::Priority::Urgent ? &GameFiles::RunAsideFirst : &GameFiles::RunAside;
                 if (name.starts_with(DecalPrefix)) {
-                    // The game's decals left by play are its dynamic decals.
-                    if (!limits.dynamicDecals) return Publish(id, generation, nullptr);
+                    if (!limits.decals) return Publish(id, generation, nullptr);
                     std::optional<DecalFiles> decal;
                     try {
                         decal = ReadDecal(call, name, limits.materialQuality);

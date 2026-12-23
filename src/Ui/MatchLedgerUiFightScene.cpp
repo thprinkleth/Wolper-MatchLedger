@@ -28,6 +28,7 @@
 #include "FightView/MatchLedgerMapEffects.h"
 #include "FightView/MatchLedgerShotFlight.h"
 #include "Model/MatchLedgerPlayOfTheGame.h"
+#include "Product/MatchLedgerQuality.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerFightProbe.h"
 #include "Ui/MatchLedgerUiClipExport.h"
@@ -3382,8 +3383,9 @@ namespace MatchLedger::Ui::Detail {
         if (viewer) std::erase_if(picture.walkers, [&](const auto& entry) { return StealthSeenBy(s, KnownPlayer(s, entry.first), viewer, viewersTeam, viewerEye, entry.second.at, bodyClock(entry.first)).hidden; });
         TakeSights(s, picture, fades, viewersTeam, sideOf);
         Outlines outlines(s, picture, viewTarget, viewersTeam, enemiesShow, fades);
-        // What pawns players possess show, kept until the shots' effects are in the picture.
+        // What pawns players possess show and the shadows under everyone, kept until the shots' effects are in the picture.
         std::vector<Effects::Placement> pawnEffects;
+        const bool dropShadows = Quality::Effective().dropShadows;
         for (const auto& [id, walker] : picture.walkers) {
             const Player& player = KnownPlayer(s, id);
             // How they go and what is done to them at shownAt, what they do at acting.
@@ -3421,6 +3423,7 @@ namespace MatchLedger::Ui::Detail {
                         const auto use = FightPose::LatestUse(doings.abilities[Ultimate], stood->at);
                         actor.pose = FightPose::HeldIn(*possessed->own, Ultimate, static_cast<float>(acting) - (use ? use->start : stood->at));
                         actor.settings = FightPose::ScriptedSettings(player.champion, doings, acting, false, [&] { return ClipAt(s, player, acting); });
+                        if (dropShadows) PlaceDropShadow(actor, track->second, stood->at, mayLoad, pawnEffects);
                         picture.actors.push_back(std::move(actor));
                     }
                     continue;
@@ -3460,6 +3463,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.yaw = stand.yaw;
                         actor.pitch = 0;
                         actor.where.z += shaped.model->Feet() - loaded.model->Feet();
+                        if (dropShadows && !hidden) PlaceDropShadow(actor, track->second, shownAt, mayLoad, pawnEffects);
                         picture.actors.push_back(std::move(actor));
                         continue;
                     }
@@ -3498,6 +3502,7 @@ namespace MatchLedger::Ui::Detail {
                         picture.pieces.back().outline = actor.outline;
                     }
                 }
+                if (dropShadows && !hidden) PlaceDropShadow(actor, track->second, shownAt, mayLoad, pawnEffects);
             } else if (loaded.status == ChampionAssets::Status::Loading) {
                 notLoaded.push_back(actor.look);
             }
@@ -3529,6 +3534,7 @@ namespace MatchLedger::Ui::Detail {
             actor.ring = false;
             actor.player = id;
             actor.lit = LightFadeOf(track, id, shownAt, last->at);
+            if (dropShadows) PlaceDropShadow(actor, track, last->at, mayLoad, pawnEffects);
             picture.actors.push_back(std::move(actor));
         }
 
