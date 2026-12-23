@@ -68,6 +68,23 @@ namespace MatchLedger::HudArt {
         StreakGlow,
         PanelStreakGlow,
         BarFlame,
+        BleedingSign,
+        BurningSign,
+        ConfusedSign,
+        StunnedSign,
+        DisarmedSign,
+        FearedSign,
+        FrozenSign,
+        RootedSign,
+        MarkedSign,
+        ReducedHealingSign,
+        SilencedSign,
+        SlowedSign,
+        DazedSign,
+        PolymorphSign,
+        CrippledSign,
+        RevealedSign,
+        BanishedSign,
         Count
     };
 

@@ -160,6 +160,16 @@ namespace MatchLedger::Ui::Detail {
         };
 
         std::vector<CastBar> castBars;
+        // The signs over the middle of the view of what holds, slows or hurts the player, in the order the game places
+        // them, with how much of its time each has left and how far it has come in.
+        struct StatusSign {
+            HudArt::Piece icon = HudArt::Piece::Count;
+            const char* name = "";
+            float left = 0;
+            float alpha = 1;
+        };
+
+        std::vector<StatusSign> statusSigns;
         Playback::HealFeedShown healFeed;
     };
 

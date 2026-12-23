@@ -2353,6 +2353,77 @@ namespace MatchLedger::Ui::Detail {
             return bars;
         }
 
+        struct StatusSignLook {
+            int behavior = 0;
+            HudArt::Piece icon = HudArt::Piece::Count;
+            const char* name = "";
+        };
+
+        // UIHudDebuff's signs by what a status behaves as. Any other status has one only for cutting the healing its victim takes.
+        const StatusSignLook* SignOfStatus(int group) {
+            using HudArt::Piece;
+            static constexpr StatusSignLook ReducedHealing{15368, Piece::ReducedHealingSign, "REDUCED HEALING"};
+            static constexpr auto Looks = std::to_array<StatusSignLook>({
+                {10048, Piece::SlowedSign, "SLOWED"},
+                {10049, Piece::StunnedSign, "STUNNED"},
+                {10050, Piece::RootedSign, "ROOTED"},
+                {10051, Piece::FearedSign, "FEARED"},
+                {10053, Piece::SilencedSign, "SILENCED"},
+                {10423, Piece::DisarmedSign, "DISARMED"},
+                {10585, Piece::CrippledSign, "CRIPPLED"},
+                {10858, Piece::BurningSign, "BURNING"},
+                {10859, Piece::ReducedHealingSign, "POISONED"},
+                {15009, Piece::DazedSign, "DAZED"},
+                {15011, Piece::ConfusedSign, "CONFUSED"},
+                {15017, Piece::FrozenSign, "FROZEN"},
+                {15026, Piece::BleedingSign, "BLEEDING"},
+                {15051, Piece::PolymorphSign, "POLYMORPH"},
+                {15184, Piece::RevealedSign, "REVEALED"},
+                {15294, Piece::MarkedSign, "REVEALED"},
+                ReducedHealing,
+                {15506, Piece::RevealedSign, "REVEALED"},
+                {16608, Piece::StunnedSign, ""},
+                {17486, Piece::BanishedSign, "BANISHED"},
+                {17706, Piece::ReducedHealingSign, "REDUCED HEALING"},
+            });
+            const ChampionAssets::StatusKind kind = ChampionAssets::KindOfStatus(group);
+            const auto look = std::ranges::find(Looks, kind.behavior, &StatusSignLook::behavior);
+            if (look != Looks.end()) return &*look;
+            return kind.cutsHealing ? &ReducedHealing : nullptr;
+        }
+
+        // Active statuses that do no good and run out, in the order of the effect list. Those with the same icon share a sign.
+        std::vector<FightHud::StatusSign> StatusSignsAt(const PlayerStreams& own, float clock) {
+            constexpr std::int32_t Buff = 1 << 24, Active = 1 << 25;
+            constexpr std::size_t MostSigns = 3;
+            std::vector<FightHud::StatusSign> signs;
+            for (const EffectRecord& entry : ListAt(own.effectIndex.View(), own.effects.View(), clock)) {
+                if (entry.length <= 0 || (entry.extra & Buff) || !(entry.extra & Active)) continue;
+                const StatusSignLook* look = SignOfStatus(entry.group);
+                if (!look) continue;
+                // Extra counts up when a status starts over, which its recorded end may have missed.
+                const float began = ListedSince(own.effectIndex.View(), own.effects.View(), clock, [&entry](const EffectRecord& each) { return each.group == entry.group && each.slot == entry.slot && each.extra == entry.extra; });
+                const float left = 1 - (clock - began) / entry.length;
+                if (left <= 0) continue;
+                if (const auto same = std::ranges::find(signs, look->icon, &FightHud::StatusSign::icon); same != signs.end())
+                    same->left = (std::max)(same->left, left);
+                else if (signs.size() < MostSigns)
+                    signs.push_back({look->icon, look->name, left});
+            }
+            return signs;
+        }
+
+        std::vector<FightHud::StatusSign> FadedStatusSigns(const PlayerStreams& own, float clock) {
+            constexpr float FadeSeconds = 0.05f;
+            auto signs = StatusSignsAt(own, clock);
+            const ListIndexRecord* list = LastAt(own.effectIndex.View(), clock);
+            if (signs.empty() || clock - list->at >= FadeSeconds) return signs;
+            const auto before = StatusSignsAt(own, clock - FadeSeconds);
+            for (FightHud::StatusSign& sign : signs)
+                if (std::ranges::find(before, sign.icon, &FightHud::StatusSign::icon) == before.end()) sign.alpha = (clock - list->at) / FadeSeconds;
+            return signs;
+        }
+
         // Heals onto the player back to a pause long enough that the feed was empty, as far back as the game would still show.
         Playback::HealFeedShown HealFeedOf(const Snapshot& s, int slot, float clock) {
             constexpr float LongestLook = 30;
@@ -2423,6 +2494,7 @@ namespace MatchLedger::Ui::Detail {
                     if (charge) hud.charge = *charge;
                 }
             }
+            hud.statusSigns = FadedStatusSigns(*streams, clock);
             hud.healFeed = HealFeedOf(s, slot, clock);
             constexpr float HitMarkerSeconds = 0.25f, DirectionSeconds = 1;
             const Position eye = FightView::EyeOf(picture.camera);

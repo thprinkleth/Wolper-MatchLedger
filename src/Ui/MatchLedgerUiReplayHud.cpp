@@ -956,6 +956,37 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // UIHudDebuff's signs: an icon in a ring with its name under it, and round it an arc that is open below, whose white
+        // part draws back to its lower left end as the time runs out.
+        void StatusSigns(const HudStage& stage, std::span<const FightHud::StatusSign> signs) {
+            constexpr float Row = 308, IconRadius = 50, ArcRadius = 58, NameTop = 22, Em = 28;
+            constexpr std::array<std::array<float, 3>, 3> Columns{{{960}, {840, 1080}, {960, 1200, 720}}};
+            constexpr float Degree = IM_PI / 180, ArcFrom = 157.7f * Degree, ArcTo = 382.3f * Degree, NoneLeft = 154 * Degree, WholeSweep = 235 * Degree;
+            constexpr ImU32 Rim = IM_COL32(0x33, 0x33, 0x33, 0xff), Track = IM_COL32(0x99, 0x99, 0x99, 0xff);
+            const float k = stage.scale;
+            auto* draw = ImGui::GetWindowDrawList();
+            for (std::size_t index = 0; index < signs.size(); ++index) {
+                const FightHud::StatusSign& sign = signs[index];
+                const float alpha = sign.alpha * ImGui::GetStyle().Alpha;
+                const ImVec2 middle(stage.Middle(Columns[signs.size() - 1][index]), stage.Center(Row));
+                const auto arc = [&](float until, float width, ImU32 color) {
+                    const ImU32 faded = UiColor::ScaleAlpha(color, alpha);
+                    draw->PathArcTo(middle, ArcRadius * k, ArcFrom, until);
+                    draw->PathStroke(faded, ImDrawFlags_None, width * k);
+                    for (const float end : {ArcFrom, ArcTo})
+                        if (end <= until) draw->AddCircleFilled({middle.x + std::cos(end) * ArcRadius * k, middle.y + std::sin(end) * ArcRadius * k}, width * 0.5f * k, faded);
+                };
+
+                const float reach = IconRadius * k;
+                if (const auto icon = HudArt::Get(sign.icon)) draw->AddImageRounded(icon.texture, {middle.x - reach, middle.y - reach}, {middle.x + reach, middle.y + reach}, {0, 0}, icon.uv1, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), reach);
+                draw->AddCircle(middle, reach, UiColor::ScaleAlpha(Rim, alpha), 0, (std::max)(1.0f, k));
+                arc(ArcTo, 8, Rim);
+                arc(ArcTo, 6, Track);
+                if (const float until = (std::min)(NoneLeft + WholeSweep * sign.left, ArcTo); until > ArcFrom) arc(until, 6, IM_COL32_WHITE);
+                HudFieldText(middle.x - 200 * k, middle.x + 200 * k, middle.y + (NameTop + MovieAscent(HudFace::Regular) * Em) * k, Em * k, HudAlign::Center, sign.name, IM_COL32_WHITE, sign.alpha, HudFace::Regular);
+            }
+        }
+
         bool AbilitiesArt(const HudStage& stage, const FightHud& hud, int champion) {
             using HudArt::Piece;
             const auto tile = HudArt::Get(Piece::SkillTile), frame = HudArt::Get(Piece::SkillFrame);
@@ -1274,6 +1305,7 @@ namespace MatchLedger::Ui::Detail {
             }
             CrosshairRings(hud, middle, k, static_cast<bool>(picture.scope));
         });
+        if (!hud.statusSigns.empty()) HudPart(shown, 1, {}, [&] { StatusSigns(stage, hud.statusSigns); });
         if (!hud.healFeed.portraits.empty()) HudPart(shown, 1, {}, [&] { HealFeedOver(s, hud.healFeed, stage, picture.clock); });
         HudPart(shown, 1, {-60 * k, 0}, [&] { HealthPanelOver(s, *player, hud, stage); });
         if (hud.state && hud.ammoRecorded)

@@ -148,6 +148,20 @@ namespace MatchLedger {
         return entries.subspan(list->offset, list->count);
     }
 
+    // When the list first had such an entry, of the time it has had one without a break up to the clock.
+    template<class T, class Such>
+    float ListedSince(std::span<const ListIndexRecord> index, std::span<const T> entries, float clock, Such&& such) {
+        constexpr int LongestWalk = 256;
+        auto list = std::upper_bound(index.begin(), index.end(), clock, [](float at, const ListIndexRecord& record) { return at < record.at; });
+        float since = clock;
+        for (int walked = 0; walked < LongestWalk && list != index.begin(); ++walked) {
+            --list;
+            if (std::ranges::none_of(ListAt(index, entries, list->at), such)) break;
+            since = list->at;
+        }
+        return since;
+    }
+
     // Track samples further apart than this are not treated as continuous movement.
     constexpr float LongestTrackGap = 0.75f;
 

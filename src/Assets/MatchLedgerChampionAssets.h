@@ -782,6 +782,7 @@ namespace MatchLedger::ChampionAssets {
         // freeze and only slows. The same for most.
         int category = 0;
         int behavior = 0;
+        bool cutsHealing = false; // The healing they take is what it changes first of all.
         bool dazes = false;
         // Whoever it is on sees themselves from behind while it lasts, as one feared does. Not for what a player's own device
         // does to them while in use: their game ends that with the device, before the server's list does (DeviceView::thirdPerson).
@@ -797,6 +798,14 @@ namespace MatchLedger::ChampionAssets {
     // StatusLook::seenThroughWalls and StatusLook::forcesThirdPerson alone.
     bool SeenThroughWalls(int group);
     bool ForcesThirdPerson(int group);
+
+    // StatusLook::behavior and StatusLook::cutsHealing alone.
+    struct StatusKind {
+        int behavior = 0;
+        bool cutsHealing = false;
+    };
+
+    StatusKind KindOfStatus(int group);
 
     // A camera shake's oscillation (CameraShake): each axis a sine of its amplitude, in degrees, at its frequency in radians
     // a second from its starting phase, for `duration` seconds, blended in and out over straight lines.

@@ -89,6 +89,23 @@ namespace MatchLedger::HudArt {
             {"hud.hud_i1c1", 49, 55},
             {"hud.hud_i526", 164, 169},
             {"worldoverlay.worldoverlay_i6", 32, 32},
+            {"hud.hud_i6ff", 128, 128},
+            {"hud.hud_i701", 128, 128},
+            {"hud.hud_i703", 128, 128},
+            {"hud.hud_i705", 128, 128},
+            {"hud.hud_i707", 128, 128},
+            {"hud.hud_i709", 128, 128},
+            {"hud.hud_i70d", 128, 128},
+            {"hud.hud_i711", 128, 128},
+            {"hud.hud_i715", 128, 128},
+            {"hud.hud_i717", 128, 128},
+            {"hud.hud_i71b", 128, 128},
+            {"hud.hud_i71d", 128, 128},
+            {"hud.hud_i721", 128, 128},
+            {"hud.hud_i723", 128, 128},
+            {"hud.hud_i725", 128, 128},
+            {"hud.hud_i727", 128, 128},
+            {"hud.hud_i729", 128, 128},
         }};
 
         constexpr const char* HudPackage = "GameUI_SF.upk";

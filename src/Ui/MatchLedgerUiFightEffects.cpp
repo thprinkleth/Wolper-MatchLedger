@@ -1305,21 +1305,6 @@ namespace MatchLedger::Ui::Detail {
             AddEffects(marker->second, {EffectVector(*at)}, clock - use->start, use->end == FLT_MAX ? UntilItGoes : use->end - use->start, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ 0x7000u, relation, out);
         }
 
-        float StatusStartedAt(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, const EffectRecord& entry, float clock) {
-            constexpr std::ptrdiff_t LongestWalk = 256;
-            const auto now = std::upper_bound(index.begin(), index.end(), clock, [](float at, const ListIndexRecord& list) { return at < list.at; });
-            if (now == index.begin()) return clock;
-            auto first = std::prev(now);
-            while (first != index.begin() && now - first < LongestWalk) {
-                const auto before = std::prev(first);
-                if (before->offset > entries.size() || before->count > entries.size() - before->offset) break;
-                const auto list = entries.subspan(before->offset, before->count);
-                if (std::none_of(list.begin(), list.end(), [&entry](const EffectRecord& each) { return each.group == entry.group && each.slot == entry.slot; })) break;
-                first = before;
-            }
-            return first->at;
-        }
-
     } // namespace
 
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock) {
@@ -1337,7 +1322,7 @@ namespace MatchLedger::Ui::Detail {
                 while (known < spans.size() && !(spans[known].entry.group == entry.group && spans[known].entry.slot == entry.slot && seenUntil[known] == list->at))
                     ++known;
                 if (known == spans.size()) {
-                    spans.push_back({entry, StatusStartedAt(index, entries, entry, list->at)});
+                    spans.push_back({entry, ListedSince(index, entries, list->at, [&entry](const EffectRecord& each) { return each.group == entry.group && each.slot == entry.slot; })});
                     seenUntil.push_back(next);
                 } else {
                     seenUntil[known] = next;
