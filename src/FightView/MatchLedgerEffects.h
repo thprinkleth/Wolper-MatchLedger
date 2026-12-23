@@ -461,10 +461,10 @@ namespace MatchLedger::Effects {
         // them all and checks none.
         float fromEye = 0;
         // What plays on the first-person weapon the game draws through that mesh's own lens (TgSpecialFx.AdjustEffectFOV),
-        // narrower than the view's: seen from lensEye looking along lensAhead (a unit vector), its particles reach this many
-        // times as far across the view and are as many times their size. 1 for anything else.
+        // narrower than the view's: `at` is where the hands show it, and its axes reach this many times as far across the
+        // view, square to lensAhead (a unit vector). 1 for anything else.
         float lens = 1;
-        Vec3 lensEye, lensAhead{1, 0, 0};
+        Vec3 lensAhead{1, 0, 0};
         bool onHands = false; // On that weapon, which hides only what of it is farther from the eye.
         bool operator==(const Placement&) const = default;
     };

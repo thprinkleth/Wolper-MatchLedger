@@ -2473,10 +2473,9 @@ namespace MatchLedger::Ui::Detail {
             const float handsHalf = std::tan(picture.hands->fieldOfView * RadiansPerDegree / 2);
             if (handsHalf <= 0) return;
             const float lens = std::tan(picture.camera.fieldOfView * RadiansPerDegree / 2) / handsHalf;
-            const Effects::Vec3 eye = EffectVector(FightView::EyeOf(picture.camera)), ahead = AxesOf(picture.camera).ahead;
+            const Effects::Vec3 ahead = AxesOf(picture.camera).ahead;
             for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(from); added != picture.effects.end(); ++added) {
                 added->lens = lens;
-                added->lensEye = eye;
                 added->lensAhead = ahead;
                 added->onHands = true;
             }
@@ -2582,21 +2581,20 @@ namespace MatchLedger::Ui::Detail {
                 if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
                 const auto socket = seen->sockets.find(effect.socket);
                 if (socket == seen->sockets.end()) return;
-                // Through the hands' lens from where the socket stands in the world; otherwise from where the hands show it.
-                const bool throughLens = loaded.system && OnHandsLens(*loaded.system);
                 Effects::Vec3 facing{1, 0, 0}, up{0, 0, 1};
-                const auto at = SocketThroughEyes(picture.camera, *seen, throughLens ? picture.camera.fieldOfView : picture.hands->fieldOfView, picture.hands->pose, socket->second, &facing, picture.hands->lowered, &up);
+                const auto at = SocketThroughEyes(picture.camera, *seen, picture.hands->fieldOfView, picture.hands->pose, socket->second, &facing, picture.hands->lowered, &up);
                 if (!at) return;
                 const std::size_t before = picture.effects.size();
                 AddEffects(std::span(&effect.placed, 1), EffectVector(*at), facing, age, activeFor, 1, seed, Effects::Relation::Owner, picture.effects, &carrier);
                 if (picture.effects.size() == before) return;
                 for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added)
                     added->up = up;
-                if (throughLens) {
+                if (!loaded.system) return;
+                if (OnHandsLens(*loaded.system)) {
                     ThroughHandsLens(picture, before);
                     return;
                 }
-                if (!loaded.system || !LeavesRibbonInWorld(*loaded.system)) return;
+                if (!LeavesRibbonInWorld(*loaded.system)) return;
                 if (const auto way = SocketSwept(s, player, tracks, effect.socket, clock))
                     for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added)
                         added->carriedBy = way;

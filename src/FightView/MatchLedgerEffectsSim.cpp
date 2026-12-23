@@ -67,7 +67,7 @@ namespace MatchLedger::Effects {
         }
 
         // An emitter's axes: x along where it faces or flies, y to its right and z up, as the game's rotations make them, each
-        // as long as the placement stretches it.
+        // as long as the placement stretches it. Not square to each other through a lens.
         struct Basis {
             Vec3 at, x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1}, velocity;
             Vec3 ToWorld(Vec3 local) const {
@@ -75,11 +75,10 @@ namespace MatchLedger::Effects {
             }
 
             Vec3 ToLocal(Vec3 world) const {
-                const auto along = [&](Vec3 axis) {
-                    const float squared = Dot(axis, axis);
-                    return squared > 0 ? Dot(world, axis) / squared : 0;
-                };
-                return {along(x), along(y), along(z)};
+                const Vec3 alongX = Cross(y, z), alongY = Cross(z, x), alongZ = Cross(x, y);
+                const float volume = Dot(x, alongX);
+                if (volume == 0) return {};
+                return Vec3{Dot(world, alongX), Dot(world, alongY), Dot(world, alongZ)} * (1 / volume);
             }
         };
 
@@ -127,6 +126,14 @@ namespace MatchLedger::Effects {
             return {{from->at + moved * share, from->yaw + turned * share}, moved * perSecond, turned * perSecond * RadiansPerDegree};
         }
 
+        // Through a lens narrower than the view's, looking along `ahead`: axes reach further across the view, not deeper.
+        void Widen(Basis& basis, float lens, Vec3 ahead) {
+            for (Vec3* axis : {&basis.x, &basis.y, &basis.z}) {
+                const Vec3 deep = ahead * Dot(*axis, ahead);
+                *axis = deep + (*axis - deep) * lens;
+            }
+        }
+
         Basis BasisAt(const Placement& placement, float time) {
             if (placement.carriedBy) {
                 const Way& way = *placement.carriedBy;
@@ -136,6 +143,7 @@ namespace MatchLedger::Effects {
                 const Vec3 out = turnedBack(placement.at - way.now.at);
                 Basis basis = Along(then.stand.at + out, turnedBack(placement.forward), turnedBack(placement.up));
                 basis.velocity = then.velocity + Vec3{-out.y, out.x, 0} * then.turning;
+                if (placement.lens != 1) Widen(basis, placement.lens, turnedBack(placement.lensAhead));
                 return basis;
             }
             if (!placement.flight) {
@@ -143,6 +151,7 @@ namespace MatchLedger::Effects {
                 basis.x = basis.x * placement.stretch.x;
                 basis.y = basis.y * placement.stretch.y;
                 basis.z = basis.z * placement.stretch.z;
+                if (placement.lens != 1) Widen(basis, placement.lens, placement.lensAhead);
                 return basis;
             }
             const ShotFlight::Flight& flight = *placement.flight;
@@ -353,8 +362,9 @@ namespace MatchLedger::Effects {
             particle.velocity = velocityNow;
 
             Vec3 base = VectorAt(emitter.startSize, loopTime, random.Next(), {1, 1, 1}) * scale;
-            // A mesh takes the stretch from the axes it stands in.
-            if (emitter.kind != Kind::Mesh) base = Times(base, placement.stretch);
+            // A mesh takes the stretch from the axes it stands in. The rest keeps its shape through a lens: as wide and as high
+            // as the lens makes the emitter's x and y axes, whichever way the particle faces.
+            if (emitter.kind != Kind::Mesh) base = Times(base, placement.lens == 1 ? placement.stretch : Vec3{Length(spawned.x), Length(spawned.y), Length(spawned.z)});
             Vec3 size = base;
             Vec3 color = VectorAt(emitter.startColor, loopTime, random.Next(), {1, 1, 1});
             float alpha = FloatAt(emitter.startAlpha, loopTime, random.Next(), 1);
@@ -938,56 +948,7 @@ namespace MatchLedger::Effects {
         return seen;
     }
 
-    namespace {
-        // Through a narrower lens, what is across the view from the eye lies further out by the lens at the same depth, and
-        // grows with it: a sprite turned along an axis by as much as the axis does.
-        void ThroughLens(const Placement& placement, Frame& frame, std::size_t firstBatch) {
-            const Vec3 eye = placement.lensEye, ahead = placement.lensAhead;
-            const float lens = placement.lens;
-            const auto across = [&](Vec3 v) {
-                const Vec3 along = ahead * Dot(v, ahead);
-                return along + (v - along) * lens;
-            };
-            const auto widen = [&](Vec3 at) { return eye + across(at - eye); };
-            for (std::size_t each = firstBatch; each < frame.batches.size(); ++each) {
-                Batch& batch = frame.batches[each];
-                batch.origin = widen(batch.origin);
-                const Kind kind = batch.system->emitters[static_cast<std::size_t>(batch.emitter)].kind;
-                for (std::uint32_t i = batch.first; i < batch.first + batch.count; ++i) {
-                    if (kind == Kind::Mesh) {
-                        auto& transform = frame.meshes[i].transform;
-                        for (int column = 0; column < 3; ++column) {
-                            const Vec3 turned = across({transform[0][column], transform[1][column], transform[2][column]});
-                            transform[0][column] = turned.x;
-                            transform[1][column] = turned.y;
-                            transform[2][column] = turned.z;
-                        }
-                        const Vec3 at = widen({transform[0][3], transform[1][3], transform[2][3]});
-                        transform[0][3] = at.x;
-                        transform[1][3] = at.y;
-                        transform[2][3] = at.z;
-                    } else if (kind == Kind::Ribbon || kind == Kind::Beam) {
-                        frame.points[i].at = widen(frame.points[i].at);
-                        frame.points[i].width *= lens;
-                    } else {
-                        Sprite& sprite = frame.sprites[i];
-                        sprite.at = widen(sprite.at);
-                        sprite.width *= lens;
-                        const float length = Length(sprite.axis);
-                        if ((sprite.facing == Facing::Velocity || sprite.facing == Facing::LockedRoll) && length > 0) {
-                            sprite.axis = across(sprite.axis * (1 / length));
-                            sprite.height *= Length(sprite.axis);
-                        } else {
-                            sprite.height *= lens;
-                        }
-                    }
-                }
-            }
-        }
-    } // namespace
-
     void Simulate(const System& system, const Placement& given, Frame& frame) {
-        const std::size_t firstBatch = frame.batches.size();
         // The emitters' clock runs ahead of the effect's age by the system's warm-up. Whatever is born before the effect
         // began is born where it began. The system's delay is each effect's own between the system's two.
         Placement started;
@@ -1106,6 +1067,5 @@ namespace MatchLedger::Effects {
             }
             if (batch.count) frame.batches.push_back(batch);
         }
-        if (given.lens != 1) ThroughLens(given, frame, firstBatch);
     }
 } // namespace MatchLedger::Effects
