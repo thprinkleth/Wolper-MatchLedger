@@ -482,7 +482,24 @@ namespace MatchLedger::Ui::Detail {
     TopBar TakeTop(const Snapshot& s, const Fight& fight, double moment);
     KillNotices TakeKillNotices(const Snapshot& s, const Fight& fight, const FightPicture& picture, int viewersTeam);
     std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare = 0);
-    float NotifiedFor(const FightPose::ClipPlay& play, float started);
+    // Calls place(started, activeFor) for each time a play started an effect of this system `at` seconds into its clip that
+    // may still show, the latest first. The game leaves such an effect to run out by itself, whatever the model plays by
+    // then. The few that never would stop with the clip here. Null for a system not read yet.
+    template<class Place>
+    void EachNotified(const FightPose::ClipPlay& play, float at, float clock, const Effects::System* system, Place&& place) {
+        constexpr float AtLeast = 0.1f;
+        const auto latest = FightPose::PlayReached(play, at, clock);
+        if (!latest) return;
+        const bool runsOut = !system || Effects::RunsOut(*system);
+        const float begins = (std::max)(play.from, play.start);
+        for (float started = *latest; started >= begins; started -= play.seconds) {
+            const float activeFor = runsOut ? Effects::PlaysOut : play.lasts == FLT_MAX ? UntilItGoes : (std::max)(AtLeast, play.lasts - started);
+            if (system && Effects::Over(*system, clock - started, activeFor)) return;
+            place(started, activeFor);
+            if (!system || !play.loops || play.seconds <= 0) return;
+        }
+    }
+
     Effects::Vec3 Facing(double yawDegrees, double pitchDegrees);
     // The way a body went over its last `reach` seconds and more: as far back as the body was there, so from where it came
     // back to life on. None while it stood still.

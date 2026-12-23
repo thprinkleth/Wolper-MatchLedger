@@ -2931,7 +2931,7 @@ namespace MatchLedger::Ui::Detail {
                 for (std::size_t each = 0; each < seen->clipEffects.size(); ++each) {
                     const auto& effect = seen->clipEffects[each];
                     if (effect.clip != play.clip) continue;
-                    if (const auto started = FightPose::PlayReached(play, effect.at, acting)) place(effect.effect, acting - *started, NotifiedFor(play, *started), seedOf(each, *started));
+                    EachNotified(play, effect.at, acting, Effects::Read(effect.effect.placed.system).system.get(), [&](float started, float activeFor) { place(effect.effect, acting - started, activeFor, seedOf(each, started)); });
                 }
             }
         }

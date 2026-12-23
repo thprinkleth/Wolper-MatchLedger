@@ -1005,11 +1005,6 @@ namespace MatchLedger::Ui::Detail {
         return std::nullopt;
     }
 
-    float NotifiedFor(const FightPose::ClipPlay& play, float started) {
-        constexpr float AtLeast = 0.1f;
-        return play.lasts == FLT_MAX ? UntilItGoes : (std::max)(AtLeast, play.lasts - started);
-    }
-
     Effects::Vec3 Facing(double yawDegrees, double pitchDegrees) {
         constexpr double Radians = 0.017453292519943295;
         const double flat = std::cos(pitchDegrees * Radians);
@@ -1241,21 +1236,13 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& play : FightPose::MountPlays(mount, track, clock)) {
                     for (std::size_t each = 0; each < mount.clipEffects.size(); ++each) {
                         const auto& effect = mount.clipEffects[each];
-                        const auto started = effect.clip == play.clip ? FightPose::PlayReached(play, effect.at, clock) : std::nullopt;
                         const auto socket = mount.sockets.find(effect.effect.socket);
-                        if (!started || socket == mount.sockets.end()) continue;
-                        const auto placed = effect.attached ? socketNow(socket->second) : std::nullopt;
-                        if (effect.attached && !placed) continue;
-                        request(effect.effect.placed);
-                        const auto loaded = Effects::Read(effect.effect.placed.system);
-                        // The passes before may still burn as the next one starts.
-                        for (float from = *started; from >= play.from; from -= play.seconds) {
-                            const float activeFor = NotifiedFor(play, from);
-                            if (loaded.system && Effects::Over(*loaded.system, clock - from, activeFor)) break;
-                            const auto at = effect.attached ? placed : KeptStand({&mount, track.points.data(), from, 0.0f, effect.effect.socket}, [&] { return carrier.socketAt(socket->second, from); });
-                            if (at) AddEffects(std::span(&effect.effect.placed, 1), *at, clock - from, activeFor, 1, seed ^ static_cast<std::uint32_t>(from * 1000) ^ static_cast<std::uint32_t>(0x6000 + each), relation, out, effect.attached ? &carrier : nullptr, &socket->second);
-                            if (!play.loops || !loaded.system) break;
-                        }
+                        if (effect.clip != play.clip || socket == mount.sockets.end()) continue;
+                        EachNotified(play, effect.at, clock, Effects::Read(effect.effect.placed.system).system.get(), [&](float started, float activeFor) {
+                            request(effect.effect.placed);
+                            const auto placed = effect.attached ? socketNow(socket->second) : KeptStand({&mount, track.points.data(), started, 0.0f, effect.effect.socket}, [&] { return carrier.socketAt(socket->second, started); });
+                            if (placed) AddEffects(std::span(&effect.effect.placed, 1), *placed, clock - started, activeFor, 1, seed ^ static_cast<std::uint32_t>(started * 1000) ^ static_cast<std::uint32_t>(0x6000 + each), relation, out, effect.attached ? &carrier : nullptr, &socket->second);
+                        });
                     }
                 }
             const std::size_t rows = mount.arriving.size() + mount.ridden.size();
@@ -2800,18 +2787,15 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& play : FightPose::ModelPlays(*model, track->second, doings, acting)) {
                     for (std::size_t each = 0; each < model->clipEffects.size(); ++each) {
                         const auto& effect = model->clipEffects[each];
-                        if (effect.clip != play.clip) continue;
-                        const auto started = FightPose::PlayReached(play, effect.at, acting);
                         const auto socket = model->sockets.find(effect.effect.socket);
-                        if (!started || socket == model->sockets.end()) continue;
+                        if (effect.clip != play.clip || socket == model->sockets.end()) continue;
                         const auto loaded = Effects::Read(effect.effect.placed.system);
-                        if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
-                        const float activeFor = NotifiedFor(play, *started);
-                        if (loaded.system && Effects::Over(*loaded.system, acting - *started, activeFor)) continue;
-                        const auto placed = effect.attached ? onSocket(socket->second) : KeptStand({model.get(), track->second.points.data(), *started, 0.0f, effect.effect.socket}, [&] { return socketAt(socket->second, *started - lead); });
-                        if (!placed) continue;
-                        const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
-                        AddEffects(std::span(&effect.effect.placed, 1), *placed, acting - *started, activeFor, 1, seed, relation, picture.effects, effect.attached ? &carrier : nullptr, &socket->second);
+                        EachNotified(play, effect.at, acting, loaded.system.get(), [&](float started, float activeFor) {
+                            if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
+                            const auto placed = effect.attached ? onSocket(socket->second) : KeptStand({model.get(), track->second.points.data(), started, 0.0f, effect.effect.socket}, [&] { return socketAt(socket->second, started - lead); });
+                            const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
+                            if (placed) AddEffects(std::span(&effect.effect.placed, 1), *placed, acting - started, activeFor, 1, seed, relation, picture.effects, effect.attached ? &carrier : nullptr, &socket->second);
+                        });
                     }
                 }
             }

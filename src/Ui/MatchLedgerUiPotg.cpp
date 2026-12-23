@@ -1592,18 +1592,15 @@ namespace MatchLedger::Ui::Detail {
             for (const auto& play : plays) {
                 for (std::size_t each = 0; each < model.clipEffects.size(); ++each) {
                     const auto& effect = model.clipEffects[each];
-                    if (effect.clip != play.clip) continue;
-                    const auto started = FightPose::PlayReached(play, effect.at, since);
                     const auto socket = model.sockets.find(effect.effect.socket);
-                    if (!started || socket == model.sockets.end()) continue;
+                    if (effect.clip != play.clip || socket == model.sockets.end()) continue;
                     const auto loaded = Effects::Read(effect.effect.placed.system);
-                    if (loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
-                    const float activeFor = NotifiedFor(play, *started);
-                    if (loaded.system && Effects::Over(*loaded.system, since - *started, activeFor)) continue;
-                    const auto placed = SocketOnModel(model, clips, actor.pose, show.spot, actor.yaw, socket->second);
-                    if (!placed) continue;
-                    const auto seed = static_cast<std::uint32_t>(*started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
-                    AddEffects(std::span(&effect.effect.placed, 1), *placed, since - *started, activeFor, 1, seed, Effects::Relation::Friendly, out);
+                    EachNotified(play, effect.at, since, loaded.system.get(), [&](float started, float activeFor) {
+                        if (loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
+                        const auto placed = SocketOnModel(model, clips, actor.pose, show.spot, actor.yaw, socket->second);
+                        const auto seed = static_cast<std::uint32_t>(started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
+                        if (placed) AddEffects(std::span(&effect.effect.placed, 1), *placed, since - started, activeFor, 1, seed, Effects::Relation::Friendly, out);
+                    });
                 }
             }
         }
