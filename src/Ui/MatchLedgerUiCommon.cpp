@@ -23,9 +23,6 @@
 #include "src/Overlay/UiFeedback.h"
 #include "src/State/OverlayState.h"
 #include "src/State/StreamerMode.h"
-#ifdef _WIN32
-#include "src/Overlay/SetupSheet.h"
-#endif
 
 namespace MatchLedger::Ui::Detail {
 
@@ -238,22 +235,26 @@ namespace MatchLedger::Ui::Detail {
     namespace {
         // A report by hand waits here while the reporter says what they saw.
         struct ReportDraft {
-            bool open = false;
             std::shared_ptr<const Snapshot> match;
             int player = 0;
             std::string name;
             std::array<bool, std::size(Reports::SeenReasons)> seen{};
             std::array<char, Reports::MaximumNoteBytes + 1> note{};
+            bool writingNote = false;
+            bool focusNote = false;
             bool loadoutChecked = false;
             bool sure = false;
         };
 
-        ReportDraft reportDraft;
+        std::optional<ReportDraft> reportDraft;
 
-        // In the order of Reports::SeenReasons, whose last is told in the reporter's own words.
-        constexpr const char* SeenLabels[] = {"Aimbot", "Wallhack", "Speedhack", "Respawn hack", "Shieldhack", "Healhack", "Cooldownhack"};
-        constexpr std::size_t OtherReason = std::size(SeenLabels);
-        static_assert(OtherReason + 1 == std::size(Reports::SeenReasons));
+        // A pop-up of the menu's page, so that it fades and closes with the menu.
+        const ImGuiID ReportSheetId = ImHashStr("##matchLedgerReport");
+
+        // In the order of Reports::SeenReasons.
+        constexpr const char* SeenLabels[] = {"Aimbot", "Wallhack", "Speedhack", "Respawn Hack", "Shieldhack", "Healhack", "Cooldownhack", "Something else"};
+        constexpr std::size_t OtherReason = std::size(SeenLabels) - 1;
+        static_assert(std::size(SeenLabels) == std::size(Reports::SeenReasons));
 
         const char* ReportTooltip(Reports::State state, bool flagged, bool watched) {
             if (state == Reports::State::Limited) return "25 reports can be sent in 24 hours.";
@@ -262,6 +263,37 @@ namespace MatchLedger::Ui::Detail {
             if (flagged) return "Sends this match's stats and recording to the report server. Sent during a match, it is completed when the match ends.";
             if (!watched) return "Watch this match's replay for a minute first, so you have seen it for yourself.";
             return "Say what you saw in the replay, then send this match's stats and recording to the report server.";
+        }
+
+        // A switch with its label at `at`; returns the y below it.
+        float SwitchLine(ImVec2 at, const char* id, const char* label, bool* value, float width) {
+            const float frame = ImGui::GetFrameHeight();
+            ImGui::SetCursorScreenPos(at);
+            UiWidgets::ToggleSwitch(id, value);
+            const float textX = ImGui::GetItemRectMax().x + ImGui::GetFontSize() * 0.6f;
+            TextAt({textX, at.y + (frame - ImGui::GetFontSize()) * 0.5f}, at.x + width - textX, label, Palette::Text);
+            return at.y + frame + ImGui::GetStyle().ItemSpacing.y;
+        }
+
+        // "Something else" turns into the field for what they saw when picked, and back when left empty.
+        void OtherReasonTile(ReportDraft& draft, ImVec2 at, ImVec2 size) {
+            ImGui::SetCursorScreenPos(at);
+            if (!draft.writingNote && draft.note[0] == '\0') {
+                if (UiWidgets::ChoiceTile("##other", SeenLabels[OtherReason], false, size)) draft.writingNote = draft.focusNote = true;
+                return;
+            }
+
+            const float font = ImGui::GetFontSize();
+            if (std::exchange(draft.focusNote, false)) ImGui::SetKeyboardFocusHere();
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {std::round(font * 0.6f), (std::max)(0.0f, (size.y - font) * 0.5f)});
+            UiWidgets::TextField("##note", "What did you see?", draft.note.data(), draft.note.size(), 0, size.x);
+            ImGui::PopStyleVar();
+            if (ImGui::IsItemDeactivated()) draft.writingNote = false;
+            if (!ImGui::IsItemActive() && draft.note[0] != '\0') {
+                const ImVec2 minimum = ImGui::GetItemRectMin();
+                const ImVec2 maximum = ImGui::GetItemRectMax();
+                ImGui::GetWindowDrawList()->AddRect({minimum.x + 1.0f, minimum.y + 1.0f}, {maximum.x - 1.0f, maximum.y - 1.0f}, UiColor::ScaleAlpha(Palette::Accent, ImGui::GetStyle().Alpha), Metrics::ControlRounding, 0, 2.0f);
+            }
         }
     } // namespace
 
@@ -275,176 +307,152 @@ namespace MatchLedger::Ui::Detail {
         return TextWidth("Limit reached", true) + ImGui::GetFontSize() * 1.8f;
     }
 
-    namespace {
-        struct ReportStep {
-            Reports::State state = Reports::State::None;
-            bool flagged = false;
-            bool watched = false;
-
-            bool Ready() const {
-                return watched && (state == Reports::State::None || state == Reports::State::Failed);
-            }
-
-            const char* Label() const {
-                switch (state) {
-                    case Reports::State::Sending:
-                        return "Sending";
-                    case Reports::State::Sent:
-                        return "Reported";
-                    case Reports::State::Limited:
-                        return "Limit reached";
-                    case Reports::State::Failed:
-                        return "Try again";
-                    default:
-                        return "Report";
-                }
-            }
-        };
-
-        // Only for a player ReportOffered() is true for.
-        ReportStep StepOfReport(const Player& p) {
-            const auto& match = archived ? archived : liveMatch;
-            const bool flagged = Flagged(p);
-            return {Reports::StateOf(*match, p.id), flagged, flagged || Reports::ReplayWatched(match->matchId)};
-        }
-
-        void StartReport(const Player& p) {
-            const auto& match = archived ? archived : liveMatch;
-            if (Flagged(p)) {
-                Reports::ReportPlayer(match, p.id);
-                return;
-            }
-            reportDraft = {.open = true, .match = match, .player = p.id, .name = PlayerName(p)};
-        }
-    } // namespace
-
     float ReportButton(const Player& p, float right, float y, float height, float width) {
         if (!ReportOffered(p)) return 0;
-        const ReportStep report = StepOfReport(p);
-        if (width <= 0) width = TextWidth(report.Label(), true) + ImGui::GetFontSize() * 1.8f;
+        const auto& match = archived ? archived : liveMatch;
+        const bool flagged = Flagged(p);
+        const bool watched = flagged || Reports::ReplayWatched(match->matchId);
+        const auto state = Reports::StateOf(*match, p.id);
+        const bool idle = state == Reports::State::None || state == Reports::State::Failed;
+        const char* const label = state == Reports::State::Sending ? "Sending" : state == Reports::State::Sent ? "Reported" : state == Reports::State::Limited ? "Limit reached" : state == Reports::State::Failed ? "Try again" : "Report";
+        if (width <= 0) width = TextWidth(label, true) + ImGui::GetFontSize() * 1.8f;
         ImGui::SetCursorScreenPos({right - width, y});
         ImGui::PushID(p.id);
-        ImGui::BeginDisabled(!report.Ready());
-        if (UiWidgets::Button(report.Label(), {width, height})) StartReport(p);
+        ImGui::BeginDisabled(!idle || !watched);
+        if (UiWidgets::Button(label, {width, height})) {
+            if (flagged)
+                Reports::ReportPlayer(match, p.id);
+            else {
+                reportDraft = ReportDraft{match, p.id, PlayerName(p)};
+                ImGui::OpenPopupEx(ReportSheetId);
+            }
+        }
         ImGui::EndDisabled();
         ImGui::PopID();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(ReportTooltip(report.state, report.flagged, report.watched));
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(ReportTooltip(state, flagged, watched));
         return width;
     }
-
-    void ReportFlag(const Player& p, ImVec2 at, float size, bool rowHovered) {
-        if (!ReportOffered(p)) return;
-        const ReportStep report = StepOfReport(p);
-        const bool sent = report.state == Reports::State::Sending || report.state == Reports::State::Sent;
-        if (!rowHovered && !report.flagged && !sent) return;
-
-        ImGui::SetCursorScreenPos(at);
-        ImGui::PushID(p.id);
-        ImGui::BeginDisabled(!report.Ready());
-        const bool pressed = ImGui::InvisibleButton("##reportFlag", {size, size});
-        const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-        ImGui::EndDisabled();
-        ImGui::PopID();
-
-        auto* draw = ImGui::GetWindowDrawList();
-        const float alpha = ImGui::GetStyle().Alpha * (report.Ready() || sent ? 1.0f : 0.45f);
-        const ImU32 color = UiColor::ScaleAlpha(report.flagged ? DetectionColor(p.combat.detection) : hovered || sent ? Palette::Text : Palette::TextMuted, alpha);
-        if (hovered && report.Ready()) draw->AddRectFilled(at, {at.x + size, at.y + size}, UiColor::ScaleAlpha(Palette::Fill, alpha), Metrics::ControlRounding);
-        const ImVec2 pole(at.x + std::round(size * 0.32f), at.y + std::round(size * 0.24f));
-        const float foot = at.y + std::round(size * 0.78f);
-        const ImVec2 cloth[] = {pole, {at.x + size * 0.76f, pole.y + size * 0.17f}, {pole.x, pole.y + size * 0.34f}};
-        if (sent) draw->AddConvexPolyFilled(cloth, 3, color);
-        draw->AddPolyline(cloth, 3, color, ImDrawFlags_Closed, 1.4f);
-        draw->AddLine(pole, {pole.x, foot}, color, 1.6f);
-
-        if (hovered) UiWidgets::Tooltip((std::string(report.Label()) + "\n" + ReportTooltip(report.state, report.flagged, report.watched)).c_str());
-        if (!pressed) return;
-        UiFeedback::Play(UiFeedback::Sound::Click);
-        StartReport(p);
-    }
-
-#ifdef _WIN32
-    SheetAnswer SheetButtons(const char* confirm, const char* missing) {
-        const float font = ImGui::GetFontSize();
-        const float spacing = std::round(font * 0.6f);
-        const float cancelWidth = (std::max)(std::round(font * 7.0f), UiWidgets::ButtonWidth("Cancel"));
-        const float confirmWidth = UiWidgets::ButtonWidth(confirm, UiWidgets::ButtonKind::Primary);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - cancelWidth - spacing - confirmWidth);
-        // Esc in a text field only leaves the field.
-        const bool escaped = !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-        const bool cancelled = UiWidgets::Button("Cancel", {cancelWidth, ImGui::GetFrameHeight()});
-        ImGui::SameLine(0, spacing);
-        ImGui::BeginDisabled(missing != nullptr);
-        const bool confirmed = UiWidgets::Button(confirm, {confirmWidth, ImGui::GetFrameHeight()}, UiWidgets::ButtonKind::Primary);
-        ImGui::EndDisabled();
-        if (missing && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(missing);
-        return confirmed ? SheetAnswer::Confirm : cancelled || escaped ? SheetAnswer::Cancel : SheetAnswer::None;
-    }
-
-    namespace {
-        // In two columns; the last place is for anything else, in the reporter's own words.
-        void SeenChoices(ReportDraft& draft) {
-            constexpr std::size_t Rows = (std::size(SeenLabels) + 1) / 2;
-            UiWidgets::BeginRings("What you saw");
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            const float width = ImGui::GetContentRegionAvail().x;
-            const float gap = Px(18);
-            const float column = std::floor((width - gap) * 0.5f);
-            float foot = at.y;
-            for (int side = 0; side < 2; ++side) {
-                UiWidgets::BeginRegion({at.x + static_cast<float>(side) * (column + gap), at.y}, column);
-                for (std::size_t reason = side * Rows; reason < (std::min)(std::size(SeenLabels), (side + 1) * Rows); ++reason)
-                    UiWidgets::RingSwitch(SeenLabels[reason], &draft.seen[reason]);
-                if (side == 1) UiWidgets::TextField("##note", "Something else", draft.note.data(), draft.note.size(), 0, column);
-                foot = (std::max)(foot, UiWidgets::EndRegion());
-            }
-            draft.seen[OtherReason] = draft.note[0] != '\0';
-            ImGui::SetCursorScreenPos(at);
-            ImGui::Dummy({width, foot - at.y});
-            UiWidgets::EndRings();
-        }
-
-        void SendReport(const ReportDraft& draft) {
-            std::vector<int> seen;
-            for (std::size_t i = 0; i < draft.seen.size(); ++i)
-                if (draft.seen[i]) seen.push_back(static_cast<int>(i));
-            Reports::ReportPlayer(draft.match, draft.player, seen, draft.note.data());
-        }
-    } // namespace
 
     // A report by hand asks the reporter what they saw and whether they are sure, in a sheet over the page.
     void ReportSheet() {
         // A sheet left open as the menu closed fades out with it, and is gone when the menu opens again.
         static bool closedWithMenu = false;
         const bool menuOpen = overlayState.menuOpen.load(std::memory_order_acquire);
-        if (menuOpen && std::exchange(closedWithMenu, false)) reportDraft.open = false;
-        if (!menuOpen && reportDraft.open) closedWithMenu = true;
-        ReportDraft& draft = reportDraft;
-        if (!SetupSheet::Begin("report", draft.open, ("Report " + draft.name).c_str(), std::round(ImGui::GetFontSize() * 32.0f))) {
-            if (draft.match) draft = {};
+        if (menuOpen && std::exchange(closedWithMenu, false)) reportDraft.reset();
+        if (!menuOpen && reportDraft) closedWithMenu = true;
+        if (!ImGui::IsPopupOpen(ReportSheetId, ImGuiPopupFlags_AnyPopupLevel)) {
+            reportDraft.reset();
             return;
         }
 
-        SeenChoices(draft);
-        UiWidgets::BeginRings("Before you send it");
-        UiWidgets::RingSwitch("Their cards and talent don't explain it", &draft.loadoutChecked);
-        UiWidgets::RingSwitch("I'm sure this is cheating", &draft.sure);
-        UiWidgets::EndRings();
-        UiWidgets::StatusLine(UiWidgets::Tone::Warning, "Misusing reports can get you blocked from reporting");
-        ImGui::Dummy({0, std::round(ImGui::GetFontSize() * 0.6f)});
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float font = ImGui::GetFontSize(), frame = ImGui::GetFrameHeight();
+        const float pad = std::round(font * 1.5f);
+        const float width = std::round((std::min)(font * 28.0f, display.x - 32.0f));
+        const float inner = width - pad * 2.0f;
+        const float appear = OverlayMenuTheme::AppearAnimation(ReportSheetId, 16.0f);
+        // Centred on the height it had last frame; the sheet fades in over the first.
+        static float lastHeight = 0;
+
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize(display);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * appear);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0);
+        constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav;
+        const bool shown = ImGui::BeginPopupEx(ReportSheetId, flags);
+        ImGui::PopStyleVar(2);
+        if (!shown) {
+            ImGui::PopStyleVar();
+            return;
+        }
+        // Esc in the note only leaves the note.
+        if (!reportDraft || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+            reportDraft.reset();
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            ImGui::PopStyleVar();
+            return;
+        }
+
+        auto& draft = *reportDraft;
+        bool send = false;
+        bool cancel = false;
+        auto* draw = ImGui::GetWindowDrawList();
+        const float alpha = ImGui::GetStyle().Alpha;
+        draw->AddRectFilled({0, 0}, display, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 150), alpha));
+
+        const float lift = OverlayMenuTheme::ReduceMotion() ? 0.0f : (1.0f - appear) * 12.0f;
+        const ImVec2 minimum{std::floor((display.x - width) * 0.5f), std::floor((std::max)(16.0f, (display.y - lastHeight) * 0.5f) + lift)};
+        const float left = minimum.x + pad;
+        draw->ChannelsSplit(2);
+        draw->ChannelsSetCurrent(1);
+
+        float y = minimum.y + pad;
+        const float titleScale = 1.3f;
+        TextAt({left, y}, inner, "Report " + draft.name, Palette::Text, true, titleScale);
+        y += font * titleScale + font * 1.1f;
+
+        const float tileHeight = std::round(frame * 1.15f);
+        const float tileGap = std::round(font * 0.5f);
+        const float tileWidth = std::floor((inner - tileGap) * 0.5f);
+        for (std::size_t i = 0; i < std::size(SeenLabels); ++i) {
+            const bool right = i % 2 == 1;
+            const ImVec2 at{right ? left + tileWidth + tileGap : left, y};
+            const ImVec2 size{right ? inner - tileWidth - tileGap : tileWidth, tileHeight};
+            ImGui::PushID(static_cast<int>(i));
+            if (i == OtherReason) {
+                OtherReasonTile(draft, at, size);
+                draft.seen[i] = draft.note[0] != '\0';
+            } else {
+                ImGui::SetCursorScreenPos(at);
+                if (UiWidgets::ChoiceTile("##seen", SeenLabels[i], draft.seen[i], size)) draft.seen[i] = !draft.seen[i];
+            }
+            ImGui::PopID();
+            if (right || i + 1 == std::size(SeenLabels)) y += tileHeight + tileGap;
+        }
+        y += font * 0.5f;
+        y = SwitchLine({left, y}, "##loadout", "Their cards and talent don't explain it", &draft.loadoutChecked, inner);
+        y = SwitchLine({left, y}, "##sure", "I'm sure this is cheating", &draft.sure, inner);
+        y += font * 1.0f;
 
         const bool anySeen = std::ranges::any_of(draft.seen, [](bool seen) { return seen; });
-        const char* const missing = !anySeen ? "Pick what you saw." : !draft.loadoutChecked || !draft.sure ? "Confirm both lines above." : nullptr;
-        const SheetAnswer answer = SheetButtons("Send report", missing);
-        SetupSheet::End();
-        if (!draft.open || answer == SheetAnswer::None) return;
-        if (answer == SheetAnswer::Confirm) SendReport(draft);
-        draft.open = false;
+        const float spacing = std::round(font * 0.6f);
+        const float buttonWidth = std::floor((inner - spacing) * 0.5f);
+        ImGui::SetCursorScreenPos({left, y});
+        cancel = UiWidgets::Button("Cancel", {buttonWidth, frame});
+        ImGui::SameLine(0, spacing);
+        ImGui::BeginDisabled(!anySeen || !draft.loadoutChecked || !draft.sure);
+        send = UiWidgets::Button("Send report", {inner - buttonWidth - spacing, frame}, UiWidgets::ButtonKind::Primary);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !anySeen) UiWidgets::Tooltip("Pick what you saw.");
+        y += frame + font * 0.7f;
+
+        const float noteScale = 0.86f;
+        CenterText(left, inner, y, "Misusing reports can get you blocked from reporting.", Palette::Danger, false, noteScale);
+        y += font * noteScale + font * 0.9f;
+
+        lastHeight = y - minimum.y;
+        const ImVec2 maximum{minimum.x + width, y};
+        draw->ChannelsSetCurrent(0);
+        UiWidgets::DrawShadow(draw, minimum, maximum, Metrics::WindowRounding, 0.55f * alpha);
+        draw->AddRectFilled(minimum, maximum, UiColor::ScaleAlpha(Palette::Popup, alpha), Metrics::WindowRounding);
+        draw->AddRect({minimum.x + 0.5f, minimum.y + 0.5f}, {maximum.x - 0.5f, maximum.y - 0.5f}, UiColor::ScaleAlpha(Palette::Rim, alpha), Metrics::WindowRounding, 0, 1.0f);
+        draw->ChannelsMerge();
+
+        if (send) {
+            std::vector<int> seen;
+            for (std::size_t i = 0; i < draft.seen.size(); ++i)
+                if (draft.seen[i]) seen.push_back(static_cast<int>(i));
+            Reports::ReportPlayer(draft.match, draft.player, seen, draft.seen[OtherReason] ? std::string_view(draft.note.data()) : std::string_view());
+        }
+        if (send || cancel) {
+            reportDraft.reset();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+        ImGui::PopStyleVar();
     }
-#else
-    // The browser viewer sends no reports.
-    void ReportSheet() {}
-#endif
 
     void TextAt(ImVec2 position, float width, const std::string& text, ImU32 color, bool strong, float scale) {
         if (width <= 1.0f) return;
@@ -478,13 +486,6 @@ namespace MatchLedger::Ui::Detail {
 
     void Hairline(ImVec2 at, float width) {
         ImGui::GetWindowDrawList()->AddLine(at, {at.x + width, at.y}, UiColor::ScaleAlpha(Palette::Divider, ImGui::GetStyle().Alpha));
-    }
-
-    bool TableRow(ImVec2 at, ImVec2 size, ImU32 ground) {
-        const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(at, {at.x + size.x, at.y + size.y});
-        if (const ImU32 color = hovered ? Palette::BoxHover : ground) ImGui::GetWindowDrawList()->AddRectFilled({at.x, at.y + 1}, {at.x + size.x, at.y + size.y - 1}, UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha), Metrics::ControlRounding);
-        Hairline(at, size.x);
-        return hovered;
     }
 
     void HoverTooltip(ImVec2 at, ImVec2 size, const std::string& text) {
@@ -616,16 +617,27 @@ namespace MatchLedger::Ui::Detail {
         RightText(right - TextWidth(rest), y, std::to_string(p.scores.kills), Palette::Text, true);
     }
 
+    void PanelBox(ImVec2 at, ImVec2 size, bool rim) {
+        ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + size.x, at.y + size.y}, UiColor::ScaleAlpha(Palette::BoxBg, ImGui::GetStyle().Alpha), Metrics::CardRounding);
+        if (rim) PanelRim(at, size);
+    }
+
+    void PanelRim(ImVec2 at, ImVec2 size) {
+        ImGui::GetWindowDrawList()->AddRect({at.x + 0.5f, at.y + 0.5f}, {at.x + size.x - 0.5f, at.y + size.y - 0.5f}, UiColor::ScaleAlpha(Palette::Rim, ImGui::GetStyle().Alpha), Metrics::CardRounding, 0, 1.0f);
+    }
+
     void PanelLabel(ImVec2 at, const std::string& text, ImU32 color) {
         TextAt(at, TextWidth(text, true, 0.89f) + 2, text, color, true, 0.89f);
+    }
+
+    float PanelPadding() {
+        return Px(16);
     }
 
     void ChampionCell(const std::string& champion, const std::string& name, ImVec2 at, float width, float rowHeight, ImU32 color) {
         const float icon = (std::min)(LineIcon(), rowHeight - 2);
         Portrait(champion, {at.x, at.y + (rowHeight - icon) * 0.5f}, icon);
-        const float room = width - icon - IconGap;
-        TextAt({at.x + icon + IconGap, at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f}, room, name, color, true);
-        if (TextWidth(name, true) > room) HoverTooltip(at, {width, rowHeight}, name);
+        TextAt({at.x + icon + IconGap, at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f}, width - icon - IconGap, name, color, true);
     }
 
     void PlayerTooltip(const Snapshot& s, const Player& p, bool inView) {
@@ -637,6 +649,21 @@ namespace MatchLedger::Ui::Detail {
         TeamPortrait(s, p, at, icon, inView);
         TextAt({at.x + icon + IconGap, at.y + (icon - ImGui::GetTextLineHeight()) * 0.5f}, nameWidth, name, NameColor(p), true);
         UiWidgets::EndTooltip();
+    }
+
+    void TextWithPlayer(const Snapshot& s, ImVec2 at, float width, const std::string& before, const Player& p, const std::string& after, ImU32 color, float scale) {
+        const float end = at.x + width, icon = LineIcon() * 0.85f, line = ImGui::GetTextLineHeight() * scale, center = at.y + line * 0.5f;
+        float x = at.x;
+        if (!before.empty()) {
+            TextAt({x, at.y}, end - x, before, color, false, scale);
+            x += TextWidth(before, false, scale) + 4;
+        }
+        if (x + icon < end) TeamPortrait(s, p, {x, center - icon * 0.5f}, icon);
+        x += icon + 5;
+        const std::string name = PlayerName(p);
+        TextAt({x, at.y}, end - x, name, NameColor(p), true, scale);
+        x += TextWidth(name, true, scale) + 4;
+        if (!after.empty()) TextAt({x, at.y}, end - x, after, color, false, scale);
     }
 
     const char* SideName(const Snapshot& s, bool first) {
@@ -656,6 +683,66 @@ namespace MatchLedger::Ui::Detail {
         draw->AddRectFilled({fromRight ? end - shown : at.x, at.y}, {fromRight ? end : at.x + shown, at.y + height}, UiColor::ScaleAlpha(color, alpha), rounding);
     }
 
+    void CardTitle(const std::string& title, const char* note) {
+        const auto at = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        float noteWidth = 0;
+        if (note && *note) {
+            noteWidth = (std::min)(width * 0.5f, TextWidth(note, false, 0.88f) + 2);
+            TextAt({at.x + width - noteWidth, at.y + ImGui::GetFontSize() * 0.08f}, noteWidth, note, Palette::TextFaint, false, 0.88f);
+        }
+
+        TextAt(at, width - noteWidth - 10, title, Palette::Text, true);
+        ImGui::Dummy({width, ImGui::GetTextLineHeightWithSpacing()});
+    }
+
+    void Stats(const std::vector<Stat>& values, int preferredColumns, float width) {
+        const auto origin = ImGui::GetCursorScreenPos();
+        if (width <= 0) width = ImGui::GetContentRegionAvail().x;
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const int fit = (std::max)(1, (std::min)(preferredColumns, static_cast<int>((width + gap) / (ImGui::GetFontSize() * 6.5f))));
+        // A single row keeps the page's columns. Wrapped values spread evenly
+        // over their rows instead of leaving one alone.
+        const int count = (std::max)(1, static_cast<int>(values.size()));
+        const int rows = (count + fit - 1) / fit;
+        const int columns = rows == 1 ? fit : (count + rows - 1) / rows;
+        const float cell = (width + gap) / static_cast<float>(columns);
+        const float line = ImGui::GetTextLineHeight();
+        float rowY = origin.y;
+        for (std::size_t first = 0; first < values.size(); first += columns) {
+            const std::size_t end = (std::min)(values.size(), first + columns);
+            const bool details = std::any_of(values.begin() + first, values.begin() + end, [](const Stat& v) { return !v.detail.empty(); });
+            const float rowHeight = line * (details ? 3.9f : 2.8f);
+            for (std::size_t i = first; i < end; ++i) {
+                const auto& v = values[i];
+                const ImVec2 at(origin.x + static_cast<float>(i - first) * cell, rowY);
+                TextAt(at, cell - gap, v.label, Palette::TextMuted, false, 0.88f);
+                TextAt({at.x, at.y + line * 1.05f}, cell - gap, v.value, v.color, true, 1.12f);
+                if (!v.detail.empty()) TextAt({at.x, at.y + line * 2.4f}, cell - gap, v.detail, Palette::TextMuted, false, 0.88f);
+                if (v.help) HoverTooltip(at, {cell - gap, rowHeight}, v.help);
+            }
+            rowY += rowHeight;
+        }
+
+        ImGui::Dummy({width, rowY - origin.y - line * 0.5f});
+    }
+
+    float TitleWithControl(const std::string& title, float controlWidth) {
+        const float inner = ImGui::GetContentRegionAvail().x;
+        const auto at = ImGui::GetCursorScreenPos();
+        controlWidth = (std::min)(inner, controlWidth);
+        const bool inlineControl = inner - controlWidth >= ImGui::GetFontSize() * 8;
+        const float titleY = at.y + (ImGui::GetFrameHeight() - ImGui::GetTextLineHeight()) * 0.5f;
+        TextAt({at.x, inlineControl ? titleY : at.y}, inlineControl ? inner - controlWidth - 10 : inner, title, Palette::Text, true);
+        if (!inlineControl) {
+            ImGui::Dummy({inner, ImGui::GetTextLineHeightWithSpacing()});
+            return inner;
+        }
+
+        ImGui::SetCursorScreenPos({at.x + inner - controlWidth, at.y});
+        return controlWidth;
+    }
+
     void SelectPlayer(const Player& p) {
         if (selected == p.id) return;
         selected = p.id;
@@ -664,6 +751,76 @@ namespace MatchLedger::Ui::Detail {
 
     float ScrollGutter() {
         return std::round(ImGui::GetFontSize() * 0.9f);
+    }
+
+    float ScrollInner() {
+        // Last frame's overflow decides, so the bar never lies over the content.
+        return ImGui::GetContentRegionAvail().x - (ImGui::GetScrollMaxY() > 1.0f ? ScrollGutter() : 0.0f);
+    }
+
+    namespace {
+        constexpr float MinimumPageFonts = 24;
+
+        constexpr ImGuiWindowFlags ScrollCardFlags = ImGuiWindowFlags_NoScrollbar;
+
+    } // namespace
+
+    float PageHeight() {
+        // The spacer the menu adds after the page brings item spacing and the window's padding.
+        const float spacer = Metrics::PageBottomSpacing + ImGui::GetStyle().ItemSpacing.y * 2 + 4;
+        return (std::max)(ImGui::GetContentRegionAvail().y - spacer, ImGui::GetFontSize() * MinimumPageFonts);
+    }
+
+    namespace {
+        struct PageFoot {
+            float top = 0;
+            float height = 0;
+            ImVec2 contentMax;
+            ImVec2 idealMax;
+        };
+
+        PageFoot pageFoot;
+
+    } // namespace
+
+    float BeginPageToFoot() {
+        ImGuiWindow* page = ImGui::GetCurrentWindow();
+        pageFoot = {ImGui::GetCursorScreenPos().y, PageHeight(), page->DC.CursorMaxPos, page->DC.IdealMaxPos};
+        return (std::max)(ImGui::GetContentRegionAvail().y, pageFoot.height);
+    }
+
+    float BeginCardsToFoot() {
+        const float toFoot = BeginPageToFoot();
+        const ImGuiWindow* menu = ImGui::GetCurrentWindow()->RootWindow;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float margin = at.x - menu->Pos.x;
+        return std::clamp(menu->Pos.y + menu->Size.y - margin - at.y, pageFoot.height, toFoot);
+    }
+
+    void EndPageToFoot() {
+        // The menu leaves room for the dock after the page itself, so the page counts only as tall as PageHeight().
+        ImGuiWindow* page = ImGui::GetCurrentWindow();
+        const float pageEnd = pageFoot.top + pageFoot.height;
+        page->DC.CursorMaxPos = {(std::max)(pageFoot.contentMax.x, page->DC.CursorMaxPos.x), (std::max)(pageFoot.contentMax.y, pageEnd)};
+        page->DC.IdealMaxPos = {(std::max)(pageFoot.idealMax.x, page->DC.IdealMaxPos.x), (std::max)(pageFoot.idealMax.y, pageEnd)};
+        page->DC.CursorPos.y = pageEnd + ImGui::GetStyle().ItemSpacing.y;
+    }
+
+    bool BeginPageScroll(const char* id) {
+        const ImVec2 size(ImGui::GetContentRegionAvail().x, BeginPageToFoot());
+        UiWidgets::PrepareSmoothScroll(id);
+        const bool open = ImGui::BeginChild(id, size, 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        UiWidgets::FinishSmoothScroll();
+        return open;
+    }
+
+    void EndPageScroll() {
+        // Room to scroll the end clear of the dock, which leaves content no taller than PageHeight() still.
+        const float under = ImGui::GetWindowHeight() - pageFoot.height - ImGui::GetStyle().ItemSpacing.y;
+        if (under > 0) ImGui::Dummy({0, under});
+        UiWidgets::ScrollAffordance(Metrics::DockHeight, Palette::WindowBg);
+        ImGui::EndChild();
+        EndPageToFoot();
     }
 
     bool SortHeader(const char* id, ImVec2 at, ImVec2 size, const std::string& title, bool sorted, bool ascending, bool alignRight, const char* help) {
@@ -677,39 +834,75 @@ namespace MatchLedger::Ui::Detail {
         const float textWidth = (std::min)(TextWidth(title, true, scale) + 2, size.x - arrow);
         const float textX = alignRight ? at.x + size.x - textWidth - arrow : at.x;
         TextAt({textX, y}, textWidth, title, sorted || hovered ? Palette::Text : Palette::TextMuted, true, scale);
-        if (sorted) SortMark({textX + textWidth + Px(5), y + line * 0.5f}, ascending);
+        if (sorted) {
+            // A small chevron after the title: down while the largest comes first.
+            const float cx = textX + textWidth + Px(5);
+            const float cy = y + line * 0.5f;
+            const float reach = Px(3);
+            const float rise = ascending ? -Px(2) : Px(2);
+            const ImVec2 points[] = {{cx - reach, cy - rise}, {cx, cy + rise}, {cx + reach, cy - rise}};
+            ImGui::GetWindowDrawList()->AddPolyline(points, 3, UiColor::ScaleAlpha(Palette::Text, ImGui::GetStyle().Alpha), ImDrawFlags_None, 1.5f);
+        }
         if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (hovered && help) UiWidgets::Tooltip((title + "\n" + help).c_str());
         if (pressed) UiFeedback::Play(UiFeedback::Sound::Click);
         return pressed;
     }
 
-    void SortMark(ImVec2 center, bool ascending) {
-        const float reach = Px(3);
-        const float rise = ascending ? -Px(2) : Px(2);
-        const ImVec2 points[] = {{center.x - reach, center.y - rise}, {center.x, center.y + rise}, {center.x + reach, center.y - rise}};
-        ImGui::GetWindowDrawList()->AddPolyline(points, 3, UiColor::ScaleAlpha(Palette::Text, ImGui::GetStyle().Alpha), ImDrawFlags_None, 1.5f);
+    float ColumnGap() {
+        return std::round(ImGui::GetStyle().ItemSpacing.x * 1.5f);
     }
 
-    bool BeginScrollList(const char* id, float height) {
+    std::vector<Column> Columns(float x, float width, std::initializer_list<float> shares) {
+        const float gap = ColumnGap(), usable = (std::max)(0.0f, width - gap * static_cast<float>(shares.size() - 1));
+        std::vector<Column> columns;
+        columns.reserve(shares.size());
+        float left = x;
+        for (const float share : shares) {
+            const float columnWidth = std::floor(usable * share);
+            columns.push_back({left, columnWidth});
+            left += columnWidth + gap;
+        }
+
+        // The last column takes the rounding remainder, so the row ends on the page's edge.
+        if (!columns.empty()) columns.back().width = x + width - columns.back().x;
+        return columns;
+    }
+
+    bool BeginScrollCard(const char* id, ImVec2 size) {
         UiWidgets::PrepareSmoothScroll(id);
-        const bool open = ImGui::BeginChild(id, {ImGui::GetContentRegionAvail().x, height}, 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        const bool open = UiWidgets::BeginCard(id, size, 0, ScrollCardFlags);
         UiWidgets::FinishSmoothScroll();
         return open;
     }
 
-    void EndScrollList() {
-        UiWidgets::ScrollAffordance();
+    void EndScrollCard() {
+        UiWidgets::ScrollAffordance(0.0f, Palette::BoxBg);
+        UiWidgets::EndCard();
+    }
+
+    bool BeginScrollList(const char* id) {
+        UiWidgets::PrepareSmoothScroll(id);
+        const bool open = ImGui::BeginChild(id, ImGui::GetContentRegionAvail(), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        UiWidgets::FinishSmoothScroll();
+        return open;
+    }
+
+    void EndScrollList(bool underDock) {
+        float covered = 0;
+        if (underDock) {
+            // The part of the list the dock floats over: the rows can scroll clear of it and fade out above it.
+            const ImGuiWindow* list = ImGui::GetCurrentWindow();
+            const ImGuiWindow* menu = list->RootWindow;
+            covered = (std::max)(0.0f, list->Pos.y + list->Size.y - (menu->Pos.y + menu->Size.y - Metrics::DockHeight));
+            if (covered > 0) ImGui::Dummy({0, covered});
+        }
+        UiWidgets::ScrollAffordance(covered, Palette::BoxBg);
         ImGui::EndChild();
     }
 
-    float RingSwitchAt(ImVec2 at, float height, const char* label, bool* value, const char* help) {
-        const float width = UiWidgets::RingIndent() + std::ceil(TextWidth(label)) + 1;
-        const float ringRow = std::round(ImGui::GetFontSize() * 1.7f);
-        UiWidgets::BeginRegion({at.x, at.y + std::round((height - ringRow) * 0.5f)}, width);
-        UiWidgets::RingSwitch(label, value, help);
-        UiWidgets::EndRegion();
-        return width;
+    float HeightLeft(float top, float pageHeight) {
+        return (std::max)(ImGui::GetFontSize() * 4, top + pageHeight - ImGui::GetCursorScreenPos().y);
     }
 
     std::pair<int, int> Sides(const Snapshot& s) {
@@ -723,6 +916,15 @@ namespace MatchLedger::Ui::Detail {
         return {first, other == teams.end() ? -1 : *other};
     }
 
+    std::vector<const Player*> PlayersByTeam(const Snapshot& s) {
+        const int first = Sides(s).first;
+        std::vector<const Player*> ordered;
+        for (const auto& [id, p] : s.players)
+            ordered.push_back(&p);
+        std::stable_sort(ordered.begin(), ordered.end(), [first](const Player* a, const Player* b) { return (a->team == first) != (b->team == first) ? a->team == first : a->team < b->team; });
+        return ordered;
+    }
+
     std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s) {
         const auto [first, second] = Sides(s);
         std::array<std::vector<const Player*>, 2> rows;
@@ -733,34 +935,20 @@ namespace MatchLedger::Ui::Detail {
         return rows;
     }
 
-    float NameWidth(const std::array<std::vector<const Player*>, 2>& teams) {
-        float widest = 0;
-        for (const auto& team : teams) {
-            for (const Player* p : team) {
-                float width = TextWidth(PlayerName(*p), true) + 2;
-                if (p->local) width += TextWidth("you", false, 0.92f) + Px(8);
-                widest = (std::max)(widest, width);
-            }
-        }
-        return std::clamp(widest, Px(100), Px(220));
-    }
-
     RosterHit Roster(const Snapshot& s, ImVec2 at, float height, float right, int focused) {
         auto* draw = ImGui::GetWindowDrawList();
         const float alpha = ImGui::GetStyle().Alpha;
         const auto rows = TeamRows(s);
-        const float size = std::round(height - 4);
-        const float y = std::round(at.y + (height - size) * 0.5f);
-        const float gap = Px(4);
+        const float size = (std::min)(LineIcon() + 2, height - 4);
+        const float y = at.y + (height - size) * 0.5f;
         RosterHit hit;
-        // The ring round the first stays inside the page's edge.
-        float x = at.x + 1;
+        float x = at.x;
         for (int side = 0; side < 2; ++side) {
             if (side == 1 && !rows[0].empty() && !rows[1].empty()) {
-                x += gap;
-                if (x + gap * 3 < right) {
+                x += 4;
+                if (x + 12 < right) {
                     draw->AddLine({x, at.y + 4}, {x, at.y + height - 4}, UiColor::ScaleAlpha(Palette::Divider, alpha));
-                    x += gap * 2;
+                    x += 8;
                 }
             }
             for (const Player* player : rows[side]) {
@@ -777,7 +965,7 @@ namespace MatchLedger::Ui::Detail {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     hit = {player, clicked};
                 }
-                x += size + gap;
+                x += size + 4;
             }
         }
         return hit;
@@ -897,6 +1085,27 @@ namespace MatchLedger::Ui::Detail {
 
         std::sort(parts.rbegin(), parts.rend());
         return 25 * (parts[0] + parts[1] + parts[2] + parts[3]);
+    }
+
+    void MirrorRow(float width, const std::string& label, const std::string& left, const std::string& right, double leftValue, double rightValue, double maximum, ImU32 leftColor, ImU32 rightColor, bool leftStrong, bool rightStrong, float rankWidth, const std::string& leftRank, const std::string& rightRank, float valueFonts, float rowHeight) {
+        const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight();
+        const float height = rowHeight > 0 ? rowHeight : std::round(font * 1.7f), labelWidth = std::clamp(width * 0.24f, font * 7, font * 11), valueWidth = font * valueFonts, gap = font * 0.5f;
+        const auto at = ImGui::GetCursorScreenPos();
+        const float textY = at.y + (height - line) * 0.5f, barY = at.y + (height - 8) * 0.5f;
+        const float center = at.x + width * 0.5f;
+        const float barWidth = (width - labelWidth - (valueWidth + rankWidth + gap) * 2) * 0.5f;
+        const float leftBar = center - labelWidth * 0.5f - barWidth, rightBar = center + labelWidth * 0.5f;
+        if (rankWidth > 0) {
+            TextAt({at.x, textY}, rankWidth, leftRank, Palette::TextFaint, false, 0.85f);
+            RightText(at.x + width, textY, rightRank, Palette::TextFaint, false, 0.85f);
+        }
+
+        RightText(leftBar - gap, textY, left, leftStrong ? Palette::Text : Palette::TextMuted, leftStrong);
+        TextAt({rightBar + barWidth + gap, textY}, valueWidth, right, rightStrong ? Palette::Text : Palette::TextMuted, rightStrong);
+        Bar({leftBar, barY}, barWidth, leftValue, maximum, leftColor, 8, true);
+        Bar({rightBar, barY}, barWidth, rightValue, maximum, rightColor, 8);
+        CenterText(at.x + width * 0.5f - labelWidth * 0.5f, labelWidth, textY, label, Palette::TextMuted, false, 0.88f);
+        ImGui::Dummy({width, height - ImGui::GetStyle().ItemSpacing.y});
     }
 
     namespace {
@@ -1093,6 +1302,17 @@ namespace MatchLedger::Ui::Detail {
 
     ImU32 ResultColor(Result result) {
         return result == Result::Win ? Palette::Success : result == Result::Loss ? Palette::Danger : Palette::TextFaint;
+    }
+
+    std::string ResultSummary(const Snapshot& s, ImU32* color) {
+        const auto result = MatchResult(s);
+        if (s.active && result == Result::Unknown) {
+            *color = Palette::Text;
+            return "Live";
+        }
+
+        *color = ResultColor(result);
+        return ResultLabel(result);
     }
 
     const Player* PlayerById(const Snapshot& s, int id) {

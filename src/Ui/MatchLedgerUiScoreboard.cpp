@@ -1,7 +1,6 @@
 #include "Ui/MatchLedgerUiCommon.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -16,186 +15,210 @@ namespace MatchLedger::Ui::Detail {
             double (*value)(const Player&);
         };
 
-        // In this order after K / D / A.
+        // As many as fit, in this order, after K / D / A.
         constexpr Figure Figures[] = {
             {"Damage", nullptr, [](const Player& p) { return static_cast<double>(p.scores.damage); }},       {"Taken", "Damage taken", [](const Player& p) { return static_cast<double>(p.scores.EstimatedDamageTaken()); }}, {"Healing", nullptr, [](const Player& p) { return static_cast<double>(p.scores.healing); }},
             {"Shielding", nullptr, [](const Player& p) { return static_cast<double>(p.scores.shielding); }}, {"Objective", "Objective time", [](const Player& p) { return static_cast<double>(p.scores.objective); }},
         };
-        constexpr float FigureCount = static_cast<float>(std::size(Figures));
+        constexpr std::size_t FigureCount = std::size(Figures);
 
-        constexpr int CardCount = 5;
-        constexpr int ItemCount = 4;
-        constexpr float CardShape = 110.0f / 84.0f;
-        constexpr float ItemShare = 0.84f;
-
-        // Everything about a player on one line. In a menu too narrow for that the loadout goes under the name.
         struct Layout {
-            bool stacked = false;
-            float rowHeight = 0;
-            float headerHeight = 0;
-            float teamGap = 0;
+            float padding = 0;
             float gap = 0;
-            float who = 0;
-            float flag = 0;
-            float art = 0;
-            float tileGap = 0;
-            float loadoutGap = 0;
+            float portrait = 0;
+            float name = 0;
+            float talent = 0;
+            float card = 0;
+            float cardHeight = 0;
+            float cardGap = 0;
+            float item = 0;
+            float itemGap = 0;
             float kda = 0;
             float figure = 0;
-
-            float Portrait() const {
-                return rowHeight - 2;
-            }
-
-            float Card() const {
-                return std::round(art * CardShape);
-            }
-
-            float Item() const {
-                return std::round(art * ItemShare);
-            }
-
-            float LoadoutWidth() const {
-                return art + Card() * CardCount + Item() * ItemCount + tileGap * (CardCount + ItemCount - 2) + loadoutGap * 2;
-            }
-
-            // Where K / D / A ends, from the row's left edge.
-            float KdaRight() const {
-                return Portrait() + gap + who + gap + (stacked ? 0.0f : LoadoutWidth() + gap) + kda;
-            }
+            std::size_t figures = 0;
+            float report = 0;
+            float rowHeight = 0;
+            float headerHeight = 0;
+            float deck = 0;
+            float items = 0;
         };
 
-        Layout ScoreboardLayout(const std::array<std::vector<const Player*>, 2>& teams, float width) {
-            Layout layout;
-            const float line = ImGui::GetTextLineHeight();
-            const float room = UiWidgets::PageRoom();
-            const auto rows = static_cast<float>((std::max)(std::size_t{1}, teams[0].size() + teams[1].size()));
-            const float sides = teams[1].empty() ? 1.0f : 2.0f;
-            layout.headerHeight = line + Px(10);
-            layout.gap = Px(14);
-            layout.flag = Px(24);
-            layout.kda = Px(82);
-            layout.who = NameWidth(teams) + layout.flag;
-            layout.rowHeight = std::clamp(std::floor((room - layout.headerHeight * sides - Px(14)) / rows), Px(28), Px(54));
+        constexpr float TeamBoxEnd = 4;
+        constexpr float TeamGap = 12;
 
-            const float natural = std::round(layout.rowHeight * 0.8f);
-            layout.tileGap = Px(4);
-            layout.loadoutGap = layout.gap;
-            const float fixed = layout.KdaRight() + Px(70) * FigureCount;
-            const float artPerWidth = 1 + CardShape * CardCount + ItemShare * ItemCount;
-            layout.art = (std::min)(natural, std::floor((width - fixed) / artPerWidth));
-            if (layout.art < (std::min)(natural, Px(26))) {
-                const float nameLine = line + Px(11);
-                layout.stacked = true;
-                layout.rowHeight = (std::max)(layout.rowHeight, nameLine + Px(20));
-                layout.art = layout.rowHeight - nameLine;
-                layout.tileGap = Px(3);
-                layout.loadoutGap = Px(8);
-                layout.who = (std::max)(layout.who, layout.LoadoutWidth());
+        float NameWidth(const Snapshot& s) {
+            float widest = 0;
+            for (const auto& [id, p] : s.players) {
+                float width = TextWidth(PlayerName(p), true);
+                if (p.local) width += TextWidth("you", false, 0.92f) + Px(8);
+                widest = (std::max)(widest, width);
             }
-            layout.figure = std::floor((width - layout.KdaRight()) / FigureCount);
-            // What the rows leave over goes between the teams, so that the second ends with the page.
-            layout.teamGap = std::clamp(room - layout.headerHeight * sides - layout.rowHeight * rows, Px(14), Px(30));
+            return std::clamp(widest + Px(10), Px(110), Px(220));
+        }
+
+        // Rows shrink, art and all, so both teams fit the page without scrolling; at the floor the page scrolls. In a
+        // narrow menu the art shrinks, then figures drop from the end, so names keep their room.
+        Layout ScoreboardLayout(const Snapshot& s, float pageHeight, float width) {
+            Layout layout;
+            layout.headerHeight = Px(36);
+            const std::size_t rows = s.players.size();
+            const float boxes = 2 * (layout.headerHeight + Px(TeamBoxEnd) + ImGui::GetStyle().ItemSpacing.y) + Px(TeamGap) + Px(4);
+            const float fit = rows ? std::floor((pageHeight - boxes) / static_cast<float>(rows)) : Px(56);
+            const float scale = std::clamp(fit, Px(40), Px(56)) / Px(56);
+            const auto scaled = [](float px, float by) { return std::round(Px(px) * by); };
+            layout.padding = Px(16);
+            layout.gap = Px(14);
+            layout.cardGap = Px(5);
+            layout.itemGap = Px(4);
+            layout.kda = Px(92);
+            const bool reportable = std::any_of(s.players.begin(), s.players.end(), [](const auto& entry) { return ReportOffered(entry.second); });
+            layout.report = reportable ? ReportButtonWidth() + layout.gap : 0.0f;
+            layout.portrait = scaled(40, scale);
+            layout.rowHeight = scaled(56, scale);
+            layout.name = NameWidth(s);
+
+            const float art = Px(44) + Px(58) * 5 + Px(36) * 4;
+            const float smallestFigure = Px(76);
+            const float rest = layout.padding * 2 + layout.portrait + layout.name + layout.gap * 5 + layout.cardGap * 4 + layout.itemGap * 3 + layout.kda + layout.report;
+            const float artScale = (std::min)(scale, (std::max)(0.6f, (width - rest - smallestFigure) / art));
+            layout.talent = scaled(44, artScale);
+            layout.card = scaled(58, artScale);
+            layout.cardHeight = std::round(layout.card * 84.0f / 110.0f);
+            layout.item = scaled(36, artScale);
+            layout.deck = layout.card * 5 + layout.cardGap * 4;
+            layout.items = layout.item * 4 + layout.itemGap * 3;
+
+            const float room = width - rest - layout.talent - layout.deck - layout.items;
+            layout.figures = std::clamp(static_cast<std::size_t>((std::max)(0.0f, room) / smallestFigure), std::size_t{0}, FigureCount);
+            layout.figure = layout.figures ? std::floor(room / static_cast<float>(layout.figures)) : 0.0f;
             return layout;
         }
 
-        void LoadoutCells(const Snapshot& s, const Player& p, const Layout& layout, ImVec2 at) {
+        void LoadoutCells(const Snapshot& s, const Player& p, const Layout& layout, float x, float rowTop) {
             const PlayerLoadout& loadout = LoadoutOf(s, p);
-            const ImVec2 talent(layout.art, layout.art);
+            const float talentY = rowTop + (layout.rowHeight - layout.talent) * 0.5f;
             if (loadout.talent > 0) {
-                LoadoutArt(loadout.talent, at, talent, layout.art * 0.5f);
-                LoadoutHover(loadout.talent, 1, at, talent);
+                LoadoutArt(loadout.talent, {x, talentY}, {layout.talent, layout.talent}, layout.talent * 0.5f);
+                LoadoutHover(loadout.talent, 1, {x, talentY}, {layout.talent, layout.talent});
             } else {
-                const float radius = layout.art * 0.5f;
-                ImGui::GetWindowDrawList()->AddCircleFilled({at.x + radius, at.y + radius}, radius, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha * 0.5f));
+                ImGui::GetWindowDrawList()->AddCircleFilled({x + layout.talent * 0.5f, talentY + layout.talent * 0.5f}, layout.talent * 0.5f, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha * 0.5f));
             }
+            x += layout.talent + layout.gap;
 
-            const float rounding = Px(layout.stacked ? 3.0f : 5.0f);
-            const ImVec2 cardSize(layout.Card(), layout.art);
-            float x = at.x + layout.art + layout.loadoutGap;
+            const float cardY = rowTop + (layout.rowHeight - layout.cardHeight) * 0.5f;
             for (std::size_t slot = 0; slot < loadout.cards.size(); ++slot) {
+                const float cardX = x + static_cast<float>(slot) * (layout.card + layout.cardGap);
                 const int card = loadout.cards[slot];
-                LoadoutTile(card, loadout.cardLevels[slot], {x, at.y}, cardSize, rounding);
-                if (card > 0) LoadoutHover(card, loadout.cardLevels[slot], {x, at.y}, cardSize);
-                x += cardSize.x + layout.tileGap;
+                LoadoutTile(card, loadout.cardLevels[slot], {cardX, cardY}, {layout.card, layout.cardHeight}, Px(5));
+                if (card > 0) LoadoutHover(card, loadout.cardLevels[slot], {cardX, cardY}, {layout.card, layout.cardHeight});
             }
+            x += layout.deck + layout.gap;
 
-            const ImVec2 itemSize(layout.Item(), layout.Item());
-            const float itemY = at.y + std::round((layout.art - itemSize.y) * 0.5f);
-            x += layout.loadoutGap - layout.tileGap;
-            for (std::size_t slot = 0; slot < ItemCount; ++slot) {
+            const float itemY = rowTop + (layout.rowHeight - layout.item) * 0.5f;
+            for (std::size_t slot = 0; slot < 4; ++slot) {
+                const float itemX = x + static_cast<float>(slot) * (layout.item + layout.itemGap);
                 const ItemBought* bought = slot < loadout.items.size() ? &loadout.items[slot] : nullptr;
-                LoadoutTile(bought ? bought->item : 0, bought ? bought->level : 0, {x, itemY}, itemSize, rounding);
-                if (bought) LoadoutHover(bought->item, bought->level, {x, itemY}, itemSize, bought);
-                x += itemSize.x + layout.tileGap;
+                LoadoutTile(bought ? bought->item : 0, bought ? bought->level : 0, {itemX, itemY}, {layout.item, layout.item}, Px(5));
+                if (bought) LoadoutHover(bought->item, bought->level, {itemX, itemY}, {layout.item, layout.item}, bought);
             }
         }
 
-        void PlayerRow(const Snapshot& s, const Player& p, const Layout& layout, ImVec2 at, float width) {
-            const bool hovered = TableRow(at, {width, layout.rowHeight}, p.local ? UiColor::ScaleAlpha(Palette::Fill, 0.45f) : 0);
+        // The left edge of the K / D / A column, then each figure's, measured from the row's left.
+        float FiguresLeft(const Layout& layout) {
+            return layout.padding + layout.portrait + layout.gap + layout.name + layout.gap + layout.talent + layout.gap + layout.deck + layout.gap + layout.items + layout.gap;
+        }
+
+        void PlayerRow(const Snapshot& s, const Player& p, const Layout& layout, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const ImVec2 end(at.x + width, at.y + layout.rowHeight);
+            const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseHoveringRect(at, end);
+            if (hovered)
+                draw->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::BoxHover, alpha));
+            else if (p.local)
+                draw->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::Fill, alpha * 0.45f));
+            Hairline(at, width);
+
+            const float right = at.x + width - layout.padding;
+            const float reportLeft = right - layout.report;
             ImGui::PushID(p.id);
             ImGui::SetCursorScreenPos(at);
-            ImGui::SetNextItemAllowOverlap();
-            if (ImGui::InvisibleButton("##open", {width, layout.rowHeight})) OpenPlayer(p.id);
+            if (ImGui::InvisibleButton("##open", {reportLeft - at.x - layout.gap * 0.5f, layout.rowHeight})) OpenPlayer(p.id);
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ImGui::PopID();
 
-            Portrait(p.champion, {at.x, at.y + 1}, layout.Portrait());
-            const float whoX = at.x + layout.Portrait() + layout.gap;
-            // The name's line: the whole row's middle, or its upper part with the loadout below.
-            const float nameHeight = layout.stacked ? layout.rowHeight - layout.art - Px(5) : layout.rowHeight;
-            WhoCell(p, {whoX, at.y}, layout.who - layout.flag, nameHeight);
-            ReportFlag(p, {whoX + layout.who - layout.flag, at.y + std::round((nameHeight - layout.flag) * 0.5f)}, layout.flag, hovered);
-            if (layout.stacked)
-                LoadoutCells(s, p, layout, {whoX, at.y + nameHeight});
-            else
-                LoadoutCells(s, p, layout, {whoX + layout.who + layout.gap, at.y + std::round((layout.rowHeight - layout.art) * 0.5f)});
+            float x = at.x + layout.padding;
+            TeamPortrait(s, p, {x, at.y + (layout.rowHeight - layout.portrait) * 0.5f}, layout.portrait);
+            x += layout.portrait + layout.gap;
+            WhoCell(p, {x, at.y}, layout.name, layout.rowHeight);
+            x += layout.name + layout.gap;
+            LoadoutCells(s, p, layout, x, at.y);
 
-            const float textY = at.y + std::round((layout.rowHeight - ImGui::GetTextLineHeight()) * 0.5f);
-            float right = at.x + layout.KdaRight();
-            KdaText(p, right, textY);
-            for (const Figure& figure : Figures) {
-                right += layout.figure;
-                const double value = figure.value(p);
-                RightText(right, textY, Number(value), value > 0 ? Palette::Text : Palette::TextFaint);
+            const float textY = at.y + (layout.rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
+            float columnRight = at.x + FiguresLeft(layout) + layout.kda;
+            KdaText(p, columnRight, textY);
+            for (std::size_t index = 0; index < layout.figures; ++index) {
+                columnRight += layout.figure;
+                const double value = Figures[index].value(p);
+                RightText(columnRight, textY, Number(value), value > 0 ? Palette::Text : Palette::TextFaint);
             }
+            // The button keeps its room, so nothing moves as it shows.
+            if (layout.report > 0 && (hovered || Flagged(p))) {
+                const float frame = ImGui::GetFrameHeight();
+                ReportButton(p, right, at.y + (layout.rowHeight - frame) * 0.5f, frame, layout.report - layout.gap);
+            }
+            ImGui::SetCursorScreenPos({at.x, end.y});
         }
 
         // The team's name, and each figure's title over its column.
         void TeamHeader(const Snapshot& s, bool first, const Layout& layout, ImVec2 at) {
             const float scale = 0.89f;
-            const float y = at.y + layout.headerHeight - ImGui::GetTextLineHeight() * scale - Px(6);
-            PanelLabel({at.x, y}, SideName(s, first), first ? AllyColor : EnemyColor);
-            float right = at.x + layout.KdaRight();
-            RightText(right, y, "K / D / A", Palette::TextMuted, true, scale);
-            for (const Figure& figure : Figures) {
-                right += layout.figure;
-                RightText(right, y, figure.title, Palette::TextMuted, true, scale);
-                const float titleWidth = TextWidth(figure.title, true, scale);
-                if (figure.help) HoverTooltip({right - titleWidth, y}, {titleWidth, ImGui::GetTextLineHeight()}, figure.help);
+            const float y = at.y + layout.headerHeight - ImGui::GetTextLineHeight() * scale - Px(8);
+            PanelLabel({at.x + layout.padding, y}, SideName(s, first), first ? AllyColor : EnemyColor);
+            float columnRight = at.x + FiguresLeft(layout) + layout.kda;
+            RightText(columnRight, y, "K / D / A", Palette::TextMuted, true, scale);
+            for (std::size_t index = 0; index < layout.figures; ++index) {
+                columnRight += layout.figure;
+                RightText(columnRight, y, Figures[index].title, Palette::TextMuted, true, scale);
+                if (const char* help = Figures[index].help) {
+                    const float titleWidth = TextWidth(Figures[index].title, true, scale);
+                    HoverTooltip({columnRight - titleWidth, y}, {titleWidth, ImGui::GetTextLineHeight()}, help);
+                }
             }
+        }
+
+        void TeamBox(const Snapshot& s, int team, bool first, const Layout& layout, float width) {
+            std::vector<const Player*> members;
+            for (const auto& [id, p] : s.players)
+                if (p.team == team) members.push_back(&p);
+            if (members.empty()) return;
+
+            const float height = layout.headerHeight + layout.rowHeight * static_cast<float>(members.size()) + Px(TeamBoxEnd);
+            const auto at = ImGui::GetCursorScreenPos();
+            PanelBox(at, {width, height}, false);
+            TeamHeader(s, first, layout, at);
+            ImGui::SetCursorScreenPos({at.x, at.y + layout.headerHeight});
+            for (const Player* p : members)
+                PlayerRow(s, *p, layout, width);
+            PanelRim(at, {width, height});
+            ImGui::SetCursorScreenPos({at.x, at.y + height});
+            ImGui::Dummy({width, 0});
         }
 
     } // namespace
 
     void ScoreboardPage(const Snapshot& s) {
-        const auto teams = TeamRows(s);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float width = ImGui::GetContentRegionAvail().x;
-        const Layout layout = ScoreboardLayout(teams, width);
-        float y = at.y;
-        for (std::size_t side = 0; side < teams.size(); ++side) {
-            if (teams[side].empty()) continue;
-            if (y > at.y) y += layout.teamGap;
-            TeamHeader(s, side == 0, layout, {at.x, y});
-            y += layout.headerHeight;
-            for (const Player* p : teams[side]) {
-                PlayerRow(s, *p, layout, {at.x, y}, width);
-                y += layout.rowHeight;
-            }
+        const float pageHeight = PageHeight();
+        if (BeginPageScroll("scoreboard")) {
+            const float inner = ScrollInner();
+            const Layout layout = ScoreboardLayout(s, pageHeight, inner);
+            const auto [first, second] = Sides(s);
+            TeamBox(s, first, true, layout, inner);
+            ImGui::Dummy({inner, Px(TeamGap)});
+            TeamBox(s, second, false, layout, inner);
         }
-        ImGui::SetCursorScreenPos(at);
-        ImGui::Dummy({width, y - at.y});
+        EndPageScroll();
     }
 
 } // namespace MatchLedger::Ui::Detail

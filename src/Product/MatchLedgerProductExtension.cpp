@@ -55,7 +55,7 @@ namespace {
         ImGui::PushID("MatchLedger");
         const bool closeMenu = MatchLedger::Ui::Render();
         ImGui::PopID();
-        return ProductExtension::Rendered | (closeMenu ? ProductExtension::CloseMenu : 0);
+        return ProductExtension::Rendered | ProductExtension::WidePage | (closeMenu ? ProductExtension::CloseMenu : 0);
     }
 
     void RenderOverlay(ImGuiContext* context, ImGuiMemAllocFunc allocate, ImGuiMemFreeFunc free, void* data, bool) {
