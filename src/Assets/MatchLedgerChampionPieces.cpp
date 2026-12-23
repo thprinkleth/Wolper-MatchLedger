@@ -563,6 +563,19 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
+    void ReadOutline(const Call& call, int classResource, const char* asksForOne, PieceLook& look) {
+        // Of the overlay's nine bits, the three for opponents (4, 32 and 256).
+        constexpr int ForOpponents = 0x124;
+        constexpr float UsuallyWithin = 1600;
+        try {
+            const ClassValues values = ReadClassDefaults(call, classResource, {asksForOne, "m_ninithudoverlaydisplaymask", "m_inithudoverlayenemyviewdist"});
+            look.outlined = FlagIn(values, asksForOne, false);
+            if (static_cast<int>(NumberIn(values, "m_ninithudoverlaydisplaymask", 0)) & ForOpponents) look.opponentsOutlineWithin = NumberIn(values, "m_inithudoverlayenemyviewdist", UsuallyWithin);
+        } catch (const std::exception&) {
+            // No outline.
+        }
+    }
+
     void ReadDeployableEffects(const Call& call, const Json& assembly, const std::set<std::string>& aliveGroups, PieceLook& look, float radius);
     PieceFiles ReadDeployableFiles(const Call& call, int type) {
         OpenTables(call);
@@ -575,6 +588,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const auto className = classRow.is_object() ? TextOf(classRow, "NAME") : std::string();
         look.name = className.substr(className.rfind('.') + 1);
         look.illusion = look.name.find("Illusion") != std::string::npos;
+        ReadOutline(call, IntOf(row, "CLASS_RES_ID"), "m_busesilhouettesoverride", look);
         if (look.illusion || ReadWall(call, row, look)) return files;
         look.carried = CarriedByOwner(call, type, IntOf(row, "CLASS_RES_ID"));
         ReadDeployableFireTimes(call, row, look);
@@ -693,6 +707,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const auto className = classRow.is_object() ? TextOf(classRow, "NAME") : std::string();
         look.name = className.substr(className.rfind('.') + 1);
         look.champion = SkeletonOf(call, row).is_object() && IntOf(row, "BODY_ASM_ID");
+        ReadOutline(call, IntOf(row, "PAWN_CLASS_RES_ID"), "m_busesilhouettes", look);
         if (look.champion && IntOf(row, "CORE_ASM_ID")) return files;
         const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(row, "BODY_ASM_ID"));
         if (!assembly.is_object()) return files;

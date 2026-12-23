@@ -492,7 +492,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // here knows a champion, so that a weapon nobody has looked at works the same. The shooter's skins swap effects and
     // the models of projectiles.
     std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf, int projectileOverride) {
-        constexpr int RangeProperty = 5, AccuracyProperty = 10, SpeedProperty = 46, ShotsPerFire = 287, ClipProperty = 426, ProjectileType = 1;
+        constexpr int RangeProperty = 5, AccuracyProperty = 10, SpeedProperty = 46, FullDamageRangeProperty = 153, ShotsPerFire = 287, ClipProperty = 426, ProjectileType = 1;
         // Custom Value 1, which Vatu's Kunai row notes is the time between the shots of its burst.
         constexpr int BurstShotsApart = 1049;
         constexpr float UnitsPerTableUnit = 16;
@@ -690,6 +690,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.bothAtOnce = start.bothAtOnce && !turnSockets.empty();
             }
             if (const auto clip = properties.find(ClipProperty); clip != properties.end()) style.clip = static_cast<int>(std::lround(clip->second));
+            style.reach = range * UnitsPerTableUnit;
+            if (const auto full = properties.find(FullDamageRangeProperty); full != properties.end()) style.fullDamageWithin = full->second * UnitsPerTableUnit;
             styles.push_back(style);
         }
         return styles;

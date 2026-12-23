@@ -329,6 +329,10 @@ namespace MatchLedger::ChampionAssets {
         std::string chainSocket;
         // Rounds a full magazine holds, before cards and items, 0 for a weapon with none.
         int clip = 0;
+        // Engine units out to which the mode does all its damage, and any (properties 153 and 5), 0 where it has none: what the
+        // game colours opponents' outlines by.
+        float fullDamageWithin = 0;
+        float reach = 0;
         // An instant mode's pellets a shot (its Shots Per Fire) and how they spread: its accuracy and its curves' spread
         // tendency. 1 for a single shot. Only shots flashed as a FireMulti are volleys.
         int pellets = 1;
@@ -436,6 +440,11 @@ namespace MatchLedger::ChampionAssets {
         // once it has deployed (its device's Custom Value 1). 0 for any other deployable.
         int wallMiddle = 0, wallEnd = 0;
         float wallRiseSeconds = 0;
+        // Its class asks for an outline (m_bUseSilhouettes, m_bUseSilhouettesOverride), which a deployable that can be hurt has
+        // anyway. An opponent sees one within so many engine units, as the sign the HUD puts over it, 0 for never
+        // (m_nInitHUDOverlayDisplayMask, m_InitHUDOverlayEnemyViewDist).
+        bool outlined = false;
+        float opponentsOutlineWithin = 0;
     };
 
     // DATA_SET_DEPLOYABLES rows, behind any champion waiting.
@@ -751,13 +760,16 @@ namespace MatchLedger::ChampionAssets {
             return overlay;
         }
 
-        bool known = false; // Read, whether or not it shows anything.
+        bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.
+        bool known = false;            // Read, whether or not it shows anything.
     };
 
     // Behind anything the tool is doing. Asking again does nothing.
     void RequestStatusLooks(std::span<const int> groups);
     // At a champion's AbilityEffects::effectSize, which the systems' CharacterSize parameter takes.
     StatusLook ReadStatusLook(int group, float characterSize = 1);
+    // StatusLook::seenThroughWalls alone.
+    bool SeenThroughWalls(int group);
 
     // A camera shake's oscillation (CameraShake): each axis a sine of its amplitude, in degrees, at its frequency in radians
     // a second from its starting phase, for `duration` seconds, blended in and out over straight lines.

@@ -1049,8 +1049,13 @@ namespace MatchLedger::Ui {
                 if (fightPointedAt && PointerFree()) {
                     constexpr float Lighter = 0.55f;
                     litActors = fightPicture.actors;
-                    for (auto& actor : litActors)
-                        if (actor.player == fightPointedAt) actor.color = UiColor::Lerp(actor.color, IM_COL32_WHITE, Lighter);
+                    for (auto& actor : litActors) {
+                        if (actor.player != fightPointedAt) continue;
+                        actor.color = UiColor::Lerp(actor.color, IM_COL32_WHITE, Lighter);
+                        if (actor.outline)
+                            for (float& light : *actor.outline)
+                                light = std::lerp(light, 1.0f, Lighter);
+                    }
                     actors = litActors;
                 }
                 auto frame = DrawFightView(s, fightPicture, pixels, actors);
