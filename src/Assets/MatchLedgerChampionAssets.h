@@ -765,16 +765,20 @@ namespace MatchLedger::ChampionAssets {
         int category = 0;
         int behavior = 0;
         bool dazes = false;
+        // Whoever it is on sees themselves from behind while it lasts, as one feared does. Not for what a player's own device
+        // does to them while in use: their game ends that with the device, before the server's list does (DeviceView::thirdPerson).
+        bool forcesThirdPerson = false;
         bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.
         bool known = false;            // Read, whether or not it shows anything.
     };
 
-    // Behind anything the tool is doing. Asking again does nothing.
-    void RequestStatusLooks(std::span<const int> groups);
+    // Behind anything the tool is doing. Asking again only brings one read ahead of need forward.
+    void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority = GameFiles::Priority::Normal);
     // At a champion's AbilityEffects::effectSize, which the systems' CharacterSize parameter takes.
     StatusLook ReadStatusLook(int group, float characterSize = 1);
-    // StatusLook::seenThroughWalls alone.
+    // StatusLook::seenThroughWalls and StatusLook::forcesThirdPerson alone.
     bool SeenThroughWalls(int group);
+    bool ForcesThirdPerson(int group);
 
     // A camera shake's oscillation (CameraShake): each axis a sine of its amplitude, in degrees, at its frequency in radians
     // a second from its starting phase, for `duration` seconds, blended in and out over straight lines.

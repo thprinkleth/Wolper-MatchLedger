@@ -706,9 +706,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // TgDevice_ToggleADS form narrows the view to its m_fDesiredScopeWorld1pFOV with no overlay. Two ultimates put
     // overlays up without a zoom: VII's TgDevice_SevenMaskedFear and Viktor's TgDeviceForm_Barrage.
     DeviceView ReadViewOfDevice(const Call& call, int deviceId, const std::function<std::optional<float>(const std::string& formClass)>& scriptedFieldOfView) {
-        constexpr int ForceThirdPerson = 1654;
-        // TgDevice's TGEGT_ groups applied to the user: buildup, while firing, pre-hit delay, active, while holding.
-        constexpr int Buildup = 262, OnUser[] = {262, 263, 10455, 11073, 15173}, FiredPerShot = 10030;
+        constexpr int FiredPerShot = 10030;
         OpenTables(call);
         DeviceView view;
         view.known = true;
@@ -812,7 +810,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             for (const auto& entry : mode.value("DATA_SET_DEVICE_MODE_EFFECT_GROUPS", Json::array())) {
                 const int type = IntOf(entry, "EFFECT_GROUP_TYPE_VALUE_ID");
                 const bool fired = type == FiredPerShot;
-                if (!fired && std::find(std::begin(OnUser), std::end(OnUser), type) == std::end(OnUser)) continue;
+                if (!fired && std::ranges::find(UsersGroups, type) == UsersGroups.end()) continue;
                 const Json group = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", IntOf(entry, "EFFECT_GROUP_ID"));
                 if (!group.is_object()) continue;
                 if (fired) {
@@ -820,7 +818,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     continue;
                 }
                 for (const auto& effect : group.value("DATA_SET_EFFECTS", Json::array()))
-                    if (IntOf(effect, "PROP_ID") == ForceThirdPerson && FloatOf(effect, "BASE_VALUE", 0) > 0) (type == Buildup ? view.thirdPersonWhileAiming : view.thirdPerson) = true;
+                    if (IntOf(effect, "PROP_ID") == ForceThirdPerson && FloatOf(effect, "BASE_VALUE", 0) > 0) (type == BuildupGroup ? view.thirdPersonWhileAiming : view.thirdPerson) = true;
             }
         return view;
     }

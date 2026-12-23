@@ -581,11 +581,10 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        Outside OutsideEyesAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, const std::optional<std::pair<float, float>>& onPawn) {
+        Outside OutsideEyesAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const std::pair<float, float>> heldOut) {
             const auto clock = static_cast<float>(moment);
             if (FightPose::EmoteAt(doings, clock)) return Outside::Other;
-            // TgPawn_ImaniAvatar.ShouldBeFirstPersonThisTick is never true.
-            if (onPawn && clock >= onPawn->first && clock < onPawn->second) return Outside::Other;
+            if (std::ranges::any_of(heldOut, [clock](const auto& span) { return clock >= span.first && clock < span.second; })) return Outside::Other;
             if (const TrackRecord* point = track ? FightPose::PointAt(*track, moment) : nullptr) {
                 if (((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted) return Outside::Mount;
                 if ((point->flags >> TrackPolymorphShift) & TrackPolymorphMask) return Outside::Other;
@@ -613,13 +612,13 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
-    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, const std::optional<std::pair<float, float>>& onPawn) {
+    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const std::pair<float, float>> heldOut) {
         constexpr double Step = 1.0 / 60;
         constexpr float OutSeconds = 0.2f, InSeconds = 0.2f, InOffMountSeconds = 0.1f;
         // Longer than any move, so the share is settled where the walk starts.
         constexpr int Steps = CameraMoveSteps;
         const double last = std::floor(moment / Step);
-        Outside wanted = OutsideEyesAt(track, doings, (last - Steps) * Step, false, onPawn);
+        Outside wanted = OutsideEyesAt(track, doings, (last - Steps) * Step, false, heldOut);
         CameraOut out{wanted != Outside::No ? 1.0f : 0.0f, wanted};
         const auto follow = [&](double seconds) {
             if (wanted != Outside::No) {
@@ -632,7 +631,7 @@ namespace MatchLedger::Ui::Detail {
 
         for (int step = Steps - 1; step >= 0; --step) {
             follow(Step);
-            wanted = OutsideEyesAt(track, doings, (last - step) * Step, mayLoad && step == 0, onPawn);
+            wanted = OutsideEyesAt(track, doings, (last - step) * Step, mayLoad && step == 0, heldOut);
         }
 
         follow(moment - last * Step);
@@ -1261,6 +1260,13 @@ namespace MatchLedger::Ui::Detail {
         for (std::size_t each = 0; each < spans.size(); ++each)
             if (seenUntil[each] <= clock) spans[each].lasted = seenUntil[each] - spans[each].start;
         return spans;
+    }
+
+    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<std::pair<float, float>>& spans) {
+        for (const StatusSpan& status : StatusesAround(own.effectIndex.View(), own.effects.View(), clock)) {
+            if (mayLoad) ChampionAssets::RequestStatusLooks({&status.entry.group, 1});
+            if (ChampionAssets::ForcesThirdPerson(status.entry.group)) spans.emplace_back(status.start + later, status.start + status.lasted + later);
+        }
     }
 
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans) {
