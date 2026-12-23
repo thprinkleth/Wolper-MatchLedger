@@ -576,12 +576,14 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const bool hasAxis = Dot(axis, axis) > 1e-8f;
         switch (sprite.facing) {
             case Effects::Facing::Velocity:
-            case Effects::Facing::LockedRoll:
-                if (hasAxis) {
-                    up = Normal(axis, cameraUp);
-                    right = Normal(Cross(up, eye - center), cameraRight);
-                }
+            case Effects::Facing::LockedRoll: {
+                // The game's vertex shader makes no length under a tenth a whole one: what has hardly moved since the last frame
+                // is that much shorter, and what is seen nearly end on narrower.
+                const auto normalized = [](Point v) { return v * (1 / (std::max)(std::sqrt(Dot(v, v)), 0.1f)); };
+                up = normalized(axis);
+                right = normalized(Cross(up, Normal(eye - center, cameraRight)));
                 break;
+            }
             case Effects::Facing::LockedFacing:
                 if (hasAxis) {
                     const Point n = Normal(axis, {0, 1, 0});

@@ -172,8 +172,12 @@ namespace MatchLedger::Effects {
 
         // ---- Playing back ----
 
+        // The time between two frames of the game: a fast PC's, as a recording doesn't hold the match's.
+        constexpr float GameFrame = 0.001f;
+
         struct Particle {
             Vec3 at, velocity;
+            Vec3 step; // How far it went in the game's last frame.
             Vec3 size;
             std::array<float, 4> color{1, 1, 1, 1}, dynamic{1, 1, 1, 1};
             float rotation = 0;
@@ -348,11 +352,14 @@ namespace MatchLedger::Effects {
                     velocityNow = carried.ToWorld(moving) * scale;
                 }
             }
+            Vec3 orbited;
             if (emitter.orbitOffset.Present()) {
                 const Vec3 orbit = VectorAt(emitter.orbitOffset, loopTime, random.Next(), {});
-                const Vec3 turns = VectorAt(emitter.orbitRotation, loopTime, random.Next(), {}) + VectorAt(emitter.orbitRotationRate, loopTime, random.Next(), {}) * age;
-                const Vec3 turned = Turn(orbit, turns) * scale;
+                const Vec3 turns = VectorAt(emitter.orbitRotation, loopTime, random.Next(), {});
+                const Vec3 rate = VectorAt(emitter.orbitRotationRate, loopTime, random.Next(), {});
+                const Vec3 turned = Turn(orbit, turns + rate * age) * scale;
                 at = at + (emitter.localSpace ? turned : spawned.ToWorld(turned));
+                orbited = spawned.ToWorld(turned - Turn(orbit, turns + rate * (age - GameFrame)) * scale);
             }
             if (emitter.localSpace) {
                 at = spawned.at + spawned.ToWorld(at) + worldShift;
@@ -360,6 +367,7 @@ namespace MatchLedger::Effects {
             }
             particle.at = at;
             particle.velocity = velocityNow;
+            particle.step = velocityNow * GameFrame + orbited;
 
             Vec3 base = VectorAt(emitter.startSize, loopTime, random.Next(), {1, 1, 1}) * scale;
             // A mesh takes the stretch from the axes it stands in. The rest keeps its shape through a lens: as wide and as high
@@ -1025,7 +1033,7 @@ namespace MatchLedger::Effects {
                         sprite.dynamic = particle->dynamic;
                         sprite.facing = emitter.facing;
                         if (emitter.facing == Facing::Velocity) {
-                            sprite.axis = particle->velocity;
+                            sprite.axis = particle->step;
                         } else if (emitter.facing == Facing::LockedFacing || emitter.facing == Facing::LockedRoll) {
                             const Vec3 axes[3] = {here.x, here.y, here.z};
                             sprite.axis = Normal(axes[emitter.lockAxis], {0, 0, 1}) * emitter.lockSign;

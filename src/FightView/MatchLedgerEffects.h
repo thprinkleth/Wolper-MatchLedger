@@ -475,7 +475,7 @@ namespace MatchLedger::Effects {
     // own, as the game's shaders take them; FallbackColor gives what the plain drawing paints.
     struct Sprite {
         Vec3 at;
-        Vec3 axis; // Along velocity, or the locked axis; zero for none.
+        Vec3 axis; // How far it went in the game's last frame, or the locked axis; zero for none.
         float width = 0, height = 0, rotation = 0;
         float towardEye = 0; // Engine units it is drawn nearer the eye than it stands, further when negative.
         std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
