@@ -326,6 +326,21 @@ namespace MatchLedger::FightPose {
                 return (std::max)(0.0f, (away + std::sqrt((std::max)(away * away + 2 * Gravity * height, 0.0f))) / Gravity);
             }
 
+            // When a dash ended between its last point and the next: how much of the way there was at its pace, the rest being at
+            // the pace after it.
+            float DashEnd(std::span<const TrackRecord> points, int next) {
+                const auto secondsTo = [&](int at) { return points[at].at - points[at - 1].at; };
+                float gone = 0, whole = 0;
+                for (const auto axis : {&TrackRecord::x, &TrackRecord::y, &TrackRecord::z}) {
+                    const auto paceTo = [&](int at) { return (points[at].*axis - points[at - 1].*axis) / secondsTo(at); };
+                    const float after = paceTo(next + 1), lost = paceTo(next - 1) - after;
+                    gone += (paceTo(next) - after) * lost;
+                    whole += lost * lost;
+                }
+                const float share = whole > 0 ? std::clamp(gone / whole, 0.0f, 1.0f) : 1.0f;
+                return points[next].at - (1 - share) * secondsTo(next);
+            }
+
             // The fall a point is in. Its points only tell between which two of them it began and ended: when follows from how
             // they fly there.
             FallSpan FallAround(std::span<const TrackRecord> points, int index, float sinksBelow) {
@@ -346,7 +361,11 @@ namespace MatchLedger::FightPose {
 
                 FallSpan fall{points[first].at};
                 float climb = last > first ? climbTo(first + 1) + Gravity * secondsTo(first + 1) / 2 : 0;
-                if (joined(first)) {
+                const bool dashed = joined(first) && Charging(points[first - 1]);
+                if (dashed) {
+                    if (joined(first - 1) && Charging(points[first - 2]) && joined(first + 1)) fall.start = DashEnd(points, first);
+                    if (last == first) climb = 0;
+                } else if (joined(first)) {
                     const float slope = slopeTo(first - 1);
                     const float height = points[first].z - points[first - 1].z - slope * secondsTo(first);
                     // One point alone tells no speed: over the ground it is a jump's, under it a drop's.
@@ -358,6 +377,13 @@ namespace MatchLedger::FightPose {
                 float from = fall.start;
                 float climbed = climb + Gravity * (points[first].at - fall.start);
                 bool rising = climbed > LeastLaunch;
+                if (dashed) {
+                    // A device leaves anything from all to nothing of its dash's speed (m_fPostChargeVelocityMult), and some
+                    // float down after it, so only one who is seen climbing on still rises.
+                    climbed = last > first ? climbTo(first + 1) : 0;
+                    if (last > first) from = points[first + 1].at - secondsTo(first + 1) / 2;
+                    rising = climbed > (std::max)(sinksBelow, 0.0f);
+                }
                 if (rising) fall.rises[fall.riseCount++] = {fall.start};
                 for (int to = first + 1; to <= last; ++to) {
                     const float middle = points[to].at - secondsTo(to) / 2, climbing = climbTo(to);
