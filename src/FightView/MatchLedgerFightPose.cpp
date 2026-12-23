@@ -144,12 +144,12 @@ namespace MatchLedger::FightPose {
         // As the tree's nodes tick it. The speed node goes over to the run while the player moves at all, however slowly,
         // and back as they stand, at a steady pace each way. The direction node eases each part toward where the player
         // goes from where they face, straight ahead while they stand. Both start settled as the stance comes into the
-        // tree and hold still while a jump or a climb takes its place.
-        Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait) {
+        // tree and hold still while a climb takes its place, or a jump where the nodes aren't in the air's part of the tree.
+        Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, bool inAir) {
             // By then nothing is left of what they did before.
             const float lookBack = (std::max)({1.0f, gait.toRun, gait.toStand, 5 / gait.turnRate});
             const auto joined = [&](int at) { return at > 0 && at < static_cast<int>(points.size()) && points[at].at > points[at - 1].at && points[at].at - points[at - 1].at <= LongestTrackGap; };
-            const auto replaced = [&](int at) { return Falling(points[at]) || Climbing(points[at]); };
+            const auto replaced = [&](int at) { return (Falling(points[at]) && !inAir) || Climbing(points[at]); };
             const auto ticks = [&](int at) { return joined(at) && !replaced(at); };
             // In degrees of the world, none for one no faster than `above`.
             const auto headingBetween = [&](int from, int to, float above) -> std::optional<float> {
@@ -196,6 +196,15 @@ namespace MatchLedger::FightPose {
             return running;
         }
 
+        namespace {
+            // How far through its cycle a run is. The node keeps one time for all its clips and plays them at one rate, however
+            // fast the player goes.
+            float StrideAt(const Clips& clips, const Stance& stance, float time) {
+                if (stance.run[0] < 0) return 0;
+                return Looped(1, time * stance.gait.rate / (std::max)(SecondsOf(clips, stance.run[0]), 0.01f));
+            }
+        } // namespace
+
         void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share) {
             // Layers go over one another, so each goes in by its part of all there is with it.
             float held = 1 - share;
@@ -208,10 +217,9 @@ namespace MatchLedger::FightPose {
             const float runs = stance.run[0] < 0 ? 0 : stance.idle < 0 ? 1 : running.share;
             if (stance.idle >= 0) add(stance.idle, Looped(SecondsOf(clips, stance.idle), idleTime), share * (1 - runs));
             if (runs <= 0) return;
-            // The node keeps one time for all its clips and plays them at one rate, however fast the player goes.
-            const float phase = Looped(1, runTime * stance.gait.rate / (std::max)(SecondsOf(clips, stance.run[0]), 0.01f));
+            const float stride = StrideAt(clips, stance, runTime);
             for (std::size_t direction = 0; direction < stance.run.size(); ++direction)
-                add(stance.run[direction], phase * SecondsOf(clips, stance.run[direction]), share * runs * running.toward[direction]);
+                add(stance.run[direction], stride * SecondsOf(clips, stance.run[direction]), share * runs * running.toward[direction]);
         }
 
         namespace {
@@ -427,8 +435,8 @@ namespace MatchLedger::FightPose {
             }
         } // namespace
 
-        void AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight, int standing) {
-            if (weight < FaintestLayer || falls.count == 0) return;
+        float AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight, int standing) {
+            if (weight < FaintestLayer || falls.count == 0) return 0;
             constexpr std::size_t States = ChampionMoves::FallBlends::States;
             const auto placeOf = [](FallState state) { return static_cast<std::size_t>(state); };
             BlendList<States> shown(placeOf(FallState::Standing));
@@ -442,7 +450,8 @@ namespace MatchLedger::FightPose {
             shown.AdvanceTo(clock);
 
             // Whole poses go over one another, each by its share of what it and those under it have together.
-            float under = 1 - weight * (1 - shown.Weight(placeOf(FallState::Standing)));
+            const float airborne = 1 - shown.Weight(placeOf(FallState::Standing));
+            float under = 1 - weight * airborne;
             const float landed = since[placeOf(FallState::Land)];
             for (const FallState state : {FallState::TakeOff, FallState::Rise, FallState::Apex, FallState::Fall, FallState::Land}) {
                 const float part = weight * shown.Weight(placeOf(state));
@@ -458,6 +467,7 @@ namespace MatchLedger::FightPose {
                 else
                     pose.Add({clip, into, share, -1, standing});
             }
+            return airborne;
         }
 
         void AddFallPlays(std::vector<ClipPlay>& plays, const Clips& clips, const FallNode& node, const Falls& falls, float clock) {
@@ -585,34 +595,128 @@ namespace MatchLedger::FightPose {
                 if (current >= 0 && shown.weight > 0) shown.clip = turn.transitions[static_cast<std::size_t>(current)].clip;
                 return shown;
             }
-        } // namespace
 
-        namespace {
-            void AddUpperBody(Pose& pose, const Clips& clips, const Moves& moves, const Stance& stance, const ToggleState& toggle, const ChainClip& ability, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, const Motion& motion) {
-                // Without a spine a clip can only take over the whole body, which a moving player can't spare.
-                const bool spareUpper = moves.upperBody >= 0 || motion.speed < StillSpeed;
-                Action shown;
-                std::optional<ChainClip> byMode;
-                ReloadShown reload;
-                if (spareUpper) {
-                    shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, index, clock);
-                    if (shown.burst && shown.clip != moves.tree.toggled.fire) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
-                    reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, index, clock);
-                    // The weapon does one or the other, whichever began later.
-                    if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {
-                        shown = {};
-                        byMode = {};
-                    } else {
-                        reload = {};
+            namespace BodyWay = ChampionModel::BodyWay;
+            using ChampionMoves::BodyPlay;
+            using ChampionMoves::TreeSlot;
+
+            // How much the body goes each way. A transition steps the legs round for `turning` of its standing.
+            std::array<float, BodyWay::Count> GoingOf(const Running& running, float airborne, float turning) {
+                std::array<float, BodyWay::Count> going{};
+                const float stands = 1 - running.share, grounded = 1 - airborne;
+                going[BodyWay::Standing] = grounded * stands * (1 - turning);
+                going[BodyWay::Turning] = grounded * stands * turning;
+                going[BodyWay::InAir] = airborne * stands;
+                for (std::size_t direction = 0; direction < BodyWay::Directions; ++direction) {
+                    const float runs = running.share * running.toward[direction];
+                    going[BodyWay::Running + direction] = grounded * runs;
+                    going[BodyWay::InAirRunning + direction] = airborne * runs;
+                }
+                return going;
+            }
+
+            // Puts the clips of the device slots over what the body does on its own, each on the parts of it the tree gives it.
+            class BodyPlays {
+            public:
+                // `stride` is how far through its cycle the run is.
+                BodyPlays(Pose& pose, const Clips& clips, const Moves& moves, float stride) : pose_(pose), clips_(clips), moves_(moves), stride_(stride) {}
+
+                // A clip of a slot node's child, with everything else the tree plays then.
+                void Add(int child, PoseLayer layer) {
+                    if (layer.clip < 0 || layer.weight < FaintestLayer) return;
+                    const BodyPlay* play = PlayWith(child, layer.clip);
+                    if (!play) {
+                        const auto known = std::ranges::find(moves_.bodyPlays, child, &BodyPlay::child);
+                        layer.part = known == moves_.bodyPlays.end() ? moves_.usualPart : known->whole;
+                        pose_.Add(layer);
+                        return;
                     }
-                    if (shown.burst && ability.TakesShot(shown.burst->last)) {
-                        shown = {};
-                        byMode = {};
+
+                    const int set = ShownIn(*play, layer.clip)->set;
+                    const float played = layer.time / (std::max)(SecondsOf(clips_, layer.clip), 0.01f);
+                    for (const BodyPlay::Shown& shown : play->clips) {
+                        if (!Shows(shown.part)) continue;
+                        const float length = SecondsOf(clips_, shown.clip);
+                        PoseLayer each{shown.clip, layer.time, layer.weight, -1, -1, shown.part, layer.beside};
+                        if (shown.withRun)
+                            each.time = stride_ * length;
+                        else if (shown.set >= 0 && shown.set == set)
+                            each.time = played * length;
+                        pose_.Add(each);
+                        layer.beside = true;
                     }
                 }
-                const bool wholeBody = ability.ability >= MovementAbility || motion.speed < StillSpeed || moves.upperBody < 0;
+
+                void Add(TreeSlot slot, const PoseLayer& layer) {
+                    Add(static_cast<int>(slot), layer);
+                }
+
+            private:
+                // Null for none. Legs may run the cycle of a clip the rest of the body plays from its start.
+                static const BodyPlay::Shown* ShownIn(const BodyPlay& play, int clip) {
+                    const BodyPlay::Shown* running = nullptr;
+                    for (const BodyPlay::Shown& shown : play.clips) {
+                        if (shown.clip != clip) continue;
+                        if (!shown.withRun) return &shown;
+                        running = &shown;
+                    }
+                    return running;
+                }
+
+                // Null for a clip no slot has.
+                const BodyPlay* PlayWith(int child, int clip) const {
+                    const BodyPlay* elsewhere = nullptr;
+                    for (const BodyPlay& play : moves_.bodyPlays) {
+                        if (!ShownIn(play, clip)) continue;
+                        if (play.child == child) return &play;
+                        if (!elsewhere) elsewhere = &play;
+                    }
+                    return elsewhere;
+                }
+
+                bool Shows(int part) const {
+                    const auto& ways = moves_.bodyParts->parts[static_cast<std::size_t>(part)];
+                    for (std::size_t way = 0; way < BodyWay::Count; ++way)
+                        if (ways[way] >= 0 && pose_.going[way] >= FaintestLayer) return true;
+                    return false;
+                }
+
+                Pose& pose_;
+                const Clips& clips_;
+                const Moves& moves_;
+                float stride_;
+            };
+
+            // The slot node's child an ability's clip is of.
+            int ChildOf(const Moves& moves, const ChainClip& ability) {
+                if (ability.support) return static_cast<int>(TreeSlot::Support);
+                if (ability.deviceSlot >= 0) return moves.deviceSlots[static_cast<std::size_t>(ability.deviceSlot)].child;
+                return static_cast<int>(TreeSlot::Alt) + ability.ability;
+            }
+
+            void AddDevicePlays(Pose& pose, BodyPlays& plays, const Clips& clips, const Moves& moves, const Stance& stance, const ToggleState& toggle, const ChainClip& ability, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, const Motion& motion) {
+                Action shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, index, clock);
+                std::optional<ChainClip> byMode;
+                if (shown.burst && shown.clip != moves.tree.toggled.fire) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
+                ReloadShown reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, index, clock);
+                // The weapon does one or the other, whichever began later.
+                if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {
+                    shown = {};
+                    byMode = {};
+                } else {
+                    reload = {};
+                }
+                if (shown.burst && ability.TakesShot(shown.burst->last)) {
+                    shown = {};
+                    byMode = {};
+                }
+
+                const auto addChain = [&plays](int child, const ChainClip& chain) {
+                    plays.Add(child, {chain.clip, chain.time, chain.weight});
+                    if (chain.shot >= 0) plays.Add(child, {chain.shot, chain.shotTime, chain.shotWeight});
+                };
                 const auto addAbility = [&] {
-                    if (ability.clip < 0 || !(wholeBody || spareUpper)) return;
+                    if (ability.clip < 0) return;
                     const auto* chain = !ability.support && ability.ability >= 0 ? &moves.abilities[static_cast<std::size_t>(ability.ability)] : nullptr;
                     // A slot with a fall node of its own rises, falls and lands as the player does: over what it holds on the
                     // ground, or all through where that is a leap, as Terminus's Shatterfall.
@@ -625,34 +729,31 @@ namespace MatchLedger::FightPose {
                         if (pose.count > before || (chain->airOnly && ability.clip == chain->hold)) return;
                     }
 
-                    const int from = chain && chain->overJoint >= 0 ? chain->overJoint : wholeBody ? -1 : moves.upperBody;
-                    if (ability.under >= 0 && ability.underWeight > 0) pose.Add({ability.under, ability.underTime, ability.underWeight, from});
-                    ability.AddTo(pose, from);
+                    const int child = ChildOf(moves, ability);
+                    if (ability.under >= 0) plays.Add(child, {ability.under, ability.underTime, ability.underWeight});
+                    addChain(child, ability);
                     if (falls && !leaps) addFalls();
                 };
 
                 const bool abilityFirst = reload.clip >= 0 ? reload.began > ability.began : shown.burst && shown.burst->last > ability.began;
                 if (abilityFirst) addAbility();
                 if (reload.clip >= 0) {
-                    pose.Add({reload.clip, reload.time, reload.weight, moves.upperBody});
+                    plays.Add(TreeSlot::Reload, {reload.clip, reload.time, reload.weight});
                 } else if (byMode) {
-                    if (byMode->clip >= 0) byMode->AddTo(pose, moves.upperBody);
-                } else {
-                    AddAction(pose, clips, shown, clock, moves.upperBody);
+                    addChain(static_cast<int>(TreeSlot::Fire), *byMode);
+                } else if (const auto layer = ActionLayer(clips, shown, clock)) {
+                    plays.Add(TreeSlot::Fire, *layer);
                 }
                 if (!abilityFirst) addAbility();
             }
 
-            // When a drone of the ultimate lived: from the ultimate's Fire (TgPawn_Churchill.OnDeviceFormFire spawns them on the
-            // first-person model) until its deployable left the list, FLT_MAX while it is listed.
-            void AddToggleChange(Pose& pose, const Clips& clips, const Moves& moves, const ToggleState& toggle, float speed) {
-                constexpr float Blend = 0.1f;
-                const int clip = toggle.on ? moves.tree.toggled.intro : moves.tree.toggled.outro;
+            // The clip of a toggle's switch on or off, which its node holds with the idle slot.
+            void AddToggleChange(BodyPlays& plays, const Clips& clips, const ChampionMoves::Toggled& toggled, const ToggleState& toggle) {
+                const int clip = toggle.on ? toggled.intro : toggled.outro;
                 if (clip < 0 || toggle.since == FLT_MAX || (!toggle.on && toggle.snapped)) return;
                 const float length = SecondsOf(clips, clip);
-                if (toggle.since >= length) return;
-                const float weight = Blended(Blend, toggle.since) * (toggle.on ? 1 : Blended(Blend, length - toggle.since));
-                pose.Add({clip, toggle.since, weight, speed < StillSpeed || moves.upperBody < 0 ? -1 : moves.upperBody});
+                const float left = toggle.since < length ? 0 : Blended(toggled.blend, toggle.since - length);
+                plays.Add(TreeSlot::Idle, {clip, (std::min)(toggle.since, length), Blended(toggled.blend, toggle.since) * (1 - left)});
             }
 
             // The ability whose posture the body is in at the clock, -1 for none.
@@ -664,11 +765,10 @@ namespace MatchLedger::FightPose {
                 }
                 return -1;
             }
-
-            // What the clips showing hide through the tree's controls, read at the share of each clip played.
-            // A joint the tree holds hidden shows while a clip showing keys it in, and the newest layer has the last word.
         } // namespace
 
+        // What the clips showing hide through the tree's controls, read at the share of each clip played. A joint the tree
+        // holds hidden shows while a clip showing keys it in, and the newest layer has the last word.
         void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales) {
             constexpr float Showing = 0.5f, Hidden = 0.5f;
             std::array<std::pair<int, bool>, Pose::MaxHidden * 2> decided{};
@@ -687,13 +787,14 @@ namespace MatchLedger::FightPose {
                 if (scale.clip < 0) decide(scale.joint, true);
             for (int layer = 0; layer < pose.count; ++layer) {
                 const auto& each = pose.layers[static_cast<std::size_t>(layer)];
-                if (each.weight < Showing || each.additiveTo >= 0) continue;
+                if (each.additiveTo >= 0 || ChampionModel::ShareAt(pose, layer) < Showing) continue;
                 for (const auto& scale : scales)
                     if (scale.clip == each.clip) decide(scale.joint, scale.At(each.time) < Hidden);
             }
             for (int each = 0; each < count; ++each)
                 if (decided[static_cast<std::size_t>(each)].second) pose.Hide(decided[static_cast<std::size_t>(each)].first);
         }
+
         namespace {
             // The aim offset of the tree's branch that plays, and of the standing one by as much as that one hasn't blended in
             // yet: an ultimate's clip has none, and Imani's flame cannon leans her by a profile of its own. Where the
@@ -751,7 +852,7 @@ namespace MatchLedger::FightPose {
                     const auto& each = pose.layers[static_cast<std::size_t>(layer)];
                     if (each.clip < 0 || each.additiveTo >= 0 || each.startJoint >= 0) continue;
                     // The first layer is the pose the others go over.
-                    const float shows = layer == 0 ? under : under * std::clamp(each.weight, 0.0f, 1.0f);
+                    const float shows = layer == 0 ? under : under * std::clamp(ChampionModel::ShareAt(pose, layer, roll.joint), 0.0f, 1.0f);
                     if (std::find(roll.clips.begin(), roll.clips.end(), each.clip) != roll.clips.end()) strength += shows;
                     under -= shows;
                 }
@@ -917,9 +1018,13 @@ namespace MatchLedger::FightPose {
         const int index = static_cast<int>(now - points.data());
         const Moves& moves = model.moves;
         const Clips& clips = *model.clips;
+        // Switched off, the toggles leave their stance at once, and the clip back plays over the usual one.
         const ToggleState toggle = ToggledAt(clips, moves.tree.toggled, doings, *now, clock);
-        const Stance& stance = InToggledStance(clips, moves.tree.toggled, toggle) ? moves.tree.toggled.stance : StanceAt(moves, *now);
+        const bool toggled = InToggledStance(clips, moves.tree.toggled, toggle) && (toggle.on || toggle.since < moves.tree.toggled.blend);
+        const Stance& stance = toggled ? moves.tree.toggled.stance : StanceAt(moves, *now);
         Pose pose;
+        pose.bodyParts = moves.bodyParts;
+        pose.going[ChampionModel::BodyWay::Standing] = 1;
         pose.swappedWeapon = &stance == &moves.swapped;
         // A posture that holds the whole body in one clip plays it from its start, as its node's child becomes the one in
         // use, and takes over from how they stood in the time the node blends to that child.
@@ -971,24 +1076,26 @@ namespace MatchLedger::FightPose {
         const Flight flight = moves.soar.idle >= 0 ? FlightAt(points, index, clock) : Flight{};
         const float flying = flight.on ? Eased(0, FadeSeconds, flight.since) : 0;
         const int posture = PostureAt(moves, doings, points, index, clock);
+        constexpr int DifferentIds = 97;
+        constexpr float IdleOffsetPerId = 0.37f;
+        const float idleTime = clock + (player % DifferentIds) * IdleOffsetPerId;
+        const auto* inTree = held < 0 ? TreePosture(moves.treePostures, *now) : left ? TreePosture(moves.treePostures, *left) : nullptr;
+        const Stance& moving = posture >= 0 ? moves.postures[static_cast<std::size_t>(posture)] : inTree ? inTree->stance : stance;
+        BodyPlays plays(pose, clips, moves, StrideAt(clips, moving, idleTime));
         TurnShown turned;
         if (flying < 1) {
-            constexpr int DifferentIds = 97;
-            constexpr float IdleOffsetPerId = 0.37f;
-            const auto* inTree = held < 0 ? TreePosture(moves.treePostures, *now) : left ? TreePosture(moves.treePostures, *left) : nullptr;
-            const Stance& moving = posture >= 0 ? moves.postures[static_cast<std::size_t>(posture)] : inTree ? inTree->stance : stance;
             if (Climbing(*now) && stance.climb >= 0) {
                 AddLooped(pose, clips, stance.climb, clock - ClimbStart(points, index));
             } else {
-                const float idleTime = clock + (player % DifferentIds) * IdleOffsetPerId;
                 // The booster's clips stand in for the usual stance's alone, under the same fall node.
                 const float boosting = &moving == &stance ? BoosterShare(moves.tree, doings, clock) : 0;
+                const Running running = RunningAt(points, index, clock, moving.gait);
                 if (moving.idle < 0 && moving.run[0] < 0 && moves.tree.stanceBySpeed.size() > 1)
                     AddBySpeed(pose, clips, moves.tree.stanceBySpeed, motion, clock);
                 else if (boosting < 1)
-                    AddLocomotion(pose, clips, moving, RunningAt(points, index, clock, moving.gait), idleTime, idleTime);
+                    AddLocomotion(pose, clips, moving, running, idleTime, idleTime);
                 if (boosting > 0) AddLocomotion(pose, clips, moves.tree.flying, RunningAt(points, index, clock, moves.tree.flying.gait), idleTime, idleTime, boosting);
-                AddAir(pose, clips, FallNode(moving, moves.fallBlends), FallsUntil(points, index, clock), clock);
+                const float airborne = AddAir(pose, clips, FallNode(moving, moves.fallBlends), FallsUntil(points, index, clock), clock);
                 // The turn in place is the tree's standing in its usual posture. Its clip steps the legs round under the
                 // stance's own upper body.
                 if (moves.turn.Any() && moves.upperBody >= 0 && held < 0 && &moving == &stance && boosting <= 0 && !dance) turned = TurnAt(clips, moves.turn, stance.gait, points, index, clock);
@@ -996,9 +1103,11 @@ namespace MatchLedger::FightPose {
                     pose.Add({turned.clip, turned.time, share});
                     if (moving.idle >= 0) pose.Add({moving.idle, Looped(SecondsOf(clips, moving.idle), idleTime), share, moves.upperBody});
                 }
+                // The slots' own nodes see where a player in the air goes.
+                pose.going = GoingOf(airborne > 0 ? RunningAt(points, index, clock, moving.gait, true) : running, airborne, turned.clip >= 0 ? turned.weight : 0);
             }
             if (held < 0) AddPostureChange(pose, clips, moves.treePostures, points, index, clock, &stance);
-            AddToggleChange(pose, clips, moves, toggle, motion.speed);
+            AddToggleChange(plays, clips, moves.tree.toggled, toggle);
         }
         if (flight.on) {
             AddSoar(pose, clips, moves.soar, flight, motion, clock, pitch, flying);
@@ -1014,7 +1123,7 @@ namespace MatchLedger::FightPose {
         const bool wholePosture = posture >= 0 && moves.abilities[static_cast<std::size_t>(posture)].overJoint < 0;
         const unsigned skipped = (moves.soar.idle >= 0 ? 1u << MovementAbility : 0u) | (wholePosture ? 1u << posture : 0u);
         const ChainClip ability = AbilityShown(clips, moves.abilities, moves.support, moves.deviceSlots, moves.tree, doings, points, index, clock, skipped);
-        AddUpperBody(pose, clips, moves, stance, toggle, ability, doings, points, index, clock, motion);
+        AddDevicePlays(pose, plays, clips, moves, stance, toggle, ability, doings, points, index, clock, motion);
         AddAim(pose, moves, stance, ability, pitch);
         AddRoll(pose, moves.roll, TravelledAt(track, index, clock));
         AddSpinners(pose, moves.spinners, doings, clock);

@@ -8,15 +8,11 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace MatchLedger::ChampionAssets::Detail {
-
-    // A node's children with each one's export and name.
-    struct TreeChild {
-        int index = -1; // -1 for an empty slot.
-        std::string name;
-    };
 
     std::vector<TreeChild> ChildrenOf(const PackageFile& file, const PackageFile::Object* node) {
         std::vector<TreeChild> children;
@@ -82,12 +78,6 @@ namespace MatchLedger::ChampionAssets::Detail {
         float usual_;
         std::vector<float> byChild_;
         std::map<std::pair<int, int>, float> byPair_;
-    };
-
-    // A direction node's clips clockwise from straight ahead, and the one it plays standing when it has one.
-    struct DirectionClips {
-        std::array<std::string, ChampionMoves::RunDirections> run;
-        std::string standing;
     };
 
     DirectionClips DirectionClipsOf(const PackageFile& file, const PackageFile::Object& node) {
@@ -281,19 +271,20 @@ namespace MatchLedger::ChampionAssets::Detail {
             return {std::move(stances), NumberIn(Field(object->properties, "stanceresettime"), 3)};
         }
 
-        // The clips a toggle under a node plays as it goes on and off, of the first that has any.
-        std::pair<std::string, std::string> ToggleTransitions(int index) {
+        // The clips a toggle under a node plays as it goes on and off, of the first that has any, and the seconds it blends
+        // over.
+        std::tuple<std::string, std::string, float> ToggleTransitions(int index) {
             std::set<int> seen;
             std::vector<int> toggles;
             FindNodes(index, "tganimnodetogglewithtransition", 0, seen, toggles);
             for (const int toggle : toggles) {
-                std::pair<std::string, std::string> clips;
+                std::string on, off;
                 for (const auto& child : ChildrenOf(file_, file_.At(toggle))) {
                     if (child.index < 0) continue;
-                    if (child.name == "inactivetoactive") clips.first = TransitionClip(child.index, child.name);
-                    if (child.name == "activetoinactive") clips.second = TransitionClip(child.index, child.name);
+                    if (child.name == "inactivetoactive") on = TransitionClip(child.index, child.name);
+                    if (child.name == "activetoinactive") off = TransitionClip(child.index, child.name);
                 }
-                if (!clips.first.empty() || !clips.second.empty()) return clips;
+                if (!on.empty() || !off.empty()) return {std::move(on), std::move(off), NumberIn(Field(file_.At(toggle)->properties, "defaultblendtime"), BlendListDefaultTime)};
             }
             return {};
         }
@@ -2132,7 +2123,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     }
                     if (stance.run[0].empty() && named(outside.run[0])) stance.run = outside.run;
                 }
-                std::tie(slots.toggled.intro, slots.toggled.outro) = reader.ToggleTransitions(idle);
+                std::tie(slots.toggled.intro, slots.toggled.outro, slots.toggled.blend) = reader.ToggleTransitions(idle);
                 slots.toggled.fire = toggled.Slot(fire);
             }
             for (std::size_t slot = 0; slot < slots.slots.size(); ++slot) {
@@ -2203,6 +2194,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 slots.roll = ReadRoll(file, *found);
                 slots.spinners = ReadSpinners(file, *found);
                 slots.turn = ReadTurnInPlace(file, *found, reader);
+                ReadBodyPlays(file, *found, slots);
                 for (const int index : file.Inside(found->index, "tganimblendbyfire"))
                     for (const auto& child : reader.Children(index)) {
                         const auto* shot = child.name == "in-hand" && child.index >= 0 && slots.pawnFire.empty() ? file.At(child.index) : nullptr;

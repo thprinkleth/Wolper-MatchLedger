@@ -772,12 +772,90 @@ namespace MatchLedger::ChampionModel {
             return true;
         }
 
+        // One clip over the pose so far, by a share of each joint. Where a part begins, the joint goes from the turn it had in
+        // the model's space to the one its clip gives it there, whatever becomes of those above it (as LayeredPose's branches):
+        // an arm left to the run swings on as it did.
+        void MixParts(const Clips& clips, std::span<const int> keepTurn, const Sampler& sampler, const float* shares, Sample* local) {
+            constexpr float SameShare = 0.001f;
+            const auto turnOf = [&](int joint) { return local[joint].rotation; };
+            __m128 turns[MaxJoints];
+            int kept[MaxJoints], keptCount = 0;
+            for (const int joint : keepTurn) {
+                const int parent = clips.parents[joint];
+                if (std::abs(shares[joint] - shares[parent]) < SameShare) continue;
+                const __m128 before = MultiplyRotations(ModelTurn(clips, parent, turnOf), Unit(local[joint].rotation));
+                const __m128 own = MultiplyRotations(ModelTurn(clips, parent, [&](int at) { return sampler.At(at).rotation; }), Unit(sampler.At(joint).rotation));
+                turns[keptCount] = Unit(MixRotation(before, own, shares[joint]));
+                kept[keptCount++] = joint;
+            }
+
+            const int jointCount = static_cast<int>(clips.parents.size());
+            int next = 0;
+            for (int joint = 0; joint < jointCount; ++joint) {
+                const bool keeps = next < keptCount && kept[next] == joint;
+                if (shares[joint] <= 0 && !keeps) continue;
+                const Sample sample = sampler.At(joint);
+                local[joint].translation = Mix(local[joint].translation, sample.translation, _mm_set1_ps(shares[joint]));
+                if (!keeps) {
+                    local[joint].rotation = MixRotation(local[joint].rotation, sample.rotation, shares[joint]);
+                    continue;
+                }
+                const __m128 undo = _mm_mul_ps(ModelTurn(clips, clips.parents[joint], turnOf), _mm_setr_ps(-1, -1, -1, 1));
+                local[joint].rotation = _mm_mul_ps(MultiplyRotations(undo, turns[next++]), _mm_set1_ps(RotationSteps));
+            }
+        }
+
+        // What a layer's part takes of every joint, by the ways the body goes.
+        void TakenBy(const Pose& pose, const PoseLayer& layer, int jointCount, float* taken) {
+            std::fill_n(taken, jointCount, 0.0f);
+            const BodyParts::Part& part = pose.bodyParts->parts[static_cast<std::size_t>(layer.part)];
+            for (std::size_t way = 0; way < BodyWay::Count; ++way) {
+                const float weight = layer.weight * pose.going[way];
+                if (weight <= 0 || part[way] < 0) continue;
+                const float* const shares = pose.bodyParts->shares[static_cast<std::size_t>(part[way])].data();
+                for (int joint = 0; joint < jointCount; ++joint)
+                    taken[joint] += weight * shares[joint];
+            }
+        }
+
+        // Layers beside one another over the pose so far, which keeps of each joint what they leave.
+        void AddBeside(const Clips& clips, const Pose& pose, int first, int last, Sample* local) {
+            constexpr float Nothing = 0.0001f;
+            const int jointCount = static_cast<int>(clips.parents.size());
+            float taken[Pose::MaxLayers][MaxJoints], there[MaxJoints];
+            std::fill_n(there, jointCount, 1.0f);
+            for (int index = first; index < last; ++index) {
+                float* const of = taken[index - first];
+                TakenBy(pose, pose.layers[index], jointCount, of);
+                for (int joint = 0; joint < jointCount; ++joint)
+                    there[joint] -= of[joint];
+            }
+
+            // Each goes over those before it by its part of all there is with it.
+            for (int index = first; index < last; ++index) {
+                const PoseLayer& layer = pose.layers[index];
+                float* const of = taken[index - first];
+                for (int joint = 0; joint < jointCount; ++joint) {
+                    there[joint] += of[joint];
+                    of[joint] = there[joint] > Nothing ? (std::min)(of[joint] / there[joint], 1.0f) : 0;
+                }
+                if (layer.clip >= 0 && layer.clip < static_cast<int>(clips.all.size())) MixParts(clips, pose.bodyParts->keepTurn, Sampler(clips, clips.all[layer.clip], layer.time), of, local);
+            }
+        }
+
         bool LayeredPose(const Clips& clips, const Pose& pose, Sample* local) {
             const int jointCount = static_cast<int>(clips.parents.size());
             bool started = false;
             for (int index = 0; index < pose.count; ++index) {
                 const PoseLayer& layer = pose.layers[index];
                 if (layer.clip < 0 || layer.clip >= static_cast<int>(clips.all.size())) continue;
+                if (layer.part >= 0 && started) {
+                    const int first = index;
+                    while (index + 1 < pose.count && pose.layers[index + 1].beside)
+                        ++index;
+                    AddBeside(clips, pose, first, index + 1, local);
+                    continue;
+                }
                 const bool wholeBody = !started || layer.startJoint < 0 || layer.startJoint >= jointCount;
                 const int first = wholeBody ? 0 : layer.startJoint, last = wholeBody ? jointCount : clips.ends[layer.startJoint];
                 const Sampler sampler(clips, clips.all[layer.clip], layer.time);
@@ -1033,6 +1111,10 @@ namespace MatchLedger::ChampionModel {
                 PoseLayer layer = pose.layers[index];
                 const auto ownClip = [&clips](int clip) { return clip >= 0 && clip < static_cast<int>(clips.weaponOwnClip.size()) ? clips.weaponOwnClip[static_cast<std::size_t>(clip)] : -1; };
                 if (layer.startJoint >= 0 && layer.startJoint < jointCount && !(layer.startJoint <= root && root < clips.ends[layer.startJoint])) continue;
+                layer.weight = ShareAt(pose, index, root);
+                if (layer.weight <= 0) continue;
+                layer.part = -1;
+                layer.beside = false;
                 const bool additive = layer.additiveTo >= 0;
                 layer.clip = ownClip(layer.clip);
                 layer.additiveTo = ownClip(layer.additiveTo);
@@ -1090,6 +1172,25 @@ namespace MatchLedger::ChampionModel {
             for (int row = 0; row < 3; ++row)
                 _mm_store_ps(palette[index].rows[row], result[row]);
         }
+    }
+
+    float ShareAt(const Pose& pose, int layer, int joint) {
+        const auto taken = [&](const PoseLayer& each) {
+            const BodyParts& body = *pose.bodyParts;
+            const BodyParts::Part& part = body.parts[static_cast<std::size_t>(each.part)];
+            float share = 0;
+            for (std::size_t way = 0; way < BodyWay::Count; ++way)
+                if (pose.going[way] > 0 && part[way] >= 0) share += pose.going[way] * (joint < 0 ? 1 : body.shares[static_cast<std::size_t>(part[way])][static_cast<std::size_t>(joint)]);
+            return each.weight * share;
+        };
+
+        const PoseLayer& own = pose.layers[static_cast<std::size_t>(layer)];
+        if (own.part < 0) return own.weight;
+        const float share = taken(own);
+        float there = 1;
+        for (int after = layer + 1; after < pose.count && pose.layers[static_cast<std::size_t>(after)].beside; ++after)
+            there -= taken(pose.layers[static_cast<std::size_t>(after)]);
+        return share <= 0 ? 0 : share < there ? share / there : 1;
     }
 
     std::array<float, 3> JointPosition(const Clips& clips, const Pose& pose, int joint) {

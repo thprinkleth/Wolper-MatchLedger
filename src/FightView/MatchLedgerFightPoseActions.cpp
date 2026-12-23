@@ -454,14 +454,21 @@ namespace MatchLedger::FightPose {
             return fire;
         }
 
-        void AddAction(Pose& pose, const Clips& clips, const Action& action, float clock, int startJoint) {
-            if (!action.burst) return;
+        std::optional<PoseLayer> ActionLayer(const Clips& clips, const Action& action, float clock) {
+            if (!action.burst) return std::nullopt;
             const float weight = clock < action.ends || action.blendOut <= 0 ? 1 : 1 - Eased(0, action.blendOut, clock - action.ends);
-            if (clock >= action.ends && (weight <= 0 || action.blendOut <= 0)) return;
+            if (clock >= action.ends && (weight <= 0 || action.blendOut <= 0)) return std::nullopt;
             const float seconds = SecondsOf(clips, action.clip), lastFrame = (std::max)(0.0f, seconds - 0.001f);
             // Past its end a clip holds where it stopped, which for a loop is the end of a cycle.
             const float played = (std::min)(clock, action.ends) * action.rate - action.burst->Since() * action.rate - (clock < action.ends ? 0.0f : 0.001f);
-            pose.Add({action.clip, action.loops ? Looped(seconds, (std::max)(played, 0.0f)) : std::clamp(played, 0.0f, lastFrame), weight, startJoint});
+            return PoseLayer{action.clip, action.loops ? Looped(seconds, (std::max)(played, 0.0f)) : std::clamp(played, 0.0f, lastFrame), weight};
+        }
+
+        void AddAction(Pose& pose, const Clips& clips, const Action& action, float clock, int startJoint) {
+            auto layer = ActionLayer(clips, action, clock);
+            if (!layer) return;
+            layer->startJoint = startJoint;
+            pose.Add(*layer);
         }
 
         // A reload as the recording has it: when it began, the time the game gave it (0 where it isn't recorded), the

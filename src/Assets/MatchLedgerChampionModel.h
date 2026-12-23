@@ -176,6 +176,28 @@ namespace MatchLedger::ChampionModel {
         archive(clips.parents, clips.ends, clips.joints, clips.all, clips.names, clips.tracks, clips.values, clips.metresPerStep, clips.palette, clips.bodyEntries, clips.weaponPlacers, clips.firstPerson, clips.hands, clips.weaponOwn, clips.weaponOwnClip);
     }
 
+    // The ways a body goes, by which an anim tree picks what plays on each part of it. A run is one of eight, clockwise from
+    // straight ahead, and a body in the air keeps the way it would go on the ground.
+    namespace BodyWay {
+        constexpr std::size_t Directions = 8;
+        constexpr std::size_t Standing = 0;
+        constexpr std::size_t Turning = 1; // Standing, while the legs step round under it.
+        constexpr std::size_t Running = 2;
+        constexpr std::size_t InAir = Running + Directions;
+        constexpr std::size_t InAirRunning = InAir + 1;
+        constexpr std::size_t Count = InAirRunning + Directions;
+    } // namespace BodyWay
+
+    // The parts of a body its plays show on, as the per-bone blends of its tree cut it.
+    struct BodyParts {
+        // For each way the body goes, which of the shares counts: -1 for no part of the body.
+        using Part = std::array<int, BodyWay::Count>;
+        std::vector<Part> parts;
+        std::vector<std::vector<float>> shares; // Each with one for every joint of the clips.
+        // The joints where a part begins that keeps the turn its own clip gives it in the model's space, in their order.
+        std::vector<int> keepTurn;
+    };
+
     // One clip's part in a pose. Layers apply in order, each over the result of those before it.
     struct PoseLayer {
         int clip = -1;  // From Clips::Find.
@@ -188,6 +210,10 @@ namespace MatchLedger::ChampionModel {
         // A clip whose first frame is the pose to measure from: this layer then adds its difference
         // from that pose instead of replacing, as aim offsets do from their centre clip.
         int additiveTo = -1;
+        // Into BodyParts::parts: shows there instead of from startJoint down. -1 for none.
+        int part = -1;
+        // Shares its place with the layer before it instead of going over it, each by its weight there. Of layers with a part.
+        bool beside = false;
         bool operator==(const PoseLayer&) const = default;
     };
 
@@ -215,6 +241,9 @@ namespace MatchLedger::ChampionModel {
         static constexpr int MaxLayers = 20;
         std::array<PoseLayer, MaxLayers> layers{};
         int count = 0;
+        // What the layers' parts are of, null for a pose without any, and how much the body goes each way, adding up to 1.
+        std::shared_ptr<const BodyParts> bodyParts;
+        std::array<float, BodyWay::Count> going{};
         // Aim offsets over the layers' result, in order: the branch that plays and the one it blends from.
         std::array<PoseAim, 2> aims;
         bool swappedWeapon = false; // The second of two weapons in one mesh.
@@ -247,8 +276,10 @@ namespace MatchLedger::ChampionModel {
             // A full pose gives up its faintest layer, which shows least, for a stronger one.
             const auto faintest = std::min_element(layers.begin(), layers.end(), [](const PoseLayer& a, const PoseLayer& b) { return a.weight < b.weight; });
             if (faintest->weight >= layer.weight) return;
+            const bool led = !faintest->beside;
             std::move(faintest + 1, layers.end(), faintest);
             layers.back() = layer;
+            if (led) faintest->beside = false;
         }
 
         void Hide(int joint) {
@@ -296,6 +327,9 @@ namespace MatchLedger::ChampionModel {
     // full over the whole body, and layers naming a clip that doesn't exist are skipped. No usable
     // layer leaves the rest pose. A weapon's part that isn't to show collapses to nothing.
     void PosePalette(const Clips& clips, const Pose& pose, JointRows* palette);
+    // How much of a joint a layer with a part takes from the layers before it, or of the body where it shows at all without
+    // a joint. The weight of any other layer.
+    float ShareAt(const Pose& pose, int layer, int joint = -1);
     // Where a joint of the clips stands in the model's own space for a pose, in metres. The origin with no usable layer.
     std::array<float, 3> JointPosition(const Clips& clips, const Pose& pose, int joint);
     // The same joint's turn and place together, its own axes as the columns. None with no usable layer.

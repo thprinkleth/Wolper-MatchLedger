@@ -16,6 +16,7 @@ namespace MatchLedger::FightPose::Detail {
 
     using ChampionModel::Clips;
     using ChampionModel::Pose;
+    using ChampionModel::PoseLayer;
     using ChampionMoves::Moves;
     using ChampionMoves::Stance;
 
@@ -263,9 +264,9 @@ namespace MatchLedger::FightPose::Detail {
             return shot >= 0 && at >= use.start && at <= use.end;
         }
 
-        void AddTo(Pose& pose, int startJoint = -1) const {
-            pose.Add({clip, time, weight, startJoint});
-            if (shot >= 0 && shotWeight > 0) pose.Add({shot, shotTime, shotWeight, startJoint});
+        void AddTo(Pose& pose) const {
+            pose.Add({clip, time, weight});
+            if (shot >= 0 && shotWeight > 0) pose.Add({shot, shotTime, shotWeight});
         }
     };
 
@@ -296,7 +297,7 @@ namespace MatchLedger::FightPose::Detail {
     // Units a second that only going somewhere makes, read over a stretch and the ones beside it: the game puts other
     // players back where the server has them again and again, which cancels out.
     inline constexpr float SurelyGoing = 60;
-    Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait);
+    Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, bool inAir = false);
     // The times are the standing clip's and the run's. Share is how far the stance has taken over from what the pose holds.
     void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share = 1);
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity.
@@ -304,8 +305,8 @@ namespace MatchLedger::FightPose::Detail {
     // When the climb a climbing point is part of began.
     float ClimbStart(std::span<const TrackRecord> points, int index);
     // What a fall node shows, blending between its children. Differences from `standing` add up; whole poses (-1) blend with
-    // what the pose holds, which stands for the node's own standing child.
-    void AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight = 1, int standing = -1);
+    // what the pose holds, which stands for the node's own standing child. Returns how much of the node the others have.
+    float AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight = 1, int standing = -1);
     void AddFallPlays(std::vector<ClipPlay>& plays, const Clips& clips, const FallNode& node, const Falls& falls, float clock);
     void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales);
 
@@ -313,6 +314,8 @@ namespace MatchLedger::FightPose::Detail {
     ToggleState ToggledAt(const Clips& clips, const ChampionMoves::Toggled& toggled, const Doings& doings, const TrackRecord& point, float clock);
     bool InToggledStance(const Clips& clips, const ChampionMoves::Toggled& toggled, const ToggleState& toggle);
     Action LatestFire(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, std::span<const ChampionMoves::AbilityClips> fireModes, const ToggleState& toggle, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, std::vector<FirePlay>* plays = nullptr);
+    // The action's clip as it shows at the clock, none for one that is over.
+    std::optional<PoseLayer> ActionLayer(const Clips& clips, const Action& action, float clock);
     void AddAction(Pose& pose, const Clips& clips, const Action& action, float clock, int startJoint);
     std::optional<ReloadEvent> LatestReload(const Doings& doings, std::span<const TrackRecord> points, int index, float clock);
     std::optional<std::pair<int, float>> ReloadClipAndRate(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state);

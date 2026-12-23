@@ -301,6 +301,7 @@ namespace MatchLedger::ChampionMoves {
         bool withAltFire = false;
         StanceNames stance;
         std::string intro, outro;
+        float blend = 0; // The seconds the toggle with those two blends over.
         SlotNames fire;
         // First person: the toggles over the run and jump additives blend over this long (TgAnimNodeBlendList's
         // DefaultBlendTime where the node keeps none), and one whose switched-on branch holds only a still additive
@@ -435,6 +436,37 @@ namespace MatchLedger::ChampionMoves {
     using TurnNames = TurnInPlaceOf<std::string>;
     using TurnInPlace = TurnInPlaceOf<int>;
 
+    // A blend of the tree over parts of the body (TgAnimBlendPerBone): its target goes over its source from these joints down.
+    struct PartBlend {
+        std::vector<std::string> joints;
+        float weight = 1;
+        bool inPlace = false; // Blends a joint's turn against its parent's and not in the model's space (bForceLocalSpaceBlend).
+        bool operator==(const PartBlend&) const = default;
+    };
+
+    // Where in the tree a clip plays: the part blends above it, by their place in TreeSlots::partBlends, each with whether it
+    // is on the target's side.
+    using BlendSides = std::vector<std::pair<int, bool>>;
+
+    // One of the clips the tree plays with a slot, on the parts of the body that don't go on moving as they would without it.
+    struct BodyClipNames {
+        std::string clip;
+        // The clips of one direction node, which keep one time, share a number. -1 for a clip of its own.
+        int set = -1;
+        bool withRun = false; // A run of the slot's own under it, in step with the usual one.
+        // For each way the body goes, all the places it plays at (into TreeSlots::places), -1 for none.
+        std::array<int, ChampionModel::BodyWay::Count> at{};
+        bool operator==(const BodyClipNames&) const = default;
+    };
+
+    // What the tree plays together while one of its device slot nodes' children does, one for each part of a chain, fire
+    // mode or stance it holds.
+    struct BodyPlayNames {
+        int child = 0; // As TreeSlot, and as DeviceSlotNames::child past those.
+        std::vector<BodyClipNames> clips;
+        bool operator==(const BodyPlayNames&) const = default;
+    };
+
     struct TreeSlots {
         std::array<SlotNames, static_cast<std::size_t>(TreeSlot::Count)> slots;
         RollNames roll;                     // Third person only.
@@ -501,6 +533,10 @@ namespace MatchLedger::ChampionMoves {
         // cannon leans her whole body by a profile of its own.
         std::vector<AimNames> aims;
         std::array<int, static_cast<std::size_t>(TreeSlot::Count)> slotAims{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+        // Third person only: what of the body each slot's clips show on.
+        std::vector<PartBlend> partBlends;
+        std::vector<std::vector<BlendSides>> places;
+        std::vector<BodyPlayNames> bodyPlays;
         const SlotNames& operator[](TreeSlot slot) const {
             return slots[static_cast<std::size_t>(slot)];
         }
@@ -646,6 +682,7 @@ namespace MatchLedger::ChampionMoves {
         bool withAltFire = false;
         Stance stance;
         int intro = -1, outro = -1;
+        float blend = 0; // As ToggleNames's.
         int fire = -1;
         DurationFit fireFit;
         // The fire is a channel's loop with no start (Viktor's and Vivian's "ads_fire"), which runs through the refires
@@ -696,6 +733,19 @@ namespace MatchLedger::ChampionMoves {
         std::uint8_t flyingEquip = 0;
     };
 
+    // As BodyPlayNames.
+    struct BodyPlay {
+        struct Shown {
+            int clip = -1;
+            int set = -1;
+            bool withRun = false;
+            int part = -1; // Into Moves::bodyParts.
+        };
+        int child = 0;
+        std::vector<Shown> clips;
+        int whole = -1; // The part its clips take together.
+    };
+
     struct Moves {
         Stance stance;
         // What a weapon swap changes to, as Koga's claws and Strix's pistol. Its run[0] is -1 when there is no swap.
@@ -726,11 +776,18 @@ namespace MatchLedger::ChampionMoves {
         bool aimsRead = false;
         // Where a clip for the upper body starts. -1 when the body has no spine, as Yagorath's.
         int upperBody = -1;
+        // Which parts of the body the slots' clips show on, and the part of a clip the tree doesn't have: all of a body that
+        // stands, the upper one of any other.
+        std::shared_ptr<const ChampionModel::BodyParts> bodyParts;
+        std::vector<BodyPlay> bodyPlays;
+        int usualPart = -1;
         // A single run clip has no way of showing sideways, so the model turns to where it goes.
         bool facesMovement = false;
     };
 
     Moves Find(const ChampionModel::Clips& clips, const TreeSlots& slots);
+    // Fills in the body's parts and plays, once the rest is there. Defined in MatchLedgerChampionBodyPlays.cpp.
+    void FindBodyPlays(Moves& moves, const ChampionModel::Clips& clips, const TreeSlots& slots);
 
     // A mount's clips, or its rider's, which name theirs the same with "mount_" in front, and how its tree plays them. The
     // trees of one kind of mount agree on that, and so do those of all champions.

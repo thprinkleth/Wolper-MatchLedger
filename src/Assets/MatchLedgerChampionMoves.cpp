@@ -581,6 +581,7 @@ namespace MatchLedger::ChampionMoves {
             plays.toggled.stance = TreeStance(clips, toggled.stance, usual);
             plays.toggled.intro = find(toggled.intro);
             plays.toggled.outro = find(toggled.outro);
+            plays.toggled.blend = toggled.blend;
             plays.toggled.additiveBlend = toggled.additiveBlend;
             plays.toggled.stillsRun = toggled.stillsRun;
             plays.toggled.stillsJump = toggled.stillsJump;
@@ -736,6 +737,7 @@ namespace MatchLedger::ChampionMoves {
             moves.turn.switchShare = slots.turn.switchShare;
         }
         moves.emote = clips.Find("emote");
+        FindBodyPlays(moves, clips, slots);
         return moves;
     }
 
