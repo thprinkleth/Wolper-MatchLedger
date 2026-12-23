@@ -495,33 +495,44 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return fades;
         }
 
+        bool ViewLoading(const FightView::Frame& frame) {
+            return frame.status != FightView::Status::Ready || (frame.loadedOpacity > 0 && frame.loaded < 1);
+        }
+
+        // Whether the view's picture is the whole one, at the clip's size. The view may load again at any time, so a
+        // picture is waited for; one that never comes ends the clip.
+        bool PictureSettled(const FightView::Frame& frame, bool loading) {
+            constexpr auto LongestLoad = std::chrono::seconds(120);
+            constexpr auto LongestResize = std::chrono::seconds(5);
+            if (frame.status == FightView::Status::Failed) {
+                Fail(frame.error.empty() ? "The replay could not be drawn." : frame.error);
+                return false;
+            }
+
+            const auto now = Clock::now();
+            if (!loading && DrawnAtClipSize(frame.texture)) {
+                clip.settledAt = now;
+                return true;
+            }
+
+            if (now - clip.settledAt < (loading ? LongestLoad : LongestResize)) return false;
+            if (loading) Fail("The replay took too long to load.");
+            return !loading;
+        }
+
         // Draws the stretch at moments along it, each until nothing it asked for is still being read, so that the clip's
         // own pictures find everything there. False while it waits for something.
         bool PrepareNext(const Snapshot& s) {
             constexpr int DrawsPerSample = 3;
-            constexpr auto LongestLoad = std::chrono::seconds(120);
-            constexpr auto LongestResize = std::chrono::seconds(5);
             const int samples = SampleCount();
             const double clock = clip.from + (clip.to - clip.from) * clip.sample / (samples - 1);
             TakeClipPicture(s, clock, clip.fades, clip.hud);
             KillcamLayer::Hide();
             const auto frame = DrawFightView(s, clip.picture, ClipPixels());
             clip.loading = frame.loading;
-            if (frame.status == FightView::Status::Failed) {
-                Fail(frame.error.empty() ? "The replay could not be drawn." : frame.error);
-                return false;
-            }
-
             PreloadMatch(s, clip.fight, FightView::EyeOf(clip.picture.camera), clock, true);
-            const bool loading = frame.status != FightView::Status::Ready || (frame.loadedOpacity > 0 && frame.loaded < 1) || AssetsPending();
-            const auto now = Clock::now();
-            if (!loading && DrawnAtClipSize(frame.texture)) {
-                clip.settledAt = now;
-            } else if (now - clip.settledAt < (loading ? LongestLoad : LongestResize)) {
+            if (!PictureSettled(frame, ViewLoading(frame) || AssetsPending())) {
                 clip.sampleDraws = 0;
-                return false;
-            } else if (loading) {
-                Fail("The replay took too long to load.");
                 return false;
             }
 
@@ -552,10 +563,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             TakeClipPicture(s, clip.from + number * step, fades, clip.hud);
             KillcamLayer::Hide();
             const auto frame = DrawFightView(s, clip.picture, ClipPixels());
-            if (frame.status != FightView::Status::Ready) {
-                Fail(frame.error.empty() ? "The replay could not be drawn." : frame.error);
-                return false;
-            }
+            if (!PictureSettled(frame, ViewLoading(frame))) return false;
 
             if (!AssetsPending()) {
                 clip.holding = clip.holdSpent = false;

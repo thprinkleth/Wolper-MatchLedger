@@ -145,7 +145,7 @@ namespace MatchLedger::Ui {
                 }
 
                 const auto result = MatchResult(s);
-                const char* const label = result == Result::Win ? "Victory" : result == Result::Loss ? "Defeat" : "No result";
+                const char* const label = ResultLabel(result);
                 const float labelWidth = TextWidth(label, true) + 2;
                 if (x + labelWidth > right) return x;
                 TextAt({x, textY}, labelWidth, label, result == Result::Unknown ? Palette::TextMuted : ResultColor(result), true);
