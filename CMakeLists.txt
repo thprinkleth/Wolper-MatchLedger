@@ -111,6 +111,7 @@ wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiReplay.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiReplayHud.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScoreboard.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScreenEffects.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiStats.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Anticheat/DeviceCatalogue.cpp"
     # Integer and float constant encryption is enabled only for the cold
@@ -243,6 +244,7 @@ set(WOLPER_MATCH_LEDGER_WEB_UI
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiReplay.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiReplayHud.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScoreboard.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScreenEffects.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiStats.cpp")
 wolper_add_web_viewer(
     TARGET WolperMatchLedgerWeb

@@ -366,27 +366,6 @@ float4 GradePS(float4 position : SV_Position) : SV_Target {
     const float grain = frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
     return float4(saturate(color + grain / 255), 1);
 }
-cbuffer Wash : register(b6) {
-    float4 wash; // x: how strong, 0 to 1; zw: the view's size in pixels.
-};
-float WashHash(float2 cell) {
-    return frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
-}
-float WashNoise(float2 at) {
-    const float2 cell = floor(at), within = frac(at), eased = within * within * (3 - 2 * within);
-    return lerp(lerp(WashHash(cell), WashHash(cell + float2(1, 0)), eased.x), lerp(WashHash(cell + float2(0, 1)), WashHash(cell + float2(1, 1)), eased.x), eased.y);
-}
-// The game's low-health red, whose own shader isn't in the caches read: a red that reaches in from the view's edges as the
-// strength grows, its front broken up into blotches, with a little over the whole view.
-float4 WashPS(float4 position : SV_Position) : SV_Target {
-    const float2 uv = position.xy / wash.zw;
-    const float fromMiddle = length((uv - 0.5) * 2) * 0.7071;
-    const float2 at = position.xy / wash.w * 5;
-    const float blotch = WashNoise(at) * 0.65 + WashNoise(at * 2.3 + 17) * 0.35;
-    const float reach = 1.15 - 0.9 * wash.x;
-    const float edge = smoothstep(reach - 0.15, reach + 0.15, fromMiddle + (blotch - 0.5) * 0.4);
-    return float4(0.7, 0.04, 0.04, saturate(edge * (0.5 + 0.35 * wash.x) + 0.1 * wash.x));
-}
 Texture2D<float4> modelLight : register(t0);
 Texture2DMS<float4> modelLightMs : register(t0);
 // Each pixel or sample a model drew, finished as the rest of the picture.
@@ -590,8 +569,8 @@ float4 OverlayPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
 )";
 
         CompiledShaders CompileShaders() {
-            static constexpr const char* Entries[ShaderCount] = {"MapVS",     "ActorVS",   "SkinVS",    "SkinMarkVS",   "RingVS", "SightVS", "PropVS",  "ShadowCastVS", "ShadowBoxVS",   "ScreenVS",        "MapPS",          "CutoutPS",         "GreyPS",       "ActorPS",        "PropImagePS",  "PropFlatPS",     "PieceTintPS",      "LitPS",    "LitCutoutPS", "ShadowPS",
-                                                                 "OutlinePS", "StealthPS", "OverlayPS", "DesaturatePS", "WashPS", "CopyPS",  "GradePS", "ShadowMsPS",   "OutlineGlowPS", "OutlineGlowMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS", "ModelsMsPS"};
+            static constexpr const char* Entries[ShaderCount] = {"MapVS",    "ActorVS",   "SkinVS",    "SkinMarkVS", "RingVS",       "SightVS", "PropVS",  "ShadowCastVS", "ShadowBoxVS",   "ScreenVS",        "MapPS",          "CutoutPS",         "GreyPS",       "ActorPS",        "PropImagePS",  "PropFlatPS",     "PieceTintPS",      "LitPS",    "LitCutoutPS",
+                                                                 "ShadowPS", "OutlinePS", "StealthPS", "OverlayPS",  "DesaturatePS", "CopyPS",  "GradePS", "ShadowMsPS",   "OutlineGlowPS", "OutlineGlowMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS", "ModelsMsPS"};
             CompiledShaders compiled;
             for (int id = 0; id < ShaderCount && SUCCEEDED(compiled.result); ++id)
                 compiled.result = D3DCompile(ShaderSource, sizeof(ShaderSource) - 1, nullptr, nullptr, nullptr, Entries[id], id < MapPs ? "vs_4_0" : id >= ShadowMsPs ? "ps_5_0" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &compiled.code[static_cast<std::size_t>(id)], nullptr);

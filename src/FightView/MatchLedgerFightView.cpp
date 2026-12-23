@@ -804,8 +804,7 @@ namespace MatchLedger::FightView {
             if (FAILED(hr = createVertexShader(MapVs, mapVs_)) || FAILED(hr = createVertexShader(ActorVs, actorVs_)) || FAILED(hr = createVertexShader(SkinVs, skinVs_)) || FAILED(hr = createVertexShader(SkinMarkVs, skinMarkVs_)) || FAILED(hr = createVertexShader(RingVs, ringVs_)) || FAILED(hr = createVertexShader(SightVs, sightVs_)) || FAILED(hr = createVertexShader(PropVs, propVs_)) ||
                 FAILED(hr = createVertexShader(ShadowCastVs, shadowCastVs_)) || FAILED(hr = createVertexShader(ShadowBoxVs, shadowBoxVs_)) || FAILED(hr = createVertexShader(ScreenVs, screenVs_)))
                 return hr;
-            if (FAILED(hr = createPixelShader(LitPs, litPs_)) || FAILED(hr = createPixelShader(LitCutoutPs, litCutoutPs_)) || FAILED(hr = createPixelShader(ShadowPs, shadowPs_)) || FAILED(hr = createPixelShader(OutlinePs, outlinePs_)) || FAILED(hr = createPixelShader(StealthPs, stealthPs_)) || FAILED(hr = createPixelShader(OverlayPs, overlayPs_)) || FAILED(hr = createPixelShader(WashPs, washPs_)))
-                return hr;
+            if (FAILED(hr = createPixelShader(LitPs, litPs_)) || FAILED(hr = createPixelShader(LitCutoutPs, litCutoutPs_)) || FAILED(hr = createPixelShader(ShadowPs, shadowPs_)) || FAILED(hr = createPixelShader(OutlinePs, outlinePs_)) || FAILED(hr = createPixelShader(StealthPs, stealthPs_)) || FAILED(hr = createPixelShader(OverlayPs, overlayPs_))) return hr;
             if (feature >= D3D_FEATURE_LEVEL_11_0) {
                 (void)createPixelShader(ShadowMsPs, shadowMsPs_);
                 (void)createPixelShader(OutlineGlowPs, outlineGlowPs_);
@@ -871,8 +870,6 @@ namespace MatchLedger::FightView {
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &outlineConstants_))) return hr;
             constants.ByteWidth = sizeof(StealthConstants);
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &stealthConstants_))) return hr;
-            constants.ByteWidth = 4 * sizeof(float);
-            if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &washConstants_))) return hr;
             constants.ByteWidth = 8 * sizeof(float);
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &focusConstants_))) return hr;
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &gradeConstants_))) return hr;
@@ -1340,7 +1337,6 @@ namespace MatchLedger::FightView {
                 DrawHands(camera, *hands, aspect, lights);
                 UnbindLitInputs();
             }
-            if (camera.wash > 0) DrawWash(camera.wash, width, height);
             StageProbe::Mark(context_.Get(), "resolve");
             ResolvePicture();
             gradedShown_ = false;

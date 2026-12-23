@@ -1032,6 +1032,7 @@ namespace MatchLedger::Ui {
                 const float floating = UpdateFloating();
                 const ImRect floatingArea = photoMode ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : FloatingRect(ImGui::GetCurrentWindow()->RootWindow->Rect());
                 const ImVec2 pixels = floating > 0 ? floatingArea.GetSize() : cardPixels;
+                fightCamera.aspect = pixels.x / (std::max)(pixels.y, 1.0f);
                 FightProbe::NoteFloating(floating > 0);
                 // Starting or stopping watching doesn't wait, so the view and the player's own capsule,
                 // icon and name change together in the frame of the click or key.

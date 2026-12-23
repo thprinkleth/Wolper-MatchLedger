@@ -819,25 +819,6 @@ namespace MatchLedger::FightView::Detail {
         context_->PSSetSamplers(3, 1, &noSampler);
     }
 
-    void Renderer::DrawWash(float strength, int width, int height) {
-        const float constants[4] = {strength, 0, static_cast<float>(width), static_cast<float>(height)};
-        context_->UpdateSubresource(washConstants_.Get(), 0, nullptr, constants, 0, 0);
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), nullptr);
-        context_->OMSetBlendState(blend_.Get(), nullptr, 0xffffffff);
-        context_->RSSetState(raster_.Get());
-        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        context_->IASetInputLayout(nullptr);
-        context_->VSSetShader(screenVs_.Get(), nullptr, 0);
-        context_->PSSetShader(washPs_.Get(), nullptr, 0);
-        context_->PSSetConstantBuffers(6, 1, washConstants_.GetAddressOf());
-        context_->Draw(3, 0);
-        ID3D11Buffer* const noBlock = nullptr;
-        context_->PSSetConstantBuffers(6, 1, &noBlock);
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
-        context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        modelDraws_ += 1;
-    }
-
     void Renderer::FinishModels() {
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
         ID3D11PixelShader* const finishShader = samples_ > 1 ? finishModelsMsPs_.Get() : finishModelsPs_.Get();

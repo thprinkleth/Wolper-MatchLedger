@@ -2078,6 +2078,9 @@ namespace MatchLedger::Ui::Detail {
         // Past the play of the round's last kill, on its way home.
         const double homeward = !intro && potg.goesHome && potg.flyAway ? played - *potg.flyAway : -1;
         const double clock = intro ? play.start : homeward > 0 ? HomeClock(potg, homeward, s.seconds) : played;
+        const bool inPlaceOfWorld = KillcamInPlaceOfWorld();
+        const ImRect area = inPlaceOfWorld ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : ImmersiveRect();
+        const ImVec2 size = area.GetSize(), pixels = inPlaceOfWorld ? KillcamLayer::TargetSize() : size;
         if (!potg.pictureTaken || FightView::NewPictureDue()) {
             potg.pictureTaken = true;
             if (homeward > 0) {
@@ -2090,16 +2093,13 @@ namespace MatchLedger::Ui::Detail {
                 potg.picture = DirectedPicture(s, fight, potg.barFades, *shot, clock, play.player, tracks, potg.pictureShows);
             } else {
                 const float hud = shot ? shot->hud : 1;
-                potg.picture = TakePicture(s, fight, FightEvents(s, fight), potg.barFades, {}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud));
+                potg.picture = TakePicture(s, fight, FightEvents(s, fight), potg.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud));
                 potg.picture.hudShown = hud;
             }
         }
 
         const FightPicture& picture = potg.picture;
-        const bool inPlaceOfWorld = KillcamInPlaceOfWorld();
-        const ImRect area = inPlaceOfWorld ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : ImmersiveRect();
-        const ImVec2 size = area.GetSize();
-        auto frame = DrawFightView(s, picture, inPlaceOfWorld ? KillcamLayer::TargetSize() : size);
+        auto frame = DrawFightView(s, picture, pixels);
         frame.loaded = EasedLoaded(frame.loaded);
         potg.pictureShows = frame.status == FightView::Status::Ready;
         const auto eased = [](double t) { return static_cast<float>(Math::Smoothstep(t)); };

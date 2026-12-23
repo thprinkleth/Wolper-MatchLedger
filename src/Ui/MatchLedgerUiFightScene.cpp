@@ -31,6 +31,7 @@
 #include "Support/MatchLedgerFightProbe.h"
 #include "Ui/MatchLedgerUiClipExport.h"
 #include "Ui/MatchLedgerUiOutlines.h"
+#include "Ui/MatchLedgerUiScreenEffects.h"
 #include "src/Game/ChampionNames.h"
 #include "src/Overlay/ChampionPortraits.h"
 #include "src/State/OverlayState.h"
@@ -2425,6 +2426,7 @@ namespace MatchLedger::Ui::Detail {
             ChampionAssets::RequestDeviceViews(state.loadoutDevices, Ahead);
             ChampionAssets::RequestShotStyles(state.weapons, Ahead);
             ChampionAssets::RequestCameraShakes();
+            Effects::Request(VitalsScreenEffects(), Ahead);
             Effects::Request(ownViewEffects, Ahead);
         }
         for (const auto& [away, player] : players) {
@@ -2452,28 +2454,6 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        struct ViewAxes {
-            Effects::Vec3 ahead, right, up;
-        };
-
-        ViewAxes AxesOf(const FightView::Camera& camera) {
-            const float cy = std::cos(camera.yaw), sy = std::sin(camera.yaw), cp = std::cos(camera.pitch), sp = std::sin(camera.pitch);
-            return {{cp * cy, cp * sy, sp}, {-sy, cy, 0}, {-sp * cy, -sp * sy, cp}};
-        }
-
-        float LensDistance(const FightView::Camera& camera, float distFromCamera) {
-            constexpr float DegreesToRadians = 0.017453292f, Tan40 = 0.83909963f, Aspect = 1.77778f;
-            return distFromCamera * Tan40 * Aspect / std::tan(camera.fieldOfView * 0.5f * DegreesToRadians);
-        }
-
-        std::pair<Effects::Vec3, Effects::Vec3> LensPlace(const FightView::Camera& camera) {
-            constexpr float DistFromCamera = 225;
-            const Position eye = FightView::EyeOf(camera);
-            const Effects::Vec3 ahead = AxesOf(camera).ahead;
-            const float distance = LensDistance(camera, DistFromCamera);
-            return {{static_cast<float>(eye.x) + ahead.x * distance, static_cast<float>(eye.y) + ahead.y * distance, static_cast<float>(eye.z) + ahead.z * distance}, {-ahead.x, -ahead.y, -ahead.z}};
-        }
-
         bool LeavesRibbonInWorld(const Effects::System& system) {
             return std::any_of(system.emitters.begin(), system.emitters.end(), [](const Effects::Emitter& emitter) { return emitter.kind == Effects::Kind::Ribbon && !emitter.localSpace; });
         }
@@ -2629,148 +2609,6 @@ namespace MatchLedger::Ui::Detail {
                     const auto& effect = seen->clipEffects[each];
                     if (effect.clip != play.clip) continue;
                     if (const auto started = FightPose::PlayReached(play, effect.at, acting)) place(effect.effect, acting - *started, NotifiedFor(play, *started), seedOf(each, *started));
-                }
-            }
-        }
-
-        void PlaceScreenEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
-            const PlayerStreams* own = s.StreamsOf(player.id);
-            if (!own) return;
-            const auto clock = static_cast<float>(picture.clock);
-            const auto track = tracks.find(player.id);
-            Carrier carrier{track == tracks.end() ? nullptr : &track->second, clock};
-            const auto [at, forward] = LensPlace(picture.camera);
-            auto spans = StatusesAround(own->effectIndex.View(), own->effects.View(), clock);
-            AddFiredStatuses(*own, clock, spans);
-            for (const StatusSpan& span : spans) {
-                if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                const auto status = ChampionAssets::ReadStatusLook(span.entry.group);
-                if (status.onScreen.empty()) continue;
-                const float since = clock - span.start;
-                if (mayLoad) Effects::Request(status.onScreen, GameFiles::Priority::Urgent);
-                const auto seed = static_cast<std::uint32_t>(player.id) * 2654435761u ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u;
-                for (const Effects::Placed& placed : status.onScreen) {
-                    const auto loaded = Effects::Read(placed.system);
-                    if (span.lasted < UntilItGoes && (!loaded.system || Effects::Over(*loaded.system, since, span.lasted))) continue;
-                    const std::size_t before = picture.effects.size();
-                    AddEffects(std::span(&placed, 1), at, forward, since, span.lasted, 1, seed, Effects::Relation::Owner, picture.effects, &carrier);
-                    if (picture.effects.size() > before) picture.effects.back().foreground = true;
-                }
-            }
-        }
-
-        float BloodHazeAt(std::span<const VitalsRecord> vitals, float clock) {
-            constexpr float LookBack = 3, Easing = 3, Low = 0.5f, Least = 0.2f;
-            const auto share = [](const VitalsRecord& record) { return record.maxHealth ? static_cast<float>(record.health) / static_cast<float>(record.maxHealth) : 1.0f; };
-            const auto aim = [&](const VitalsRecord& record) { return 1 - 2 * (std::max)(Least, share(record)); };
-            const VitalsRecord* now = LastAt(vitals, clock);
-            if (!now || share(*now) > Low) return 0;
-            // Settled three seconds back, it closes on each aim in turn as a steady ease does, kept within 0 and 1.
-            const VitalsRecord* first = LastAt(vitals, clock - LookBack);
-            float at = clock - LookBack, toward = first ? aim(*first) : 0, haze = std::clamp(toward, 0.0f, 1.0f);
-            const auto ease = [&](float until) {
-                haze = std::clamp(toward + (haze - toward) * std::exp(-Easing * (until - at)), 0.0f, 1.0f);
-                at = until;
-            };
-
-            for (const VitalsRecord& record : Window(vitals, clock - LookBack, clock)) {
-                ease(record.at);
-                toward = aim(record);
-            }
-            ease(clock);
-            return haze;
-        }
-
-        std::optional<int> HitSideOf(const FightPose::Track& own, const FightPose::Track* source, float at) {
-            constexpr float Sector = std::numbers::pi_v<float> / 4, Aspect = 1.77778f;
-            const TrackRecord* from = source ? FightPose::PointAt(*source, at) : nullptr;
-            const TrackRecord* eye = FightPose::PointAt(own, at);
-            if (!from || !eye) return std::nullopt;
-            const float yaw = static_cast<float>(eye->yaw) * std::numbers::pi_v<float> / 180;
-            const float dx = from->x - eye->x, dy = from->y - eye->y;
-            const float ahead = dx * std::cos(yaw) + dy * std::sin(yaw), right = dy * std::cos(yaw) - dx * std::sin(yaw);
-            const float turned = std::atan2(ahead * Aspect, right) / Sector;
-            const int below = static_cast<int>(std::floor(turned));
-            return ((turned - static_cast<float>(below) <= 0.5f ? below : below + 1) % 8 + 8) % 8;
-        }
-
-        void PlaceWoundEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
-            constexpr float DegreesToRadians = 0.017453292f, Aspect = 1.77778f;
-            constexpr float HitDistance = 500, HitLookBack = 10, HitLifeSpan = 10, PeakHalfLife = 1.5f, SumHalfLife = 0.6f, DecayStep = 0.07f, SumShare = 0.4f, PerPoint = 0.00125f, Unfelt = 0.15f;
-            constexpr float CritSumShare = 0.2f, CritAt = 1000;
-            const PlayerStreams* own = s.StreamsOf(player.id);
-            const auto track = tracks.find(player.id);
-            if (!own || track == tracks.end()) return;
-            const auto clock = static_cast<float>(picture.clock);
-            picture.camera.wash = BloodHazeAt(own->vitals.View(), clock);
-
-            const int slot = SlotOfPlayer(s, player.id);
-            if (!s.streams || slot < 0) return;
-            struct Side {
-                float peak = 0, sum = 0, decayedAt = -FLT_MAX, intensity = 0, hitAt = -FLT_MAX;
-                bool critical = false;
-                std::uint32_t seed = 0;
-            };
-
-            std::array<Side, 8> sides{};
-            const float peakRate = -std::numbers::ln2_v<float> / PeakHalfLife, sumRate = -std::numbers::ln2_v<float> / SumHalfLife;
-            const auto combat = s.streams->Combat().View();
-            for (const CombatRecord& record : Window(combat, clock - HitLookBack, clock)) {
-                if (!HitCode(record) || record.target != slot || record.source == record.target || record.amount <= 0) continue;
-                const auto source = tracks.find(PlayerOfSlot(s, record.source));
-                const auto at = HitSideOf(track->second, source == tracks.end() ? nullptr : &source->second, record.at);
-                if (!at) continue;
-                // UpdateDecay: a whole second or more decays at once, anything shorter in steps of 0.07 s.
-                Side& side = sides[static_cast<std::size_t>(*at)];
-                float since = record.at - side.decayedAt;
-                if (since >= 1) {
-                    side.peak *= std::exp(since * peakRate);
-                    side.sum *= std::exp(since * sumRate);
-                    since = 0;
-                }
-                for (; since >= DecayStep; since -= DecayStep) {
-                    side.peak *= std::exp(DecayStep * peakRate);
-                    side.sum *= std::exp(DecayStep * sumRate);
-                }
-                side.decayedAt = record.at - since;
-                side.sum += record.amount;
-                side.peak = (std::max)(side.peak, record.amount);
-                side.intensity = std::clamp((side.peak + (side.sum - side.peak) * SumShare) * PerPoint - Unfelt, 0.0f, 1.0f);
-                side.critical = side.peak + (side.sum - side.peak) * CritSumShare >= CritAt;
-                side.hitAt = record.at;
-                side.seed = static_cast<std::uint32_t>(&record - combat.data()) * 2654435761u ^ 0x5200u;
-            }
-
-            static constexpr const char *Sides = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_CAM_Sides", *Corner = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_Corner_CAM", *Top = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_Top_CAM";
-            static constexpr const char* Systems[8] = {Sides, Corner, Top, Corner, Sides, Corner, Sides, Corner};
-            const ViewAxes axes = AxesOf(picture.camera);
-            const auto inView = [&axes](float ahead, float right, float up) { return Effects::Vec3{axes.ahead.x * ahead + axes.right.x * right + axes.up.x * up, axes.ahead.y * ahead + axes.right.y * right + axes.up.y * up, axes.ahead.z * ahead + axes.right.z * right + axes.up.z * up}; };
-            const Effects::Vec3 eye = EffectVector(FightView::EyeOf(picture.camera));
-            const float distance = LensDistance(picture.camera, HitDistance);
-            const float halfWidth = distance * std::tan(picture.camera.fieldOfView * 0.5f * DegreesToRadians);
-            for (int each = 0; each < 8; ++each) {
-                const Side& side = sides[static_cast<std::size_t>(each)];
-                if (side.hitAt == -FLT_MAX) continue;
-                // Right of the view for sides 0, 1 and 7, left for 3 to 5; the top for 1 to 3 and the bottom for 5 to 7.
-                const float across = each <= 1 || each == 7 ? 1.0f : each >= 3 && each <= 5 ? -1.0f : 0.0f;
-                const float upward = each >= 1 && each <= 3 ? 1 / Aspect : each >= 5 ? -1 / Aspect : 0.0f;
-                const Effects::Vec3 offset = inView(distance, across * halfWidth, upward * halfWidth);
-                const Effects::Vec3 at{eye.x + offset.x, eye.y + offset.y, eye.z + offset.z};
-                // The game turns the system's x from the view's left round toward its bottom by an eighth for each side.
-                const float turn = static_cast<float>(each) * std::numbers::pi_v<float> / 4, c = std::cos(turn), sn = std::sin(turn);
-                const Effects::Vec3 forward = inView(0, -c, -sn), up = inView(0, sn, -c);
-                // In quarters, as each value is a system of its own.
-                const Effects::Parameter parameters[] = {{"Intensity", std::round(side.intensity * 4) / 4}, {"Crit", side.critical ? 1.0f : 0.0f}};
-                const Effects::Placed placed{Effects::Intern(Systems[each], parameters), 1};
-                if (mayLoad) Effects::Request(std::span(&placed, 1), GameFiles::Priority::Urgent);
-                const auto loaded = Effects::Read(placed.system);
-                const float age = clock - side.hitAt;
-                if (loaded.system && Effects::Over(*loaded.system, age, HitLifeSpan)) continue;
-                const std::size_t before = picture.effects.size();
-                AddEffects(std::span(&placed, 1), at, forward, age, HitLifeSpan, 1, side.seed, Effects::Relation::Owner, picture.effects);
-                for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added) {
-                    added->up = up;
-                    added->foreground = true;
                 }
             }
         }
@@ -3147,6 +2985,7 @@ namespace MatchLedger::Ui::Detail {
                     TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
                     picture.moonlight = MoonlightAt(s, player, acting, mayLoad);
                 }
+                picture.camera.aspect = camera.aspect;
             }
         }
 
@@ -3344,8 +3183,7 @@ namespace MatchLedger::Ui::Detail {
         MapEffects::Place(s.map, picture.camera, clock, GateChangesOf(s), viewersTeam, mayLoad, picture.effects);
         PlaceDeathEffects(s, dying, viewersTeam, picture, mayLoad);
         if (picture.hands) PlaceHandEffects(s, *viewer, tracks, picture, mayLoad);
-        if (ownEyes) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
-        if (viewer && !picture.watchedDead) PlaceWoundEffects(s, *viewer, tracks, picture, mayLoad);
+        if (viewer && !picture.watchedDead) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
         TakePieces(s, fight, tracks, picture, viewersTeam, outlines, mayLoad, notLoaded);
         TakeBars(s, picture, fades, enemiesShow, viewersTeam);
         TakeNumbers(s, fight, tracks, picture);

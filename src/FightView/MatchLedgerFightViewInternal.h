@@ -223,7 +223,6 @@ namespace MatchLedger::FightView::Detail {
         StealthPs,
         OverlayPs,
         DesaturatePs,
-        WashPs,
         CopyPs,
         GradePs,
         // Shader model 5, for a graphics card that runs the game's shaders or multisampled depth/stencil reads.
@@ -501,7 +500,6 @@ namespace MatchLedger::FightView::Detail {
         void BeginStealth();
         void WriteStealth(const Stealth& stealth);
         void EndStealth();
-        void DrawWash(float strength, int width, int height);
         void FinishModels();
         void DrawShadowTiles(std::span<const Actor> actors);
         void DrawShadows();
@@ -593,8 +591,8 @@ namespace MatchLedger::FightView::Detail {
         ComPtr<ID3D11SamplerState> sampler_;
         ComPtr<ID3D11DepthStencilState> depthWrite_, depthInFront_, depthWriteMarked_, tintOnce_, markOutlined_, besideOutlined_;
         ComPtr<ID3D11VertexShader> shadowCastVs_, shadowBoxVs_, screenVs_;
-        ComPtr<ID3D11PixelShader> litPs_, litCutoutPs_, shadowPs_, shadowMsPs_, outlineGlowPs_, outlineGlowMsPs_, outlinePs_, stealthPs_, overlayPs_, washPs_, finishModelsPs_, finishModelsMsPs_;
-        ComPtr<ID3D11Buffer> outlineConstants_, stealthConstants_, washConstants_;
+        ComPtr<ID3D11PixelShader> litPs_, litCutoutPs_, shadowPs_, shadowMsPs_, outlineGlowPs_, outlineGlowMsPs_, outlinePs_, stealthPs_, overlayPs_, finishModelsPs_, finishModelsMsPs_;
+        ComPtr<ID3D11Buffer> outlineConstants_, stealthConstants_;
         ComPtr<ID3D11BlendState> addBlend_, modulateBlend_; // Overlays': light added, and the picture multiplied.
         // Overlays' game objects, each in a holder of one section, by their looks, kept alive beside them.
         std::map<const ChampionLook::Look*, std::pair<std::shared_ptr<const ChampionLook::Look>, GpuBody>> overlays_;

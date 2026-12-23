@@ -42,11 +42,11 @@ namespace MatchLedger::FightView {
         bool firstPerson = false;
         // Degrees from the view's left edge to its right.
         float fieldOfView = GameFieldOfView;
+        // The view's width over its height. What the game's camera lays over the view is placed by it.
+        float aspect = 1.77778f;
         float roll = 0; // Radians about the view, as a camera shake tilts it. Through eyes only.
         // How far every pixel goes towards its own grey, 0 to 1, as TgPlayerController.SetDesaturation does while dead.
         float desaturation = 0;
-        // The red the game lays over a badly wounded player's view, 0 for none to 1 (TgPlayerCamera's blood haze).
-        float wash = 0;
         // Engine units from the eye to what stays sharp, as through a wide-open lens: nearer and farther blur. 0 keeps all of it sharp.
         float focus = 0;
         // How far open that lens is, 0 to 1: the blur grows with it, and 0 keeps all of it sharp.
