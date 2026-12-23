@@ -315,6 +315,20 @@ namespace MatchLedger::PackageObjects {
         return (std::min)(sizing.largest, 1u << wanted);
     }
 
+    std::string PathOf(const Package& package, std::int32_t index) {
+        constexpr int DeepestObject = 16;
+        std::string path;
+        for (int depth = 0; index != 0 && depth < DeepestObject; ++depth) {
+            const bool exported = index > 0;
+            const auto at = static_cast<std::size_t>(exported ? index - 1 : -(index + 1));
+            if (at >= (exported ? package.exports.size() : package.imports.size())) return {};
+            const std::string& name = exported ? package.exports[at].name : package.imports[at].name;
+            path = path.empty() ? name : name + '.' + path;
+            index = exported ? package.exports[at].outerIndex : package.imports[at].outerIndex;
+        }
+        return path;
+    }
+
     bool ReadProperties(const Package& package, Reader& reader, const std::function<void(const Property&)>& visit) {
         for (int i = 0; i < MaxProperties; ++i) {
             Property property;

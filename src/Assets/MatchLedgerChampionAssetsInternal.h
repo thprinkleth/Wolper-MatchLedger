@@ -248,16 +248,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             std::int32_t reference = 0;
             if (!property || property->value.size() != sizeof(reference)) return {};
             std::memcpy(&reference, property->value.data(), sizeof(reference));
-            std::string path;
-            for (std::size_t depth = 0; reference != 0 && depth < 16; ++depth) {
-                const bool exported = reference > 0;
-                const auto at = static_cast<std::size_t>(exported ? reference - 1 : -reference - 1);
-                if (at >= (exported ? package_.exports.size() : package_.imports.size())) return {};
-                const std::string& name = exported ? package_.exports[at].name : package_.imports[at].name;
-                path = path.empty() ? name : name + '.' + path;
-                reference = exported ? package_.exports[at].outerIndex : package_.imports[at].outerIndex;
-            }
-            return path;
+            return PackageObjects::PathOf(package_, reference);
         }
 
         std::vector<std::string> NamesIn(const PackageObjects::Property* array) const {

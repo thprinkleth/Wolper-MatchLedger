@@ -372,11 +372,15 @@ Out main(In input) {
                 return startupOpened_.get();
             }
 
-            ObjectRef MaterialNamed(Opened& opened, const std::string& name) {
-                for (Opened* in : {&opened, Startup()}) {
-                    if (!in) continue;
-                    for (const std::string& key : {name, LastName(name)})
-                        if (const auto found = in->materials.find(key); found != in->materials.end()) return {in, found->second};
+            // Under its whole path anywhere before its last name: a skin's package can hold a material of its own that is
+            // called as the shared one it imports.
+            ObjectRef Named(Opened& opened, const std::string& path, bool texture) {
+                for (const std::string& key : {path, LastName(path)}) {
+                    for (Opened* in : {&opened, Startup()}) {
+                        if (!in) continue;
+                        const auto& catalogue = texture ? in->textures : in->materials;
+                        if (const auto found = catalogue.find(key); found != catalogue.end()) return {in, found->second};
+                    }
                 }
                 return {};
             }
@@ -385,7 +389,7 @@ Out main(In input) {
             ObjectRef MaterialIn(const std::string& file, const std::string& name) {
                 Opened* opened = file.empty() ? home_ : Open(fs::path(std::u8string(file.begin(), file.end())));
                 if (!opened) opened = Startup();
-                return opened && !name.empty() ? MaterialNamed(*opened, Lower(name)) : ObjectRef{};
+                return opened && !name.empty() ? Named(*opened, Lower(name), false) : ObjectRef{};
             }
 
             // The material and what it is an instance of, nearest first.
@@ -487,14 +491,8 @@ Out main(In input) {
 
             ObjectRef At(Opened& opened, std::int32_t index, bool texture) {
                 if (index > 0 && static_cast<std::size_t>(index) <= opened.package->exports.size()) return {&opened, static_cast<std::size_t>(index) - 1};
-                if (index >= 0 || static_cast<std::size_t>(-static_cast<std::int64_t>(index)) > opened.package->imports.size()) return {};
-                const std::string& name = opened.package->imports[static_cast<std::size_t>(-static_cast<std::int64_t>(index)) - 1].name;
-                for (Opened* in : {&opened, Startup()}) {
-                    if (!in) continue;
-                    const auto& catalogue = texture ? in->textures : in->materials;
-                    if (const auto found = catalogue.find(name); found != catalogue.end() && (in != &opened || found->second != static_cast<std::size_t>(-index - 1))) return {in, found->second};
-                }
-                return {};
+                const std::string path = index < 0 ? Objects::PathOf(*opened.package, index) : std::string();
+                return path.empty() ? ObjectRef{} : Named(opened, path, texture);
             }
 
             const Resolved* Resolve(const ObjectRef& start) {
@@ -882,17 +880,21 @@ Out main(In input) {
             return known->second;
         };
 
-        const auto byName = [](const Catalogue& catalogue, const std::string& name) -> std::optional<std::size_t> {
-            for (const std::string& key : {name, LastName(name)})
-                if (const auto found = catalogue.find(key); found != catalogue.end()) return found->second;
-            return std::nullopt;
+        const auto under = [](const Catalogue& catalogue, const std::string& key) -> std::optional<std::size_t> {
+            const auto found = catalogue.find(key);
+            return found == catalogue.end() ? std::nullopt : std::optional(found->second);
+        };
+        const auto importOf = [&under](const GamePackage::Package& from, std::int32_t reference, const Catalogue& catalogue) -> std::optional<std::size_t> {
+            if (reference >= 0) return std::nullopt;
+            const std::string imported = Objects::PathOf(from, reference);
+            const auto whole = under(catalogue, imported);
+            return whole ? whole : under(catalogue, LastName(imported));
         };
 
         const auto& package = table.package;
         const auto indexOf = [&](std::int32_t reference, const Catalogue& catalogue) -> std::optional<std::size_t> {
             if (reference > 0 && static_cast<std::size_t>(reference) <= package.exports.size()) return static_cast<std::size_t>(reference) - 1;
-            if (reference < 0 && static_cast<std::size_t>(-static_cast<std::int64_t>(reference)) <= package.imports.size()) return byName(catalogue, package.imports[static_cast<std::size_t>(-static_cast<std::int64_t>(reference)) - 1].name);
-            return std::nullopt;
+            return importOf(package, reference, catalogue);
         };
 
         const auto textureOf = [&](std::size_t index) {
@@ -909,16 +911,14 @@ Out main(In input) {
 
         HomePackage& kept = HomeOf(state, homePackage);
         GamePackage::Package& home = kept.package;
-        const Catalogue& homeMaterials = kept.materials;
-        const bool homeRead = kept.read;
-        const auto startupImport = [&](std::int32_t reference, const Catalogue& catalogue) -> std::optional<std::size_t> {
-            if (reference >= 0 || static_cast<std::size_t>(-static_cast<std::int64_t>(reference)) > home.imports.size()) return std::nullopt;
-            return byName(catalogue, home.imports[static_cast<std::size_t>(-static_cast<std::int64_t>(reference)) - 1].name);
-        };
-
         for (const std::string& name : materials) {
-            std::optional<std::size_t> inHome = homeRead ? byName(homeMaterials, Lower(name)) : std::nullopt;
-            std::optional<std::size_t> at = inHome ? std::nullopt : byName(table.materials, Lower(name));
+            // As the loader's Named finds it.
+            std::optional<std::size_t> inHome, at;
+            for (const std::string& key : {Lower(name), LastName(Lower(name))}) {
+                if (inHome || at) break;
+                inHome = under(kept.materials, key);
+                if (!inHome) at = under(table.materials, key);
+            }
             for (int depth = 0; depth < 16 && (inHome || at); ++depth) {
                 if (inHome) {
                     const auto& entry = home.exports[*inHome];
@@ -926,15 +926,15 @@ Out main(In input) {
                     const auto object = data ? Objects::ReadMaterial(home, entry, *data, IsInstance(home.ClassName(entry)), materialQuality) : std::nullopt;
                     if (!object) break;
                     for (const auto& [unused, texture] : object->textures)
-                        if (const auto index = startupImport(texture, table.textures)) textureOf(*index);
+                        if (const auto index = importOf(home, texture, table.textures)) textureOf(*index);
                     for (const std::int32_t texture : object->uniformTextures)
-                        if (const auto index = startupImport(texture, table.textures)) textureOf(*index);
+                        if (const auto index = importOf(home, texture, table.textures)) textureOf(*index);
                     if (object->parent == 0) break;
                     if (object->parent > 0) {
                         inHome = static_cast<std::size_t>(object->parent) - 1;
                     } else {
                         inHome = std::nullopt;
-                        at = startupImport(object->parent, table.materials);
+                        at = importOf(home, object->parent, table.materials);
                     }
                     continue;
                 }

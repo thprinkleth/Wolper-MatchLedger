@@ -278,7 +278,7 @@ Out main(In input) {
                 const auto note = [&](std::int32_t index) {
                     const auto at = static_cast<std::size_t>(-(static_cast<std::int64_t>(index) + 1));
                     if (index >= 0 || at >= package_.imports.size() || texturesByName_.contains(package_.imports[at].name)) return;
-                    imported.try_emplace(ImportPath(index), package_.imports[at].className == "texturecube");
+                    imported.try_emplace(Objects::PathOf(package_, index), package_.imports[at].className == "texturecube");
                 };
                 for (const std::string& name : materials) {
                     int at = MaterialByPath(name);
@@ -353,22 +353,6 @@ Out main(In input) {
                 return -1;
             }
 
-            // Lowercase, through imports and the package's own exports, as the game names the object.
-            std::string ImportPath(std::int32_t index) const {
-                std::string path;
-                for (std::int32_t at = index, depth = 0; at != 0 && depth < DeepestChain; ++depth) {
-                    if (at > 0) {
-                        if (static_cast<std::size_t>(at) > package_.exports.size()) break;
-                        return Lower(package_.ObjectPath(package_.exports[static_cast<std::size_t>(at) - 1]) + "." + path);
-                    }
-                    const auto imported = static_cast<std::size_t>(-(static_cast<std::int64_t>(at) + 1));
-                    if (imported >= package_.imports.size()) break;
-                    const auto& entry = package_.imports[imported];
-                    path = path.empty() ? entry.name : entry.name + "." + path;
-                    at = entry.outerIndex;
-                }
-                return Lower(path);
-            }
             // This package's image, or the one the earlier package holds under its path: the game makes no second object of a
             // path it has loaded.
             TextureRef Held(int index) const {
@@ -384,7 +368,7 @@ Out main(In input) {
                 if (const auto found = texturesByName_.find(package_.imports[imported].name); found != texturesByName_.end()) return Held(found->second);
                 SharedFiles& shared = Shared();
                 std::scoped_lock lock(shared.mutex);
-                const auto found = shared.fetchedByPath.find(ImportPath(index));
+                const auto found = shared.fetchedByPath.find(Objects::PathOf(package_, index));
                 return found != shared.fetchedByPath.end() ? TextureRef{found->second, true} : TextureRef{};
             }
 

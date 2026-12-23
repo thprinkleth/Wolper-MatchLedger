@@ -31,6 +31,9 @@ namespace MatchLedger::PackageObjects {
         int element = 0;   // Its place in a fixed-size array, each of whose elements is a property of its own.
     };
 
+    // The full path of what a package index names, in the package or imported, as the game has it. Empty for none.
+    std::string PathOf(const GamePackage::Package& package, std::int32_t index);
+
     // False when the list doesn't end where it should. Leaves the reader on what follows it.
     bool ReadProperties(const GamePackage::Package& package, GamePackage::Reader& reader, const std::function<void(const Property&)>& visit);
     // An array of structs: each element's members, then endOfElement.
