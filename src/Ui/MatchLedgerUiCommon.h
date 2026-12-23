@@ -300,9 +300,11 @@ namespace MatchLedger::Ui::Detail {
     std::vector<Column> Columns(float x, float width, std::initializer_list<float> shares);
     bool BeginScrollCard(const char* id, ImVec2 size);
     void EndScrollCard();
-    bool BeginScrollList(const char* id);
-    // `underDock` when the list runs on under the dock, so its last rows can scroll clear of it.
-    void EndScrollList(bool underDock = false);
+    // As large as `size`, or the room left where that is 0.
+    bool BeginScrollList(const char* id, ImVec2 size = {});
+    // `underDock` when the list runs on under the dock, so its last rows can scroll clear of it. `ground` is what the
+    // list stands on, which its ends fade into.
+    void EndScrollList(bool underDock = false, ImU32 ground = Palette::BoxBg);
     float HeightLeft(float top, float pageHeight);
     std::pair<int, int> Sides(const Snapshot& s);
     std::vector<const Player*> PlayersByTeam(const Snapshot& s);

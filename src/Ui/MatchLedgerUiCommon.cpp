@@ -881,14 +881,14 @@ namespace MatchLedger::Ui::Detail {
         UiWidgets::EndCard();
     }
 
-    bool BeginScrollList(const char* id) {
+    bool BeginScrollList(const char* id, ImVec2 size) {
         UiWidgets::PrepareSmoothScroll(id);
-        const bool open = ImGui::BeginChild(id, ImGui::GetContentRegionAvail(), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        const bool open = ImGui::BeginChild(id, size, 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
         UiWidgets::FinishSmoothScroll();
         return open;
     }
 
-    void EndScrollList(bool underDock) {
+    void EndScrollList(bool underDock, ImU32 ground) {
         float covered = 0;
         if (underDock) {
             // The part of the list the dock floats over: the rows can scroll clear of it and fade out above it.
@@ -897,7 +897,7 @@ namespace MatchLedger::Ui::Detail {
             covered = (std::max)(0.0f, list->Pos.y + list->Size.y - (menu->Pos.y + menu->Size.y - Metrics::DockHeight));
             if (covered > 0) ImGui::Dummy({0, covered});
         }
-        UiWidgets::ScrollAffordance(covered, Palette::BoxBg);
+        UiWidgets::ScrollAffordance(covered, ground);
         ImGui::EndChild();
     }
 

@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -361,77 +362,88 @@ namespace MatchLedger::Ui::Detail {
             ImGui::Dummy({width, ImGui::GetTextLineHeight()});
         }
 
-        void RecordCard() {
-            const auto& summary = *archive;
-            const int played = summary.wins + summary.losses;
-            const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight(), height = std::round(font * 4.6f);
-            // The card keeps its height whether or not there is a record yet, so
-            // the lists below never move.
-            if (UiWidgets::BeginCard("record", {0, height + Metrics::CardPadding * 2}, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-                const float inner = ImGui::GetContentRegionAvail().x;
-                if (!played) {
-                    EmptyLine(inner, "Your record and your damage per minute show once a match has a result.");
-                    UiWidgets::EndCard();
-                    return;
-                }
-                const auto at = ImGui::GetCursorScreenPos();
-                auto* draw = ImGui::GetWindowDrawList();
-                const float alpha = ImGui::GetStyle().Alpha;
-                const std::string record = std::to_string(summary.wins) + " : " + std::to_string(summary.losses);
-                const float leftWidth = (std::max)(TextWidth(record, true, 2) + 4, font * 11.5f);
-                TextAt({at.x, at.y}, leftWidth, record, Palette::Text, true, 2);
-                const float winRatio = static_cast<float>(summary.wins) / static_cast<float>(played);
-                const float barY = at.y + font * 2.55f, winBarW = (std::min)(leftWidth - font * 1.2f, font * 9.5f);
-                draw->AddRectFilled({at.x, barY}, {at.x + winBarW, barY + 4}, UiColor::ScaleAlpha(EnemyColor, alpha * 0.75f), 2);
-                if (winRatio > 0) draw->AddRectFilled({at.x, barY}, {at.x + winBarW * winRatio, barY + 4}, UiColor::ScaleAlpha(AllyColor, alpha), 2);
-                TextAt({at.x, at.y + font * 3.1f}, leftWidth, Percent(100.0 * winRatio) + " of " + Counted(static_cast<std::uint64_t>(played), "match", "matches") + " won", Palette::TextMuted, false, 0.88f);
-
-                const float chartX = at.x + leftWidth + font * 1.5f, chartWidth = at.x + inner - chartX;
-                TextAt({chartX, at.y}, chartWidth * 0.7f, "Your damage per minute, last " + std::to_string(summary.trend.size()) + " matches", Palette::TextMuted, false, 0.85f);
-                float legendX = chartX + chartWidth;
-                for (const auto& [name, color] : {std::pair{"Loss", EnemyColor}, std::pair{"Win", AllyColor}}) {
-                    const float nameWidth = TextWidth(name, false, 0.85f) + 2;
-                    legendX -= nameWidth;
-                    TextAt({legendX, at.y}, nameWidth, name, Palette::TextMuted, false, 0.85f);
-                    legendX -= 11;
-                    draw->AddCircleFilled({legendX + 3, at.y + line * 0.5f}, 3.5f, UiColor::ScaleAlpha(color, alpha));
-                    legendX -= 10;
-                }
-                double top = 1, sumDpm = 0;
-                for (const auto& bar : summary.trend) {
-                    top = (std::max)(top, bar.damagePerMinute);
-                    sumDpm += bar.damagePerMinute;
-                }
-                const double avgDpm = summary.trend.empty() ? 0 : sumDpm / static_cast<double>(summary.trend.size());
-                const float chartTop = at.y + line + 5, chartHeight = height - line - 5;
-                const float padX = 8.0f, padY = 6.0f;
-                draw->AddRectFilled({chartX, chartTop}, {chartX + chartWidth, chartTop + chartHeight}, UiColor::ScaleAlpha(Palette::WindowBg, alpha), Metrics::ControlRounding);
-                draw->AddLine({chartX + padX, chartTop + chartHeight * 0.5f}, {chartX + chartWidth - padX, chartTop + chartHeight * 0.5f}, UiColor::ScaleAlpha(Palette::Divider, alpha * 0.6f));
-                const float innerW = (std::max)(1.0f, chartWidth - padX * 2), innerH = (std::max)(4.0f, chartHeight - padY * 2);
-                const float gap = 4, barWidth = (innerW - gap * static_cast<float>(TrendMatches - 1)) / static_cast<float>(TrendMatches);
-                const auto& io = ImGui::GetIO();
-                const bool cardHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-                for (std::size_t i = 0; i < summary.trend.size(); ++i) {
-                    const auto& bar = summary.trend[i];
-                    const float x = chartX + padX + static_cast<float>(i) * (barWidth + gap);
-                    const bool hovered = cardHovered && io.MousePos.x >= x - 1 && io.MousePos.x <= x + barWidth + 1 && io.MousePos.y >= chartTop && io.MousePos.y <= chartTop + chartHeight;
-                    if (hovered) draw->AddRectFilled({x - 1, chartTop + 2}, {x + barWidth + 1, chartTop + chartHeight - 2}, UiColor::ScaleAlpha(Palette::Fill, alpha), 3);
-                    const float barHeight = (std::max)(3.0f, innerH * static_cast<float>(bar.damagePerMinute / top));
-                    draw->AddRectFilled({x, chartTop + chartHeight - padY - barHeight}, {x + barWidth, chartTop + chartHeight - padY}, UiColor::ScaleAlpha(bar.won ? AllyColor : EnemyColor, alpha * (hovered ? 1.0f : 0.85f)), 2);
-                    HoverTooltip({x - 1, chartTop}, {barWidth + 2, chartHeight}, Number(bar.damagePerMinute) + " per minute, " + (bar.won ? "win" : "loss"));
-                }
-                if (avgDpm > 0) {
-                    const float avgY = chartTop + chartHeight - padY - innerH * static_cast<float>(avgDpm / top);
-                    draw->AddLine({chartX + padX, avgY}, {chartX + chartWidth - padX, avgY}, UiColor::ScaleAlpha(Palette::TextFaint, alpha * 0.75f));
-                    const std::string avgLabel = "Avg " + Number(avgDpm);
-                    RightText(chartX + chartWidth - padX, (std::max)(chartTop + 2, avgY - line * 0.78f - 1), avgLabel, Palette::TextMuted, false, 0.76f);
-                }
-                ImGui::Dummy({inner, height});
-            }
-            UiWidgets::EndCard();
+        // Your record stands on the page without cards: each part has a small muted title over it.
+        float PartTitleHeight() {
+            return std::round(ImGui::GetFontSize() * 1.5f);
         }
 
-        // Your record's three lists side by side, each sortable by any of its columns but the damage bars.
+        void PartTitle(ImVec2 at, float width, const std::string& title) {
+            TextAt(at, width, title, Palette::TextMuted, true, 0.86f);
+        }
+
+        // How many matches were won and lost: the share as a ring, the counts beside it, which name the colours of the
+        // chart too.
+        void RecordRing(ImVec2 at, float height) {
+            const int played = archive->wins + archive->losses;
+            const float font = ImGui::GetFontSize();
+            const float line = ImGui::GetTextLineHeight();
+            const float radius = std::floor(height * 0.5f);
+            const float thickness = std::round(font * 0.75f);
+            const ImVec2 center(at.x + radius, at.y + radius);
+            auto* draw = ImGui::GetWindowDrawList();
+            const UiWidgets::RingShare shares[] = {{static_cast<float>(archive->wins), Palette::Success}, {static_cast<float>(archive->losses), Palette::Danger}};
+            const bool mixed = archive->wins > 0 && archive->losses > 0;
+            UiWidgets::DrawRingShares(draw, center, radius - thickness * 0.5f, thickness, mixed ? shares : shares + (archive->losses > 0 ? 1 : 0), mixed ? 2 : 1);
+            constexpr float ShareScale = 1.6f;
+            CenterText(at.x, radius * 2, std::round(center.y - line * ShareScale * 0.5f), Percent(100.0 * archive->wins / played), Palette::Text, true, ShareScale);
+
+            const float x = at.x + radius * 2 + std::round(font * 1.4f);
+            constexpr float CountScale = 1.25f;
+            const float rowHeight = std::round(line * 1.9f);
+            float y = std::round(center.y - rowHeight * 1.5f);
+            for (const auto& [count, name, color] : {std::tuple{archive->wins, "won", Palette::Success}, std::tuple{archive->losses, "lost", Palette::Danger}}) {
+                const std::string number = std::to_string(count);
+                const float numberWidth = TextWidth(number, true, CountScale) + 2;
+                draw->AddCircleFilled({x + 4, y + rowHeight * 0.5f}, 4, UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha));
+                const float textX = x + std::round(font * 0.9f);
+                TextAt({textX, y + (rowHeight - line * CountScale) * 0.5f}, numberWidth, number, Palette::Text, true, CountScale);
+                TextAt({textX + numberWidth + Px(5), y + (rowHeight - line) * 0.5f + Px(1)}, TextWidth(name) + 2, name, Palette::TextMuted);
+                y += rowHeight;
+            }
+            const std::string counted = Counted(static_cast<std::uint64_t>(played), "match", "matches");
+            TextAt({x, y + (rowHeight - line) * 0.5f}, TextWidth(counted) + 2, counted, Palette::TextMuted);
+        }
+
+        // Your damage per minute in the last matches, the oldest first.
+        void TrendChart(ImVec2 at, float width, float height) {
+            const auto& trend = archive->trend;
+            if (trend.empty()) return;
+            const float font = ImGui::GetFontSize();
+            const float line = ImGui::GetTextLineHeight();
+            const float alpha = ImGui::GetStyle().Alpha;
+            auto* draw = ImGui::GetWindowDrawList();
+            PartTitle(at, width, "Damage per minute, last " + Counted(trend.size(), "match", "matches"));
+
+            double top = 1;
+            double sum = 0;
+            for (const auto& bar : trend) {
+                top = (std::max)(top, bar.damagePerMinute);
+                sum += bar.damagePerMinute;
+            }
+            const double average = sum / static_cast<double>(trend.size());
+            const std::string averageText = "Average " + Number(average);
+            const float labelWidth = TextWidth(averageText, false, 0.86f) + 2;
+            const float plotRight = at.x + width - labelWidth - font * 0.6f;
+            const float plotTop = at.y + PartTitleHeight() + font * 0.3f;
+            const float plotBottom = at.y + height - 1;
+            const float plotHeight = plotBottom - plotTop;
+            const float pitch = (plotRight - at.x) / static_cast<float>(TrendMatches);
+            const float barWidth = std::floor(pitch * 0.66f);
+            for (std::size_t index = 0; index < trend.size(); ++index) {
+                const auto& bar = trend[index];
+                const float x = std::floor(at.x + pitch * static_cast<float>(index));
+                const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect({x, plotTop}, {x + pitch, plotBottom});
+                const float barHeight = (std::max)(3.0f, plotHeight * static_cast<float>(bar.damagePerMinute / top));
+                draw->AddRectFilled({x, plotBottom - barHeight}, {x + barWidth, plotBottom}, UiColor::ScaleAlpha(bar.won ? Palette::Success : Palette::Danger, alpha * (hovered ? 1.0f : 0.72f)), 2, ImDrawFlags_RoundCornersTop);
+                if (hovered) UiWidgets::Tooltip((Number(bar.damagePerMinute) + " per minute, " + (bar.won ? "win" : "loss")).c_str());
+            }
+            Hairline({at.x, plotBottom}, plotRight - at.x);
+            const float averageY = std::round(plotBottom - plotHeight * static_cast<float>(average / top));
+            draw->AddLine({at.x, averageY}, {plotRight, averageY}, UiColor::ScaleAlpha(Palette::Text, alpha * 0.55f));
+            RightText(at.x + width, averageY - line * 0.43f, averageText, Palette::TextMuted, false, 0.86f);
+        }
+
+        // Your record's three lists, each sortable by any of its columns but the damage bars.
         enum RecordKind : int {
             ChampionRecords,
             PlayerRecords,
@@ -440,44 +452,38 @@ namespace MatchLedger::Ui::Detail {
         };
 
         constexpr const char* RecordTitles[] = {"Champions", "Players", "Maps"};
-        constexpr const char* RecordCardIds[] = {"recordChampions", "recordPlayers", "recordMaps"};
 
         struct RecordColumn {
             const char* title;
-            float fonts; // Its width in font sizes; 0 takes the room the others leave.
-            bool sortable = true;
+            float fonts; // Its width in font sizes, or the least for the first, which takes the room the others leave.
             const char* help = nullptr;
-            // When the lists are too narrow for their names, columns leave in this order; 0 always stays. Only a
-            // list's last column may leave, as the rows draw their cells by position.
-            int leaves = 0;
+            bool sortable = true;
         };
-
-        constexpr int RecordDropLevels = 2;
-        // The room each list's names want, portrait included: champion names are short, players' and maps' long.
-        constexpr std::array<float, RecordKinds> NameColumnFonts{7.5f, 9, 8.5f};
 
         constexpr RecordColumn ChampionColumns[] = {
-            {"Champion", 0}, {"Games", 3.5f}, {"Win rate", 6}, {"KDA", 3.5f, true, "Kills and assists per death"}, {"Damage / min", 7, true, "Damage per minute"}, {"Damage by ability", 8, false, nullptr, 1},
+            {"Champion", 7.4f}, {"Games", 2.9f}, {"Win rate", 5.2f}, {"KDA", 2.9f, "Kills and assists per death"}, {"Damage / min", 5.4f, "Damage per minute"}, {"Abilities", 5.4f, "Damage by ability", false},
         };
         constexpr RecordColumn PlayerColumns[] = {
-            {"Player", 0}, {"Games", 3.5f}, {"With", 6, true, "Your wins and losses on their team"}, {"Against", 6, true, "Your wins and losses against them"}, {"K : D", 4, true, "Your kills on them and your deaths to them"}, {"Flagged", 5, true, "Matches the cheat check flagged them in", 2},
+            {"Player", 9.6f}, {"Games", 2.9f}, {"With", 5.3f, "Your wins and losses on their team"}, {"Against", 5.3f, "Your wins and losses against them"}, {"K : D", 3.2f, "Your kills on them and your deaths to them"}, {"Flagged", 3.2f, "Matches the cheat check flagged them in"},
         };
-        constexpr RecordColumn MapColumns[] = {{"Map", 0}, {"Games", 3.5f}, {"Win rate", 6}};
+        constexpr RecordColumn MapColumns[] = {{"Map", 7}, {"Games", 2.9f}, {"Win rate", 5.2f}};
 
-        std::vector<RecordColumn> RecordColumns(int kind, int dropped) {
-            const std::span<const RecordColumn> all = kind == PlayerRecords ? std::span<const RecordColumn>(PlayerColumns) : kind == MapRecords ? std::span<const RecordColumn>(MapColumns) : std::span<const RecordColumn>(ChampionColumns);
-            std::vector<RecordColumn> columns;
-            for (const RecordColumn& column : all)
-                if (column.leaves == 0 || column.leaves > dropped) columns.push_back(column);
-            return columns;
+        std::span<const RecordColumn> RecordColumns(int kind) {
+            if (kind == PlayerRecords) return PlayerColumns;
+            if (kind == MapRecords) return MapColumns;
+            return ChampionColumns;
         }
 
-        // The width a list's figures take, the names left out.
-        float RecordFiguresWidth(int kind, int dropped, float gap) {
-            float width = 0;
-            for (const RecordColumn& column : RecordColumns(kind, dropped))
-                width += column.fonts > 0 ? column.fonts * ImGui::GetFontSize() + gap : 0.0f;
-            return width;
+        float RecordGap() {
+            return std::round(ImGui::GetFontSize() * 0.6f);
+        }
+
+        // The narrowest a list can be with every name whole.
+        float RecordListWidth(int kind) {
+            float width = ScrollGutter();
+            for (const RecordColumn& column : RecordColumns(kind))
+                width += column.fonts * ImGui::GetFontSize() + RecordGap();
+            return width - RecordGap();
         }
 
         double Share(int wins, int losses) {
@@ -569,20 +575,18 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // Where each column starts, from the list's left edge. On a wide list the figures spread out rather than
-        // leave a gap after the names, and the first column takes what they leave; on a narrow one the names give
-        // way before the figures.
+        // leave a gap after the names, which take what they leave; on a narrow one the names give way first.
         std::vector<float> ColumnLefts(std::span<const RecordColumn> columns, float width, float gap) {
             const float font = ImGui::GetFontSize();
             float fixed = 0;
-            for (const RecordColumn& column : columns)
-                fixed += column.fonts > 0 ? column.fonts * font + gap : 0.0f;
-            const float stretch = fixed > 0 ? std::clamp((width - font * 16) / fixed, 1.0f, 1.8f) : 1.0f;
-            const float first = (std::max)(font * 4, width - fixed * stretch);
-            std::vector<float> lefts;
-            float x = 0;
-            for (const RecordColumn& column : columns) {
+            for (const RecordColumn& column : columns.subspan(1))
+                fixed += column.fonts * font + gap;
+            const float stretch = std::clamp((width - font * 13) / fixed, 1.0f, 1.8f);
+            std::vector<float> lefts{0};
+            float x = (std::max)(font * 4, width - fixed * stretch);
+            for (const RecordColumn& column : columns.subspan(1)) {
                 lefts.push_back(x);
-                x += column.fonts > 0 ? (column.fonts * font + gap) * stretch : first;
+                x += (column.fonts * font + gap) * stretch;
             }
             lefts.push_back(width + gap);
             return lefts;
@@ -600,6 +604,7 @@ namespace MatchLedger::Ui::Detail {
                 const bool right = index > 0 && column.sortable;
                 if (!column.sortable) {
                     TextAt({left, at.y + height - ImGui::GetTextLineHeight() * 0.89f - Px(6)}, width, column.title, Palette::TextMuted, true, 0.89f);
+                    if (column.help) HoverTooltip({left, at.y}, {width, height}, column.help);
                     continue;
                 }
                 const int sort = static_cast<int>(index);
@@ -656,8 +661,7 @@ namespace MatchLedger::Ui::Detail {
             std::snprintf(kda, sizeof(kda), "%.2f", Kda(record));
             RightText(right(3), textY, kda, Palette::Text);
             RightText(right(4), textY, record.seconds > 0 ? Number(PerMinute(record)) : "--", Palette::Text);
-            // Each column has a left edge and the list's end follows them, so a seventh edge means the bars stayed.
-            if (lefts.size() > 6) AbilityBar(record, at.x + lefts[5], right(5) - at.x - lefts[5], at.y, rowHeight);
+            AbilityBar(record, at.x + lefts[5], right(5) - at.x - lefts[5], at.y, rowHeight);
         }
 
         void PlayerRow(const Archive::MetPlayer& person, ImVec2 at, const std::vector<float>& lefts, float gap, float rowHeight) {
@@ -672,14 +676,14 @@ namespace MatchLedger::Ui::Detail {
                     return;
                 }
                 const std::string counts = std::to_string(wins) + " : " + std::to_string(losses);
-                const float countsWidth = ImGui::GetFontSize() * 3.4f;
+                const float countsWidth = ImGui::GetFontSize() * 3;
                 RightText(right(column), textY, counts, Palette::TextMuted);
                 RightText(right(column) - countsWidth, textY, Percent(100.0 * wins / (wins + losses)), Palette::Text);
             };
             record(2, person.winsWith, person.lossesWith);
             record(3, person.winsAgainst, person.lossesAgainst);
             RightText(right(4), textY, std::to_string(person.killsOn) + " : " + std::to_string(person.deathsTo), Palette::Text);
-            if (lefts.size() > 6) RightText(right(5), textY, person.flagged ? std::to_string(person.flagged) : "-", person.flagged ? Palette::Warning : Palette::TextFaint, person.flagged > 0);
+            RightText(right(5), textY, person.flagged ? std::to_string(person.flagged) : "-", person.flagged ? Palette::Warning : Palette::TextFaint, person.flagged > 0);
         }
 
         void MapRow(const Archive::WinRecord& map, ImVec2 at, const std::vector<float>& lefts, float gap, float rowHeight) {
@@ -689,54 +693,38 @@ namespace MatchLedger::Ui::Detail {
             WinRateCell(at.x + lefts[2], at.x + lefts[3] - gap, at.y, rowHeight, map.wins, map.losses);
         }
 
-        float RecordGap() {
-            return ImGui::GetFontSize();
-        }
-
         // The list's title with its count, and for players (only those met more than once) how many were met in all.
-        void RecordTitle(int kind, std::size_t count, float width) {
-            const auto at = ImGui::GetCursorScreenPos();
-            const char* title = RecordTitles[kind];
-            const float titleWidth = TextWidth(title, true) + 2;
-            TextAt(at, titleWidth, title, Palette::Text, true);
-            const std::string counted = Number(static_cast<double>(count));
-            const float countWidth = TextWidth(counted, true, 0.89f) + 2;
-            TextAt({at.x + titleWidth + Px(8), at.y + Px(1)}, countWidth, counted, Palette::TextFaint, true, 0.89f);
-            if (kind == PlayerRecords && !archive->met.empty()) {
-                const std::string note = "met more than once, of " + Number(static_cast<double>(archive->met.size()));
-                const float left = at.x + titleWidth + Px(8) + countWidth + Px(4);
-                TextAt({left, at.y + Px(1)}, at.x + width - left, note, Palette::TextFaint, false, 0.89f);
-            }
-            ImGui::Dummy({width, ImGui::GetTextLineHeight() + Px(4)});
+        std::string RecordTitle(int kind, std::size_t count) {
+            std::string title = std::string(RecordTitles[kind]) + "  " + Number(static_cast<double>(count));
+            if (kind == PlayerRecords && !archive->met.empty()) title += " met more than once, of " + Number(static_cast<double>(archive->met.size()));
+            return title;
         }
 
-        void RecordList(int kind, ImVec2 size, int dropped) {
-            if (!UiWidgets::BeginCard(RecordCardIds[kind], size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-                UiWidgets::EndCard();
-                return;
-            }
-            const auto columns = RecordColumns(kind, dropped);
-            int& sorted = recordSort[static_cast<std::size_t>(kind)];
-            if (sorted >= static_cast<int>(columns.size())) {
-                sorted = 1;
-                recordAscending[static_cast<std::size_t>(kind)] = false;
-            }
-            SortRecordRows();
-            const float font = ImGui::GetFontSize();
-            const float inner = ImGui::GetContentRegionAvail().x - ScrollGutter();
+        std::size_t RecordCount(int kind) {
+            return kind == ChampionRecords ? recordRows.champions.size() : kind == PlayerRecords ? recordRows.players.size() : recordRows.maps.size();
+        }
+
+        float RecordRowHeight() {
+            return std::round(ImGui::GetFontSize() * 2.3f);
+        }
+
+        float AfterResultsHeight() {
+            if (archive->afterResults.empty()) return 0;
+            return Px(16) + PartTitleHeight() + RecordRowHeight() * static_cast<float>(archive->afterResults.size());
+        }
+
+        void RecordTable(int kind, std::size_t count, float width, float bottom) {
+            const auto columns = RecordColumns(kind);
             const float gap = RecordGap();
+            const float rowHeight = RecordRowHeight();
+            const float after = kind == MapRecords ? AfterResultsHeight() : 0.0f;
+            const float content = rowHeight * static_cast<float>(count) + after;
+            const float headerHeight = ImGui::GetTextLineHeight() + Px(10);
+            const float height = (std::max)(rowHeight, bottom - ImGui::GetCursorScreenPos().y - headerHeight);
+            const float inner = content > height ? width - ScrollGutter() : width;
             const auto lefts = ColumnLefts(columns, inner, gap);
-            const std::size_t count = kind == ChampionRecords ? recordRows.champions.size() : kind == PlayerRecords ? recordRows.players.size() : recordRows.maps.size();
-            RecordTitle(kind, count, inner);
-            if (count == 0) {
-                const char* empty = kind == ChampionRecords ? "Your champions show up here once a match has a result." : kind == PlayerRecords ? "Players you meet in more than one match show up here." : "Your maps show up here once a match has a result.";
-                EmptyLine(inner, empty);
-                UiWidgets::EndCard();
-                return;
-            }
             RecordHeader(kind, columns, lefts, gap);
-            const float rowHeight = std::round(font * 2.3f);
-            if (BeginScrollList("rows")) {
+            if (BeginScrollList("rows", {width, height})) {
                 const ImVec2 origin = ImGui::GetCursorScreenPos();
                 // Only the rows in view are drawn, however many players there are.
                 const float viewTop = ImGui::GetWindowPos().y - origin.y;
@@ -769,23 +757,40 @@ namespace MatchLedger::Ui::Detail {
                     if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     ImGui::PopID();
                 }
-                ImGui::SetCursorScreenPos(origin);
-                ImGui::Dummy({inner, rowHeight * static_cast<float>(count)});
                 // How often you win after a result belongs with the maps: where and when you win.
-                if (kind == MapRecords && !archive->afterResults.empty()) {
-                    ImGui::Dummy({inner, Px(10)});
-                    TextAt(ImGui::GetCursorScreenPos(), inner, "After a result", Palette::TextMuted, true, 0.89f);
-                    ImGui::Dummy({inner, ImGui::GetTextLineHeight()});
-                    for (const auto& after : archive->afterResults) {
-                        const auto at = ImGui::GetCursorScreenPos();
+                if (after > 0) {
+                    ImVec2 at(origin.x, origin.y + content - rowHeight * static_cast<float>(archive->afterResults.size()));
+                    PartTitle({at.x, at.y - PartTitleHeight()}, inner, "After a result");
+                    for (const auto& record : archive->afterResults) {
                         Hairline(at, inner);
-                        MapRow(after, at, lefts, gap, rowHeight);
-                        ImGui::Dummy({inner, rowHeight - ImGui::GetStyle().ItemSpacing.y});
+                        MapRow(record, at, lefts, gap, rowHeight);
+                        at.y += rowHeight;
                     }
                 }
+                ImGui::SetCursorScreenPos(origin);
+                ImGui::Dummy({inner, content});
             }
-            EndScrollList(true);
-            UiWidgets::EndCard();
+            EndScrollList(false, Palette::WindowBg);
+        }
+
+        void RecordList(int kind, ImVec2 position, ImVec2 size) {
+            const std::size_t count = RecordCount(kind);
+            PartTitle(position, size.x, RecordTitle(kind, count));
+            ImGui::SetCursorScreenPos({position.x, position.y + PartTitleHeight()});
+            if (count == 0) {
+                EmptyLine(size.x, kind == PlayerRecords ? "Players you meet in more than one match show up here." : "Shows up once a match has a result.");
+                return;
+            }
+            ImGui::PushID(kind);
+            RecordTable(kind, count, size.x, position.y + size.y);
+            ImGui::PopID();
+        }
+
+        // As tall as `rows` of the list's rows, or as all of them where there are fewer.
+        float RecordListHeight(int kind, std::size_t rows) {
+            const auto shown = static_cast<float>((std::clamp)(RecordCount(kind), std::size_t{1}, rows));
+            const float after = kind == MapRecords && RecordCount(kind) <= rows ? AfterResultsHeight() : 0.0f;
+            return PartTitleHeight() + ImGui::GetTextLineHeight() + Px(10) + RecordRowHeight() * shown + after;
         }
 
         constexpr std::size_t LineupSize = 10;
@@ -1185,36 +1190,58 @@ namespace MatchLedger::Ui::Detail {
 
     void RecordPage() {
         const float width = ImGui::GetContentRegionAvail().x;
-        // The record keeps its room whether or not there is one yet, so the lists below never move.
-        RecordCard();
+        SortRecordRows();
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float font = ImGui::GetFontSize();
+        const float gap = std::round(font * 1.4f);
+        const float summaryHeight = std::round(font * 7.6f);
+        const float listsTop = at.y + summaryHeight + gap;
+        const float bottom = at.y + PageHeight();
 
-        // The three lists side by side: each keeps its figures' widths and the names share what is left by how long
-        // they run, so a narrow page drops the least needed columns before the names get too short to read.
-        const float cardGap = Px(12);
-        const float chrome = Metrics::CardPadding * 2 + ScrollGutter();
-        const float room = width - cardGap * (RecordKinds - 1);
-        const float namesWant = (NameColumnFonts[0] + NameColumnFonts[1] + NameColumnFonts[2]) * ImGui::GetFontSize();
-        std::array<float, RecordKinds> figures{};
-        float namesRoom = 0;
-        int dropped = 0;
-        for (;; ++dropped) {
-            for (int kind = 0; kind < RecordKinds; ++kind)
-                figures[static_cast<std::size_t>(kind)] = RecordFiguresWidth(kind, dropped, RecordGap()) + chrome;
-            namesRoom = room - figures[0] - figures[1] - figures[2];
-            if (namesRoom >= namesWant || dropped == RecordDropLevels) break;
+        // The ring and the maps in the first column, the chart and the longer lists in the rest.
+        const float first = (std::max)(RecordListWidth(MapRecords), std::floor((width - gap * 3) * 0.25f));
+        const float right = at.x + first + gap;
+        const float rest = at.x + width - right;
+        if (archive->wins + archive->losses > 0) {
+            RecordRing(at, summaryHeight);
+            TrendChart({right, at.y}, rest, summaryHeight);
+        } else {
+            EmptyLine(width, "Your record and your damage per minute show once a match has a result.");
         }
 
-        const auto at = ImGui::GetCursorScreenPos();
-        const float height = BeginCardsToFoot();
-        float x = at.x;
-        for (int kind = 0; kind < RecordKinds; ++kind) {
-            const auto index = static_cast<std::size_t>(kind);
-            const float cardWidth = kind == RecordKinds - 1 ? at.x + width - x : std::floor(figures[index] + namesRoom * NameColumnFonts[index] * ImGui::GetFontSize() / namesWant);
-            ImGui::SetCursorScreenPos({x, at.y});
-            RecordList(kind, {cardWidth, height}, dropped);
-            x += cardWidth + cardGap;
+        const float champions = RecordListWidth(ChampionRecords);
+        const float players = RecordListWidth(PlayerRecords);
+        const float spare = rest - champions - players - gap;
+        if (spare >= 0) {
+            const float left = std::floor(champions + spare * 0.5f);
+            RecordList(MapRecords, {at.x, listsTop}, {first, bottom - listsTop});
+            RecordList(ChampionRecords, {right, listsTop}, {left, bottom - listsTop});
+            RecordList(PlayerRecords, {right + left + gap, listsTop}, {rest - left - gap, bottom - listsTop});
+            ImGui::SetCursorScreenPos(at);
+            ImGui::Dummy({width, bottom - at.y});
+            return;
         }
-        EndPageToFoot();
+
+        if (rest >= (std::max)(champions, players)) {
+            const float half = std::floor((bottom - listsTop - gap) * 0.5f);
+            RecordList(MapRecords, {at.x, listsTop}, {first, bottom - listsTop});
+            RecordList(ChampionRecords, {right, listsTop}, {rest, half});
+            RecordList(PlayerRecords, {right, listsTop + half + gap}, {rest, half});
+            ImGui::SetCursorScreenPos(at);
+            ImGui::Dummy({width, bottom - at.y});
+            return;
+        }
+
+        // Too narrow for lists side by side: the page scrolls past them, a long one scrolling in itself.
+        constexpr std::size_t RowsAtOnce = 10;
+        float y = listsTop;
+        for (const int kind : {ChampionRecords, PlayerRecords, MapRecords}) {
+            const float height = RecordListHeight(kind, RowsAtOnce);
+            RecordList(kind, {at.x, y}, {width, height});
+            y += height + gap;
+        }
+        ImGui::SetCursorScreenPos(at);
+        ImGui::Dummy({width, y - gap - at.y});
     }
 
 } // namespace MatchLedger::Ui::Detail
