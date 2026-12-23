@@ -221,6 +221,7 @@ namespace MatchLedger::ChampionMoves {
             Stance found;
             found.run = run;
             found.idle = FindMove(names, stance, {"idle"});
+            found.takeOff = FindFirstMove(names, stance, {{"jump", "prejump"}, {"jump", "start"}, {"jump", "up"}});
             found.jumpUp = FindFirstMove(names, stance, {{"jump", "upstate"}, {"jump", "uploop"}, {"jump", "up"}});
             found.jumpDown = FindFirstMove(names, stance, {{"jump", "downstate"}, {"jump", "downloop"}, {"jump", "down"}});
             found.land = FindMove(names, stance, {"jump", "land"});
@@ -263,8 +264,9 @@ namespace MatchLedger::ChampionMoves {
             Stance found;
             found.run = run;
             found.idle = FindMove(names, stance, {"idle"});
-            found.jumpUp = FindMove(names, stance, {"jump"});
-            found.jumpDown = FindMove(names, stance, {"jump", "apex"});
+            found.takeOff = FindMove(names, stance, {"jump"});
+            // The trees loop the one clip through the rest of the rise and through the fall.
+            found.jumpUp = found.jumpDown = FindMove(names, stance, {"jump", "apex"});
             found.land = FindMove(names, stance, {"land"});
             FindFire(found, names, stance);
             found.reload = FindFirstMove(names, stance, {{"reload", "start"}, {"reload"}});
@@ -315,11 +317,14 @@ namespace MatchLedger::ChampionMoves {
             chain.end = find(names.end);
             chain.fire = find(names.fire);
             chain.secondStance = find(names.secondStance);
+            chain.takeOff = find(names.takeOff);
             chain.jumpUp = find(names.jumpUp);
             chain.jumpDown = find(names.jumpDown);
             chain.land = find(names.land);
-            chain.apex = {find(names.jumpApex), names.apexVelocity, names.apexBlend};
+            chain.apex = {find(names.jumpApex), names.apexVelocity};
+            chain.fallBlends = names.fallBlends;
             chain.airOnly = names.airOnly;
+            chain.risesOnEntry = names.risesOnEntry;
             chain.caught = find(names.caught);
             chain.caughtHold = find(names.caughtHold);
             chain.missed = find(names.missed);
@@ -428,6 +433,7 @@ namespace MatchLedger::ChampionMoves {
                 posture.run[direction] = clips.Find(run + std::string(DirectionNames[direction]));
             posture.run = WithEveryDirection(posture.run);
             posture.idle = chain.hold;
+            posture.takeOff = clips.Find(prefix + "jump_prejump");
             posture.jumpUp = clips.Find(prefix + "jump_upstate");
             posture.jumpDown = clips.Find(prefix + "jump_downstate");
             posture.land = clips.Find(prefix + "jump_land");
@@ -510,6 +516,7 @@ namespace MatchLedger::ChampionMoves {
                     stance.run[direction] = find(names.run[direction]);
                 stance.run = WithEveryDirection(stance.run);
             }
+            if (const int clip = find(names.takeOff); clip >= 0) stance.takeOff = clip;
             if (const int clip = find(names.jumpUp); clip >= 0) stance.jumpUp = clip;
             if (const int clip = find(names.jumpDown); clip >= 0) stance.jumpDown = clip;
             if (const int clip = find(names.land); clip >= 0) stance.land = clip;
@@ -541,6 +548,7 @@ namespace MatchLedger::ChampionMoves {
             plays.stance.idle = find(slots.stance.idle);
             for (int direction = 0; direction < RunDirections; ++direction)
                 plays.stance.run[direction] = find(slots.stance.run[direction]);
+            plays.stance.takeOff = find(slots.stance.takeOff);
             plays.stance.jumpUp = find(slots.stance.jumpUp);
             plays.stance.jumpDown = find(slots.stance.jumpDown);
             plays.stance.land = find(slots.stance.land);
@@ -620,14 +628,14 @@ namespace MatchLedger::ChampionMoves {
             scales.push_back(std::move(found));
         }
 
-        const auto isUsual = [&usual](int clip) { return clip == usual.idle || clip == usual.jumpUp || clip == usual.jumpDown || clip == usual.land || std::find(usual.run.begin(), usual.run.end(), clip) != usual.run.end(); };
+        const auto isUsual = [&usual](int clip) { return clip == usual.idle || clip == usual.takeOff || clip == usual.jumpUp || clip == usual.jumpDown || clip == usual.land || std::find(usual.run.begin(), usual.run.end(), clip) != usual.run.end(); };
         const auto hasScale = [&scales](int clip, int joint) { return std::any_of(scales.begin(), scales.end(), [clip, joint](const ScaleKeys& each) { return each.clip == clip && each.joint == joint; }); };
         const auto show = [&](int clip, int joint) {
             if (clip >= 0 && !isUsual(clip) && !hasScale(clip, joint)) scales.push_back({clip, joint, {{0.0f, 1.0f}}});
         };
 
         const auto holdStance = [&](int joint, const Stance& stance) {
-            for (const int clip : {stance.idle, stance.jumpUp, stance.jumpDown, stance.land})
+            for (const int clip : {stance.idle, stance.takeOff, stance.jumpUp, stance.jumpDown, stance.land})
                 show(clip, joint);
             for (const int clip : stance.run)
                 show(clip, joint);
@@ -738,6 +746,7 @@ namespace MatchLedger::ChampionMoves {
             ride.stance.run[6] = find({"run_l"});
         }
 
+        ride.stance.takeOff = find({"jump_prejump"});
         ride.stance.jumpUp = find({"jump_upstate"});
         ride.stance.jumpDown = find({"jump_downstate"});
         ride.stance.land = find({"jump_land"});
@@ -810,7 +819,7 @@ namespace MatchLedger::ChampionMoves {
         moves.helplessBlend = slots.helplessBlend;
         const auto clipNamed = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
         for (const auto& names : slots.jumpSwaps)
-            moves.jumpSwaps.push_back({names.slots, clipNamed(names.up), clipNamed(names.upLoop), clipNamed(names.down), clipNamed(names.land), clipNamed(names.still)});
+            moves.jumpSwaps.push_back({names.slots, clipNamed(names.up), clipNamed(names.upLoop), clipNamed(names.down), clipNamed(names.land), clipNamed(names.still), names.blends, names.jumpsOnly});
         for (const auto& names : slots.drones) {
             const Drone drone{names.left, clips.FindJoint(names.joint), clipNamed(names.inactive), clipNamed(names.spawned), clipNamed(names.idle), clipNamed(names.destroyed)};
             if (drone.joint >= 0 && drone.inactive >= 0) moves.drones.push_back(drone);

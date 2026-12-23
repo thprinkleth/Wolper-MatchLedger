@@ -102,6 +102,28 @@ namespace MatchLedger::ChampionAssets::Detail {
         return clips;
     }
 
+    // The blend times of a fall node, whose children are told apart by name.
+    ChampionMoves::FallBlends FallBlendsOf(const PackageFile& file, const PackageFile::Object& node) {
+        using ChampionMoves::FallState;
+        constexpr std::array<std::pair<std::string_view, FallState>, 6> Named = {{{"up", FallState::TakeOff}, {"uploop", FallState::Rise}, {"pre-down", FallState::Apex}, {"down", FallState::Fall}, {"land", FallState::Land}, {"none", FallState::Standing}}};
+        const auto children = ChildrenOf(file, &node);
+        const auto stateAt = [&](int child) -> std::optional<std::size_t> {
+            if (child < 0 || static_cast<std::size_t>(child) >= children.size()) return std::nullopt;
+            const auto found = std::find_if(Named.begin(), Named.end(), [&](const auto& each) { return each.first == children[static_cast<std::size_t>(child)].name; });
+            if (found == Named.end()) return std::nullopt;
+            return static_cast<std::size_t>(found->second);
+        };
+
+        ChampionMoves::FallBlends blends;
+        for (auto& from : blends.seconds)
+            from.fill(NumberIn(Field(node.properties, "defaultblendtime"), BlendListDefaultTime));
+        file.ForEachStruct(Field(node.properties, "specificchildblendtimes"), [&](const Members& entry) {
+            const auto from = stateAt(IntegerIn(Field(entry, "fromchild"), 0)), to = stateAt(IntegerIn(Field(entry, "tochild"), 0));
+            if (from && to) blends.seconds[*from][*to] = NumberIn(Field(entry, "blendtime"), 0);
+        });
+        return blends;
+    }
+
     // Reads a tree with its toggles (TgAnimNodeToggleWithTransition) off, or on when toggled.
     class TreeReader {
     public:
@@ -197,6 +219,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             std::set<int> seen;
             if (const int runs = RunNode(index, 0, seen); runs >= 0) stance.run = DirectionClipsOf(file_, *file_.At(runs)).run;
             if (const int fall = StanceFall(index); fall >= 0) {
+                stance.takeOff = FallClip(fall, "up");
                 stance.jumpUp = FallClip(fall, "uploop");
                 stance.jumpDown = FallClip(fall, "down");
                 stance.land = FallClip(fall, "land");
@@ -550,6 +573,14 @@ namespace MatchLedger::ChampionAssets::Detail {
                 const int child = named({name});
                 return child >= 0 ? LoopingClip(child) : std::string();
             };
+            const auto takeFall = [&](const std::string& rise) {
+                slot.takeOff = clipOf("up");
+                slot.jumpUp = rise;
+                slot.jumpDown = clipOf("down");
+                slot.land = clipOf("land");
+                slot.fallBlends = FallBlendsOf(file_, *node);
+                slot.risesOnEntry = !FlagIn(Field(node->properties, "m_bforcedownonrelevantwhilefalling"), true);
+            };
 
             // Each of Drogoz's slots sits under a flight node (TgAnimNodeBlendByDrogozFlying) whose flying side plays only
             // while his booster holds him up, which the replay doesn't know: the side on the ground.
@@ -582,19 +613,12 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             // Terminus's Shatterfall takes off, then rises, falls and lands as its fall node plays them.
             if (node && node->className == "tganimblendbyfalltransition") {
-                // Its children in order: up, uploop, pre-down, down, pre-land, land, airjump and none.
-                constexpr int UpLoop = 1, PreDown = 2;
                 slot.start = clipOf("up");
-                slot.hold = slot.jumpUp = loopOf("uploop");
+                slot.hold = loopOf("uploop");
                 slot.holdLoops = true;
                 slot.jumpApex = clipOf("pre-down");
                 slot.apexVelocity = NumberIn(Field(node->properties, "m_fpredownvelocity"), 0);
-                slot.apexBlend = NumberIn(Field(node->properties, "defaultblendtime"), BlendListDefaultTime);
-                file_.ForEachStruct(Field(node->properties, "specificchildblendtimes"), [&](const Members& entry) {
-                    if (IntegerIn(Field(entry, "fromchild"), -1) == UpLoop && IntegerIn(Field(entry, "tochild"), -1) == PreDown) slot.apexBlend = NumberIn(Field(entry, "blendtime"), slot.apexBlend);
-                });
-                slot.jumpDown = clipOf("down");
-                slot.land = clipOf("land");
+                takeFall(slot.hold);
                 return slot;
             }
 
@@ -719,11 +743,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             if (const int standing = node && node->className == "tganimblendbyfall" ? named({"none"}) : -1; standing >= 0) {
                 slot = Slot(standing, depth + 1);
-                if (const std::string up = clipOf("uploop"); !up.empty() && up != FirstClip(standing).first) {
-                    slot.jumpUp = up;
-                    slot.jumpDown = clipOf("down");
-                    slot.land = clipOf("land");
-                }
+                if (const std::string up = clipOf("uploop"); !up.empty() && up != FirstClip(standing).first) takeFall(up);
                 if (!slot.start.empty() || !slot.hold.empty()) return slot;
             }
             // One with nothing on the ground plays only in the air, as Ash's leap: it takes off, then rises, falls and lands
@@ -731,10 +751,9 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (node && node->className == "tganimblendbyfall" && named({"none"}) < 0)
                 if (const std::string up = loopOf("uploop"); !up.empty()) {
                     slot.start = clipOf("up");
-                    slot.hold = slot.jumpUp = up;
+                    slot.hold = up;
                     slot.holdLoops = true;
-                    slot.jumpDown = clipOf("down");
-                    slot.land = clipOf("land");
+                    takeFall(up);
                     slot.airOnly = true;
                     return slot;
                 }
@@ -1758,33 +1777,12 @@ namespace MatchLedger::ChampionAssets::Detail {
                 swap.down = fallClip(fall, "down");
                 swap.land = fallClip(fall, "land");
                 swap.still = fallClip(fall, "none");
+                swap.blends = FallBlendsOf(file, *file.At(fall));
+                swap.jumpsOnly = FlagIn(Field(file.At(fall)->properties, "m_bjumponly"), false);
             }
             jumpSwaps.push_back(std::move(swap));
         }
         return gates;
-    }
-
-    // The blend times of a fall node, by its children's names.
-    ChampionMoves::FallBlends FallBlendsOf(PackageFile& file, int index) {
-        const auto* node = file.At(index);
-        const auto children = ChildrenOf(file, node);
-        const auto childNamed = [&children](std::string_view name) {
-            const auto found = std::find_if(children.begin(), children.end(), [name](const TreeChild& child) { return child.name == name; });
-            return found == children.end() ? -1 : static_cast<int>(found - children.begin());
-        };
-        const int up = childNamed("up"), down = childNamed("down"), land = childNamed("land"), none = childNamed("none");
-        ChampionMoves::FallBlends blends;
-        // A change the node lists no time for takes its DefaultBlendTime.
-        blends.toAir = blends.toLand = blends.toStanding = NumberIn(Field(node->properties, "defaultblendtime"), BlendListDefaultTime);
-        file.ForEachStruct(Field(node->properties, "specificchildblendtimes"), [&](const Members& entry) {
-            const int from = IntegerIn(Field(entry, "fromchild"), -1), to = IntegerIn(Field(entry, "tochild"), -1);
-            const float seconds = NumberIn(Field(entry, "blendtime"), -1);
-            if (seconds < 0) return;
-            if (from == none && to == up) blends.toAir = seconds;
-            if (from == down && to == land) blends.toLand = seconds;
-            if (from == land && to == none) blends.toStanding = seconds;
-        });
-        return blends;
     }
 
     // The blend times of the fall node that holds a first-person tree's jump additive.
@@ -1792,7 +1790,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         for (const int index : file.Inside(tree.index, "tganimblendbyfall")) {
             const auto children = ChildrenOf(file, file.At(index));
             const auto up = std::find_if(children.begin(), children.end(), [](const TreeChild& child) { return child.name == "up"; });
-            if (up != children.end() && up->index >= 0 && reader.FirstClip(up->index).first.starts_with("add_jump")) return FallBlendsOf(file, index);
+            if (up != children.end() && up->index >= 0 && reader.FirstClip(up->index).first.starts_with("add_jump")) return FallBlendsOf(file, *file.At(index));
         }
         return {};
     }
@@ -1801,10 +1799,10 @@ namespace MatchLedger::ChampionAssets::Detail {
     // that plays whole jump clips, as where an outer fall node holds the slot nodes (Jenos's). A tree's such nodes keep
     // nearly the same times.
     ChampionMoves::FallBlends ReadStanceFallBlends(PackageFile& file, const Found& tree, TreeReader& reader, int idle) {
-        if (const int fall = reader.StanceFall(idle); fall >= 0) return FallBlendsOf(file, fall);
+        if (const int fall = reader.StanceFall(idle); fall >= 0) return FallBlendsOf(file, *file.At(fall));
         for (const int index : file.Inside(tree.index, "tganimblendbyfall")) {
             const std::string up = reader.FallClip(index, "uploop");
-            if (!up.empty() && !up.starts_with("add_") && up != reader.FallClip(index, "none")) return FallBlendsOf(file, index);
+            if (!up.empty() && !up.starts_with("add_") && up != reader.FallClip(index, "none")) return FallBlendsOf(file, *file.At(index));
         }
         return {};
     }
@@ -2069,6 +2067,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                         if (overRun && (on.run[0].empty() || on.run[0] == off.run[0])) outside.run[0].clear();
                     }
                     if (stance.jumpUp.empty() && named(outside.jumpUp)) {
+                        stance.takeOff = outside.takeOff;
                         stance.jumpUp = outside.jumpUp;
                         stance.jumpDown = outside.jumpDown;
                         stance.land = outside.land;

@@ -80,16 +80,16 @@ namespace MatchLedger::FightPose {
             if (running * toSecond >= FaintestLayer) pose.Add({stance.run[second], phase * SecondsOf(clips, stance.run[second]), running * toSecond, -1, standing});
         }
 
-        // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall, over
-        // its own time each way: out from when the fall begins and back in only from the landing.
-        float StilledByFall(std::span<const TrackRecord> points, int index, float clock, float blend) {
-            if (Falling(points[index])) return Blended(blend, clock - FallAround(points, index).start);
-            for (int back = index; back > 0 && clock - points[back].at < blend; --back) {
-                if (!Falling(points[back - 1]) || points[back].at - points[back - 1].at > LongestTrackGap) continue;
-                const float fell = points[back].at - FallAround(points, back - 1).start;
-                return Blended(blend, fell) * (1 - Blended(blend, clock - points[back].at));
+        // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall.
+        float StilledByFall(const Falls& falls, float clock, float seconds) {
+            constexpr std::size_t Running = 0, Stilled = 1;
+            BlendList<2> node(Running);
+            for (const FallSpan& fall : falls.All()) {
+                node.Switch(Stilled, fall.start, seconds);
+                if (fall.end <= clock) node.Switch(Running, fall.end, seconds);
             }
-            return 0;
+            node.AdvanceTo(clock);
+            return node.Weight(Stilled);
         }
 
         // The step response of first-order lags one after another, each closing on its target at its rate a second, as
@@ -226,26 +226,23 @@ namespace MatchLedger::FightPose {
             byMode = {};
         }
 
-        // The slot whose clip shows over standing, and how much of it.
+        const Falls falls = FallsUntil(points, index, clock);
+        // The slot whose clip shows over standing, how much of it, and since when the slot plays.
         using ChampionMoves::TreeSlot;
         TreeSlot acting = TreeSlot::Idle;
-        float acted = 0;
+        float acted = 0, actingSince = shown.burst ? shown.burst->first : 0;
         const bool weaponLater = reload.clip >= 0 ? reload.began > ability.began : shown.burst && shown.burst->last > ability.began;
         if (ability.clip >= 0 && !weaponLater) {
             ability.AddTo(pose);
+            actingSince = ability.use.start;
             acting = ability.support ? TreeSlot::Support : static_cast<TreeSlot>(static_cast<int>(TreeSlot::Alt) + ability.ability), acted = ability.weight;
             if (const int child = ability.deviceSlot >= 0 ? moves.deviceSlots[static_cast<std::size_t>(ability.deviceSlot)].child : -1; child >= 0 && child < ChampionMoves::HandGates::Children) acting = static_cast<TreeSlot>(child);
             // A hold with a fall node of its own plays that node's jump in the air, as Viktor's Hustle.
-            if (const auto* chain = !ability.support && ability.ability >= 0 ? &moves.abilities[static_cast<std::size_t>(ability.ability)] : nullptr; chain && ability.clip == chain->hold && chain->jumpUp >= 0) {
-                Stance air;
-                air.jumpUp = chain->jumpUp;
-                air.jumpDown = chain->jumpDown >= 0 ? chain->jumpDown : chain->jumpUp;
-                air.land = chain->land;
-                AddAir(pose, clips, air, moves.fallBlends, points, index, clock, motion.climb, -1, ability.weight, chain->apex);
-            }
+            const auto* chain = !ability.support && ability.ability >= 0 ? &moves.abilities[static_cast<std::size_t>(ability.ability)] : nullptr;
+            if (chain && ability.clip == chain->hold && chain->jumpUp >= 0) AddAir(pose, clips, FallNode(*chain, ability.use.start), falls, clock, ability.weight);
         } else if (reload.clip >= 0) {
             pose.Add({reload.clip, reload.time, reload.weight});
-            acting = TreeSlot::Reload, acted = reload.weight;
+            acting = TreeSlot::Reload, acted = reload.weight, actingSince = reload.began;
         } else if (byMode) {
             if (byMode->clip >= 0) {
                 pose.Add({byMode->clip, byMode->time, byMode->weight});
@@ -272,7 +269,7 @@ namespace MatchLedger::FightPose {
         const float runStill = gates.read ? stilledBy(gates.stillsRun) : stilledBy(HandGates::Bit(TreeSlot::Fire) | HandGates::Toggled(TreeSlot::Fire));
         const float jumpStill = gates.read ? stilledBy(gates.stillsJump) : runStill;
         float running = climbing ? 0 : 1 - runStill;
-        if (gates.fallStillsRun) running *= 1 - StilledByFall(points, index, clock, gates.fallBlend);
+        if (gates.fallStillsRun) running *= 1 - StilledByFall(falls, clock, gates.fallBlend);
         // The toggles over the run and jump additives mostly hold no clip in or out: the additives of the stance switched to
         // come in as the toggle switches, while the clip into that stance still plays. Each is the difference from its own
         // stance's idle, and a toggled stance with none of its own keeps the usual ones over it, as Seris's stream does.
@@ -302,25 +299,18 @@ namespace MatchLedger::FightPose {
         if (!climbing) {
             const bool ownAir = hasToggled && toggled.stance.jumpUp >= 0 && toggled.stance.jumpUp != moves.stance.jumpUp;
             const float usualShare = ownAir || toggled.stillsJump ? 1 - toggledShare : 1;
-            AddAir(pose, clips, usual, moves.fallBlends, points, index, clock, motion.climb, usual.idle, (1 - jumpStill) * usualShare);
+            AddAir(pose, clips, FallNode(usual, moves.fallBlends), falls, clock, (1 - jumpStill) * usualShare, usual.idle);
             // A jump toggle's clip on the way in plays first, for as long as the clip into the stance: the device starts
             // every toggle's transition with the one time.
             const float wayIn = !toggled.jumpAfterIntro || toggled.intro < 0 ? 0 : toggle.wayIn > 0 ? toggle.wayIn : SecondsOf(clips, toggled.intro);
-            if (ownAir) AddAir(pose, clips, toggled.stance, moves.fallBlends, points, index, clock, motion.climb, toggled.stance.idle, (1 - jumpStill) * toggledShareAfter(wayIn));
+            if (ownAir) AddAir(pose, clips, FallNode(toggled.stance, moves.fallBlends, toggle.from + wayIn), falls, clock, (1 - jumpStill) * toggledShareAfter(wayIn), toggled.stance.idle);
         }
 
         // What stills the jump may swap in a jump of its own, as Viktor's shot does: the outermost gate naming the slot decides.
         const ChampionMoves::JumpSwap* swap = nullptr;
         for (const auto& each : moves.jumpSwaps)
             if (each.slots & actingBit) swap = &each;
-        if (jumpStill > 0 && !climbing && swap && swap->up >= 0 && swap->still >= 0) {
-            // As the stance's own: the rise holds at its end, then the fall.
-            Stance air;
-            air.jumpUp = swap->up;
-            air.jumpDown = swap->down >= 0 ? swap->down : swap->upLoop;
-            air.land = swap->land;
-            AddAir(pose, clips, air, moves.fallBlends, points, index, clock, motion.climb, swap->still, jumpStill);
-        }
+        if (!climbing && swap && swap->up >= 0 && swap->still >= 0) AddAir(pose, clips, FallNode(*swap, actingSince), falls, clock, jumpStill, swap->still);
 
         // The aim offset that leads a turn wraps only some slots' clips: Lian's reload plays without it, and Koga's climb
         // node turns leading off (m_bDisableWeaponLeading).

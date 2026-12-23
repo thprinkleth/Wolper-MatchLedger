@@ -21,8 +21,6 @@ namespace MatchLedger::FightPose::Detail {
 
     // How much of the pose is running rather than standing.
     inline constexpr float StillSpeed = 40.0f;
-    // A fall shorter than this is a step down a stair or a bump, which a jump clip would make twitch.
-    inline constexpr float ShortestFall = 0.2f;
     inline constexpr float FadeSeconds = 0.1f;
     // A layer this faint moves nothing by a pixel, and the pose holds only so many.
     inline constexpr float FaintestLayer = 0.005f;
@@ -37,10 +35,53 @@ namespace MatchLedger::FightPose::Detail {
         return Math::Smoothstep(std::clamp((value - from) / (to - from), 0.0f, 1.0f));
     }
 
-    // How much of a blend over some seconds has happened after `into` of them. A blend of no length is at once.
+    // How much of a blend over some seconds has happened after `into` of them, in a straight line as the engine's blend nodes
+    // go by default (AnimNodeBlendBase.BlendType). A blend of no length is at once.
     inline float Blended(float seconds, float into) {
-        return seconds > 0 ? Eased(0, seconds, into) : into >= 0 ? 1.0f : 0.0f;
+        return seconds > 0 ? std::clamp(into / seconds, 0.0f, 1.0f) : into >= 0 ? 1.0f : 0.0f;
     }
+
+    // The weights of a blend node's children on their way to the child in use, as an AnimNodeBlendList moves them.
+    template<std::size_t Children>
+    class BlendList {
+    public:
+        explicit BlendList(std::size_t child) : target_(child) {
+            weights_[child] = 1;
+        }
+
+        // The seconds are for the whole way, so a child that still shows is back sooner.
+        void Switch(std::size_t child, float at, float seconds) {
+            AdvanceTo(at);
+            target_ = child;
+            left_ = seconds * (1 - weights_[child]);
+            AdvanceTo(at);
+        }
+
+        void AdvanceTo(float time) {
+            const float passed = time - at_;
+            at_ = time;
+            if (passed >= left_) {
+                weights_ = {};
+                weights_[target_] = 1;
+                left_ = 0;
+                return;
+            }
+
+            for (std::size_t child = 0; child < Children; ++child)
+                weights_[child] += ((child == target_ ? 1.0f : 0.0f) - weights_[child]) * passed / left_;
+            left_ -= passed;
+        }
+
+        float Weight(std::size_t child) const {
+            return weights_[child];
+        }
+
+    private:
+        std::array<float, Children> weights_{};
+        std::size_t target_ = 0;
+        float at_ = -FLT_MAX;
+        float left_ = 0;
+    };
 
     inline bool Falling(const TrackRecord& point) {
         return (point.flags & TrackFalling) != 0;
@@ -88,11 +129,42 @@ namespace MatchLedger::FightPose::Detail {
         float turn = 0;      // Degrees a second clockwise.
     };
 
+    // A stretch in the air, from leaving the ground to the landing.
     struct FallSpan {
+        // From a jump, or a push up in the air, until they sink.
+        struct Rise {
+            float from = 0, until = FLT_MAX;
+        };
+
+        static constexpr std::size_t MostRises = 4;
         float start = 0, end = FLT_MAX;
-        bool Long() const {
-            return end - start >= ShortestFall;
+        std::array<Rise, MostRises> rises{};
+        std::size_t riseCount = 0;
+    };
+
+    // The newest falls that had begun by a moment, oldest first: as many as can still show in a pose.
+    struct Falls {
+        static constexpr std::size_t Most = 3;
+        std::array<FallSpan, Most> spans{};
+        std::size_t count = 0;
+
+        std::span<const FallSpan> All() const {
+            return {spans.data(), count};
         }
+    };
+
+    // A tree's fall node (TgAnimBlendByFall): the clips of its children, -1 for none, and since when it has been in the tree,
+    // as one inside a slot is only while the slot plays.
+    struct FallNode {
+        int takeOff = -1, rise = -1, apex = -1, fall = -1, land = -1;
+        const ChampionMoves::FallBlends& blends;
+        float shownSince = -FLT_MAX;
+        bool jumpsOnly = false;    // As JumpSwapNames::jumpsOnly.
+        bool risesOnEntry = false; // As SlotNames::risesOnEntry.
+
+        FallNode(const Stance& stance, const ChampionMoves::FallBlends& times, float since = -FLT_MAX) : takeOff(stance.takeOff), rise(stance.jumpUp), fall(stance.jumpDown), land(stance.land), blends(times), shownSince(since) {}
+        FallNode(const ChampionMoves::AbilityClips& chain, float since) : takeOff(chain.takeOff), rise(chain.jumpUp), apex(chain.apex.clip), fall(chain.jumpDown), land(chain.land), blends(chain.fallBlends), shownSince(since), risesOnEntry(chain.risesOnEntry) {}
+        FallNode(const ChampionMoves::JumpSwap& swap, float since) : takeOff(swap.up), rise(swap.upLoop), fall(swap.down), land(swap.land), blends(swap.blends), shownSince(since), jumpsOnly(swap.jumpsOnly) {}
     };
 
     struct Burst {
@@ -214,15 +286,13 @@ namespace MatchLedger::FightPose::Detail {
     float TravelledAt(const Track& track, int index, float clock);
     float RunShare(float speed);
     float RunPhase(const Clips& clips, const Stance& stance, float travelled);
-    FallSpan FallAround(std::span<const TrackRecord> points, int index);
+    // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity.
+    Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0);
     // When the climb a climbing point is part of began.
     float ClimbStart(std::span<const TrackRecord> points, int index);
-    // The jump as the tree's fall node (TgAnimBlendByFall) plays it, blending between its children over their times: the
-    // fall's clips come in as it begins and stay until the landing, whose clip takes over from them, plays through whole
-    // and only then gives way to standing, or to the next jump's clips if the player is off the ground again first.
-    // Differences from `standing` add up; whole poses (-1) blend. A node with a pre-down plays it between the rise and the
-    // fall, by when the climb slowed below its velocity, in place of blending the two by how fast the player climbs.
-    void AddAir(Pose& pose, const Clips& clips, const Stance& stance, const ChampionMoves::FallBlends& blends, std::span<const TrackRecord> points, int index, float clock, float climb, int standing = -1, float weight = 1, const ChampionMoves::FallApex& apex = {});
+    // What a fall node shows, blending between its children. Differences from `standing` add up; whole poses (-1) blend with
+    // what the pose holds, which stands for the node's own standing child.
+    void AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight = 1, int standing = -1);
     void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales);
 
     // Defined in MatchLedgerFightPoseActions.cpp

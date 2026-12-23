@@ -28,7 +28,9 @@ namespace MatchLedger::ChampionMoves {
     struct Stance {
         // Clockwise from straight ahead. A direction without a clip uses the nearest that has one.
         std::array<int, RunDirections> run{-1, -1, -1, -1, -1, -1, -1, -1};
-        int idle = -1, jumpUp = -1, jumpDown = -1, land = -1;
+        int idle = -1;
+        // The take-off plays once as they jump, then the rise until they sink, the fall until the ground and the landing once.
+        int takeOff = -1, jumpUp = -1, jumpDown = -1, land = -1;
         std::array<int, MostFireClips> fire{-1, -1, -1, -1};
         int fires = 0;
         int reload = -1, death = -1;
@@ -79,10 +81,52 @@ namespace MatchLedger::ChampionMoves {
     };
 
     // A stance as the tree's own nodes name it: what it loops standing, its runs clockwise from straight ahead, and its
-    // jump's rise, fall and landing. Empty where the tree has none.
+    // jump's take-off, rise, fall and landing. Empty where the tree has none.
     struct StanceNames {
-        std::string idle, jumpUp, jumpDown, land;
+        std::string idle, takeOff, jumpUp, jumpDown, land;
         std::array<std::string, RunDirections> run;
+    };
+
+    // What a tree's fall node (TgAnimBlendByFall) can be at, each a child of its own. Apex is its pre-down, which only a
+    // TgAnimBlendByFallTransition has.
+    enum class FallState {
+        TakeOff,
+        Rise,
+        Apex,
+        Fall,
+        Land,
+        Standing,
+        Count
+    };
+
+    // The seconds a fall node blends from one of its children to another. The values nearly every first-person tree keeps,
+    // for a tree whose node could not be found.
+    struct FallBlends {
+        static constexpr std::size_t States = static_cast<std::size_t>(FallState::Count);
+        using Table = std::array<std::array<float, States>, States>;
+        Table seconds = Usual();
+
+        constexpr float Between(FallState from, FallState to) const {
+            return seconds[static_cast<std::size_t>(from)][static_cast<std::size_t>(to)];
+        }
+
+        static constexpr void Set(Table& table, FallState from, FallState to, float value) {
+            table[static_cast<std::size_t>(from)][static_cast<std::size_t>(to)] = value;
+        }
+
+        static constexpr Table Usual() {
+            constexpr float Other = 0.33f;
+            Table table{};
+            for (auto& from : table)
+                from.fill(Other);
+            Set(table, FallState::Standing, FallState::TakeOff, 0.1f);
+            Set(table, FallState::TakeOff, FallState::Rise, 0.1f);
+            Set(table, FallState::Rise, FallState::Fall, 0.25f);
+            Set(table, FallState::Fall, FallState::Land, 0.1f);
+            Set(table, FallState::Land, FallState::TakeOff, 0.1f);
+            Set(table, FallState::Land, FallState::Standing, 0.25f);
+            return table;
+        }
     };
 
     // What a slot plays, by clip name: a lead-in, what follows it while the device stays in use, and a way
@@ -110,14 +154,17 @@ namespace MatchLedger::ChampionMoves {
         std::vector<std::string> chain;
         bool chainResets = false; // m_bResetOnRelevant: back to its first child as it becomes relevant again.
         // What the slot's own fall node plays in its place while the player is in the air and as they land, as Viktor's
-        // Hustle under him: its rise loop, its fall and its landing. airOnly where it holds nothing on the ground (Ash's leap).
-        std::string jumpUp, jumpDown, land;
+        // Hustle under him. airOnly where it holds nothing on the ground (Ash's leap). A leap's take-off is its start too.
+        std::string takeOff, jumpUp, jumpDown, land;
         bool airOnly = false;
+        // Where the slot begins in the middle of a rise the node plays the rise (m_bForceDownOnRelevantWhileFalling off), and
+        // doesn't fall at once as others do.
+        bool risesOnEntry = false;
         // A fall node's pre-down (TgAnimBlendByFallTransition): as Terminus's Shatterfall raises the hammer at the top of
         // its leap. See FallApex.
         std::string jumpApex;
         float apexVelocity = 0;
-        float apexBlend = 0;
+        FallBlends fallBlends;
         // Where the device's Generic1 moves the slot on, as Khan's grab (TgAnimNodeBlendByAbilityVanguardGrab) dashes as its
         // hold: the lift and the hold once it caught someone, until it throws them as its end, or its stumble on a miss.
         std::string caught, caughtHold, missed;
@@ -229,20 +276,15 @@ namespace MatchLedger::ChampionMoves {
     struct JumpSwapNames {
         unsigned slots = 0;
         std::string up, upLoop, down, land, still;
+        FallBlends blends;
+        bool jumpsOnly = false; // m_bJumpOnly: no fall that didn't begin with a jump moves it.
     };
 
     struct JumpSwap {
         unsigned slots = 0;
         int up = -1, upLoop = -1, down = -1, land = -1, still = -1;
-    };
-
-    // The seconds a fall node (TgAnimBlendByFall) blends its children over, from its SpecificChildBlendTimes: standing to
-    // the jump, the fall to the landing, and the landing, once its clip is over, back to standing. The values nearly every
-    // first-person tree keeps, for a tree whose node could not be found.
-    struct FallBlends {
-        float toAir = 0.1f;
-        float toLand = 0.1f;
-        float toStanding = 0.25f;
+        FallBlends blends;
+        bool jumpsOnly = false; // As JumpSwapNames's.
     };
 
     // The seconds a first-person tree's posture node (TgAnimBlendByPosture) blends from its default child to its stunned
@@ -469,11 +511,10 @@ namespace MatchLedger::ChampionMoves {
     };
 
     // What a fall node plays once as the rise slows below velocity (its m_fPreDownVelocity) before its fall loops from the
-    // clip's end, blending in from the rise over `blend` seconds. -1 for none.
+    // clip's end. -1 for none.
     struct FallApex {
         int clip = -1;
         float velocity = 0;
-        float blend = 0;
     };
 
     constexpr std::size_t MostAnimStates = 5;
@@ -481,11 +522,12 @@ namespace MatchLedger::ChampionMoves {
     // device is in use when it loops and once when it doesn't, and end once the use is over.
     struct AbilityClips {
         int start = -1, hold = -1, end = -1;
-        int fire = -1;                             // Over the hold on each of the device's shots.
-        int secondStance = -1;                     // As SlotNames::secondStance.
-        int jumpUp = -1, jumpDown = -1, land = -1; // As SlotNames's, in place of the hold.
+        int fire = -1;                                           // Over the hold on each of the device's shots.
+        int secondStance = -1;                                   // As SlotNames::secondStance.
+        int takeOff = -1, jumpUp = -1, jumpDown = -1, land = -1; // As SlotNames's, in place of the hold.
         FallApex apex;
-        bool airOnly = false; // As SlotNames's.
+        FallBlends fallBlends;
+        bool airOnly = false, risesOnEntry = false;    // As SlotNames's.
         int caught = -1, caughtHold = -1, missed = -1; // As SlotNames's.
         int pull = -1, missedEnd = -1, invalid = -1, invalidEnd = -1;
         bool drags = false;
