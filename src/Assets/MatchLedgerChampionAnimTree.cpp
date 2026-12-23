@@ -209,11 +209,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             std::set<int> seen;
             const RunNodes runs = FindRun(index, 0, seen);
             if (runs.run >= 0) stance.run = DirectionClipsOf(file_, *file_.At(runs.run)).run;
-            if (runs.chain >= 0) {
-                constexpr float ClassBlend = 0.2f;
-                stance.leadIn = DirectionClipsOf(file_, *file_.At(Children(runs.chain).front().index)).run;
-                stance.leadInBlend = NumberIn(Field(file_.At(runs.chain)->properties, "defaultblendtime"), ClassBlend);
-            }
+            if (runs.chain >= 0) TakeLeadIn(runs.chain, stance);
             stance.fasterRuns = FasterRuns(index);
             if (const int fall = StanceFall(index); fall >= 0) {
                 stance.takeOff = FallClip(fall, "up");
@@ -222,6 +218,38 @@ namespace MatchLedger::ChampionAssets::Detail {
                 stance.land = FallClip(fall, "land");
             }
             return stance;
+        }
+
+        // The node under a slot that keeps being in combat and out of it apart, -1 for none, and what it plays on one side.
+        int CombatNode(int index) {
+            return FindNode(index, "tganimnodeblendbycombatwithtransition");
+        }
+
+        int CombatSide(int node, std::string_view side) {
+            for (const auto& child : Children(node))
+                if (child.name == side) return child.index;
+            return -1;
+        }
+
+        // What a slot goes over to out of combat. A node with a way there of its own plays that until a clip of it ends.
+        ChampionMoves::CalmNames Calm(int index) {
+            const int node = CombatNode(index), calm = CombatSide(node, "outofcombat"), way = CombatSide(node, "transitionoutofcombat");
+            if (calm < 0) return {};
+
+            ChampionMoves::CalmNames names;
+            names.stance = Stance(calm);
+            names.blend = NumberIn(Field(file_.At(node)->properties, "defaultblendtime"), BlendListDefaultTime);
+            if (way < 0) {
+                TakeSettling(calm, names.stance);
+                return names;
+            }
+            const ChampionMoves::StanceNames shown = Stance(way);
+            names.stance.settling = {shown.idle};
+            names.stance.settlingBlend = names.blend;
+            names.stance.leadIn = shown.run;
+            names.stance.leadInBlend = names.blend;
+            names.settlesOnce = true;
+            return names;
         }
 
         // The runs after the slowest of the first speed node under a slot that has one for each of several speeds.
@@ -499,6 +527,52 @@ namespace MatchLedger::ChampionAssets::Detail {
                     collect(child, when);
                     if (reload.clips.size() > before) break;
                 }
+            }
+        }
+
+        float ChainBlend(int chain) {
+            constexpr float ClassBlend = 0.2f;
+            return NumberIn(Field(file_.At(chain)->properties, "defaultblendtime"), ClassBlend);
+        }
+
+        // A run's lead-in from the chain that plays it, whose first link it is.
+        void TakeLeadIn(int chain, ChampionMoves::StanceNames& stance) {
+            stance.leadIn = DirectionClipsOf(file_, *file_.At(Children(chain).front().index)).run;
+            stance.leadInBlend = ChainBlend(chain);
+        }
+
+        // Every clip a chain plays, through the chains in it.
+        void CollectChain(int index, int depth, std::vector<std::string>& clips) {
+            const auto* node = file_.At(index);
+            if (!node || depth > Deepest) return;
+            if (!node->className.ends_with("sequencechain")) {
+                clips.push_back(FirstClip(index).first);
+                return;
+            }
+            for (const auto& link : ChildrenOf(file_, node))
+                CollectChain(link.index, depth + 1, clips);
+        }
+
+        // A stance whose speed node stands in a chain loops its last clip and plays the ones before it once. Azaan's plays a
+        // lead-in before his runs too, picked by what showed until then (TgAnimBlendByNodeName), so only once he is down.
+        void TakeSettling(int index, ChampionMoves::StanceNames& stance) {
+            const int speeds = FindNodeLike(index, "blendbyspeed");
+            const auto parts = speeds >= 0 ? Children(speeds) : std::vector<TreeChild>{};
+            std::vector<std::string> clips;
+            if (!parts.empty()) CollectChain(parts.front().index, 0, clips);
+            if (clips.size() < 2) return;
+            stance.idle = clips.back();
+            clips.pop_back();
+            stance.settling = std::move(clips);
+            stance.settlingBlend = ChainBlend(parts.front().index);
+
+            for (const int chain : NodesLike(index, "sequencechain")) {
+                const auto links = Children(chain);
+                const auto* first = links.empty() ? nullptr : file_.At(links.front().index);
+                if (!first || first->className != "tganimnodeblendanimsbydirection") continue;
+                TakeLeadIn(chain, stance);
+                stance.leadInRested = true;
+                return;
             }
         }
 
@@ -2005,39 +2079,50 @@ namespace MatchLedger::ChampionAssets::Detail {
         return roll;
     }
 
-    // The tree's turn in place node (TgAnimTurnInPlace) with what its player node (TgAnimTurnInPlace_Player) plays for each
-    // of its transitions, the first down the usual branches where a stance picks one (Strix's rifle, pistol and scope). None
-    // for a tree without one, or whose node never turns the legs (Seven's).
-    ChampionMoves::TurnNames ReadTurnInPlace(PackageFile& file, const Found& tree, TreeReader& reader) {
+    // A turn in place node (TgAnimTurnInPlace) with what its player node (TgAnimTurnInPlace_Player) plays for each of its
+    // transitions, the first down the usual branches where a stance picks one (Strix's rifle, pistol and scope).
+    ChampionMoves::TurnNames TurnOf(PackageFile& file, TreeReader& reader, int index) {
         constexpr float DegreesPerUnit = 360.0f / 65536;
         // The class's own, where a node keeps none.
         constexpr std::pair<float, std::string_view> ClassTransitions[] = {{16384, "rt_90"}, {32768, "rt_180"}, {-16384, "lt_90"}, {-32768, "lt_180"}};
+        const auto& properties = file.At(index)->properties;
+        std::map<std::string, std::string> clipOf;
+        for (const auto& child : reader.Children(index)) {
+            const int found = child.name == "turntransition" && child.index >= 0 ? reader.FindNode(child.index, "tganimturninplace_player") : -1;
+            if (const auto* player = found >= 0 ? file.At(found) : nullptr) file.ForEachStruct(Field(player->properties, "tip_transitions"), [&](const Members& each) { clipOf[Lower(file.NameIn(Field(each, "transname")))] = file.NameIn(Field(each, "animname")); });
+        }
+
+        ChampionMoves::TurnNames turn;
+        const auto take = [&](float units, const std::string& name) {
+            if (const auto clip = clipOf.find(Lower(name)); clip != clipOf.end() && units != 0) turn.transitions.push_back({units * DegreesPerUnit, clip->second});
+        };
+        if (const auto* own = Field(properties, "rottransitions"))
+            file.ForEachStruct(own, [&](const Members& each) { take(NumberIn(Field(each, "rotationoffset"), 0), file.NameIn(Field(each, "transname"))); });
+        else
+            for (const auto& [units, name] : ClassTransitions)
+                take(units, std::string(name));
+        turn.threshold = NumberIn(Field(properties, "transitionthresholdangle"), 4096) * DegreesPerUnit;
+        turn.blend = NumberIn(Field(properties, "transitionblendtime"), turn.blend);
+        turn.switchShare = FlagIn(Field(properties, "m_bcanchoosenewtransition"), true) ? NumberIn(Field(properties, "m_fchoosenewtransitionpercent"), turn.switchShare) : 0;
+        return turn;
+    }
+
+    // None for a tree without such a node, or whose node never turns the legs (Seven's).
+    ChampionMoves::TurnNames ReadTurnInPlace(PackageFile& file, const Found& tree, TreeReader& reader) {
         for (const int index : file.Inside(tree.index, "tganimturninplace")) {
             const auto* node = file.At(index);
             if (!node || node->className != "tganimturninplace") continue;
-            const auto& properties = node->properties;
-            if (FlagIn(Field(properties, "m_bdisableallturning"), false) || FlagIn(Field(properties, "m_bdisablerotation"), false)) return {};
-            std::map<std::string, std::string> clipOf;
-            for (const auto& child : reader.Children(index)) {
-                const int found = child.name == "turntransition" && child.index >= 0 ? reader.FindNode(child.index, "tganimturninplace_player") : -1;
-                if (const auto* player = found >= 0 ? file.At(found) : nullptr) file.ForEachStruct(Field(player->properties, "tip_transitions"), [&](const Members& each) { clipOf[Lower(file.NameIn(Field(each, "transname")))] = file.NameIn(Field(each, "animname")); });
-            }
-
-            ChampionMoves::TurnNames turn;
-            const auto take = [&](float units, const std::string& name) {
-                if (const auto clip = clipOf.find(Lower(name)); clip != clipOf.end() && units != 0) turn.transitions.push_back({units * DegreesPerUnit, clip->second});
-            };
-            if (const auto* own = Field(properties, "rottransitions"))
-                file.ForEachStruct(own, [&](const Members& each) { take(NumberIn(Field(each, "rotationoffset"), 0), file.NameIn(Field(each, "transname"))); });
-            else
-                for (const auto& [units, name] : ClassTransitions)
-                    take(units, std::string(name));
-            if (turn.transitions.empty()) continue;
-            turn.threshold = NumberIn(Field(properties, "transitionthresholdangle"), 4096) * DegreesPerUnit;
-            turn.blend = NumberIn(Field(properties, "transitionblendtime"), turn.blend);
-            turn.switchShare = FlagIn(Field(properties, "m_bcanchoosenewtransition"), true) ? NumberIn(Field(properties, "m_fchoosenewtransitionpercent"), turn.switchShare) : 0;
-            return turn;
+            if (FlagIn(Field(node->properties, "m_bdisableallturning"), false) || FlagIn(Field(node->properties, "m_bdisablerotation"), false)) return {};
+            if (auto turn = TurnOf(file, reader, index); turn.Any()) return turn;
         }
+        return {};
+    }
+
+    // The one for out of combat, where the tree has one for each (TgAnimNodeBlendByCombat): Vora's.
+    ChampionMoves::TurnNames ReadCalmTurn(PackageFile& file, const Found& tree, TreeReader& reader) {
+        for (const int index : file.Inside(tree.index, "tganimnodeblendbycombat"))
+            for (const auto& child : reader.Children(index))
+                if (const auto* node = file.At(child.index); node && child.name == "noncombat" && node->className == "tganimturninplace") return TurnOf(file, reader, child.index);
         return {};
     }
 
@@ -2106,6 +2191,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             slots.stance = reader.Stance(idle);
             std::tie(slots.climb, slots.swappedClimb) = ReadClimb(file, reader, found->index);
             if (!hands) {
+                slots.calm = reader.Calm(idle);
                 ReadFlying(file, reader, found->index, slots);
                 std::set<int> seen;
                 CollectGaits(file, idle, {}, 0, seen, slots.gaits);
@@ -2219,6 +2305,13 @@ namespace MatchLedger::ChampionAssets::Detail {
 
                 for (std::size_t slot = 0; slot < slots.slotAims.size(); ++slot)
                     slots.slotAims[slot] = aimUnder(holderOf(static_cast<ChampionMoves::TreeSlot>(slot)).second);
+                // Vora's aims by a node of its own on each side of the combat node, Azaan's by the one above it on both.
+                const int combat = reader.CombatNode(idle);
+                int& standing = slots.slotAims[static_cast<std::size_t>(ChampionMoves::TreeSlot::Idle)];
+                slots.calmAim = aimUnder(reader.CombatSide(combat, "outofcombat"));
+                if (slots.calmAim < 0) slots.calmAim = standing;
+                if (const int own = aimUnder(reader.CombatSide(combat, "combat")); own >= 0) standing = own;
+
                 for (const int node : nodes) {
                     const auto children = reader.Children(node);
                     for (auto& own : slots.deviceSlots)
@@ -2232,6 +2325,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 slots.roll = ReadRoll(file, *found);
                 slots.spinners = ReadSpinners(file, *found);
                 slots.turn = ReadTurnInPlace(file, *found, reader);
+                slots.calm.turn = ReadCalmTurn(file, *found, reader);
                 ReadBodyPlays(file, *found, slots);
                 for (const int index : file.Inside(found->index, "tganimblendbyfire"))
                     for (const auto& child : reader.Children(index)) {

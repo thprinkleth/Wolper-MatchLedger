@@ -244,8 +244,9 @@ namespace MatchLedger::ChampionModel {
         // What the layers' parts are of, null for a pose without any, and how much the body goes each way, adding up to 1.
         std::shared_ptr<const BodyParts> bodyParts;
         std::array<float, BodyWay::Count> going{};
-        // Aim offsets over the layers' result, in order: the branch that plays and the one it blends from.
-        std::array<PoseAim, 2> aims;
+        // Aim offsets over the layers' result, in order: the stance's in combat and out of it and the one of the branch that
+        // plays, those that show first.
+        std::array<PoseAim, 3> aims;
         bool swappedWeapon = false; // The second of two weapons in one mesh.
         // A weapon that falls from dead hands is still there, unlike one thrown at someone.
         bool dying = false;

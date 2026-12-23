@@ -34,6 +34,14 @@ namespace MatchLedger::ChampionMoves {
     struct RunLeadIn {
         std::array<int, RunDirections> run{-1, -1, -1, -1, -1, -1, -1, -1};
         float blend = 0;
+        float rested = 0; // Only for a player who stood at least this many seconds before.
+    };
+
+    // The clips such a chain plays one after another before a stance's loop each time the player comes to stand in it. Empty
+    // for none.
+    struct Settling {
+        std::vector<int> clips;
+        float blend = 0; // Seconds, from each to what follows it.
     };
 
     // What a champion does while holding one weapon or form.
@@ -54,6 +62,7 @@ namespace MatchLedger::ChampionMoves {
         bool stunnedOnce = false;
         int climb = -1; // What the tree plays in PHYS_Custom: Koga's wall climb.
         Gait gait;
+        Settling settling;
         RunLeadIn leadIn;
         // In a tree with a run for each speed `run` is the slowest, and these take over one after another: Ruckus's.
         std::vector<FasterRun> fasterRuns;
@@ -100,8 +109,11 @@ namespace MatchLedger::ChampionMoves {
     struct StanceNames {
         std::string idle, takeOff, jumpUp, jumpDown, land;
         std::array<std::string, RunDirections> run;
+        std::vector<std::string> settling; // As Settling.
+        float settlingBlend = 0;
         std::array<std::string, RunDirections> leadIn; // As RunLeadIn.
         float leadInBlend = 0;
+        bool leadInRested = false; // Only for a player who stood for longer than the first of the settling clips.
         std::vector<std::array<std::string, RunDirections>> fasterRuns;
     };
 
@@ -454,6 +466,22 @@ namespace MatchLedger::ChampionMoves {
     using TurnNames = TurnInPlaceOf<std::string>;
     using TurnInPlace = TurnInPlaceOf<int>;
 
+    // What a champion stands, runs and jumps in while out of combat, where the tree keeps that apart
+    // (TgAnimNodeBlendByCombatWithTransition): Azaan comes down to the ground and Vora lets her scythe hang. The stance's
+    // idle is empty, or -1, for none.
+    template <typename StanceKind, typename Turn>
+    struct CalmOf {
+        StanceKind stance;
+        Turn turn;
+        float blend = 0; // Seconds, into it and out of it.
+        // Its settling and its lead-in are the way out of combat: they play once as that ends, not each time the player
+        // stands or sets off.
+        bool settlesOnce = false;
+    };
+
+    using CalmNames = CalmOf<StanceNames, TurnNames>;
+    using Calm = CalmOf<Stance, TurnInPlace>;
+
     // A blend of the tree over parts of the body (TgAnimBlendPerBone): its target goes over its source from these joints down.
     struct PartBlend {
         std::vector<std::string> joints;
@@ -514,6 +542,7 @@ namespace MatchLedger::ChampionMoves {
         bool read = false;
         std::array<SlotPlay, static_cast<std::size_t>(TreeSlot::Count)> plays;
         StanceNames stance; // What the idle slot plays.
+        CalmNames calm;     // Third person only.
         // Third person only: by the clip a stance runs straight ahead on.
         std::map<std::string, Gait> gaits;
         // Third person only: what the idle slot's speed node plays where its children are plain loops (AnimNodeBlendBySpeed),
@@ -551,6 +580,7 @@ namespace MatchLedger::ChampionMoves {
         // cannon leans her whole body by a profile of its own.
         std::vector<AimNames> aims;
         std::array<int, static_cast<std::size_t>(TreeSlot::Count)> slotAims{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+        int calmAim = -1; // The idle slot's out of combat.
         // Third person only: what of the body each slot's clips show on.
         std::vector<PartBlend> partBlends;
         std::vector<std::vector<BlendSides>> places;
@@ -768,6 +798,7 @@ namespace MatchLedger::ChampionMoves {
         Stance stance;
         // What a weapon swap changes to, as Koga's claws and Strix's pistol. Its run[0] is -1 when there is no swap.
         Stance swapped;
+        Calm calm; // Goes over `stance` out of combat.
         Soar soar;
         AbilityChains abilities;
         AbilityClips support; // What the support device's shots play (TreeSlot::Support).
@@ -791,6 +822,7 @@ namespace MatchLedger::ChampionMoves {
         // The aim offset each slot's branch of the tree plays through, as TreeSlots::slotAims: null for none. All null
         // where the tree's aim nodes couldn't be read, and the stance's aim clips then stand in.
         std::array<std::shared_ptr<const ChampionModel::AimProfile>, static_cast<std::size_t>(TreeSlot::Count)> aims;
+        std::shared_ptr<const ChampionModel::AimProfile> calmAim; // The idle slot's out of combat.
         bool aimsRead = false;
         // Where a clip for the upper body starts. -1 when the body has no spine, as Yagorath's.
         int upperBody = -1;

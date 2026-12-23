@@ -298,9 +298,9 @@ namespace MatchLedger::FightPose::Detail {
     // players back where the server has them again and again, which cancels out.
     inline constexpr float SurelyGoing = 60;
     Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, bool inAir = false);
-    // The times are the standing clip's and the run's, which counts from the end of the lead-in where the stance has one.
-    // Share is how far the stance has taken over from what the pose holds. `faster` holds how far the player is up to each
-    // of the stance's faster runs.
+    // The times are the standing clip's and the run's, each counted from the end of what the stance plays before it, where
+    // it has such clips. Share is how far the stance has taken over from what the pose holds. `faster` holds how far the
+    // player is up to each of the stance's faster runs.
     void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share = 1, std::span<const Running> faster = {});
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity.
     Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0);

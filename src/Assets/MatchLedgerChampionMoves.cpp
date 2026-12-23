@@ -554,6 +554,24 @@ namespace MatchLedger::ChampionMoves {
             return stance;
         }
 
+        TurnInPlace TurnWith(const ChampionModel::Clips& clips, const TurnNames& names) {
+            TurnInPlace turn{{}, names.threshold, names.blend, names.switchShare};
+            for (const auto& transition : names.transitions)
+                if (const int clip = clips.Find(transition.clip); clip >= 0) turn.transitions.push_back({transition.degrees, clip});
+            return turn;
+        }
+
+        Calm ReadCalm(const ChampionModel::Clips& clips, const CalmNames& names, const Stance& usual) {
+            Calm calm{TreeStance(clips, names.stance, usual), TurnWith(clips, names.turn), names.blend, names.settlesOnce};
+            if (calm.stance.idle < 0) return calm;
+            Settling& settling = calm.stance.settling;
+            settling.blend = names.stance.settlingBlend;
+            for (const std::string& name : names.stance.settling)
+                if (const int clip = clips.Find(name); clip >= 0) settling.clips.push_back(clip);
+            if (names.stance.leadInRested && !settling.clips.empty()) calm.stance.leadIn.rested = clips.all[static_cast<std::size_t>(settling.clips.front())].seconds;
+            return calm;
+        }
+
         TreePlays ReadTreePlays(const ChampionModel::Clips& clips, const TreeSlots& slots, const Stance& usual) {
             const auto find = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
             TreePlays plays;
@@ -627,7 +645,7 @@ namespace MatchLedger::ChampionMoves {
                     takeRun(faster.run, faster.gait);
             };
 
-            for (Stance* stance : {&moves.stance, &moves.swapped, &moves.tree.toggled.stance, &moves.tree.flying})
+            for (Stance* stance : {&moves.stance, &moves.swapped, &moves.calm.stance, &moves.tree.toggled.stance, &moves.tree.flying})
                 take(*stance);
             for (Stance& stance : moves.postures)
                 take(stance);
@@ -729,6 +747,7 @@ namespace MatchLedger::ChampionMoves {
         moves.aimsRead = !aims.empty();
         for (std::size_t slot = 0; slot < moves.aims.size(); ++slot)
             moves.aims[slot] = aimAt(slots.slotAims[slot]);
+        moves.calmAim = aimAt(slots.calmAim);
         for (DeviceSlot& slot : moves.deviceSlots)
             for (const auto& named : slots.deviceSlots)
                 if (named.equip == slot.equip) slot.aim = aimAt(named.aim);
@@ -741,6 +760,7 @@ namespace MatchLedger::ChampionMoves {
         moves.treePostures = ReadPostures(clips, slots);
         moves.tree = ReadTreePlays(clips, slots, moves.stance);
         if (moves.fireModes.empty()) TakeFireChain(moves.stance, moves.tree, clips, slots[TreeSlot::Fire]);
+        moves.calm = ReadCalm(clips, slots.calm, moves.stance);
         TakeGaits(moves, clips, slots.gaits);
         moves.fallBlends = slots.fallBlends;
         moves.roll = {slots.roll.joint.empty() ? -1 : clips.FindJoint(slots.roll.joint), slots.roll.axis, slots.roll.degreesPerSecond};
@@ -748,13 +768,7 @@ namespace MatchLedger::ChampionMoves {
             if (const int clip = clips.Find(name); clip >= 0) moves.roll.clips.push_back(clip);
         for (const SpinnerNames& names : slots.spinners)
             if (const int joint = clips.FindJoint(names.joint); joint >= 0 && (names.spinning || names.whileFiring)) moves.spinners.push_back({joint, names.axis, names.degreesPerSecond, names.whileFiring, names.spinUp, names.spinDown});
-        for (const auto& transition : slots.turn.transitions)
-            if (const int clip = clips.Find(transition.clip); clip >= 0) moves.turn.transitions.push_back({transition.degrees, clip});
-        if (moves.turn.Any()) {
-            moves.turn.threshold = slots.turn.threshold;
-            moves.turn.blend = slots.turn.blend;
-            moves.turn.switchShare = slots.turn.switchShare;
-        }
+        moves.turn = TurnWith(clips, slots.turn);
         moves.emote = clips.Find("emote");
         FindBodyPlays(moves, clips, slots);
         return moves;
