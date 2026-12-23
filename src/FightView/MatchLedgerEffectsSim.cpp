@@ -6,12 +6,15 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <variant>
+#include <vector>
 
 namespace MatchLedger::Effects {
     namespace {
         using Detail::Dot;
         using Detail::EndlessLife;
         using Detail::FloatAt;
+        using Detail::GameFrame;
         using Detail::LastSpawn;
         using Detail::Length;
         using Detail::LivesUntilStopped;
@@ -19,8 +22,10 @@ namespace MatchLedger::Effects {
         using Detail::MostBeams;
         using Detail::Never;
         using Detail::OneOffSpawning;
+        using Detail::Raises;
         using Detail::StopsAt;
         using Detail::Tau;
+        using Detail::Times;
         using Detail::Turn;
         using Detail::VectorAt;
         using Detail::LifeIntegralSteps;
@@ -51,11 +56,32 @@ namespace MatchLedger::Effects {
                 state = Hash(state + 0x6d2b79f5u);
                 return static_cast<float>(state >> 8) * (1.0f / 16777216.0f);
             }
-        };
 
-        Vec3 Times(Vec3 a, Vec3 b) {
-            return {a.x * b.x, a.y * b.y, a.z * b.z};
-        }
+            // Where in its ranges a curve's next value lies: each axis on its own (FRawDistribution::GetValue3Random).
+            Numbers For(const Curve& curve) {
+                Numbers numbers = Detail::Middle;
+                if (curve.op != 1)
+                    for (std::size_t axis = 0; axis < curve.width; ++axis)
+                        numbers[axis] = Next();
+                return numbers;
+            }
+
+            Vec3 Vector(const Curve& curve, float time, Vec3 otherwise) {
+                return VectorAt(curve, time, otherwise, For(curve));
+            }
+
+            float Float(const Curve& curve, float time, float otherwise) {
+                return FloatAt(curve, time, otherwise, For(curve));
+            }
+
+            // One value of each curve, added up.
+            Vec3 Sum(const std::vector<Curve>& curves, float time) {
+                Vec3 sum;
+                for (const Curve& curve : curves)
+                    sum = sum + Vector(curve, time, {});
+                return sum;
+            }
+        };
 
         Vec3 Cross(Vec3 a, Vec3 b) {
             return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
@@ -66,8 +92,10 @@ namespace MatchLedger::Effects {
             return length > 1e-6f ? a * (1 / length) : otherwise;
         }
 
+        // ---- Where an effect stands ----
+
         // An emitter's axes: x along where it faces or flies, y to its right and z up, as the game's rotations make them, each
-        // as long as the placement stretches it. Not square to each other through a lens.
+        // as long as a unit of the effect comes to in the world. Not square to each other through a lens.
         struct Basis {
             Vec3 at, x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1}, velocity;
             Vec3 ToWorld(Vec3 local) const {
@@ -141,11 +169,16 @@ namespace MatchLedger::Effects {
             return {carrier.at + turned(placement.at - now.at), turned(placement.forward), turned(placement.up)};
         }
 
-        // Through a lens narrower than the view's, looking along `ahead`: axes reach further across the view, not deeper.
-        void Widen(Basis& basis, float lens, Vec3 ahead) {
+        // Gives axes of a unit each the effect's size. Through a lens narrower than the view's, looking along `ahead`, they reach
+        // further across the view, not deeper.
+        void Enlarge(Basis& basis, const Placement& placement, Vec3 ahead) {
+            basis.x = basis.x * (placement.scale * placement.stretch.x);
+            basis.y = basis.y * (placement.scale * placement.stretch.y);
+            basis.z = basis.z * (placement.scale * placement.stretch.z);
+            if (placement.lens == 1) return;
             for (Vec3* axis : {&basis.x, &basis.y, &basis.z}) {
                 const Vec3 deep = ahead * Dot(*axis, ahead);
-                *axis = deep + (*axis - deep) * lens;
+                *axis = deep + (*axis - deep) * placement.lens;
             }
         }
 
@@ -157,22 +190,19 @@ namespace MatchLedger::Effects {
                 const auto between = [&on](Vec3 a, Vec3 b) { return a + (b - a) * on.share; };
                 Basis basis = Along(between(from.at, to.at), between(from.forward, to.forward), between(from.up, to.up));
                 if (on.lasts > 0) basis.velocity = (to.at - from.at) * (1 / on.lasts);
-                if (placement.lens != 1) Widen(basis, placement.lens, TurnTo(way.now, *on.to)(placement.lensAhead));
+                Enlarge(basis, placement, placement.lens != 1 ? TurnTo(way.now, *on.to)(placement.lensAhead) : Vec3{});
                 return basis;
             }
             if (!placement.flight) {
                 Basis basis = Along(placement.at, placement.forward, placement.up);
-                basis.x = basis.x * placement.stretch.x;
-                basis.y = basis.y * placement.stretch.y;
-                basis.z = basis.z * placement.stretch.z;
-                if (placement.lens != 1) Widen(basis, placement.lens, placement.lensAhead);
+                Enlarge(basis, placement, placement.lensAhead);
                 return basis;
             }
             const ShotFlight::Flight& flight = *placement.flight;
             time += placement.flightFrom;
             const float clamped = std::clamp(time, 0.0f, flight.ends);
             const auto state = ShotFlight::StateAt(flight, clamped);
-            Vec3 velocity = Of(state.velocity);
+            const Vec3 velocity = Of(state.velocity);
             // Lying still or gone, it keeps facing the way it last flew.
             Vec3 facing = velocity;
             if (Length(facing) < 1) {
@@ -181,57 +211,159 @@ namespace MatchLedger::Effects {
             }
             Basis basis = Along(Of(state.at), Length(facing) < 1 ? placement.forward : facing);
             basis.velocity = time < flight.ends ? velocity : Vec3{};
+            Enlarge(basis, placement, placement.lensAhead);
             return basis;
         }
 
-        // ---- Playing back ----
+        // An effect as its particles are worked out.
+        struct Scene {
+            const System& system;
+            const Placement& placement;
+            Frame& frame;
+            Relation relation = Relation::Enemy; // Whose emitters it runs.
+            float systemDelay = 0;
+            const ShotFlight::Collision* world = nullptr;
+            Basis now; // As it stands at its age.
+            // What a unit of a sprite's, ribbon's or beam's size comes to in the world: the size of the axes, times the effect's
+            // own once more through a lens, whichever way the particle faces.
+            Vec3 scale;
 
-        // The time between two frames of the game: a fast PC's, as a recording doesn't hold the match's.
-        constexpr float GameFrame = 0.001f;
-
-        struct Particle {
-            float lived = 0; // The share of its life behind it.
-            Vec3 at, velocity;
-            Vec3 step; // How far it went in the game's last frame.
-            Vec3 size;
-            std::array<float, 4> color{1, 1, 1, 1}, dynamic{1, 1, 1, 1};
-            float rotation = 0;
-            std::uint16_t frame = 0, nextFrame = 0;
-            float frameBlend = 0;
-            Vec3 meshTurns;
+            Basis At(float time) const {
+                return time != placement.age && (placement.flight || placement.carriedBy) ? BasisAt(placement, time) : now;
+            }
         };
 
-        bool Shows(const Emitter& emitter, Relation relation) {
-            if (!emitter.channels) return true;
-            const auto bit = relation == Relation::Owner ? Channel::Owner : relation == Relation::Friendly ? Channel::Friendly : Channel::Enemy;
-            return (emitter.channels & static_cast<std::uint8_t>(bit)) != 0;
+        // An emitter running in one.
+        struct Instance {
+            const Scene& scene;
+            std::uint32_t index;
+            const Emitter& emitter;
+        };
+
+        Instance InstanceOf(const Scene& scene, std::size_t index) {
+            return {scene, static_cast<std::uint32_t>(index), scene.system.emitters[index]};
         }
 
-        // A point of a sphere or cylinder primitive, in the emitter's axes, and the way out from its middle.
-        Vec3 SpherePoint(const Emitter::Sphere& sphere, Random& random, float loopTime, Vec3& outward) {
-            float d[3];
-            for (int axis = 0; axis < 3; ++axis) {
-                d[axis] = random.Next() * 2 - 1;
-                if (!sphere.positive[axis] && d[axis] > 0) d[axis] = -d[axis];
-                if (!sphere.negative[axis] && d[axis] < 0) d[axis] = -d[axis];
-                if (!sphere.positive[axis] && !sphere.negative[axis]) d[axis] = 0;
+        // What a module gives along the effect's axes, or the world's, in its emitter's space.
+        Vec3 InSpace(const Emitter& emitter, const Basis& axes, Vec3 v, bool inWorld) {
+            if (inWorld != emitter.localSpace) return v;
+            return emitter.localSpace ? axes.ToLocal(v) : axes.ToWorld(v);
+        }
+
+        Vec3 PlaceInWorld(const Emitter& emitter, const Basis& axes, Vec3 at) {
+            return emitter.localSpace ? axes.at + axes.ToWorld(at) : at;
+        }
+
+        // ---- Where particles start and how they fly ----
+
+        // Every particle an emitter has made that may still be alive, and those up to Emitter::askedFor seconds older.
+        const std::vector<Birth>& BirthsOf(const Instance& instance);
+        // A particle at a moment, for what starts on it or answers what happens to it.
+        Motion SourceAt(const Instance& instance, const Birth& birth, float at);
+
+        // Runs the modules that place a particle as it is born and set it going, each going on from where the ones before it
+        // left it.
+        struct Starting {
+            const Instance& instance;
+            const Birth& birth;
+            const Basis& axes; // As the effect stood then.
+            Random& random;
+            Motion motion;
+
+            Vec3 Placed(Vec3 v) const {
+                return InSpace(instance.emitter, axes, v, false);
             }
-            outward = Normal({d[0], d[1], d[2]}, {0, 0, 1});
-            const float radius = FloatAt(sphere.radius, loopTime, random.Next(), 0);
-            const float reach = sphere.surfaceOnly ? radius : radius * std::cbrt(random.Next());
-            return VectorAt(sphere.startLocation, loopTime, random.Next(), {}) + outward * reach;
-        }
 
-        Vec3 CylinderPoint(const Emitter::Cylinder& cylinder, Random& random, float loopTime, Vec3& outward) {
-            const float angle = random.Next() * Tau, radius = FloatAt(cylinder.radius, loopTime, random.Next(), 0) * (cylinder.surfaceOnly ? 1 : std::sqrt(random.Next()));
-            const float height = FloatAt(cylinder.height, loopTime, random.Next(), 0) * (random.Next() - 0.5f);
-            const float c = std::cos(angle) * radius, s = std::sin(angle) * radius;
-            Vec3 point = cylinder.axis == 0 ? Vec3{height, c, s} : cylinder.axis == 1 ? Vec3{c, height, s} : Vec3{c, s, height};
-            Vec3 across = point;
-            (cylinder.axis == 0 ? across.x : cylinder.axis == 1 ? across.y : across.z) = 0;
-            outward = Normal(across, {1, 0, 0});
-            return VectorAt(cylinder.startLocation, loopTime, random.Next(), {}) + point;
-        }
+            void operator()(const Emitter::Location& location) {
+                motion.at = motion.at + Placed(random.Vector(location.at, birth.loopTime, {}));
+            }
+
+            void operator()(const Emitter::Velocity& velocity) {
+                const Vec3 away = Normal(instance.emitter.localSpace ? motion.at : motion.at - axes.at, {});
+                const Vec3 speed = InSpace(instance.emitter, axes, random.Vector(velocity.speed, birth.loopTime, {}), velocity.inWorld);
+                motion.velocity = motion.velocity + speed + away * random.Float(velocity.radial, birth.loopTime, 0);
+            }
+
+            void operator()(const Emitter::ParentVelocity& parent) {
+                const Vec3 speed = InSpace(instance.emitter, axes, axes.velocity, true);
+                motion.velocity = motion.velocity + Times(speed, random.Vector(parent.share, birth.loopTime, {1, 1, 1}));
+            }
+
+            void operator()(const Emitter::Sphere& sphere) {
+                const Vec3 unit = Unit(sphere.shape);
+                // Of the cube the numbers fill, what lies outside the ball is brought to its surface: near half of the particles.
+                const bool onSurface = sphere.shape.surfaceOnly || Dot(unit, unit) > 1;
+                Add(sphere.shape, (onSurface ? Normal(unit, {}) : unit) * random.Float(sphere.radius, birth.loopTime, 0), nullptr);
+            }
+
+            void operator()(const Emitter::Cylinder& cylinder) {
+                constexpr int MostTries = 51; // The engine's, to find a point in the circle.
+                Vec3 out;
+                float Vec3::* const across[2] = {cylinder.axis == 0 ? &Vec3::y : &Vec3::x, cylinder.axis == 2 ? &Vec3::y : &Vec3::z};
+                float Vec3::* const along = cylinder.axis == 0 ? &Vec3::x : cylinder.axis == 1 ? &Vec3::y : &Vec3::z;
+                float reach = 0;
+                for (int tries = 0; tries < MostTries; ++tries) {
+                    out = Unit(cylinder.shape);
+                    reach = std::hypot(out.*across[0], out.*across[1]);
+                    if (reach <= 1) break;
+                }
+
+                float radius = random.Float(cylinder.radius, birth.loopTime, 0);
+                const float height = random.Float(cylinder.height, birth.loopTime, 0) / 2;
+                // One without a height is filled even where only its surface is asked for.
+                if ((cylinder.shape.surfaceOnly && height != 0) || reach > 1) radius = reach > 0 ? radius / reach : 0;
+                for (float Vec3::* const axis : across)
+                    out.*axis *= radius;
+                out.*along *= height;
+                Add(cylinder.shape, out, &cylinder);
+            }
+
+            void operator()(const Emitter::OnOther& on) {
+                if (on.emitter < 0) return;
+                const Instance other = InstanceOf(instance.scene, static_cast<std::size_t>(on.emitter));
+                const std::vector<Birth>& births = BirthsOf(other);
+                // The game works through an effect's emitters in their order: those before this one have made theirs of that moment.
+                const bool before = other.index < instance.index;
+                const auto alive = [&](const Birth& each) { return (before ? each.born <= birth.born : each.born < birth.born) && birth.born < each.born + each.life; };
+                const auto count = std::count_if(births.begin(), births.end(), alive);
+                if (!count) return;
+                constexpr std::uint32_t Counted = 0xffff; // The bits of an index that count a loop's or a rate's particles.
+                auto left = on.inTurn ? (birth.index & Counted) % count : (std::min)(static_cast<std::ptrdiff_t>(random.Next() * static_cast<float>(count)), count - 1);
+                const auto picked = std::find_if(births.begin(), births.end(), [&](const Birth& each) { return alive(each) && left-- == 0; });
+                const Motion found = SourceAt(other, *picked, birth.born);
+                motion.velocity = motion.velocity + found.velocity * on.velocityShare;
+                if (other.emitter.localSpace == instance.emitter.localSpace)
+                    motion.at = found.at;
+                else
+                    motion.at = instance.emitter.localSpace ? axes.ToLocal(found.at - axes.at) : PlaceInWorld(other.emitter, axes, found.at);
+            }
+
+        private:
+            // A point of the cube around a middle, on the sides the shape reaches to.
+            Vec3 Unit(const Emitter::Shape& shape) {
+                Numbers unit{};
+                for (std::size_t axis = 0; axis < unit.size(); ++axis) {
+                    const float number = random.Next();
+                    if (shape.positive[axis] && shape.negative[axis])
+                        unit[axis] = number * 2 - 1;
+                    else if (shape.positive[axis] || shape.negative[axis])
+                        unit[axis] = shape.positive[axis] ? number : -number;
+                }
+                return {unit[0], unit[1], unit[2]};
+            }
+
+            // Moves on by a shape's middle and a point that far out from it, and gives the speed that has.
+            void Add(const Emitter::Shape& shape, Vec3 out, const Emitter::Cylinder* cylinder) {
+                const Vec3 middle = random.Vector(shape.startLocation, birth.loopTime, {});
+                const Vec3 placed = Placed(middle + out);
+                motion.at = motion.at + placed;
+                if (!shape.velocity) return;
+                const bool turnsMiddle = cylinder && cylinder->turnsMiddle;
+                Vec3 away = placed - (turnsMiddle ? Placed(middle) : middle);
+                if (cylinder && cylinder->acrossOnly && (instance.emitter.localSpace || !turnsMiddle)) (cylinder->axis == 0 ? away.x : cylinder->axis == 1 ? away.y : away.z) = 0;
+                motion.velocity = motion.velocity + away * random.Float(shape.velocityScale, birth.loopTime, 1);
+            }
+        };
 
         // A life integral (Emitter::velocityLifeIntegral and the like) at a share of life; that share itself for none.
         Vec3 IntegralAt(const std::vector<std::array<float, 3>>& integral, float life) {
@@ -239,8 +371,8 @@ namespace MatchLedger::Effects {
             const float scaled = std::clamp(life, 0.0f, 1.0f) * LifeIntegralSteps;
             const int i = (std::min)(static_cast<int>(scaled), LifeIntegralSteps - 1);
             const float mix = scaled - static_cast<float>(i);
-            const auto& a = integral[i];
-            const auto& b = integral[i + 1];
+            const auto& a = integral[static_cast<std::size_t>(i)];
+            const auto& b = integral[static_cast<std::size_t>(i) + 1];
             return {a[0] + (b[0] - a[0]) * mix, a[1] + (b[1] - a[1]) * mix, a[2] + (b[2] - a[2]) * mix};
         }
 
@@ -248,225 +380,213 @@ namespace MatchLedger::Effects {
         // as the engine scales the rate each tick. An endless particle stays at the start of its life.
         Vec3 RateSeconds(const Curve& multiplier, const std::vector<std::array<float, 3>>& integral, bool endless, float age, float life) {
             if (!multiplier.Present()) return {age, age, age};
-            if (endless) return VectorAt(multiplier, 0, 0.5f, {1, 1, 1}) * age;
+            if (endless) return VectorAt(multiplier, 0, {1, 1, 1}) * age;
             return IntegralAt(integral, age / life) * life;
         }
 
-        // The seconds a particle lives, the first thing its random numbers decide.
-        float LifeOf(const Emitter& emitter, const Placement& placement, Random& random, float loopTime) {
-            if (LivesUntilStopped(emitter, placement)) return Never;
-            if (emitter.endless) return EndlessLife;
+        // The seconds a particle lives.
+        float LifeOf(const Instance& instance, std::uint32_t index, float loopTime) {
+            if (LivesUntilStopped(instance.emitter, instance.scene.placement)) return Never;
+            if (instance.emitter.endless) return EndlessLife;
+            Random random(instance.scene.placement.seed ^ 0x2545f491u, instance.index, index);
             float life = 0;
-            for (const Curve& lifetime : emitter.lifetimes)
-                life += FloatAt(lifetime, loopTime, random.Next(), 0);
+            for (const Curve& lifetime : instance.emitter.lifetimes)
+                life += random.Float(lifetime, loopTime, 0);
             return life;
         }
 
-        // A particle born `loopTime` into its loop at `born` seconds into the effect, at the effect's `now`: where the
-        // emitter was then, or at `origin` in the world for one made where another emitter's particle was. `startedAt`, when
-        // given, is where in the world it was born, as it stands now for a local emitter.
-        std::optional<Particle> Evaluate(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, std::uint32_t index, float born, float loopTime, float now, const Vec3* origin = nullptr, Vec3* startedAt = nullptr) {
-            Random random(placement.seed, emitterIndex, index);
-            const float age = now - born;
-            const float life = LifeOf(emitter, placement, random, loopTime);
-            const bool untilStopped = LivesUntilStopped(emitter, placement);
-            if (age < 0 || life <= 0 || age >= life || (untilStopped && now >= placement.activeFor)) return std::nullopt;
+        Random RandomOf(const Instance& instance, const Birth& birth) {
+            return Random(instance.scene.placement.seed, instance.index, birth.index);
+        }
+
+        // Where a particle is at a moment and how fast it goes, by its random numbers' first: what the engine's modules add up to
+        // over its frames. Without what orbits add, which only its drawing knows of.
+        Motion MotionAt(const Instance& instance, const Birth& birth, float at, Random& random) {
+            const Emitter& emitter = instance.emitter;
+            const Basis axes = instance.scene.At(birth.born);
+            Starting starting{instance, birth, axes, random, birth.from ? *birth.from : Motion{emitter.localSpace ? Vec3{} : axes.at, {}}};
+            for (const auto& start : emitter.starts)
+                std::visit(starting, start);
+
+            const Motion& start = starting.motion;
+            const float age = at - birth.born;
             // The engine holds an endless particle at the start of its life.
-            const float relative = emitter.endless ? 0 : age / life;
-            const float scale = placement.scale;
-            Particle particle;
-            particle.lived = relative;
-            const Basis spawned = BasisAt(placement, emitter.localSpace ? now : born);
-
-            Vec3 offset{};
-            for (const Curve& location : emitter.startLocations)
-                offset = offset + VectorAt(location, loopTime, random.Next(), {});
-            Vec3 outward{0, 0, 1};
-            Vec3 velocity = VectorAt(emitter.startVelocity, loopTime, random.Next(), {});
-            for (const auto& sphere : emitter.spheres) {
-                Vec3 out;
-                offset = offset + SpherePoint(sphere, random, loopTime, out);
-                outward = out;
-                if (sphere.velocity) velocity = velocity + out * FloatAt(sphere.velocityScale, loopTime, random.Next(), 1);
-            }
-            for (const auto& cylinder : emitter.cylinders) {
-                Vec3 out;
-                offset = offset + CylinderPoint(cylinder, random, loopTime, out);
-                outward = out;
-                if (cylinder.velocity) velocity = velocity + out * FloatAt(cylinder.velocityScale, loopTime, random.Next(), 1);
-            }
-            if (emitter.radialVelocity.Present()) velocity = velocity + Normal(offset, outward) * FloatAt(emitter.radialVelocity, loopTime, random.Next(), 0);
-            if (origin && scale != 0) {
-                // In the emitter's axes as it stood then, as the offsets above are.
-                const Basis then = emitter.localSpace ? BasisAt(placement, born) : spawned;
-                offset = offset + then.ToLocal(*origin - then.at) * (1 / scale);
-            }
-
-            // Worked out in the emitter's axes for a local emitter, in the world's for any other. A local emitter's modules that
-            // work in the world still do: a velocity in the world (ParticleModuleVelocity's bInWorldSpace) turned into its
-            // axes as they stood at the birth, as the engine's, and an acceleration in the world (bAlwaysInWorldSpace) added in
-            // the world after them. The engine turns each frame's acceleration into that frame's axes, the same while the
-            // socket keeps its turn.
-            const auto toSpace = [&](Vec3 v, bool inWorld) { return emitter.localSpace ? v : inWorld ? v : spawned.ToWorld(v); };
-            Vec3 worldShift;
-            Vec3 worldVelocity;
-            Vec3 start = emitter.localSpace ? offset * scale : spawned.at + spawned.ToWorld(offset) * scale;
-            if (startedAt) *startedAt = emitter.localSpace ? spawned.at + spawned.ToWorld(start) : start;
-            Vec3 moving = (emitter.localSpace && emitter.velocityInWorld ? BasisAt(placement, born).ToLocal(velocity) : toSpace(velocity, emitter.velocityInWorld)) * scale;
-            if (emitter.inheritVelocity.Present() && !emitter.localSpace) moving = moving + Times(spawned.velocity, VectorAt(emitter.inheritVelocity, loopTime, random.Next(), {1, 1, 1}));
-            // The engine scales a particle's whole speed over its life, what accelerations have added to it as well. One with no
-            // end to its life stays at the start of it.
-            const bool held = emitter.endless || untilStopped;
-            const Vec3 share = emitter.velocityLifeAbsolute ? Vec3{1, 1, 1} : VectorAt(emitter.velocityLife, held ? 0 : relative, 0.5f, {1, 1, 1});
-            const Vec3 sped = held || emitter.accelerationReach.empty() ? share * (0.5f * age * age) : IntegralAt(emitter.accelerationReach, relative) * (life * life);
-            const Vec3 acceleration = VectorAt(emitter.acceleration, loopTime, random.Next(), {}) * scale;
-            Vec3 at = start;
-            Vec3 velocityNow;
-            if (emitter.localSpace && emitter.accelerationInWorld) {
-                worldShift = Times(acceleration, sped);
-                worldVelocity = Times(acceleration, share) * age;
-            } else {
-                const Vec3 pull = toSpace(acceleration, emitter.accelerationInWorld);
-                at = at + Times(pull, sped);
-                velocityNow = Times(pull, share) * age;
-            }
-            if (emitter.velocityLife.Present() && emitter.velocityLifeAbsolute) {
-                const Vec3 absolute = toSpace(VectorAt(emitter.velocityLife, relative, random.Next(), {}), false) * scale;
-                at = at + absolute * age;
-                velocityNow = velocityNow + absolute;
-            } else {
-                at = at + Times(moving, held ? share * age : IntegralAt(emitter.velocityLifeIntegral, relative) * life);
-                velocityNow = velocityNow + Times(moving, share);
-            }
-            if (!emitter.accelerationLifeSpeed.empty()) {
-                const Vec3 first = VectorAt(emitter.accelerationLife, 0, 0.5f, {});
-                const Vec3 gained = Times(held ? first * age : IntegralAt(emitter.accelerationLifeSpeed, relative) * life, share);
-                const Vec3 reached = held ? Times(first, share) * (0.5f * age * age) : IntegralAt(emitter.accelerationLifeReach, relative) * (life * life);
-                if (emitter.localSpace && emitter.accelerationLifeInWorld) {
-                    worldShift = worldShift + reached * scale;
-                    worldVelocity = worldVelocity + gained * scale;
-                } else {
-                    at = at + toSpace(reached, emitter.accelerationLifeInWorld) * scale;
-                    velocityNow = velocityNow + toSpace(gained, emitter.accelerationLifeInWorld) * scale;
-                }
-            }
+            const float lived = emitter.endless ? 0 : age / birth.life;
             if (emitter.directLocation.Present()) {
-                // The engine's module puts the particle here every tick, whatever else moved it.
                 constexpr float Step = 0.02f;
-                const float pick = random.Next();
-                const Vec3 here = VectorAt(emitter.directLocation, relative, pick, {});
-                const Vec3 moving = emitter.endless ? Vec3{} : (VectorAt(emitter.directLocation, relative + Step, pick, {}) - here) * (1 / (Step * life));
-                const Vec3 added = VectorAt(emitter.directOffset, loopTime, random.Next(), {});
-                if (emitter.localSpace) {
-                    at = (here + added) * scale;
-                    velocityNow = moving * scale;
-                    worldShift = {};
-                    worldVelocity = {};
-                } else {
-                    const Basis carried = BasisAt(placement, now);
-                    at = carried.at + (carried.ToWorld(here) + added) * scale;
-                    velocityNow = carried.ToWorld(moving) * scale;
-                }
+                const Numbers numbers = random.For(emitter.directLocation);
+                const Vec3 here = VectorAt(emitter.directLocation, lived, {}, numbers);
+                const Vec3 way = emitter.endless ? Vec3{} : (VectorAt(emitter.directLocation, lived + Step, {}, numbers) - here) * (1 / (Step * birth.life));
+                const Vec3 added = random.Vector(emitter.directOffset, birth.loopTime, {});
+                if (emitter.localSpace) return {here + added, way};
+                const Basis carried = instance.scene.At(at);
+                return {carried.at + carried.ToWorld(here) + added, carried.ToWorld(way)};
             }
-            Vec3 orbited;
-            if (emitter.orbitOffset.Present()) {
-                const Vec3 orbit = VectorAt(emitter.orbitOffset, loopTime, random.Next(), {});
-                const Vec3 turns = VectorAt(emitter.orbitRotation, loopTime, random.Next(), {});
-                const Vec3 rate = VectorAt(emitter.orbitRotationRate, loopTime, random.Next(), {});
-                const Vec3 turned = Turn(orbit, turns + rate * age) * scale;
-                at = at + (emitter.localSpace ? turned : spawned.ToWorld(turned));
-                orbited = spawned.ToWorld(turned - Turn(orbit, turns + rate * (age - GameFrame)) * scale);
-            }
-            if (emitter.localSpace) {
-                at = spawned.at + spawned.ToWorld(at) + worldShift;
-                velocityNow = spawned.ToWorld(velocityNow) + worldVelocity;
-            }
-            particle.at = at;
-            particle.velocity = velocityNow;
-            particle.step = velocityNow * GameFrame + orbited;
 
-            Vec3 base = VectorAt(emitter.startSize, loopTime, random.Next(), {1, 1, 1}) * scale;
-            // A mesh takes the stretch from the axes it stands in. The rest keeps its shape through a lens: as wide and as high
-            // as the lens makes the emitter's x and y axes, whichever way the particle faces.
-            if (emitter.kind != Kind::Mesh) base = Times(base, placement.lens == 1 ? placement.stretch : Vec3{Length(spawned.x), Length(spawned.y), Length(spawned.z)});
+            // Only a local emitter's is turned: the engine adds any other's as it stands, whatever the effect's turn and size.
+            const auto pulled = [&](Vec3 pull, bool inWorld) { return emitter.localSpace && inWorld ? instance.scene.At(at).ToLocal(pull) : pull; };
+            Vec3 pull;
+            for (const Emitter::Acceleration& acceleration : emitter.accelerations)
+                pull = pull + pulled(random.Vector(acceleration.by, birth.loopTime, {}), acceleration.inWorld);
+
+            // How far a speed of one and a pull of one have carried it, and what is left of its speed, by the multiplier over its
+            // life. The engine turns that, too, as if it were a speed: its axes trade places as the effect turns.
+            const float squared = age * age / 2;
+            Vec3 bySpeed{age, age, age}, byPull{squared, squared, squared}, left{1, 1, 1}, turnedOnes{1, 1, 1};
+            if (emitter.velocityLife.Present()) {
+                const auto turned = [&](Vec3 by) { return InSpace(emitter, axes, by, emitter.velocityLifeInWorld); };
+                left = turned(VectorAt(emitter.velocityLife, lived, {1, 1, 1}));
+                bySpeed = emitter.endless ? left * age : turned(IntegralAt(emitter.velocityLifeIntegral, lived)) * birth.life;
+                byPull = emitter.endless ? left * squared : turned(IntegralAt(emitter.accelerationReach, lived)) * (birth.life * birth.life);
+                turnedOnes = turned(turnedOnes);
+            }
+
+            Motion motion{start.at + Times(start.velocity, bySpeed) + Times(pull, byPull), start.velocity + pull * age};
+            if (emitter.accelerationLife.Present()) {
+                const Vec3 first = VectorAt(emitter.accelerationLife, 0, {});
+                const Vec3 gained = emitter.endless ? first * age : IntegralAt(emitter.accelerationLifeSpeed, lived) * birth.life;
+                const Vec3 reached = emitter.endless ? Times(first, byPull) : Times(IntegralAt(emitter.accelerationLifeReach, lived), turnedOnes) * (birth.life * birth.life);
+                motion.velocity = motion.velocity + pulled(gained, emitter.accelerationLifeInWorld);
+                motion.at = motion.at + pulled(reached, emitter.accelerationLifeInWorld);
+            }
+            motion.velocity = Times(motion.velocity, left);
+            return motion;
+        }
+
+        // ---- Particles as they are drawn ----
+
+        struct Particle {
+            float lived = 0; // The share of its life behind it.
+            Vec3 at;         // In the world.
+            Vec3 velocity;   // In its emitter's space.
+            Vec3 step;       // How far it went in the world in the game's last frame.
+            Vec3 size;       // In the effect's units.
+            std::array<float, 4> color{1, 1, 1, 1}, dynamic{1, 1, 1, 1};
+            float rotation = 0;
+            std::uint16_t frame = 0, nextFrame = 0;
+            float frameBlend = 0;
+            Vec3 meshTurns;
+        };
+
+        // A particle's size and colour, by its emitter's modules in their order. Without a size of its own it has none.
+        void Shade(const Emitter& emitter, float loopTime, Random& random, Particle& particle) {
+            const float lived = particle.lived;
+            const Vec3 base = random.Sum(emitter.startSizes, loopTime);
             Vec3 size = base;
-            Vec3 color = VectorAt(emitter.startColor, loopTime, random.Next(), {1, 1, 1});
-            float alpha = FloatAt(emitter.startAlpha, loopTime, random.Next(), 1);
+            Vec3 color = random.Vector(emitter.startColor, loopTime, {1, 1, 1});
+            float alpha = random.Float(emitter.startAlpha, loopTime, 1);
             for (const Step& step : emitter.steps) {
                 switch (step.what) {
                     case Step::What::SizeMultiplyLife: {
-                        const Vec3 by = VectorAt(step.value, relative, random.Next(), {1, 1, 1});
+                        const Vec3 by = random.Vector(step.value, lived, {1, 1, 1});
                         if (step.axes[0]) size.x *= by.x;
                         if (step.axes[1]) size.y *= by.y;
                         if (step.axes[2]) size.z *= by.z;
                         break;
                     }
                     case Step::What::SizeScale: {
-                        const Vec3 by = VectorAt(step.value, relative, random.Next(), {1, 1, 1});
+                        const Vec3 by = random.Vector(step.value, lived, {1, 1, 1});
                         size = {step.axes[0] ? base.x * by.x : size.x, step.axes[1] ? base.y * by.y : size.y, step.axes[2] ? base.z * by.z : size.z};
                         break;
                     }
                     case Step::What::SizeMultiplyVelocity: {
-                        // The speed and the caps in the emitter's own units, as the engine's are; the size here is scaled.
-                        const float unscaled = scale != 0 ? scale : 1;
-                        const Vec3 by = VectorAt(step.value, relative, random.Next(), {1, 1, 1}) * (Length(velocityNow) / unscaled);
+                        const Vec3 by = random.Vector(step.value, lived, {1, 1, 1}) * Length(particle.velocity);
                         float* const axes[3] = {&size.x, &size.y, &size.z};
                         const float times[3] = {by.x, by.y, by.z};
                         for (std::size_t axis = 0; axis < 3; ++axis) {
                             if (!step.axes[axis]) continue;
                             float& value = *axes[axis];
                             value *= times[axis];
-                            if (step.lowest[axis] > 0) value = (std::max)(value, step.lowest[axis] * unscaled);
-                            if (step.highest[axis] > 0) value = (std::min)(value, step.highest[axis] * unscaled);
+                            if (step.lowest[axis] > 0) value = (std::max)(value, step.lowest[axis]);
+                            if (step.highest[axis] > 0) value = (std::min)(value, step.highest[axis]);
                         }
                         break;
                     }
                     case Step::What::ColorOverLife:
-                        color = VectorAt(step.value, relative, random.Next(), color);
-                        alpha = FloatAt(step.alpha, relative, random.Next(), alpha);
+                        color = random.Vector(step.value, lived, color);
+                        alpha = random.Float(step.alpha, lived, alpha);
                         break;
                     case Step::What::ColorScaleOverLife:
-                        color = Times(color, VectorAt(step.value, relative, random.Next(), {1, 1, 1}));
-                        alpha *= FloatAt(step.alpha, relative, random.Next(), 1);
+                        color = Times(color, random.Vector(step.value, lived, {1, 1, 1}));
+                        alpha *= random.Float(step.alpha, lived, 1);
                         break;
                 }
             }
             particle.size = size;
-            const float fade = placement.fade;
-            particle.color = {color.x * fade, color.y * fade, color.z * fade, alpha * fade};
-            const float rate = FloatAt(emitter.rotationRate, loopTime, random.Next(), 0);
-            particle.rotation = (FloatAt(emitter.startRotation, loopTime, random.Next(), 0) + rate * RateSeconds(emitter.rotationRateLife, emitter.rotationLifeIntegral, emitter.endless, age, life).x) * Tau;
+            particle.color = {color.x, color.y, color.z, alpha};
+        }
+
+        // Which of its image's frames a particle shows.
+        void PickFrame(const Emitter& emitter, float age, Random& random, Particle& particle) {
             const int frames = emitter.framesX * emitter.framesY;
-            if (frames > 1) {
-                const float pick = random.Next();
-                const bool film = emitter.movieRate.Present() && !emitter.randomFrame;
-                float chosen = 0;
-                if (film) {
-                    const float first = emitter.movieStart < 0 ? std::floor(pick * frames) : static_cast<float>(emitter.movieStart);
-                    chosen = std::fmod(first + age * (std::max)(FloatAt(emitter.movieRate, relative, random.Next(), 0), 0.0f), static_cast<float>(frames));
-                } else {
-                    chosen = std::clamp(emitter.randomFrame ? pick * frames : FloatAt(emitter.subImage, relative, pick, 0), 0.0f, static_cast<float>(frames - 1));
-                }
-                particle.frame = static_cast<std::uint16_t>(chosen);
-                // A film runs on from its last image into its first.
-                particle.nextFrame = static_cast<std::uint16_t>(film ? (static_cast<int>(chosen) + 1) % frames : (std::min)(static_cast<int>(chosen) + 1, frames - 1));
-                particle.frameBlend = emitter.blendFrames ? chosen - std::floor(chosen) : 0;
-                if (!emitter.blendFrames) particle.nextFrame = particle.frame;
+            if (frames <= 1) return;
+            const float pick = random.Next();
+            const bool film = emitter.movieRate.Present() && !emitter.randomFrame;
+            float chosen = 0;
+            if (film) {
+                const float first = emitter.movieStart < 0 ? std::floor(pick * static_cast<float>(frames)) : static_cast<float>(emitter.movieStart);
+                chosen = std::fmod(first + age * (std::max)(random.Float(emitter.movieRate, particle.lived, 0), 0.0f), static_cast<float>(frames));
+            } else {
+                chosen = std::clamp(emitter.randomFrame ? pick * static_cast<float>(frames) : FloatAt(emitter.subImage, particle.lived, 0, {pick}), 0.0f, static_cast<float>(frames - 1));
             }
-            particle.meshTurns = VectorAt(emitter.meshRotation, loopTime, random.Next(), {}) + Times(VectorAt(emitter.meshRotationRate, loopTime, random.Next(), {}), RateSeconds(emitter.meshRotationRateLife, emitter.meshRotationLifeIntegral, emitter.endless, age, life));
-            if (emitter.dynamic) {
-                for (std::size_t i = 0; i < emitter.dynamicParameters.size(); ++i) {
-                    const DynamicParameter& parameter = emitter.dynamicParameters[i];
-                    // Emitter time is the time into its loop; spawn-only values are those at birth.
-                    const float when = parameter.emitterTime ? (parameter.spawnOnly ? loopTime : loopTime + age) : (parameter.spawnOnly ? 0 : relative);
-                    const float value = FloatAt(parameter.value, when, random.Next(), 1);
-                    using From = DynamicParameter::From;
-                    const float velocity = parameter.from == From::VelocityX ? velocityNow.x : parameter.from == From::VelocityY ? velocityNow.y : parameter.from == From::VelocityZ ? velocityNow.z : Length(velocityNow);
-                    particle.dynamic[i] = parameter.from == From::Value ? value : parameter.scaleVelocity ? velocity * value : velocity;
-                }
+            particle.frame = static_cast<std::uint16_t>(chosen);
+            // A film runs on from its last image into its first.
+            particle.nextFrame = static_cast<std::uint16_t>(film ? (static_cast<int>(chosen) + 1) % frames : (std::min)(static_cast<int>(chosen) + 1, frames - 1));
+            particle.frameBlend = emitter.blendFrames ? chosen - std::floor(chosen) : 0;
+            if (!emitter.blendFrames) particle.nextFrame = particle.frame;
+        }
+
+        // What the emitter hands its material for a particle.
+        void SetDynamic(const Emitter& emitter, float loopTime, float age, Random& random, Particle& particle) {
+            using From = DynamicParameter::From;
+            for (std::size_t i = 0; i < emitter.dynamicParameters.size(); ++i) {
+                const DynamicParameter& parameter = emitter.dynamicParameters[i];
+                // Emitter time is the time into its loop; spawn-only values are those at birth.
+                const float when = parameter.emitterTime ? (parameter.spawnOnly ? loopTime : loopTime + age) : (parameter.spawnOnly ? 0 : particle.lived);
+                const float value = random.Float(parameter.value, when, 1);
+                const Vec3 way = particle.velocity;
+                const float velocity = parameter.from == From::VelocityX ? way.x : parameter.from == From::VelocityY ? way.y : parameter.from == From::VelocityZ ? way.z : Length(way);
+                particle.dynamic[i] = parameter.from == From::Value ? value : parameter.scaleVelocity ? velocity * value : velocity;
             }
+        }
+
+        // A particle at a moment of the effect, nothing when it isn't alive then.
+        std::optional<Particle> Evaluate(const Instance& instance, const Birth& birth, float at) {
+            const Emitter& emitter = instance.emitter;
+            const Scene& scene = instance.scene;
+            const Placement& placement = scene.placement;
+            const float age = at - birth.born, life = birth.life, loopTime = birth.loopTime;
+            if (age < 0 || life <= 0 || age >= life || (LivesUntilStopped(emitter, placement) && at >= placement.activeFor)) return std::nullopt;
+            Random random = RandomOf(instance, birth);
+            Particle particle;
+            particle.lived = emitter.endless ? 0 : age / life;
+            const Motion motion = MotionAt(instance, birth, at, random);
+            particle.velocity = motion.velocity;
+
+            const Basis axes = scene.At(emitter.localSpace ? at : birth.born);
+            particle.at = PlaceInWorld(emitter, axes, motion.at);
+            particle.step = (emitter.localSpace ? axes.ToWorld(motion.velocity) : motion.velocity) * GameFrame;
+            if (emitter.orbitOffset.Present()) {
+                const Vec3 orbit = random.Vector(emitter.orbitOffset, loopTime, {});
+                const Vec3 turns = random.Vector(emitter.orbitRotation, loopTime, {});
+                const Vec3 rate = random.Vector(emitter.orbitRotationRate, loopTime, {});
+                const Vec3 orbited = axes.ToWorld(Turn(orbit, turns + rate * age));
+                particle.at = particle.at + orbited;
+                particle.step = particle.step + orbited - axes.ToWorld(Turn(orbit, turns + rate * (age - GameFrame)));
+            }
+
+            Shade(emitter, loopTime, random, particle);
+            for (float& channel : particle.color)
+                channel *= placement.fade;
+            const float turned = RateSeconds(emitter.rotationRateLife, emitter.rotationLifeIntegral, emitter.endless, age, life).x;
+            particle.rotation = (random.Sum(emitter.startRotations, loopTime).x + random.Sum(emitter.rotationRates, loopTime).x * turned) * Tau;
+            PickFrame(emitter, age, random, particle);
+            if (emitter.kind == Kind::Mesh) particle.meshTurns = random.Sum(emitter.meshRotations, loopTime) + Times(random.Sum(emitter.meshRotationRates, loopTime), RateSeconds(emitter.meshRotationRateLife, emitter.meshRotationLifeIntegral, emitter.endless, age, life));
+            if (emitter.dynamic) SetDynamic(emitter, loopTime, age, random, particle);
             return particle;
         }
+
+        // ---- Meeting the map ----
 
         Position PositionOf(Vec3 v) {
             return {v.x, v.y, v.z};
@@ -483,12 +603,33 @@ namespace MatchLedger::Effects {
             return std::clamp((hit->fraction * (length + reach) - reach) / length, 0.0f, 1.0f);
         }
 
-        // A particle `age` seconds old, born at `startedAt`, that met the map on its way since its emitter's check began:
-        // false where that kills it, else it stays where it met it.
-        bool Collide(const Emitter::Collision& collision, const ShotFlight::Collision& world, Vec3 startedAt, float age, Particle& particle) {
+        float CollisionReach(const Instance& instance, const Particle& particle) {
+            return instance.emitter.collision.reach * particle.size.x * instance.scene.scale.x;
+        }
+
+        // Where in the world a particle was born, as it stands now for a local emitter.
+        Vec3 StartedAt(const Instance& instance, const Birth& birth, float now) {
+            Random random = RandomOf(instance, birth);
+            return PlaceInWorld(instance.emitter, instance.scene.At(now), MotionAt(instance, birth, birth.born, random).at);
+        }
+
+        // The map an emitter's particles meet, while its effect is known to be near enough the eye for the game to check them;
+        // else null.
+        const ShotFlight::Collision* CollidesWith(const Instance& instance) {
+            const auto& collision = instance.emitter.collision;
+            const float fromEye = instance.scene.placement.fromEye;
+            return collision.on && fromEye > 0 && (collision.within <= 0 || fromEye <= collision.within) ? instance.scene.world : nullptr;
+        }
+
+        // A particle that met the map on its way since its emitter's check began: false where that kills it, else it stays where
+        // it met it.
+        bool Collide(const Instance& instance, const ShotFlight::Collision& world, const Birth& birth, float now, Particle& particle) {
+            const Emitter::Collision& collision = instance.emitter.collision;
+            const float age = now - birth.born;
             if (age <= collision.delay) return true;
+            const Vec3 startedAt = StartedAt(instance, birth, now);
             const Vec3 from = startedAt + (particle.at - startedAt) * (collision.delay / age);
-            const auto share = ContactShare(world, from, particle.at, collision.reach * particle.size.x);
+            const auto share = ContactShare(world, from, particle.at, CollisionReach(instance, particle));
             if (!share) return true;
             if (collision.kills) return false;
             particle.at = from + (particle.at - from) * *share;
@@ -496,34 +637,43 @@ namespace MatchLedger::Effects {
             return true;
         }
 
-        struct Contact {
+        // When something that events tell of happened to a particle, and where it was then and how fast it went, as the engine
+        // hands that on: in its emitter's space, but for where it met the map, which is always the world's.
+        struct Happened {
             float at = 0; // Seconds into the effect.
-            Vec3 where;
+            Motion motion;
         };
 
         // When and where a particle first meets the map over its whole life, for what answers its collision event: on the
         // straight way from where its emitter's check begins to where its life ends, so the same at every moment it is asked.
-        std::optional<Contact> ContactOf(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, std::uint32_t index, float born, float loopTime, const ShotFlight::Collision& world) {
+        std::optional<Happened> ContactOf(const Instance& instance, const Birth& birth, const ShotFlight::Collision& world) {
             constexpr float JustBeforeEnd = 0.999f;
-            Random random(placement.seed, emitterIndex, index);
-            const float life = (emitter.endless ? EndlessLife : LifeOf(emitter, placement, random, loopTime)) * JustBeforeEnd;
-            const float delay = emitter.collision.delay;
+            const float life = (instance.emitter.endless ? EndlessLife : birth.life) * JustBeforeEnd;
+            const float delay = instance.emitter.collision.delay;
             if (life <= delay) return std::nullopt;
-            Vec3 startedAt;
-            const auto last = Evaluate(emitter, placement, emitterIndex, index, born, loopTime, born + life, nullptr, &startedAt);
+            const float ends = birth.born + life;
+            const auto last = Evaluate(instance, birth, ends);
             if (!last) return std::nullopt;
+            const Vec3 startedAt = StartedAt(instance, birth, ends);
             const Vec3 from = startedAt + (last->at - startedAt) * (delay / life);
-            const auto share = ContactShare(world, from, last->at, emitter.collision.reach * last->size.x);
+            const auto share = ContactShare(world, from, last->at, CollisionReach(instance, *last));
             if (!share) return std::nullopt;
-            return Contact{born + delay + (life - delay) * *share, from + (last->at - from) * *share};
+            return Happened{birth.born + delay + (life - delay) * *share, {from + (last->at - from) * *share, last->velocity}};
         }
 
-        // The map an emitter's particles meet, while its effect is known to be near enough the eye for the game to check them;
-        // else null.
-        const ShotFlight::Collision* CollidesWith(const Emitter& emitter, const Placement& placement, const ShotFlight::Collision* world) {
-            const auto& collision = emitter.collision;
-            return collision.on && placement.fromEye > 0 && (collision.within <= 0 || placement.fromEye <= collision.within) ? world : nullptr;
+        std::optional<Happened> HappenedTo(const Instance& instance, const Birth& birth, Emitter::Moment moment, float now) {
+            constexpr float JustBefore = 0.001f;
+            if (moment == Emitter::Moment::Contact) {
+                const ShotFlight::Collision* world = CollidesWith(instance);
+                return world ? ContactOf(instance, birth, *world) : std::nullopt;
+            }
+            if (moment == Emitter::Moment::Birth) return Happened{birth.born, SourceAt(instance, birth, birth.born)};
+            const float dies = birth.born + birth.life;
+            if (instance.emitter.endless || dies > now) return std::nullopt;
+            return Happened{dies, SourceAt(instance, birth, (std::max)(birth.born, dies - JustBefore))};
         }
+
+        // ---- When particles are born ----
 
         // How fast a projectile or what carries an effect goes at a moment of the effect.
         float SpeedAt(const Placement& placement, float time) {
@@ -588,14 +738,15 @@ namespace MatchLedger::Effects {
             float lead = 0; // What only the first loop waits.
             float roundLasts = 0;
 
-            Loops(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, float systemDelay) {
+            explicit Loops(const Instance& instance) {
                 constexpr float Shortest = 0.01f;
-                Random random(placement.seed, emitterIndex, 0x1b873593u);
+                const Emitter& emitter = instance.emitter;
+                Random random(instance.scene.placement.seed, instance.index, 0x1b873593u);
                 const auto between = [&random](float low, float high) { return low < high ? low + (high - low) * random.Next() : high; };
                 if (emitter.loops > 0) count = emitter.loops;
                 if (emitter.drawsEachLoop) drawn = (std::min)(MostDrawn, count);
                 for (int i = 0; i < drawn; ++i) {
-                    const float wait = between(emitter.delayLow, emitter.delay) + systemDelay;
+                    const float wait = between(emitter.delayLow, emitter.delay) + instance.scene.systemDelay;
                     if (!emitter.delayFirstLoopOnly) {
                         roundLasts += wait;
                     } else if (i == 0) {
@@ -616,6 +767,14 @@ namespace MatchLedger::Effects {
             // The first loop of the round that runs at `time`.
             int RoundAt(float time) const {
                 return time > lead ? static_cast<int>((time - lead) / roundLasts) * drawn : 0;
+            }
+
+            // Seconds into the loop that runs at `time`, or into the last one once all are over.
+            float TimeAt(float time) const {
+                int loop = (std::min)(RoundAt(time), count - 1);
+                while (loop + 1 < count && At(loop + 1).begins <= time)
+                    ++loop;
+                return time - At(loop).begins;
             }
         };
 
@@ -657,39 +816,40 @@ namespace MatchLedger::Effects {
             }
         };
 
-        // Every particle that may still be alive at `now`, oldest first, calling add(index, born, loopTime) for each, and for
-        // those up to `reach` seconds older, which what was made of them may outlive. As the engine's, one is born each time
-        // what the rate has summed to since the effect began, from loop to loop, reaches a whole number, and one each time the
-        // way gone does so on a sum of its own (FParticleEmitterInstance::Spawn, UParticleModuleSpawnPerUnit::GetSpawnAmount).
-        template<class Add>
-        void Births(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, float systemDelay, float now, float reach, Add&& add) {
+        // Adds the particles an emitter makes by itself, oldest first. As the engine's, one is born each time what the rate has
+        // summed to since the effect began, from loop to loop, reaches a whole number, and one each time the way gone does so on
+        // a sum of its own (FParticleEmitterInstance::Spawn, UParticleModuleSpawnPerUnit::GetSpawnAmount).
+        void AddOwnBirths(const Instance& instance, std::vector<Birth>& births) {
+            const Emitter& emitter = instance.emitter;
+            const Placement& placement = instance.scene.placement;
+            const float now = placement.age;
             const float stop = (std::min)(StopsAt(emitter, placement), now);
             if (stop < 0) return;
             const bool untilStopped = LivesUntilStopped(emitter, placement);
-            const float oldest = untilStopped ? -Never : now - LongestLife(emitter) - reach;
+            const float oldest = untilStopped ? -Never : now - LongestLife(emitter) - emitter.askedFor;
 
-            struct Birth {
+            struct Born {
                 std::uint32_t index;
-                float born;
+                float at;
                 float loopTime;
             };
 
-            Birth births[MostPerEmitter];
+            Born newest[MostPerEmitter];
             int count = 0;
-            const auto keep = [&](std::uint32_t index, float born, float loopBegins) {
-                if (born < oldest || born > stop) return;
+            const auto keep = [&](std::uint32_t index, float at, float loopBegins) {
+                if (at < oldest || at > stop) return;
                 // A ring: past the limit, the newest replace the oldest.
-                births[count++ % MostPerEmitter] = {index, born, born - loopBegins};
+                newest[count++ % MostPerEmitter] = {index, at, at - loopBegins};
             };
 
-            const Loops loops(emitter, placement, emitterIndex, systemDelay);
+            const Loops loops(instance);
             int first = loops.RoundAt(oldest);
             // Particles that live until the effect stops, in an endless loop, would have every loop walked from the start, as
             // a map's effects running since the match began. Only the newest fill the ring, so the walk starts near the end.
             constexpr int LoopsBack = 640;
             if (untilStopped && emitter.loops <= 0) first = (std::max)(0, loops.RoundAt(stop) - LoopsBack / loops.drawn * loops.drawn);
 
-            const double rate = static_cast<double>(FloatAt(emitter.rate, 0, 0.5f, 0)) * FloatAt(emitter.rateScale, 0, 0.5f, 1);
+            const double rate = static_cast<double>(FloatAt(emitter.rate, 0, 0)) * FloatAt(emitter.rateScale, 0, 1);
             const bool ownRate = emitter.ownRate && (rate > 0 || !emitter.made.empty());
             const auto madeBy = [&](float time) { return emitter.made.empty() ? time * rate : MadeBy(emitter, time); };
             Sum own;
@@ -702,7 +862,7 @@ namespace MatchLedger::Effects {
                 for (std::size_t b = 0; b < emitter.bursts.size(); ++b) {
                     const Burst& burst = emitter.bursts[b];
                     if (burst.time >= running.lasts) continue;
-                    Random random(placement.seed ^ 0x5bd1e995u, emitterIndex, static_cast<std::uint32_t>(loop * 64 + b));
+                    Random random(placement.seed ^ 0x5bd1e995u, instance.index, static_cast<std::uint32_t>(loop * 64 + b));
                     const int number = burst.countLow >= 0 ? burst.countLow + static_cast<int>(std::lround(random.Next() * static_cast<float>(burst.count - burst.countLow))) : burst.count;
                     for (int i = 0; i < number && i < MostPerEmitter; ++i)
                         keep(0x80000000u | (static_cast<std::uint32_t>(loop) & 0x7fffu) << 16 | (static_cast<std::uint32_t>(b * 512 + i) & 0xffffu), running.begins + burst.time, running.begins);
@@ -713,8 +873,8 @@ namespace MatchLedger::Effects {
                 std::size_t step = 0;
                 own.Add(before + madeBy(std::clamp(oldest - running.begins, 0.0f, ends)), before + madeBy(ends), [&](long long number) {
                     const double amount = static_cast<double>(number) - before;
-                    const float born = running.begins + (emitter.made.empty() ? static_cast<float>(amount / rate) : BornAt(emitter, static_cast<float>(amount), step));
-                    if (!emitter.ownRateOnlyStill || SpeedAt(placement, born) <= emitter.movingSpeed) keep(static_cast<std::uint32_t>(number) & 0x3fffffffu, born, running.begins);
+                    const float at = running.begins + (emitter.made.empty() ? static_cast<float>(amount / rate) : BornAt(emitter, static_cast<float>(amount), step));
+                    if (!emitter.ownRateOnlyStill || SpeedAt(placement, at) <= emitter.movingSpeed) keep(static_cast<std::uint32_t>(number) & 0x3fffffffu, at, running.begins);
                 });
             }
 
@@ -729,7 +889,7 @@ namespace MatchLedger::Effects {
                         counting = counted;
                     }
                     if (loop < 0) loop = loops.RoundAt(from);
-                    const bool jumps = emitter.jumpSpeed > 0 && speed > emitter.jumpSpeed;
+                    const bool jumps = !placement.flight && emitter.jumpSpeed > 0 && speed > emitter.jumpSpeed;
                     const double perSecond = speed < emitter.leastSpeed || jumps ? 0 : static_cast<double>(speed) * emitter.perUnit;
                     for (; loop < loops.count && perSecond > 0; ++loop) {
                         const Loops::Loop running = loops.At(loop);
@@ -737,37 +897,42 @@ namespace MatchLedger::Effects {
                         if (ends > starts) {
                             const double before = byWay.made;
                             byWay.Add(before + (std::clamp(oldest, starts, ends) - starts) * perSecond, before + (ends - starts) * perSecond, [&](long long number) {
-                                const float born = starts + static_cast<float>((static_cast<double>(number) - before) / perSecond);
-                                keep(0x40000000u | (counted & 0x3fffu) << 16 | (static_cast<std::uint32_t>(number) & 0xffffu), born, running.begins);
+                                const float at = starts + static_cast<float>((static_cast<double>(number) - before) / perSecond);
+                                keep(0x40000000u | (counted & 0x3fffu) << 16 | (static_cast<std::uint32_t>(number) & 0xffffu), at, running.begins);
                             });
                         }
                         if (running.begins + running.lasts > until) break;
                     }
                 });
             }
-            const std::span kept(births, static_cast<std::size_t>((std::min)(count, MostPerEmitter)));
-            const auto older = [](const Birth& a, const Birth& b) { return a.born != b.born ? a.born < b.born : a.index < b.index; };
+
+            const std::span kept(newest, static_cast<std::size_t>((std::min)(count, MostPerEmitter)));
+            const auto older = [](const Born& a, const Born& b) { return a.at != b.at ? a.at < b.at : a.index < b.index; };
             if (!std::is_sorted(kept.begin(), kept.end(), older)) std::sort(kept.begin(), kept.end(), older);
-            for (const Birth& birth : kept)
-                add(birth.index, birth.born, birth.loopTime);
+            for (const Born& each : kept) {
+                const float life = LifeOf(instance, each.index, each.loopTime);
+                if (each.at + life + emitter.askedFor > now) births.push_back({each.index, each.at, each.loopTime, life});
+            }
         }
 
-        // The game keeps a running beam emitter lit (FParticleBeam2EmitterInstance::Tick and Spawn): each of its beams is
-        // replaced as it dies, or, where it has a rate, at least one is alive and the rate's come on top while there is room.
-        // Calls add(index, born, loopTime) for each beam born by `now` that lives beyond `since`.
-        template<class Add>
-        void BeamBirths(const Emitter& emitter, const Placement& placement, std::uint32_t emitterIndex, float systemDelay, float now, float since, Add&& add) {
+        // Adds the beams of an emitter. The game keeps a running one lit (FParticleBeam2EmitterInstance::Tick and Spawn): each of
+        // its beams is replaced as it dies, or, where it has a rate, at least one is alive and the rate's come on top while there
+        // is room.
+        void AddBeamBirths(const Instance& instance, std::vector<Birth>& births) {
             constexpr float ShortestLife = 0.01f;
             constexpr float LivesInStretch = 16;
-            const float stop = (std::min)(StopsAt(emitter, placement), now);
+            const Emitter& emitter = instance.emitter;
+            const Placement& placement = instance.scene.placement;
+            const float since = placement.age - emitter.askedFor;
+            const float stop = (std::min)(StopsAt(emitter, placement), placement.age);
             // The engine takes a beam's rate without its scale.
-            const float rate = FloatAt(emitter.rate, 0, 0.5f, 0);
+            const float rate = FloatAt(emitter.rate, 0, 0);
             const int lit = rate > 0 && !emitter.alwaysOn ? 1 : emitter.beamCount;
             // Walked from the start of the stretch of time before the running one, so that the beams alive now are the same
             // whatever moment the clock came from.
             const float stretchLasts = LivesInStretch * (std::max)(LongestLife(emitter), ShortestLife);
-            const int stretch = LivesUntilStopped(emitter, placement) ? 0 : (std::max)(0, static_cast<int>(stop / stretchLasts) - 1);
-            const Loops loops(emitter, placement, emitterIndex, systemDelay);
+            const int stretch = LivesUntilStopped(emitter, placement) ? 0 : (std::max)(0, static_cast<int>((stop - emitter.askedFor) / stretchLasts) - 1);
+            const Loops loops(instance);
             double at = static_cast<double>(stretch) * stretchLasts;
             double sum = 0; // What the rate has made since.
             int next = 1;   // The whole number of it that makes the next beam.
@@ -788,11 +953,10 @@ namespace MatchLedger::Effects {
                         ++next;
                     }
                     for (; wanted > 0 && alive < emitter.beamCount; --wanted, ++index) {
-                        Random random(placement.seed, emitterIndex, index);
                         const float born = (std::min)(static_cast<float>(at), stop);
-                        const float life = LifeOf(emitter, placement, random, born - begins);
+                        const float life = LifeOf(instance, index, born - begins);
                         dies[static_cast<std::size_t>(alive++)] = at + (std::max)(life, ShortestLife);
-                        if (at + life > since + Rounding) add(index, born, born - begins);
+                        if (at + life > since + Rounding) births.push_back({index, born, born - begins, life});
                     }
                     double until = (std::min)(ends, *std::min_element(dies.begin(), dies.begin() + alive));
                     if (rate > 0) until = (std::min)(until, at + (next - sum) / rate);
@@ -802,10 +966,68 @@ namespace MatchLedger::Effects {
             }
         }
 
-        // A vector with each of its axes drawn on its own, as the engine draws one from a range (FRawDistribution::GetValue3Random).
-        Vec3 DrawnAt(const Curve& curve, float time, Random& random) {
-            return {VectorAt(curve, time, random.Next(), {}).x, VectorAt(curve, time, random.Next(), {}).y, VectorAt(curve, time, random.Next(), {}).z};
+        bool Shows(const Emitter& emitter, Relation relation) {
+            if (!emitter.channels) return true;
+            const auto bit = relation == Relation::Owner ? Channel::Owner : relation == Relation::Friendly ? Channel::Friendly : Channel::Enemy;
+            return (emitter.channels & static_cast<std::uint8_t>(bit)) != 0;
         }
+
+        // The game hasn't said yet where the beams of this emitter end, or those of one its particles sit at the ends of.
+        bool EndsNowhere(const Instance& instance) {
+            if (instance.scene.placement.target != Vec3{}) return false;
+            const auto given = [](const Emitter& beam) { return beam.kind == Kind::Beam && beam.reaches == Emitter::Reaches::Given; };
+            if (given(instance.emitter)) return true;
+            return std::any_of(instance.emitter.starts.begin(), instance.emitter.starts.end(), [&](const auto& start) {
+                const auto* on = std::get_if<Emitter::OnOther>(&start);
+                return on && on->emitter >= 0 && given(instance.scene.system.emitters[static_cast<std::size_t>(on->emitter)]);
+            });
+        }
+
+        // Adds the particles an emitter makes where another's are born, die or meet the map, as the engine's event modules do
+        // (FParticleEmitterInstance::ForceSpawn). It takes the place the event says for one in its own space, whatever the
+        // other's: the clouds at the end of Seris's beam, made for the world in the axes of her hands, the game shows nobody.
+        void AddAnswers(const Instance& instance, const Emitter::Answered& answered, std::vector<Birth>& births) {
+            constexpr int MostEach = 32;
+            const Emitter& emitter = instance.emitter;
+            const Scene& scene = instance.scene;
+            const float now = scene.placement.age;
+            const Loops loops(instance);
+            for (std::size_t s = 0; s < scene.system.emitters.size(); ++s) {
+                const Instance source = InstanceOf(scene, s);
+                if (source.index == instance.index || !Raises(source.emitter, answered)) continue;
+                for (const Birth& birth : BirthsOf(source)) {
+                    const auto happened = HappenedTo(source, birth, answered.moment, now);
+                    if (!happened || happened->at > now) continue;
+                    Random counted(scene.placement.seed ^ 0x3c6ef372u, source.index, birth.index);
+                    const int count = std::clamp(static_cast<int>(std::lround(counted.Float(answered.count, birth.loopTime, 1))), 0, MostEach);
+                    const Motion from{happened->motion.at, Times(happened->motion.velocity, counted.Vector(answered.velocityShare, birth.loopTime, {}))};
+                    const float loopTime = loops.TimeAt(happened->at);
+                    for (int each = 0; each < count; ++each) {
+                        const std::uint32_t index = birth.index * 2654435761u + static_cast<std::uint32_t>(each) + source.index;
+                        const float life = LifeOf(instance, index, loopTime);
+                        if (happened->at + life + emitter.askedFor > now) births.push_back({index, happened->at, loopTime, life, from});
+                    }
+                }
+            }
+        }
+
+        const std::vector<Birth>& BirthsOf(const Instance& instance) {
+            Frame::Made& made = instance.scene.frame.made[instance.index];
+            if (made.known) return made.births;
+            // Known from here on, so that emitters which answer each other come to an end.
+            made.known = true;
+            made.births.clear();
+            if (!Shows(instance.emitter, instance.scene.relation) || EndsNowhere(instance)) return made.births;
+            if (instance.emitter.kind == Kind::Beam)
+                AddBeamBirths(instance, made.births);
+            else
+                AddOwnBirths(instance, made.births);
+            for (const Emitter::Answered& answered : instance.emitter.answers)
+                AddAnswers(instance, answered, made.births);
+            return made.births;
+        }
+
+        // ---- Beams ----
 
         // Where the game's end for the beams was `time` seconds into the effect.
         Vec3 TargetAt(const Placement& placement, float time) {
@@ -814,13 +1036,8 @@ namespace MatchLedger::Effects {
             return placement.target + on.from->at + (on.to->at - on.from->at) * on.share - placement.targetBy->now.at;
         }
 
-        // The game hasn't said yet where the beams of this emitter end, or those of the one it sits at the end of.
-        bool EndsNowhere(const Emitter& emitter, const Placement& placement) {
-            return emitter.reaches == Emitter::Reaches::Given && placement.target == Vec3{};
-        }
-
-        Random BeamRandom(const Placement& placement, std::uint32_t emitterIndex, std::uint32_t index) {
-            return Random(placement.seed ^ 0x68e31da4u, emitterIndex, index);
+        Random BeamRandom(const Instance& instance, const Birth& birth) {
+            return Random(instance.scene.placement.seed ^ 0x68e31da4u, instance.index, birth.index);
         }
 
         struct BeamEnds {
@@ -828,88 +1045,50 @@ namespace MatchLedger::Effects {
             Vec3 target;
         };
 
-        // Where a beam born at `born` runs from and to at `now`.
-        BeamEnds BeamEndsAt(const Emitter& emitter, const Placement& placement, float born, float now, Random& own) {
+        // Where in the world a beam runs from and to at a moment.
+        BeamEnds BeamEndsAt(const Instance& instance, const Birth& birth, float at, Random& own) {
             using Reaches = Emitter::Reaches;
+            const Emitter& emitter = instance.emitter;
             const auto placeOf = [&](const Emitter::BeamEnd& end) {
-                const Basis axes = BasisAt(placement, end.stays ? born : now);
-                return axes.at + axes.ToWorld(DrawnAt(end.at, 0, own)) * placement.scale;
+                const Basis axes = instance.scene.At(end.stays ? birth.born : at);
+                return axes.at + axes.ToWorld(own.Vector(end.at, 0, {}));
             };
 
-            const Vec3 source = placeOf(emitter.beamSource) + DrawnAt(emitter.beamSource.added, 0, own);
+            const Vec3 source = placeOf(emitter.beamSource) + own.Vector(emitter.beamSource.added, 0, {});
             Vec3 target;
             if (emitter.reaches == Reaches::Given)
-                target = TargetAt(placement, emitter.beamTarget.stays ? born : now);
+                target = TargetAt(instance.scene.placement, emitter.beamTarget.stays ? birth.born : at);
             else if (emitter.reaches == Reaches::Own)
                 target = placeOf(emitter.beamTarget);
             else
-                target = source + Normal(BasisAt(placement, now).x, {1, 0, 0}) * emitter.beamAhead;
-            return {source, target + DrawnAt(emitter.beamTarget.added, 0, own)};
+                target = source + Normal(instance.scene.At(at).x, {1, 0, 0}) * emitter.beamAhead;
+            return {source, target + own.Vector(emitter.beamTarget.added, 0, {})};
         }
 
-        // The particles an emitter makes where another's are born or die, as the engine's event modules do: for each such
-        // particle of an emitter that raises the event, calling add(index, born, loopTime, where it was).
-        template<class Add>
-        void Answer(const System& system, const Emitter& emitter, const Emitter::Answered& answered, const Placement& placement, float systemDelay, Relation relation, float now, const ShotFlight::Collision* world, Add&& add) {
-            constexpr int MostEach = 32;
-            constexpr float JustBefore = 0.001f;
-            using Moment = Emitter::Moment;
-            for (std::size_t s = 0; s < system.emitters.size(); ++s) {
-                const Emitter& source = system.emitters[s];
-                const bool raises = std::any_of(source.raises.begin(), source.raises.end(), [&answered](const Emitter::Raised& each) { return each.event == answered.event && each.moment == answered.moment; });
-                const ShotFlight::Collision* sourceMeets = CollidesWith(source, placement, world);
-                if (!raises || &source == &emitter || !Shows(source, relation) || EndsNowhere(source, placement) || (answered.moment == Moment::Death && source.endless) || (answered.moment == Moment::Contact && !sourceMeets)) continue;
-                const auto sourceIndex = static_cast<std::uint32_t>(s);
-                const auto answer = [&](std::uint32_t index, float born, float loopTime) {
-                    float at = born;
-                    Vec3 where;
-                    if (answered.moment == Moment::Contact) {
-                        const auto contact = ContactOf(source, placement, sourceIndex, index, born, loopTime, *sourceMeets);
-                        if (!contact || contact->at > now) return;
-                        at = contact->at;
-                        where = contact->where;
-                    } else {
-                        if (answered.moment == Moment::Death) {
-                            Random random(placement.seed, sourceIndex, index);
-                            at += LifeOf(source, placement, random, loopTime);
-                        }
-                        if (at > now) return;
-                        if (source.kind == Kind::Beam) {
-                            // The engine keeps a beam's particle at its target (UParticleModuleTypeDataBeam2::Update).
-                            Random own = BeamRandom(placement, sourceIndex, index);
-                            where = BeamEndsAt(source, placement, born, at, own).target;
-                        } else {
-                            const auto from = Evaluate(source, placement, sourceIndex, index, born, loopTime, answered.moment == Moment::Death ? (std::max)(born, at - JustBefore) : at);
-                            if (!from) return;
-                            where = from->at;
-                        }
-                    }
-                    Random counted(placement.seed ^ 0x3c6ef372u, sourceIndex, index);
-                    const int count = std::clamp(static_cast<int>(std::lround(FloatAt(answered.count, loopTime, counted.Next(), 1))), 0, MostEach);
-                    for (int each = 0; each < count; ++each)
-                        add(index * 2654435761u + static_cast<std::uint32_t>(each) + sourceIndex, at, loopTime, where);
-                };
-
-                if (source.kind == Kind::Beam)
-                    BeamBirths(source, placement, sourceIndex, systemDelay, now, now - LongestLife(emitter), answer);
-                else
-                    Births(source, placement, sourceIndex, systemDelay, now, LongestLife(emitter), answer);
+        Motion SourceAt(const Instance& instance, const Birth& birth, float at) {
+            if (instance.emitter.kind == Kind::Beam) {
+                // The engine keeps a beam's particle at its target (UParticleModuleTypeDataBeam2::Update).
+                Random own = BeamRandom(instance, birth);
+                return {BeamEndsAt(instance, birth, at, own).target, {}};
             }
+            Random random = RandomOf(instance, birth);
+            return MotionAt(instance, birth, at, random);
         }
 
         // The points of a beam from `source` along `way`, as the engine draws one (FDynamicBeam2EmitterData's FillVertexData_NoNoise
         // and FillData_Noise): the image runs from its source to its target.
-        void AddBeam(const Emitter& emitter, const Basis& axes, float scale, Vec3 source, Vec3 way, float age, const Particle& particle, Random own, Frame& frame) {
+        void AddBeam(const Instance& instance, Vec3 source, Vec3 way, float age, const Particle& particle, Random own) {
+            const Emitter& emitter = instance.emitter;
             const auto& noise = emitter.noise;
             const float length = Length(way);
             const int drawn = noise.fewest + static_cast<int>(own.Next() * static_cast<float>(noise.points - noise.fewest));
             const int pushed = noise.each > 0 ? (std::min)(drawn, static_cast<int>(length / noise.each)) : drawn;
-            const float shortened = noise.each > 0 ? FloatAt(noise.shortScale, static_cast<float>(pushed) / static_cast<float>(drawn), 0.5f, 1) : 1;
-            const float push = scale * shortened * FloatAt(noise.rangeScale, particle.lived, 0.5f, 1);
+            const float shortened = noise.each > 0 ? FloatAt(noise.shortScale, static_cast<float>(pushed) / static_cast<float>(drawn), 1) : 1;
+            const float push = shortened * FloatAt(noise.rangeScale, particle.lived, 1);
             const auto jump = static_cast<std::uint32_t>(noise.lasts > 0 ? age / noise.lasts : 0);
             const auto pushAt = [&](int point) {
                 Random jumped(own.state, jump, static_cast<std::uint32_t>(point));
-                return axes.ToWorld(DrawnAt(noise.range, static_cast<float>(point) / static_cast<float>(drawn + 1), jumped)) * push;
+                return instance.scene.now.ToWorld(jumped.Vector(noise.range, static_cast<float>(point) / static_cast<float>(drawn + 1), {})) * push;
             };
 
             const int pieces = noise.points > 0 ? pushed + 1 : (std::max)(emitter.beamPieces, 1);
@@ -921,27 +1100,119 @@ namespace MatchLedger::Effects {
                 Vec3 at = source + way * (emitter.beamPieces > 0 ? along * along * (3 - 2 * along) : along);
                 if (i > 0 && i <= pushed) at = at + pushAt(i - 1);
                 const float u = noise.points > 0 ? static_cast<float>(i) / static_cast<float>(noise.points) : emitter.tileDistance > 0 ? along * length / emitter.tileDistance : along;
-                // Its size is what it reaches to either side.
-                const float width = 2 * particle.size.x * (emitter.tapers ? FloatAt(emitter.taper, along, 0.5f, 1) * FloatAt(emitter.taperScale, along, 0.5f, 1) : 1);
-                frame.points.push_back({at, width, u, particle.color, particle.dynamic});
+                const float halfWidth = particle.size.x * instance.scene.scale.x * (emitter.tapers ? FloatAt(emitter.taper, along, 1) * FloatAt(emitter.taperScale, along, 1) : 1);
+                instance.scene.frame.points.push_back({at, halfWidth, u, particle.color, particle.dynamic});
             }
         }
 
-        void AddBeams(const Emitter& emitter, std::uint32_t emitterIndex, const Placement& placement, float systemDelay, float now, Batch batch, Frame& frame) {
-            const Basis here = BasisAt(placement, now);
-            BeamBirths(emitter, placement, emitterIndex, systemDelay, now, now, [&](std::uint32_t index, float born, float loopTime) {
-                const auto particle = Evaluate(emitter, placement, emitterIndex, index, born, loopTime, now);
-                if (!particle) return;
-                Random own = BeamRandom(placement, emitterIndex, index);
-                const auto [source, target] = BeamEndsAt(emitter, placement, born, now, own);
+        void AddBeams(const Instance& instance, Batch batch) {
+            Frame& frame = instance.scene.frame;
+            const float now = instance.scene.placement.age;
+            for (const Birth& birth : BirthsOf(instance)) {
+                const auto particle = Evaluate(instance, birth, now);
+                if (!particle) continue;
+                Random own = BeamRandom(instance, birth);
+                const auto [source, target] = BeamEndsAt(instance, birth, now, own);
                 const Vec3 way = target - source;
-                if (Length(way) < 1) return;
+                if (Length(way) < 1) continue;
                 batch.first = static_cast<std::uint32_t>(frame.points.size());
-                AddBeam(emitter, here, placement.scale, source, way, now - born, *particle, own, frame);
+                AddBeam(instance, source, way, now - birth.born, *particle, own);
                 batch.count = static_cast<std::uint32_t>(frame.points.size()) - batch.first;
                 batch.origin = source + way * 0.5f;
                 frame.batches.push_back(batch);
-            });
+            }
+        }
+
+        // ---- What is drawn of them ----
+
+        Sprite SpriteOf(const Instance& instance, const Particle& particle) {
+            const Emitter& emitter = instance.emitter;
+            const Basis& here = instance.scene.now;
+            const Vec3 size = Times(particle.size, instance.scene.scale);
+            Sprite sprite;
+            sprite.at = particle.at;
+            sprite.width = size.x;
+            sprite.height = emitter.rectangle ? size.y : size.x;
+            sprite.rotation = particle.rotation;
+            sprite.towardEye = FloatAt(emitter.cameraOffset, 0, 0);
+            sprite.color = particle.color;
+            sprite.dynamic = particle.dynamic;
+            sprite.frame = particle.frame;
+            sprite.nextFrame = particle.nextFrame;
+            sprite.frameBlend = particle.frameBlend;
+            sprite.facing = emitter.facing;
+            if (emitter.facing == Facing::Velocity) {
+                sprite.axis = particle.step;
+            } else if (emitter.facing == Facing::LockedFacing || emitter.facing == Facing::LockedRoll) {
+                const Vec3 axes[3] = {here.x, here.y, here.z};
+                sprite.axis = Normal(axes[emitter.lockAxis], {0, 0, 1}) * emitter.lockSign;
+            }
+            return sprite;
+        }
+
+        MeshParticle MeshOf(const Instance& instance, const Birth& birth, const Particle& particle) {
+            const Emitter& emitter = instance.emitter;
+            const Scene& scene = instance.scene;
+            const bool faces = emitter.meshFacesVelocity && Length(particle.velocity) > 1;
+            const Basis along = faces ? Along({}, particle.velocity) : Basis{};
+            Basis stands;
+            Vec3 size = particle.size;
+            if (emitter.localSpace) {
+                // Its axes make it as large as the effect.
+                stands = scene.now;
+            } else {
+                if (!faces) {
+                    const Basis born = scene.At(birth.born);
+                    stands.x = Normal(born.x, stands.x);
+                    stands.y = Normal(born.y, stands.y);
+                    stands.z = Normal(born.z, stands.z);
+                }
+                // The engine leaves one in the world out of a lens, and of the effect's size with it.
+                if (scene.placement.lens == 1) size = Times(size, scene.scale);
+            }
+
+            const auto columnOf = [&](Vec3 axis, float length) { return stands.ToWorld(along.ToWorld(Turn(axis, particle.meshTurns))) * length; };
+            const Vec3 columns[4] = {columnOf({1, 0, 0}, size.x), columnOf({0, 1, 0}, size.y), columnOf({0, 0, 1}, size.z), particle.at};
+            MeshParticle mesh;
+            for (int column = 0; column < 4; ++column) {
+                mesh.transform[0][column] = columns[column].x;
+                mesh.transform[1][column] = columns[column].y;
+                mesh.transform[2][column] = columns[column].z;
+            }
+            mesh.color = particle.color;
+            mesh.dynamic = particle.dynamic;
+            mesh.towardEye = FloatAt(emitter.cameraOffset, 0, 0);
+            return mesh;
+        }
+
+        // Ends a ribbon at where its emitter is and lays its image along it, from its newest point. False where nothing is left.
+        bool FinishRibbon(const Instance& instance, std::uint32_t first) {
+            const Emitter& emitter = instance.emitter;
+            const Placement& placement = instance.scene.placement;
+            std::vector<StripPoint>& points = instance.scene.frame.points;
+            // The newest point stays with the emitter, as the game's trail is tied to its source.
+            if (points.size() > first && placement.age < placement.activeFor) {
+                StripPoint tied = points.back();
+                tied.at = instance.scene.now.at;
+                points.push_back(tied);
+            }
+            if (emitter.trailLimit > 1 && points.size() - first > static_cast<std::size_t>(emitter.trailLimit)) points.erase(points.begin() + first, points.end() - emitter.trailLimit);
+            const auto count = static_cast<std::uint32_t>(points.size()) - first;
+            if (count < 2) {
+                points.resize(first);
+                return false;
+            }
+
+            float along = 0;
+            for (std::uint32_t i = count - 1; i-- > 0;) {
+                StripPoint& point = points[first + i];
+                along += Length(points[first + i + 1].at - point.at);
+                point.u = along;
+            }
+            const float repeats = emitter.tileDistance > 0 ? emitter.tileDistance : along;
+            for (std::uint32_t i = 0; i < count && repeats > 0; ++i)
+                points[first + i].u /= repeats;
+            return true;
         }
 
     } // namespace
@@ -955,34 +1226,52 @@ namespace MatchLedger::Effects {
         return color;
     }
 
-    void Curve::At(float time, float random, float* out) const {
+    namespace {
+        // Gives a vector's axes the values of others that go with them (EDistributionVectorLockFlags).
+        void Lock(int which, float* axes) {
+            constexpr int XY = 1, XZ = 2, YZ = 3, XYZ = 4;
+            if (which == XY || which == XYZ) axes[1] = axes[0];
+            if (which == XZ || which == XYZ) axes[2] = axes[0];
+            if (which == YZ) axes[2] = axes[1];
+        }
+    } // namespace
+
+    void Curve::At(float time, const Numbers& numbers, float* out) const {
         const std::size_t chunk = static_cast<std::size_t>(width) * (op == 1 ? 1 : 2);
         const std::size_t entries = values.size() / chunk;
         if (!entries) {
-            for (int c = 0; c < width; ++c)
-                out[c] = 0;
+            std::fill_n(out, width, 0.0f);
             return;
         }
 
-        float t = (std::max)(0.0f, (time - start) * scale);
-        std::size_t i = static_cast<std::size_t>(t);
-        float mix = t - static_cast<float>(i);
-        if (i >= entries - 1) {
-            i = entries - 1;
-            mix = 0;
-        }
-
+        const float t = (std::max)(0.0f, (time - start) * scale);
+        const std::size_t i = (std::min)(static_cast<std::size_t>(t), entries - 1);
+        const float mix = i + 1 < entries ? t - static_cast<float>(i) : 0;
         const float* a = &values[i * chunk];
         const float* b = &values[(std::min)(i + 1, entries - 1) * chunk];
-        for (int c = 0; c < width; ++c) {
-            const float low = a[c] + (b[c] - a[c]) * mix;
-            if (op == 1) {
-                out[c] = low;
-                continue;
-            }
-            const float high = a[width + c] + (b[width + c] - a[width + c]) * mix;
-            out[c] = op == 2 ? low + (high - low) * random : random > 0.5f ? high : low;
+        const auto valueAt = [&](std::size_t entry) { return a[entry] + (b[entry] - a[entry]) * mix; };
+        if (op != 2) {
+            const std::size_t end = op == 3 && numbers[0] > 0.5f ? width : 0;
+            for (std::size_t c = 0; c < width; ++c)
+                out[c] = valueAt(end + c);
+            return;
         }
+
+        float low[3]{}, high[3]{};
+        for (std::size_t c = 0; c < width; ++c) {
+            low[c] = valueAt(c);
+            high[c] = valueAt(width + c);
+        }
+        // Either the ends of the ranges go together, each in its own way, or the values drawn from them.
+        constexpr int LocksEnds = 0x80, Which = 7;
+        const bool locks = width == 3 && lock != 0;
+        if (locks && (lock & LocksEnds)) {
+            Lock(lock & Which, low);
+            Lock(lock >> 3 & Which, high);
+        }
+        for (std::size_t c = 0; c < width; ++c)
+            out[c] = low[c] + (high[c] - low[c]) * numbers[c];
+        if (locks && !(lock & LocksEnds)) Lock(lock & Which, out);
     }
 
     bool Over(const System& system, float age, float activeFor) {
@@ -1003,21 +1292,26 @@ namespace MatchLedger::Effects {
         return true;
     }
 
+    bool RunsOut(const System& system) {
+        return std::none_of(system.emitters.begin(), system.emitters.end(), [](const Emitter& emitter) { return emitter.loops <= 0 || emitter.endless; });
+    }
+
     bool ReachesTarget(const System& system) {
         return std::any_of(system.emitters.begin(), system.emitters.end(), [](const Emitter& emitter) { return emitter.kind == Kind::Beam && emitter.reaches == Emitter::Reaches::Given; });
     }
 
     float WayNeeded(const System& system) {
         constexpr float Longest = 6;
-        float needed = 0, answering = 0;
+        float needed = 0;
         for (const Emitter& emitter : system.emitters) {
-            const float life = LongestLife(emitter);
-            // What answers another's particles asks for those as old as its own may still be.
-            if (!emitter.answers.empty()) answering = (std::max)(answering, life);
+            const bool startsByWay = std::any_of(emitter.starts.begin(), emitter.starts.end(), [](const auto& start) {
+                const auto* velocity = std::get_if<Emitter::Velocity>(&start);
+                return std::holds_alternative<Emitter::ParentVelocity>(start) || (velocity && velocity->inWorld);
+            });
             const bool stays = emitter.kind == Kind::Beam ? emitter.beamSource.stays || emitter.beamTarget.stays : !emitter.localSpace;
-            if (emitter.perUnit > 0 || emitter.ownRateOnlyStill || stays) needed = (std::max)(needed, life);
+            if (emitter.perUnit > 0 || emitter.ownRateOnlyStill || startsByWay || stays) needed = (std::max)(needed, LongestLife(emitter) + emitter.askedFor);
         }
-        return needed > 0 ? (std::min)(needed + answering, Longest) : 0;
+        return (std::min)(needed, Longest);
     }
 
     float SeenAt(const Emitter& emitter, float distance) {
@@ -1045,112 +1339,42 @@ namespace MatchLedger::Effects {
         const bool ownerHasOwn = std::any_of(system.emitters.begin(), system.emitters.end(), [](const Emitter& emitter) { return emitter.channels & static_cast<std::uint8_t>(Channel::Owner); });
         const Relation relation = placement.relation == Relation::Owner && !ownerHasOwn ? Relation::Friendly : placement.relation;
         const auto world = system.collides ? ShotFlight::WorldCollision() : nullptr;
+        const Basis here = BasisAt(placement, now);
+        const Vec3 scale = placement.lens == 1 ? placement.stretch * placement.scale : Vec3{Length(here.x), Length(here.y), Length(here.z)} * placement.scale;
+        const Scene scene{system, placement, frame, relation, systemDelay, world.get(), here, scale};
+
+        if (frame.made.size() < system.emitters.size()) frame.made.resize(system.emitters.size());
+        for (Frame::Made& made : frame.made)
+            made.known = false;
+
         for (std::size_t e = 0; e < system.emitters.size(); ++e) {
-            const Emitter& emitter = system.emitters[e];
-            if (emitter.unseen || !Shows(emitter, relation) || EndsNowhere(emitter, placement)) continue;
+            const Instance instance = InstanceOf(scene, e);
+            const Emitter& emitter = instance.emitter;
+            if (emitter.unseen || !Shows(emitter, relation) || EndsNowhere(instance)) continue;
             if (emitter.farCulled && placement.fromEye > emitter.farCull) continue;
             if ((emitter.killOnDeactivate || emitter.trailDiesWithSource) && now >= placement.activeFor) continue;
-            const auto emitterIndex = static_cast<std::uint32_t>(e);
-            const Basis here = BasisAt(placement, now);
             Batch batch{&system, static_cast<int>(e), here.at};
             batch.age = now;
             if (emitter.kind == Kind::Beam) {
-                AddBeams(emitter, emitterIndex, placement, systemDelay, now, batch, frame);
+                AddBeams(instance, batch);
                 continue;
             }
-            batch.first = static_cast<std::uint32_t>(emitter.kind == Kind::Mesh ? frame.meshes.size() : emitter.kind == Kind::Ribbon ? frame.points.size() : frame.sprites.size());
-            Particle newest;
-            bool any = false;
-            const ShotFlight::Collision* meets = CollidesWith(emitter, placement, world.get());
-            const auto add = [&](std::uint32_t index, float born, float loopTime, const Vec3* origin) {
-                Vec3 beamsEnd;
-                if (emitter.onBeamsEnd) {
-                    Random own = BeamRandom(placement, emitterIndex, index);
-                    beamsEnd = BeamEndsAt(emitter, placement, born, born, own).target;
-                    origin = &beamsEnd;
-                }
 
-                Vec3 startedAt;
-                auto particle = Evaluate(emitter, placement, emitterIndex, index, born, loopTime, now, origin, meets ? &startedAt : nullptr);
-                if (!particle || (meets && !Collide(emitter.collision, *meets, startedAt, now - born, *particle))) return;
-                any = true;
-                newest = *particle;
-                const auto& color = particle->color;
-                switch (emitter.kind) {
-                    case Kind::Ribbon:
-                        frame.points.push_back({particle->at, particle->size.x, 0, color, particle->dynamic});
-                        break;
-                    case Kind::Mesh: {
-                        MeshParticle mesh;
-                        const Basis axes = emitter.meshFacesVelocity && Length(particle->velocity) > 1 ? Along(particle->at, particle->velocity) : BasisAt(placement, emitter.localSpace ? now : born);
-                        const Vec3 columns[3] = {axes.ToWorld(Turn({1, 0, 0}, particle->meshTurns)), axes.ToWorld(Turn({0, 1, 0}, particle->meshTurns)), axes.ToWorld(Turn({0, 0, 1}, particle->meshTurns))};
-                        const float sizes[3] = {particle->size.x, particle->size.y, particle->size.z};
-                        const float place[3] = {particle->at.x, particle->at.y, particle->at.z};
-                        for (int row = 0; row < 3; ++row) {
-                            for (int column = 0; column < 3; ++column)
-                                mesh.transform[row][column] = (row == 0 ? columns[column].x : row == 1 ? columns[column].y : columns[column].z) * sizes[column];
-                            mesh.transform[row][3] = place[row];
-                        }
-                        mesh.color = color;
-                        mesh.dynamic = particle->dynamic;
-                        mesh.towardEye = FloatAt(emitter.cameraOffset, 0, 0.5f, 0);
-                        frame.meshes.push_back(mesh);
-                        break;
-                    }
-                    default: {
-                        Sprite sprite;
-                        sprite.at = particle->at;
-                        sprite.width = particle->size.x;
-                        sprite.height = emitter.rectangle ? particle->size.y : particle->size.x;
-                        sprite.rotation = particle->rotation;
-                        sprite.towardEye = FloatAt(emitter.cameraOffset, 0, 0.5f, 0);
-                        sprite.color = color;
-                        sprite.frame = particle->frame;
-                        sprite.nextFrame = particle->nextFrame;
-                        sprite.frameBlend = particle->frameBlend;
-                        sprite.dynamic = particle->dynamic;
-                        sprite.facing = emitter.facing;
-                        if (emitter.facing == Facing::Velocity) {
-                            sprite.axis = particle->step;
-                        } else if (emitter.facing == Facing::LockedFacing || emitter.facing == Facing::LockedRoll) {
-                            const Vec3 axes[3] = {here.x, here.y, here.z};
-                            sprite.axis = Normal(axes[emitter.lockAxis], {0, 0, 1}) * emitter.lockSign;
-                        }
-                        frame.sprites.push_back(sprite);
-                        break;
-                    }
-                }
-            };
-
-            Births(emitter, placement, emitterIndex, systemDelay, now, 0, [&add](std::uint32_t index, float born, float loopTime) { add(index, born, loopTime, nullptr); });
-            for (const Emitter::Answered& answered : emitter.answers)
-                Answer(system, emitter, answered, placement, systemDelay, relation, now, world.get(), [&add](std::uint32_t index, float born, float loopTime, const Vec3& where) { add(index, born, loopTime, &where); });
-            if (emitter.kind == Kind::Ribbon) {
-                // The newest point stays with the emitter, as the game's trail is tied to its source.
-                if (any && now < placement.activeFor) frame.points.push_back({here.at, newest.size.x, 0, newest.color, newest.dynamic});
-                if (emitter.trailLimit > 1 && frame.points.size() - batch.first > static_cast<std::size_t>(emitter.trailLimit)) frame.points.erase(frame.points.begin() + batch.first, frame.points.end() - emitter.trailLimit);
-                const auto count = static_cast<std::uint32_t>(frame.points.size()) - batch.first;
-                if (count < 2) {
-                    frame.points.resize(batch.first);
-                    continue;
-                }
-                float along = 0;
-                for (std::uint32_t i = count - 1; i-- > 0;) {
-                    auto& point = frame.points[batch.first + i];
-                    along += Length(frame.points[batch.first + i + 1].at - point.at);
-                    point.u = emitter.tileDistance > 0 ? along / emitter.tileDistance : 0;
-                }
-                if (emitter.tileDistance <= 0 && along > 0) {
-                    float walked = 0;
-                    for (std::uint32_t i = count - 1; i-- > 0;) {
-                        walked += Length(frame.points[batch.first + i + 1].at - frame.points[batch.first + i].at);
-                        frame.points[batch.first + i].u = walked / along;
-                    }
-                }
-                batch.count = count;
-            } else {
-                batch.count = static_cast<std::uint32_t>(emitter.kind == Kind::Mesh ? frame.meshes.size() : frame.sprites.size()) - batch.first;
+            const auto drawn = [&frame, &emitter] { return static_cast<std::uint32_t>(emitter.kind == Kind::Mesh ? frame.meshes.size() : emitter.kind == Kind::Ribbon ? frame.points.size() : frame.sprites.size()); };
+            batch.first = drawn();
+            const ShotFlight::Collision* meets = CollidesWith(instance);
+            for (const Birth& birth : BirthsOf(instance)) {
+                auto particle = Evaluate(instance, birth, now);
+                if (!particle || (meets && !Collide(instance, *meets, birth, now, *particle))) continue;
+                if (emitter.kind == Kind::Ribbon)
+                    frame.points.push_back({particle->at, particle->size.x * scale.x, 0, particle->color, particle->dynamic});
+                else if (emitter.kind == Kind::Mesh)
+                    frame.meshes.push_back(MeshOf(instance, birth, *particle));
+                else
+                    frame.sprites.push_back(SpriteOf(instance, *particle));
             }
+            if (emitter.kind == Kind::Ribbon && !FinishRibbon(instance, batch.first)) continue;
+            batch.count = drawn() - batch.first;
             if (batch.count) frame.batches.push_back(batch);
         }
     }

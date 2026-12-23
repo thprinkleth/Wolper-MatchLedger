@@ -646,10 +646,12 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const auto sideAt = [&](std::size_t i) {
             const Point at = ToMap(points[onePiece ? 0 : i].at);
             const Point before = ToMap(points[i == 0 ? 0 : i - 1].at), after = ToMap(points[(std::min)(i + 1, points.size() - 1)].at);
-            // The top of a beam's image is on the other side of its way than that of a trail's.
-            const Point facing = Normal(Cross(after - before, beam ? at - eye : eye - at), {0, 1, 0});
-            const Point turned = facing * turnCos + Cross(Normal(after - before, {1, 0, 0}), facing) * turnSin;
-            return turned * (points[i].width * MetresPerUnit * 0.5f);
+            const Point along = Normal(after - before, {1, 0, 0});
+            // The top of a beam's image is on the other side of its way than that of a trail's, and only a trail gets narrower
+            // as it runs toward the eye.
+            const Point facing = beam ? Normal(Cross(along, at - eye), {0, 1, 0}) : Cross(along, Normal(eye - at, {0, 1, 0}));
+            const Point turned = facing * turnCos + Cross(along, facing) * turnSin;
+            return turned * (points[i].halfWidth * MetresPerUnit);
         };
 
         Point side = sideAt(0);

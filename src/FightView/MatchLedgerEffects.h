@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <variant>
 #include <vector>
 #include "FightView/MatchLedgerEffectLook.h"
 #include "Assets/MatchLedgerGameFiles.h"
@@ -116,6 +117,9 @@ namespace MatchLedger::Effects {
         }
     };
 
+    // Where in the ranges of a random curve its axes lie, each in [0, 1).
+    using Numbers = std::array<float, 3>;
+
     // A baked distribution (FRawDistribution): entries over time, each a value or, for a random one, a low
     // and a high value, or for an extreme one, either. Empty when the game sets it at run time.
     struct Curve {
@@ -123,12 +127,13 @@ namespace MatchLedger::Effects {
         std::uint8_t width = 1;    // 1 or 3.
         std::uint8_t op = 1;       // 1 plain, 2 random between, 3 one end or the other.
         float start = 0, scale = 0;
+        std::uint8_t lock = 0; // Which axes of a random one go together, as the engine writes it (FRawDistribution::Type).
         bool Present() const {
             return !values.empty();
         }
 
-        // Writes `width` values. Random is in [0, 1).
-        void At(float time, float random, float* out) const;
+        // Writes `width` values.
+        void At(float time, const Numbers& numbers, float* out) const;
     };
 
     enum class Kind : std::uint8_t {
@@ -229,8 +234,8 @@ namespace MatchLedger::Effects {
         bool startsWithOne = false; // A ribbon that lays its first point as it starts to move (bSpawnInitialParticle).
         // What its ParticleModuleSpawnPerUnit does to its own rate: none of it at all (bProcessSpawnRate off), or none while
         // it moves faster than movingSpeed units a second (bIgnoreSpawnRateWhenMoving), as a mount's mane makes its own
-        // only standing still. By distance it spawns nothing slower than leastSpeed (MinFrameDistance), nor faster than
-        // jumpSpeed (MaxFrameDistance), 0 for none, as that is a jump.
+        // only standing still. By distance it spawns nothing slower than leastSpeed (MinFrameDistance), nor where what
+        // carries it jumps, faster than jumpSpeed (MaxFrameDistance), 0 for none.
         bool ownRate = true, ownRateOnlyStill = false;
         float movingSpeed = 0, leastSpeed = 0, jumpSpeed = 0;
         std::vector<Burst> bursts;
@@ -253,6 +258,7 @@ namespace MatchLedger::Effects {
             int event = 0;
             Moment moment = Moment::Birth;
             Curve count;
+            Curve velocityShare; // Of the speed of the particle the event is about, which its own start with. Empty for none.
         };
 
         std::vector<Raised> raises;
@@ -265,46 +271,91 @@ namespace MatchLedger::Effects {
             bool on = false, kills = false;
             float reach = 3.5f, delay = 0, within = 1000;
         } collision;
-        bool unseen = false;          // Nothing of it can be drawn: it is kept for the events its particles raise.
-        std::vector<Curve> lifetimes; // Seconds a particle lives, one for each lifetime module, added up.
-        Curve startSize, startColor, startAlpha, startRotation, rotationRate, rotationRateLife;
+        bool unseen = false; // Nothing of it can be drawn: it is kept for what others make of its particles.
+        // Seconds beyond their lives that others may still ask about its particles, which start on them or answer their events.
+        float askedFor = 0;
+        // Each list has one curve for each module of its kind, added up.
+        std::vector<Curve> lifetimes; // Seconds a particle lives.
+        std::vector<Curve> startSizes, startRotations, rotationRates;
+        Curve startColor, startAlpha, rotationRateLife;
         Curve cameraOffset; // Engine units toward the eye, as ParticleModuleCameraOffset.
         std::vector<Step> steps;
-        Curve startVelocity, radialVelocity, inheritVelocity, acceleration;
-        std::vector<Curve> startLocations; // One for each location module, added in turn: Fernando's shield lifts by 70 and lowers by 67.3.
+
+        // What places a particle as it is born and sets it going, a module each. A local emitter's particles live in the
+        // effect's axes, any other's in the world, to which places and speeds are turned.
+        struct Location {
+            Curve at;
+        };
+
+        struct Velocity {
+            Curve speed;
+            Curve radial;         // Away from the emitter.
+            bool inWorld = false; // Speed is along the world's axes, whatever the emitter's.
+        };
+
+        // Each axis of what carries the effect's speed times its share (ParticleModuleVelocityInheritParent).
+        struct ParentVelocity {
+            Curve share;
+        };
+
+        // What a sphere and a cylinder have in common (ParticleModuleLocationPrimitiveBase).
+        struct Shape {
+            Curve startLocation; // Its middle.
+            Curve velocityScale; // How many times its way out from the middle a particle goes in a second.
+            // The sides of the middle it reaches to.
+            std::array<bool, 3> positive{true, true, true}, negative{true, true, true};
+            bool surfaceOnly = false, velocity = false;
+        };
+
+        struct Sphere {
+            Curve radius;
+            Shape shape;
+        };
+
+        struct Cylinder {
+            Curve radius, height;
+            Shape shape;
+            int axis = 2;
+            bool acrossOnly = true;   // A particle's speed has nothing along the axis (RadialVelocity).
+            bool turnsMiddle = false; // The middle is taken off its place as it is turned to the world (bAdjustForWorldSpace).
+        };
+
+        // In place of where it is so far, on a particle of another emitter alive just then (ParticleModuleLocationEmitter), or
+        // where a beam of that ends. With none alive it stays.
+        struct OnOther {
+            int emitter = -1;        // In System::emitters, -1 for none.
+            bool inTurn = false;     // On each in turn, else on any.
+            float velocityShare = 0; // Of that particle's speed, which it takes on.
+        };
+
+        std::vector<std::variant<Location, Velocity, ParentVelocity, Sphere, Cylinder, OnOther>> starts; // In the emitter's order.
+
         // Where a particle is over its life in place of all the above (ParticleModuleLocationDirect), in the emitter's axes
         // about where the emitter is now, and what is added to that as it stands: the four corners of Fernando's shield fly
         // out from its middle this way.
         Curve directLocation, directOffset;
-        bool velocityInWorld = false, accelerationInWorld = false;
-        // Velocity over life as a multiplier, with its integral over relative life sampled at even steps for where a particle
-        // has got to. It scales what a steady acceleration has added too: accelerationReach is how far that has carried a
-        // particle by each step, per second squared of its life.
+
+        struct Acceleration {
+            Curve by;
+            // Along the world's axes for a local emitter. For any other it always is, unturned and unscaled, as the engine adds it.
+            bool inWorld = false;
+        };
+
+        std::vector<Acceleration> accelerations;
+        // Velocity over life as a multiplier of each axis, with its integral over relative life sampled at even steps for where
+        // a particle has got to. It scales what a steady acceleration has added too: accelerationReach is how far that has
+        // carried a particle by each step, per second squared of its life.
         Curve velocityLife;
-        bool velocityLifeAbsolute = false;
+        bool velocityLifeInWorld = false; // Its axes are the world's, else the effect's.
         std::vector<std::array<float, 3>> velocityLifeIntegral, accelerationReach;
         // Acceleration added over life (ParticleModuleAccelerationOverLifetime), with the speed and the distance it has given
         // by each step of relative life, per second and per second squared of the particle's life: arrows a skin leaves
         // stuck in a wall hang there for half their life, then drop.
         Curve accelerationLife;
-        bool accelerationLifeInWorld = false;
+        bool accelerationLifeInWorld = false; // As Acceleration::inWorld.
         std::vector<std::array<float, 3>> accelerationLifeSpeed, accelerationLifeReach;
-        struct Sphere {
-            Curve radius, velocityScale, startLocation;
-            std::array<bool, 3> positive{true, true, true}, negative{true, true, true};
-            bool surfaceOnly = false, velocity = false;
-        };
-
-        std::vector<Sphere> spheres;
-        struct Cylinder {
-            Curve radius, height, velocityScale, startLocation;
-            int axis = 2;
-            bool surfaceOnly = false, velocity = false;
-        };
-
-        std::vector<Cylinder> cylinders;
         Curve orbitOffset, orbitRotation, orbitRotationRate;
-        Curve meshRotation, meshRotationRate;
+        std::vector<Curve> meshRotations, meshRotationRates;
         // Rotation rates over life as multipliers (ParticleModuleRotationRateMultiplyLife and its mesh one), each with its
         // integral as velocityLifeIntegral's, for how far a particle has turned: one whose turning slows to a stop stays turned.
         Curve meshRotationRateLife;
@@ -330,9 +381,6 @@ namespace MatchLedger::Effects {
         } reaches = Reaches::Ahead;
 
         float beamAhead = 0;
-        // It makes its particles where the beam of another emitter ends (ParticleModuleLocationEmitter on one), whose
-        // beamSource, beamTarget, reaches and beamAhead it has.
-        bool onBeamsEnd = false;
         float beamSpeed = 0;     // Units a second its far end goes out from its source at, 0 for at once.
         Curve taper, taperScale; // Its width along its length when it tapers, one times the other.
         bool tapers = false;
@@ -532,7 +580,7 @@ namespace MatchLedger::Effects {
 
     struct StripPoint {
         Vec3 at;
-        float width = 0, u = 0;
+        float halfWidth = 0, u = 0; // The engine takes a particle's size for what its strip reaches to each side.
         std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
     };
 
@@ -543,6 +591,23 @@ namespace MatchLedger::Effects {
     };
 
     std::array<float, 4> FallbackColor(const System& system, const Emitter& emitter, std::array<float, 4> color);
+
+    // Where a particle is and how fast it goes, in its emitter's own space: the effect's axes for a local one, else the world.
+    struct Motion {
+        Vec3 at;
+        Vec3 velocity;
+    };
+
+    // A particle an emitter has made.
+    struct Birth {
+        std::uint32_t index = 0; // Tells it from the emitter's others, the same at every moment.
+        float born = 0;          // Seconds into the effect.
+        float loopTime = 0;      // Seconds into the emitter's loop.
+        float life = 0;          // Seconds it lives.
+        // How the event that made it says it starts, without one at the emitter and at rest.
+        std::optional<Motion> from;
+    };
+
     // Everything one emitter of one effect draws, which the GPU draws together.
     struct Batch {
         const System* system = nullptr;
@@ -558,6 +623,14 @@ namespace MatchLedger::Effects {
         std::vector<Sprite> sprites;
         std::vector<StripPoint> points;
         std::vector<MeshParticle> meshes;
+
+        // The particles of each emitter of the effect being worked out, for those that have been asked for.
+        struct Made {
+            bool known = false;
+            std::vector<Birth> births;
+        };
+
+        std::vector<Made> made;
         void Clear() {
             batches.clear();
             sprites.clear();
@@ -570,6 +643,8 @@ namespace MatchLedger::Effects {
     void Simulate(const System& system, const Placement& placement, Frame& frame);
     // Whether an effect of this system is over at this age, having stopped spawning after activeFor.
     bool Over(const System& system, float age, float activeFor);
+    // Whether every effect of it comes to an end with nothing to stop it.
+    bool RunsOut(const System& system);
     // Whether it has a beam that shows only between the effect and Placement::target.
     bool ReachesTarget(const System& system);
     // The share of a particle that shows this far from the eye by its emitter's near and far culling: 1 without either.

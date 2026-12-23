@@ -17,6 +17,8 @@
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
+#include <utility>
+#include <variant>
 
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerGlb.h"
@@ -104,6 +106,7 @@ namespace MatchLedger::Effects::Detail {
             if (curve.width != 1 && curve.width != 3) return {};
             curve.start = Number(Field(members, "lookuptablestarttime"), 0);
             curve.scale = Number(Field(members, "lookuptabletimescale"), 0);
+            curve.lock = static_cast<std::uint8_t>(Number(Field(members, "type"), 0));
             for (std::size_t i = 2; i < entries.size(); ++i)
                 curve.values.push_back(Number(&entries[i], 0));
             const std::size_t whole = static_cast<std::size_t>(curve.width) * (paired ? 2 : 1);
@@ -128,7 +131,7 @@ namespace MatchLedger::Effects::Detail {
             float from = Never;
             for (int step = Steps; changesUntil > 0 && step > 0; --step) {
                 const float time = changesUntil * static_cast<float>(step) / Steps;
-                if (FloatAt(curve, time, 0.5f, 0) >= level) break;
+                if (FloatAt(curve, time, 0) >= level) break;
                 from = time;
             }
             return from;
@@ -139,7 +142,7 @@ namespace MatchLedger::Effects::Detail {
         void SumChangingRate(Emitter& emitter) {
             const float until = (std::min)(emitter.duration, (std::max)(CurveEnd(emitter.rate), CurveEnd(emitter.rateScale)));
             if (until <= 0) return;
-            const auto rateAt = [&emitter](float time) { return (std::max)(0.0f, FloatAt(emitter.rate, time, 0.5f, 0) * FloatAt(emitter.rateScale, time, 0.5f, 1)); };
+            const auto rateAt = [&emitter](float time) { return (std::max)(0.0f, FloatAt(emitter.rate, time, 0) * FloatAt(emitter.rateScale, time, 1)); };
             // Twice as fine as the tables' usual twenty entries a second.
             const int steps = std::clamp(static_cast<int>(std::ceil(until * 40)), 8, 256);
             const float each = until / static_cast<float>(steps);
@@ -156,9 +159,9 @@ namespace MatchLedger::Effects::Detail {
             if (!multiplier.Present()) return {};
             std::vector<std::array<float, 3>> sums{{0, 0, 0}};
             Vec3 sum;
-            Vec3 previous = VectorAt(multiplier, 0, 0.5f, {1, 1, 1});
+            Vec3 previous = VectorAt(multiplier, 0, {1, 1, 1});
             for (int i = 1; i <= LifeIntegralSteps; ++i) {
-                const Vec3 next = VectorAt(multiplier, static_cast<float>(i) / LifeIntegralSteps, 0.5f, {1, 1, 1});
+                const Vec3 next = VectorAt(multiplier, static_cast<float>(i) / LifeIntegralSteps, {1, 1, 1});
                 sum = sum + (previous + next) * (0.5f / LifeIntegralSteps);
                 previous = next;
                 sums.push_back({sum.x, sum.y, sum.z});
@@ -171,7 +174,7 @@ namespace MatchLedger::Effects::Detail {
         std::vector<std::array<float, 3>> ReachOf(const std::vector<std::array<float, 3>>& speeds, const Curve& multiplier) {
             const auto speedAt = [&](int step) {
                 const float share = static_cast<float>(step) / LifeIntegralSteps;
-                const Vec3 by = VectorAt(multiplier, share, 0.5f, {1, 1, 1});
+                const Vec3 by = VectorAt(multiplier, share, {1, 1, 1});
                 if (speeds.empty()) return by * share;
                 const auto& speed = speeds[static_cast<std::size_t>(step)];
                 return Vec3{speed[0] * by.x, speed[1] * by.y, speed[2] * by.z};
@@ -184,6 +187,21 @@ namespace MatchLedger::Effects::Detail {
                 reached.push_back({sum.x, sum.y, sum.z});
             }
             return reached;
+        }
+
+        // A multiplier over relative life on top of those of the modules before it.
+        void MultiplyBy(Curve& curve, Curve by) {
+            if (!curve.Present()) curve = std::exchange(by, {});
+            if (!by.Present()) return;
+            Curve both;
+            both.width = 3;
+            both.scale = LifeIntegralSteps;
+            for (int i = 0; i <= LifeIntegralSteps; ++i) {
+                const float share = static_cast<float>(i) / LifeIntegralSteps;
+                const Vec3 value = Times(VectorAt(curve, share, {}), VectorAt(by, share, {}));
+                both.values.insert(both.values.end(), {value.x, value.y, value.z});
+            }
+            curve = std::move(both);
         }
 
         // Every particle parameter distribution an emitter's modules name, by the tool's reference and path.
@@ -464,14 +482,18 @@ namespace MatchLedger::Effects::Detail {
             IWICImagingFactory* factory;
             std::map<std::string, int> materials, meshes;
             std::map<std::size_t, int> images; // By payload.
-            // Emitters that spawn on another's particles (ParticleModuleLocationEmitter), with the other's name, and every
-            // emitter's place by its name. The other's particles move little in their lives, so these spawn where it spawns.
-            std::vector<std::pair<std::size_t, std::string>> spawnsOnOther;
-            std::map<std::string, std::size_t> byName;
-            // The emitter being read's, while its modules are.
-            std::string otherSource;
-            std::vector<std::string> meshMaterials;
-            std::map<std::string, int> events; // An event's number by its name, from 1.
+            // Where an emitter starts on another's particles, by its place in the system and that of the start among its own.
+            struct StartsOn {
+                std::size_t emitter;
+                std::size_t start;
+                std::string other;
+            };
+
+            std::vector<StartsOn> startsOnOthers;
+            // Every emitter's place by its name, the first's of each, or -1 for one that makes no particles.
+            std::map<std::string, int> byName;
+            std::vector<std::string> meshMaterials; // The emitter being read's, while its modules are.
+            std::map<std::string, int> events;      // An event's number by its name, from 1.
 
             int EventNamed(const std::string& name) {
                 return events.try_emplace(name, static_cast<int>(events.size()) + 1).first->second;
@@ -582,6 +604,17 @@ namespace MatchLedger::Effects::Detail {
                 return index;
             }
 
+            Emitter::Shape ShapeIn(const Json& p) const {
+                Emitter::Shape shape;
+                shape.startLocation = CurveIn(p, "startlocation");
+                shape.velocityScale = CurveIn(p, "velocityscale");
+                shape.positive = {Flag(Field(p, "positive_x"), true), Flag(Field(p, "positive_y"), true), Flag(Field(p, "positive_z"), true)};
+                shape.negative = {Flag(Field(p, "negative_x"), true), Flag(Field(p, "negative_y"), true), Flag(Field(p, "negative_z"), true)};
+                shape.surfaceOnly = Flag(Field(p, "surfaceonly"), false);
+                shape.velocity = Flag(Field(p, "velocity"), false);
+                return shape;
+            }
+
             void Module(Emitter& emitter, const Json& module) {
                 // A seeded module is its plain one with a fixed random seed, which playing back by index stands in for.
                 std::string kind = Lower(module.value("class", std::string()));
@@ -593,7 +626,7 @@ namespace MatchLedger::Effects::Detail {
                     Curve lifetime = SizeCurveIn(p, "lifetime");
                     emitter.lifetimes.push_back(lifetime.Present() ? std::move(lifetime) : Curve{{1}, 1, 1});
                 } else if (kind == "particlemodulesize") {
-                    emitter.startSize = SizeCurveIn(p, "startsize");
+                    emitter.startSizes.push_back(SizeCurveIn(p, "startsize"));
                 } else if (kind == "particlemodulesizemultiplylife") {
                     Step step{Step::What::SizeMultiplyLife, SizeCurveIn(p, "lifemultiplier"), {}, {Flag(Field(p, "multiplyx"), true), Flag(Field(p, "multiplyy"), true), Flag(Field(p, "multiplyz"), true)}};
                     if (step.value.Present()) emitter.steps.push_back(std::move(step));
@@ -613,60 +646,48 @@ namespace MatchLedger::Effects::Detail {
                 } else if (kind == "particlemodulecolorscaleoverlife") {
                     emitter.steps.push_back({Step::What::ColorScaleOverLife, CurveIn(p, "colorscaleoverlife"), CurveIn(p, "alphascaleoverlife")});
                 } else if (kind == "particlemodulevelocity") {
-                    emitter.startVelocity = CurveIn(p, "startvelocity");
-                    emitter.radialVelocity = CurveIn(p, "startvelocityradial");
-                    emitter.velocityInWorld = Flag(Field(p, "binworldspace"), false);
+                    emitter.starts.push_back(Emitter::Velocity{CurveIn(p, "startvelocity"), CurveIn(p, "startvelocityradial"), Flag(Field(p, "binworldspace"), false)});
                 } else if (kind == "particlemodulevelocityoverlifetime") {
-                    emitter.velocityLife = CurveIn(p, "veloverlife");
-                    emitter.velocityLifeAbsolute = Flag(Field(p, "absolute"), false);
+                    MultiplyBy(emitter.velocityLife, CurveIn(p, "veloverlife"));
+                    emitter.velocityLifeInWorld = Flag(Field(p, "binworldspace"), false);
                 } else if (kind == "particlemodulevelocityinheritparent") {
-                    emitter.inheritVelocity = CurveIn(p, "scale");
-                    if (!emitter.inheritVelocity.Present()) emitter.inheritVelocity = Curve{{1}, 1, 1};
+                    emitter.starts.push_back(Emitter::ParentVelocity{CurveIn(p, "scale")});
                 } else if (kind == "particlemoduleacceleration") {
-                    emitter.acceleration = CurveIn(p, "acceleration");
-                    emitter.accelerationInWorld = Flag(Field(p, "balwaysinworldspace"), false);
+                    emitter.accelerations.push_back({CurveIn(p, "acceleration"), Flag(Field(p, "balwaysinworldspace"), false)});
                 } else if (kind == "particlemoduleaccelerationoverlifetime") {
                     emitter.accelerationLife = CurveIn(p, "acceloverlife");
                     emitter.accelerationLifeInWorld = Flag(Field(p, "balwaysinworldspace"), false);
                 } else if (kind == "particlemodulelocation") {
-                    if (Curve location = CurveIn(p, "startlocation"); location.Present()) emitter.startLocations.push_back(std::move(location));
+                    emitter.starts.push_back(Emitter::Location{CurveIn(p, "startlocation")});
                 } else if (kind == "particlemodulelocationemitter") {
-                    otherSource = Lower(TextValue(Field(p, "emittername")));
+                    Emitter::OnOther on;
+                    on.inTurn = Has(TextValue(Field(p, "selectionmethod")), "sequential");
+                    if (Flag(Field(p, "binheritsourcevelocity"), false)) on.velocityShare = Number(Field(p, "inheritsourcevelocityscale"), 1);
+                    startsOnOthers.push_back({system.emitters.size(), emitter.starts.size(), TextValue(Field(p, "emittername"))});
+                    emitter.starts.push_back(on);
                 } else if (kind == "particlemodulelocationprimitivesphere") {
-                    Emitter::Sphere sphere;
-                    sphere.radius = SizeCurveIn(p, "startradius");
-                    sphere.velocityScale = CurveIn(p, "velocityscale");
-                    sphere.startLocation = CurveIn(p, "startlocation");
-                    sphere.velocity = Flag(Field(p, "velocity"), false);
-                    sphere.surfaceOnly = Flag(Field(p, "surfaceonly"), false);
-                    sphere.positive = {Flag(Field(p, "positive_x"), true), Flag(Field(p, "positive_y"), true), Flag(Field(p, "positive_z"), true)};
-                    sphere.negative = {Flag(Field(p, "negative_x"), true), Flag(Field(p, "negative_y"), true), Flag(Field(p, "negative_z"), true)};
-                    emitter.spheres.push_back(std::move(sphere));
+                    emitter.starts.push_back(Emitter::Sphere{SizeCurveIn(p, "startradius"), ShapeIn(p)});
                 } else if (kind == "particlemodulelocationprimitivecylinder") {
-                    Emitter::Cylinder cylinder;
-                    cylinder.radius = SizeCurveIn(p, "startradius");
-                    cylinder.height = SizeCurveIn(p, "startheight");
-                    cylinder.velocityScale = CurveIn(p, "velocityscale");
-                    cylinder.startLocation = CurveIn(p, "startlocation");
-                    cylinder.velocity = Flag(Field(p, "velocity"), false);
-                    cylinder.surfaceOnly = Flag(Field(p, "surfaceonly"), false);
+                    Emitter::Cylinder cylinder{SizeCurveIn(p, "startradius"), SizeCurveIn(p, "startheight"), ShapeIn(p)};
                     const std::string axis = TextValue(Field(p, "heightaxis"));
                     cylinder.axis = Has(axis, "_x") ? 0 : Has(axis, "_y") ? 1 : 2;
-                    emitter.cylinders.push_back(std::move(cylinder));
+                    cylinder.acrossOnly = Flag(Field(p, "radialvelocity"), true);
+                    cylinder.turnsMiddle = Flag(Field(p, "badjustforworldspace"), false);
+                    emitter.starts.push_back(std::move(cylinder));
                 } else if (kind == "particlemodulerotation") {
-                    emitter.startRotation = CurveIn(p, "startrotation");
+                    emitter.startRotations.push_back(CurveIn(p, "startrotation"));
                 } else if (kind == "particlemodulecameraoffset") {
                     emitter.cameraOffset = CurveIn(p, "cameraoffset");
                 } else if (kind == "particlemodulerotationrate") {
-                    emitter.rotationRate = CurveIn(p, "startrotationrate");
+                    emitter.rotationRates.push_back(CurveIn(p, "startrotationrate"));
                 } else if (kind == "particlemodulerotationratemultiplylife") {
-                    emitter.rotationRateLife = CurveIn(p, "lifemultiplier");
+                    MultiplyBy(emitter.rotationRateLife, CurveIn(p, "lifemultiplier"));
                 } else if (kind == "particlemodulemeshrotation") {
-                    emitter.meshRotation = CurveIn(p, "startrotation");
+                    emitter.meshRotations.push_back(CurveIn(p, "startrotation"));
                 } else if (kind == "particlemodulemeshrotationrate") {
-                    emitter.meshRotationRate = CurveIn(p, "startrotationrate");
+                    emitter.meshRotationRates.push_back(CurveIn(p, "startrotationrate"));
                 } else if (kind == "particlemodulemeshrotationratemultiplylife") {
-                    emitter.meshRotationRateLife = CurveIn(p, "lifemultiplier");
+                    MultiplyBy(emitter.meshRotationRateLife, CurveIn(p, "lifemultiplier"));
                 } else if (kind == "particlemodulebeamsource") {
                     emitter.beamSource.at = CurveIn(p, "source");
                     emitter.beamSource.stays = Flag(Field(p, "blocksource"), false);
@@ -706,7 +727,11 @@ namespace MatchLedger::Effects::Detail {
                         if (const auto moment = MomentOf(TextValue(Field(members, "type")))) emitter.raises.push_back({EventNamed(TextValue(Field(members, "customname"))), *moment});
                     }
                 } else if (kind == "particlemoduleeventreceiverspawn") {
-                    if (const auto moment = MomentOf(TextValue(Field(p, "eventgeneratortype")))) emitter.answers.push_back({EventNamed(TextValue(Field(p, "eventname"))), *moment, CurveIn(p, "spawncount")});
+                    // One that names no type answers all.
+                    const auto type = MomentOf(TextValue(Field(p, "eventgeneratortype")));
+                    const Curve velocityShare = Flag(Field(p, "binheritvelocity"), false) ? CurveIn(p, "inheritvelocityscale") : Curve{};
+                    for (const auto moment : {Emitter::Moment::Birth, Emitter::Moment::Death, Emitter::Moment::Contact})
+                        if (!type || *type == moment) emitter.answers.push_back({EventNamed(TextValue(Field(p, "eventname"))), moment, CurveIn(p, "spawncount"), velocityShare});
                 } else if (kind == "particlemodulecollision") {
                     // Unwritten values are the class's defaults (Engine.upk's Default__ParticleModuleCollision): killed at the
                     // contact, a reach of 3.5 sizes, checked within 1000 units of the eye. One that only stops checking goes on
@@ -717,7 +742,7 @@ namespace MatchLedger::Effects::Detail {
                     collision.on = true;
                     collision.kills = completion.empty() || Has(completion, "kill");
                     collision.reach = Number(Field(p, "dirscalar"), 3.5f);
-                    collision.delay = FloatAt(CurveIn(p, "delayamount"), 0, 0.5f, 0);
+                    collision.delay = FloatAt(CurveIn(p, "delayamount"), 0, 0);
                     collision.within = Number(Field(p, "maxcollisiondistance"), 1000);
                 } else if (kind == "particlemoduleorbit") {
                     emitter.orbitOffset = CurveIn(p, "offsetamount");
@@ -732,7 +757,7 @@ namespace MatchLedger::Effects::Detail {
                 } else if (kind == "particlemodulespawnperunit") {
                     const float unit = Number(Field(p, "unitscalar"), 50);
                     const Curve perUnit = CurveIn(p, "spawnperunit");
-                    const float share = FloatAt(perUnit, 0, 0.5f, 0);
+                    const float share = FloatAt(perUnit, 0, 0);
                     // A share below one a unit still comes to one: a particle takes only a single unit off the way the engine
                     // has saved up for it.
                     emitter.perUnit = unit > 0 && share > 0 ? (std::max)(share, 1.0f) / unit : 0;
@@ -740,14 +765,14 @@ namespace MatchLedger::Effects::Detail {
                     // gone by then.
                     constexpr float TooLittle = 0.2f;
                     emitter.perUnitUntil = StaysBelow(perUnit, TooLittle);
-                    // The engine's distances are a frame's (MovementTolerance x UnitScalar moves it, MaxFrameDistance is a
-                    // jump), taken here at 60 frames a second.
-                    constexpr float FramesPerSecond = 60;
+                    // The engine's distances are a frame's. A slow one here for a jump, which a recording spreads over some.
+                    constexpr float JumpFrame = 1.0f / 60;
                     emitter.ownRateOnlyStill = Flag(Field(p, "bignorespawnratewhenmoving"), false);
                     emitter.ownRate = emitter.ownRateOnlyStill || Flag(Field(p, "bprocessspawnrate"), true);
-                    emitter.movingSpeed = Number(Field(p, "movementtolerance"), 0.1f) * unit * FramesPerSecond;
-                    emitter.leastSpeed = Number(Field(p, "minframedistance"), 0) * FramesPerSecond;
-                    emitter.jumpSpeed = Number(Field(p, "maxframedistance"), 0) * FramesPerSecond;
+                    emitter.movingSpeed = Number(Field(p, "movementtolerance"), 0.1f) * unit / GameFrame;
+                    // Not asked of a ribbon (FParticleRibbonEmitterInstance::GetSpawnPerUnitAmount), as Zhin's sword trails.
+                    emitter.leastSpeed = emitter.kind == Kind::Ribbon ? 0 : Number(Field(p, "minframedistance"), 0) / GameFrame;
+                    emitter.jumpSpeed = Number(Field(p, "maxframedistance"), 0) / JumpFrame;
                     if (!Flag(Field(p, "bprocessburstlist"), true)) emitter.bursts.clear();
                 } else if (kind == "particlemodulemeshmaterial") {
                     meshMaterials.clear();
@@ -789,16 +814,17 @@ namespace MatchLedger::Effects::Detail {
             }
 
             void Add(const Json& source) {
+                const Json& own = Properties(Child(source, "props"));
+                const std::string name = TextValue(Field(own, "emittername"));
+                const auto [named, isFirst] = byName.try_emplace(name, -1);
                 const auto lods = source.find("lods");
                 if (lods == source.end() || !lods->is_array() || lods->empty()) return;
                 const Json& lod = lods->at(0);
-                const Json& own = Properties(Child(source, "props"));
                 const Json& required = Properties(Child(lod, "required"));
                 // The engine asks the level alone whether it is on (UParticleSystemComponent::Tick), whatever its modules' own switches say.
                 if (!Flag(Field(Properties(Child(lod, "props")), "benabled"), true)) return;
-                Emitter emitter;
-                const std::string name = TextValue(Field(own, "emittername"));
                 if (Has(name, "behind")) return;
+                Emitter emitter;
                 for (const auto& channel : Members(Field(own, "m_particlechannels"))) {
                     if (!Flag(&channel.at("value"), false)) continue;
                     const std::string which = Lower(channel.value("name", std::string()));
@@ -812,7 +838,6 @@ namespace MatchLedger::Effects::Detail {
                 if (type == "particlemoduletypedatamesh") {
                     emitter.kind = Kind::Mesh;
                     emitter.mesh = MeshOf(TextValue(Field(data, "mesh")), {Number(Field(data, "pitch"), 0), Number(Field(data, "yaw"), 0), Number(Field(data, "roll"), 0)});
-                    if (emitter.mesh < 0) return;
                 } else if (type == "particlemoduletypedataribbon") {
                     emitter.kind = Kind::Ribbon;
                     emitter.tileDistance = Number(Field(data, "tilingdistance"), 0);
@@ -825,7 +850,7 @@ namespace MatchLedger::Effects::Detail {
                     emitter.kind = Kind::Beam;
                     emitter.beamCount = std::clamp(static_cast<int>(Number(Field(data, "maxbeamcount"), 1)), 1, MostBeams);
                     emitter.alwaysOn = Flag(Field(data, "balwayson"), false);
-                    emitter.beamAhead = FloatAt(CurveIn(data, "distance"), 0, 0.5f, 25);
+                    emitter.beamAhead = FloatAt(CurveIn(data, "distance"), 0, 25);
                     emitter.beamSpeed = Number(Field(data, "speed"), 10);
                     // The engine's default is no taper, which cooked data leaves out.
                     const std::string taperMethod = TextValue(Field(data, "tapermethod"));
@@ -883,24 +908,18 @@ namespace MatchLedger::Effects::Detail {
                     emitter.loops = 1;
                 }
                 SumChangingRate(emitter);
-                otherSource.clear();
                 meshMaterials.clear();
                 for (const auto& module : Child(lod, "modules"))
                     if (module.is_object()) Module(emitter, module);
                 // A beam of a set length takes no target.
                 if (Has(TextValue(Field(data, "beammethod")), "distance")) emitter.reaches = Emitter::Reaches::Ahead;
                 const std::string material = TextValue(Field(required, "material"));
-                bool drawn = false;
                 if (emitter.kind == Kind::Mesh) {
-                    drawn = GiveSectionMaterials(emitter, Flag(Field(data, "boverridematerial"), false) ? material : std::string());
+                    emitter.unseen = emitter.mesh < 0 || !GiveSectionMaterials(emitter, Flag(Field(data, "boverridematerial"), false) ? material : std::string());
                 } else {
                     emitter.material = MaterialOf(material);
-                    drawn = emitter.material >= 0;
+                    emitter.unseen = emitter.material < 0;
                 }
-                // One with nothing to draw goes, unless its particles raise events others answer or it is a beam others may
-                // sit at the end of: it is kept unseen.
-                if (!drawn && emitter.raises.empty() && emitter.kind != Kind::Beam) return;
-                emitter.unseen = !drawn;
                 const std::string interpolation = TextValue(Field(required, "interpolationmethod"));
                 const bool subImages = emitter.framesX * emitter.framesY > 1 && !interpolation.empty() && !Has(interpolation, "none");
                 emitter.blendFrames = subImages && Has(interpolation, "blend");
@@ -921,45 +940,72 @@ namespace MatchLedger::Effects::Detail {
                 // A colour a little below zero is still one: a hit's screen flash takes green and blue a tenth under to deepen its red.
                 const auto negative = [](const Curve& curve) { return std::any_of(curve.values.begin(), curve.values.end(), [](float value) { return value < -0.25f; }); };
                 emitter.colorIsData = negative(emitter.startColor) || std::any_of(emitter.steps.begin(), emitter.steps.end(), [&](const Step& step) { return (step.what == Step::What::ColorOverLife || step.what == Step::What::ColorScaleOverLife) && negative(step.value); });
-                if (!emitter.velocityLifeAbsolute) emitter.velocityLifeIntegral = LifeIntegral(emitter.velocityLife);
+                emitter.velocityLifeIntegral = LifeIntegral(emitter.velocityLife);
                 emitter.rotationLifeIntegral = LifeIntegral(emitter.rotationRateLife);
                 emitter.meshRotationLifeIntegral = LifeIntegral(emitter.meshRotationRateLife);
-                const Curve speedLife = emitter.velocityLifeAbsolute ? Curve{} : emitter.velocityLife;
-                if (emitter.acceleration.Present() && speedLife.Present()) emitter.accelerationReach = ReachOf({}, speedLife);
+                if (!emitter.accelerations.empty() && emitter.velocityLife.Present()) emitter.accelerationReach = ReachOf({}, emitter.velocityLife);
                 emitter.accelerationLifeSpeed = LifeIntegral(emitter.accelerationLife);
-                if (emitter.accelerationLife.Present()) emitter.accelerationLifeReach = ReachOf(emitter.accelerationLifeSpeed, speedLife);
+                if (emitter.accelerationLife.Present()) emitter.accelerationLifeReach = ReachOf(emitter.accelerationLifeSpeed, emitter.velocityLife);
                 system.collides = system.collides || emitter.collision.on;
+                if (isFirst) named->second = static_cast<int>(system.emitters.size());
                 system.emitters.push_back(std::move(emitter));
-                byName.try_emplace(Lower(name), system.emitters.size() - 1);
-                if (!otherSource.empty()) spawnsOnOther.emplace_back(system.emitters.size() - 1, otherSource);
             }
 
-            // The source's own places replace the emitter's, which the engine's module overwrites. Twice, for a chain.
-            void SpawnOnOthers() {
-                for (int pass = 0; pass < 2; ++pass)
-                    for (const auto& [index, source] : spawnsOnOther) {
-                        const auto found = byName.find(source);
-                        if (found == byName.end() || found->second == index) continue;
-                        const Emitter& from = system.emitters[found->second];
-                        Emitter& to = system.emitters[index];
-                        if (from.kind == Kind::Beam) {
-                            // Whose particle the engine keeps at its target (UParticleModuleTypeDataBeam2::Update).
-                            to.onBeamsEnd = true;
-                            to.reaches = from.reaches;
-                            to.beamSource = from.beamSource;
-                            to.beamTarget = from.beamTarget;
-                            to.beamAhead = from.beamAhead;
-                            continue;
-                        }
-                        to.startLocations = from.startLocations;
-                        to.spheres = from.spheres;
-                        to.cylinders = from.cylinders;
-                    }
+            // Once all are read, as one may start on another that comes after it.
+            void FindOthers() {
+                for (const StartsOn& on : startsOnOthers) {
+                    const auto found = byName.find(on.other);
+                    if (!on.other.empty() && found != byName.end()) std::get<Emitter::OnOther>(system.emitters[on.emitter].starts[on.start]).emitter = found->second;
+                }
             }
         };
 
+        // Calls each(other) with the place of every emitter whose particles one asks about, to start on them or to answer what
+        // happens to them.
+        template<class Each>
+        void EachAsked(const System& system, const Emitter& emitter, Each&& each) {
+            for (const auto& start : emitter.starts)
+                if (const auto* on = std::get_if<Emitter::OnOther>(&start); on && on->emitter >= 0) each(static_cast<std::size_t>(on->emitter));
+            for (const Emitter::Answered& answered : emitter.answers)
+                for (std::size_t other = 0; other < system.emitters.size(); ++other)
+                    if (Raises(system.emitters[other], answered)) each(other);
+        }
+
+        // Leaves the emitters that are drawn and those that they ask, in turn.
+        void DropUnseen(System& system) {
+            std::vector<bool> kept(system.emitters.size());
+            const auto keep = [&](const auto& self, std::size_t e) -> void {
+                if (kept[e]) return;
+                kept[e] = true;
+                EachAsked(system, system.emitters[e], [&](std::size_t other) { self(self, other); });
+            };
+            for (std::size_t e = 0; e < system.emitters.size(); ++e)
+                if (!system.emitters[e].unseen) keep(keep, e);
+
+            std::vector<Emitter> left;
+            std::vector<int> moved(system.emitters.size(), -1);
+            for (std::size_t e = 0; e < system.emitters.size(); ++e) {
+                if (!kept[e]) continue;
+                moved[e] = static_cast<int>(left.size());
+                left.push_back(std::move(system.emitters[e]));
+            }
+            for (Emitter& emitter : left)
+                for (auto& start : emitter.starts)
+                    if (auto* on = std::get_if<Emitter::OnOther>(&start); on && on->emitter >= 0) on->emitter = moved[static_cast<std::size_t>(on->emitter)];
+            system.emitters = std::move(left);
+        }
+
+        void SetAskedFor(System& system) {
+            for (int pass = 0; pass < MostInAChain; ++pass)
+                for (const Emitter& emitter : system.emitters)
+                    EachAsked(system, emitter, [&](std::size_t other) {
+                        float& askedFor = system.emitters[other].askedFor;
+                        askedFor = (std::max)(askedFor, LongestLife(emitter) + emitter.askedFor);
+                    });
+        }
+
         // The game's shaders for every material, for the vertex factories its emitters draw with. An emitter left with
-        // neither those nor the tool's description of its material can't be drawn and goes.
+        // neither those nor the tool's description of its material can't be drawn.
         void ReadLook(const std::string& package, System& system, const std::shared_ptr<const EffectLook::Fetched>& startup, const Limits& limits) {
             std::vector<EffectLook::Wanted> wanted(system.materials.size());
             for (std::size_t m = 0; m < wanted.size(); ++m) {
@@ -990,9 +1036,7 @@ namespace MatchLedger::Effects::Detail {
             };
 
             for (Emitter& emitter : system.emitters)
-                if (!drawn(emitter)) emitter.unseen = true;
-            // What sits at a beam's end has all it needs of that beam by now.
-            std::erase_if(system.emitters, [](const Emitter& emitter) { return emitter.unseen && emitter.raises.empty(); });
+                emitter.unseen = emitter.unseen || !drawn(emitter);
         }
 
         // Whether the system names emitters its package doesn't hold: the cook leaves those Startup.upk has out of the
@@ -1117,8 +1161,10 @@ namespace MatchLedger::Effects::Detail {
         Parser parser{files, *system, factory.Get()};
         for (const auto& emitter : Child(files.system, "emitters"))
             if (emitter.is_object()) parser.Add(emitter);
-        parser.SpawnOnOthers();
+        parser.FindOthers();
         ReadLook(files.package, *system, startup, limits);
+        DropUnseen(*system);
+        SetAskedFor(*system);
         const Json& own = Properties(Child(files.system, "system"));
         system->warmup = (std::max)(Number(Field(own, "warmuptime"), 0), 0.0f);
         system->delay = (std::max)(Number(Field(own, "delay"), 0), 0.0f);

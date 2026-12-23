@@ -27,6 +27,8 @@ namespace MatchLedger::Effects::Detail {
     inline constexpr float EndlessSpawning = 2.0f;
     inline constexpr float EndlessLife = 5.0f;
     inline constexpr float Never = 1e9f;
+    // The time between two frames of the game: a fast PC's, as a recording doesn't hold the match's.
+    inline constexpr float GameFrame = 0.001f;
     inline constexpr int LifeIntegralSteps = 32;
     inline constexpr int MostBeamPieces = 64;
     inline constexpr int MostBeams = 16; // Alive at once in an emitter.
@@ -53,17 +55,24 @@ namespace MatchLedger::Effects::Detail {
         return std::sqrt(Dot(a, a));
     }
 
-    inline Vec3 VectorAt(const Curve& curve, float time, float random, Vec3 otherwise) {
+    inline Vec3 Times(Vec3 a, Vec3 b) {
+        return {a.x * b.x, a.y * b.y, a.z * b.z};
+    }
+
+    // The middle of a random curve's ranges.
+    inline constexpr Numbers Middle{0.5f, 0.5f, 0.5f};
+
+    inline Vec3 VectorAt(const Curve& curve, float time, Vec3 otherwise, const Numbers& numbers = Middle) {
         if (!curve.Present()) return otherwise;
         float out[3]{};
-        curve.At(time, random, out);
+        curve.At(time, numbers, out);
         return curve.width == 3 ? Vec3{out[0], out[1], out[2]} : Vec3{out[0], out[0], out[0]};
     }
 
-    inline float FloatAt(const Curve& curve, float time, float random, float otherwise) {
+    inline float FloatAt(const Curve& curve, float time, float otherwise, const Numbers& numbers = Middle) {
         if (!curve.Present()) return otherwise;
         float out[3]{};
-        curve.At(time, random, out);
+        curve.At(time, numbers, out);
         return out[0];
     }
 
@@ -133,14 +142,22 @@ namespace MatchLedger::Effects::Detail {
         return (emitter.delay + systemDelay) * (emitter.delayFirstLoopOnly ? 1 : loops) + emitter.duration * loops;
     }
 
+    // Whether something that happens to the emitter's particles is what another answers.
+    inline bool Raises(const Emitter& emitter, const Emitter::Answered& answered) {
+        return std::any_of(emitter.raises.begin(), emitter.raises.end(), [&answered](const Emitter::Raised& each) { return each.event == answered.event && each.moment == answered.moment; });
+    }
+
+    // How many events may follow from one another, as the bubbles where the drops of a pool land that bubbles let fall: more
+    // than any of the game's do.
+    inline constexpr int MostInAChain = 4;
+
     // The latest an emitter makes a particle, by itself or for another's that it answers, or Never.
-    inline float LastSpawn(const System& system, const Emitter& emitter, float systemDelay) {
+    inline float LastSpawn(const System& system, const Emitter& emitter, float systemDelay, int chained = 0) {
         float last = SpawnEnd(emitter, systemDelay);
+        if (chained == MostInAChain) return last;
         for (const Emitter::Answered& answered : emitter.answers)
-            for (const Emitter& other : system.emitters) {
-                const bool raised = std::any_of(other.raises.begin(), other.raises.end(), [&answered](const Emitter::Raised& each) { return each.event == answered.event && each.moment == answered.moment; });
-                if (raised) last = (std::max)(last, SpawnEnd(other, systemDelay) + (answered.moment != Emitter::Moment::Birth ? LongestLife(other) : 0.0f));
-            }
+            for (const Emitter& other : system.emitters)
+                if (&other != &emitter && Raises(other, answered)) last = (std::max)(last, LastSpawn(system, other, systemDelay, chained + 1) + (answered.moment != Emitter::Moment::Birth ? LongestLife(other) : 0.0f));
         return last;
     }
 
