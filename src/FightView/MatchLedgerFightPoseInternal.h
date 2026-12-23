@@ -174,6 +174,7 @@ namespace MatchLedger::FightPose::Detail {
 
         static constexpr std::size_t MostRises = 4;
         float start = 0, end = FLT_MAX;
+        float landing = 0; // Units a second downward as they touch the ground.
         std::array<Rise, MostRises> rises{};
         std::size_t riseCount = 0;
     };
