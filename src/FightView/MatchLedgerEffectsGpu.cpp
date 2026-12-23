@@ -486,8 +486,9 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         gameInstances_.Reset();
         decalVertices_.Reset();
         constants_.Reset();
-        quadCapacity_ = gameCapacity_ = indexCapacity_ = instanceCapacity_ = gameInstanceCapacity_ = decalCapacity_ = constantsCapacity_ = 0;
-        decalsUploaded_ = 0;
+        quadCapacity_ = gameCapacity_ = indexCapacity_ = instanceCapacity_ = gameInstanceCapacity_ = constantsCapacity_ = 0;
+        decalCapacity_ = decalsHeld_ = 0;
+        decalStarts_.clear();
     }
 
     int Renderer::SliceOf(const std::shared_ptr<const Effects::System>& system, int image) {

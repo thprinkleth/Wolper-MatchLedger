@@ -17,8 +17,7 @@
 
 namespace MatchLedger::Decals {
     struct Mark;
-    struct Picture;
-} // namespace MatchLedger::Decals
+}
 
 // Draws a moment of the game's particle effects into the fight view's target. A material whose compiled shader was read
 // (EffectLook) draws with the game's own pixel shader into the linear view, blended as the game blends it. Any other is
@@ -61,7 +60,7 @@ namespace MatchLedger::EffectsGpu {
         void Draw(const Effects::Frame& frame, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets);
         // Draws the decals of a picture onto the map in the linear target, as the game's clock stands at `seconds`. One whose
         // system isn't whole yet is left out, as Draw does. Leaves the linear target and depth bound.
-        void DrawDecals(const Decals::Picture& picture, const View& view, const Targets& targets, float seconds);
+        void DrawDecals(std::span<const Decals::Mark> marks, const View& view, const Targets& targets, float seconds);
         // Before each draw. Without a worker, makes what the draws wait for here, a few objects at a time within the budget.
         // True when a system left out of a draw is whole now, or the shaders a draw waited for are ready.
         bool MakeWaiting(std::chrono::steady_clock::duration budget);
@@ -113,6 +112,12 @@ namespace MatchLedger::EffectsGpu {
             std::atomic<bool> done{false};
         };
 
+        // A decal in view, and where its triangles start in decalVertices_.
+        struct SeenDecal {
+            const Decals::Mark* mark = nullptr;
+            std::uint32_t firstVertex = 0;
+        };
+
         // One step of a redraw, in back to front order.
         struct Step {
             enum class What : std::uint8_t {
@@ -160,6 +165,8 @@ namespace MatchLedger::EffectsGpu {
         bool CopyIntoFloat(const Targets& targets, const D3D11_RECT& within);
         void CopyBack(const Targets& targets, const D3D11_RECT& within);
         void CopyPicture(ID3D11ShaderResourceView* from, ID3D11RenderTargetView* to, const D3D11_RECT& within);
+        // Puts the triangles of the decals seen that aren't in decalVertices_ yet behind those of the pictures before.
+        bool UploadDecals();
         // The same where the decals seen lie and nowhere else: marks strewn over the screen would otherwise cost all of it.
         void CopyUnderDecals(ID3D11ShaderResourceView* from, ID3D11RenderTargetView* to, ID3D11DepthStencilView* depth);
         void UseTarget(bool linear);
@@ -198,9 +205,9 @@ namespace MatchLedger::EffectsGpu {
         Microsoft::WRL::ComPtr<ID3D11VertexShader> decalVs_;
         Microsoft::WRL::ComPtr<ID3D11InputLayout> decalLayout_;
         Microsoft::WRL::ComPtr<ID3D11Buffer> decalVertices_;
-        UINT decalCapacity_ = 0;
-        std::uint64_t decalsUploaded_ = 0; // The version of the picture whose vertices these are.
-        std::vector<const Decals::Mark*> decalsSeen_;
+        std::uint32_t decalCapacity_ = 0, decalsHeld_ = 0;   // In vertices.
+        std::map<std::uint64_t, std::uint32_t> decalStarts_; // Where each cut (Mark::cut) it holds starts.
+        std::vector<SeenDecal> decalsSeen_;
         std::vector<std::array<float, 4>> decalConstants_;
         GameShaders::ParameterValues decalParameters_;
         const Targets* targets_ = nullptr;
