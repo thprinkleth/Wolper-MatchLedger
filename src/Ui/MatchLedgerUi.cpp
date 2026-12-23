@@ -40,8 +40,21 @@ namespace MatchLedger::Ui {
                 return page < MatchPageCount;
             }
 
-            // The line under the headline: which match the pages show and when it was played, or what History holds.
+            // The matches Your record is made of: how many, and since when.
+            std::string RecordDetail() {
+                const auto& rows = archive->matches;
+                const auto oldest = std::find_if(rows.rbegin(), rows.rend(), [](const Archive::MatchRow& row) { return row.result != Result::Unknown; });
+                if (oldest == rows.rend()) return archive->complete ? "" : "Reading older matches...";
+                const std::string counted = Counted(static_cast<std::uint64_t>(archive->wins + archive->losses), "finished match", "finished matches");
+                if (!archive->complete) return counted + ", reading older ones...";
+                const std::string day = ShortDay(oldest->finishedAt);
+                return day.empty() ? counted : counted + " since " + day;
+            }
+
+            // The line under the headline: which match the pages show and when it was played, or what History and Your
+            // record hold.
             std::string HeaderDetail(const Snapshot* s, bool recording) {
+                if (page == Record) return RecordDetail();
                 if (!AboutMatch()) return page == History && archive->loaded ? Counted(archive->matches.size(), "saved match", "saved matches") : std::string{};
                 if (!s) return recording ? "Recording starts when a match begins" : "Recording is off";
                 std::string detail = archived ? (archivedPath.empty() ? "Live stream" : "Saved match") : s->active ? "Live" : "Last match";

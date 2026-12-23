@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <initializer_list>
 #include <optional>
@@ -195,6 +196,10 @@ namespace MatchLedger::Ui::Detail {
     void OpenPlayer(int playerId);
     std::string Duration(double seconds);
     std::string Date(std::int64_t unix);
+    // False where the time is unknown.
+    bool LocalDay(std::int64_t unix, std::tm& day);
+    // The day as a row has room for it, or empty where it is unknown.
+    std::string ShortDay(std::int64_t unix);
     std::string Units(double units);
     std::string Speed(double units);
     std::string Kda(const Player& p);
@@ -230,7 +235,7 @@ namespace MatchLedger::Ui::Detail {
     float PillWidth(const std::string& label, bool strong = false, float scale = 0.82f, bool withDot = false);
     float DrawPill(ImVec2 at, const std::string& label, ImU32 textColor, ImU32 tintColor, float tintStrength = 0.16f, bool strong = false, float scale = 0.82f, std::optional<ImU32> dot = std::nullopt, float dotAlpha = 1.0f);
     float PortraitRounding(float size);
-    void Portrait(const std::string& champion, ImVec2 position, float size);
+    void Portrait(const std::string& champion, ImVec2 position, float size, ImDrawFlags corners = ImDrawFlags_RoundCornersAll);
     ImU32 TeamColor(const Snapshot& s, const Player& p);
     ImU32 ViewTeamColor(const Snapshot& s, const Player& p, int viewersTeam = -1);
     void TeamPortrait(const Snapshot& s, const Player& p, ImVec2 at, float size, bool inView = false);

@@ -98,17 +98,29 @@ namespace MatchLedger::Ui::Detail {
         return buffer;
     }
 
-    std::string Date(std::int64_t unix) {
+    bool LocalDay(std::int64_t unix, std::tm& day) {
         const auto time = static_cast<std::time_t>(unix);
+        if (unix <= 0) return false;
+#ifdef _WIN32
+        return localtime_s(&day, &time) == 0;
+#else
+        return localtime_r(&time, &day) != nullptr;
+#endif
+    }
+
+    std::string ShortDay(std::int64_t unix) {
+        std::tm day{};
+        if (!LocalDay(unix, day)) return {};
+        std::tm today{};
+        const bool thisYear = LocalDay(static_cast<std::int64_t>(std::time(nullptr)), today) && today.tm_year == day.tm_year;
+        char buffer[32];
+        return std::strftime(buffer, sizeof(buffer), thisYear ? "%d %b" : "%d %b %Y", &day) ? buffer : std::string{};
+    }
+
+    std::string Date(std::int64_t unix) {
         std::tm local{};
         char buffer[48];
-        if (unix <= 0) return "Date unknown";
-#ifdef _WIN32
-        const bool known = localtime_s(&local, &time) == 0;
-#else
-        const bool known = localtime_r(&time, &local) != nullptr;
-#endif
-        if (!known || !std::strftime(buffer, sizeof(buffer), "%d %b %Y, %H:%M", &local)) return "Date unknown";
+        if (!LocalDay(unix, local) || !std::strftime(buffer, sizeof(buffer), "%d %b %Y, %H:%M", &local)) return "Date unknown";
         return buffer;
     }
 
@@ -523,14 +535,14 @@ namespace MatchLedger::Ui::Detail {
         return (std::min)(Metrics::ControlRounding, size * 0.25f);
     }
 
-    void Portrait(const std::string& champion, ImVec2 position, float size) {
+    void Portrait(const std::string& champion, ImVec2 position, float size, ImDrawFlags corners) {
         auto* draw = ImGui::GetWindowDrawList();
         const ImVec2 end(position.x + size, position.y + size);
         const float rounding = PortraitRounding(size);
         if (const ImTextureID texture = ChampionPortraits::Get(champion)) {
-            draw->AddImageRounded(texture, position, end, {0, 0}, {1, 1}, ImGui::GetColorU32(ImVec4(1, 1, 1, 1)), rounding);
+            draw->AddImageRounded(texture, position, end, {0, 0}, {1, 1}, ImGui::GetColorU32(ImVec4(1, 1, 1, 1)), rounding, corners);
         } else {
-            draw->AddRectFilled(position, end, UiColor::ScaleAlpha(Palette::Raised, ImGui::GetStyle().Alpha), rounding);
+            draw->AddRectFilled(position, end, UiColor::ScaleAlpha(Palette::Raised, ImGui::GetStyle().Alpha), rounding, corners);
             const auto extent = ImGui::CalcTextSize("?");
             TextAt({position.x + (size - extent.x) * 0.5f, position.y + (size - extent.y) * 0.5f}, size, "?", Palette::TextMuted);
         }
