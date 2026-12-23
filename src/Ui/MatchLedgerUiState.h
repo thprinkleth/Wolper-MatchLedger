@@ -28,20 +28,18 @@ namespace MatchLedger::Ui::Detail {
     using Archive::MatchResult;
     using Archive::Result;
 
-    // In the order the menu names them: every match, the chosen one from Scoreboard through Replay, then the product.
+    // The match's views first, through Replay, then those about every match and the product.
     enum Page {
-        History,
-        Record,
         Scoreboard,
         Players,
         AllStats,
         Plays,
         CheatCheck,
         Replay,
-#ifdef _WIN32
-        // The browser viewer has no live streams.
+        History,
+        Record,
+        // Windows only: the browser viewer has no live streams.
         Streaming,
-#endif
         Options,
         PageCount
     };

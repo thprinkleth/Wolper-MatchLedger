@@ -97,8 +97,7 @@ namespace MatchLedger::Ui {
                 Pause,
                 Next,
                 Photo,
-                Clip,
-                Fullscreen
+                Clip
             };
 
             bool TransportButton(const char* id, TransportIcon icon, ImVec2 at, ImVec2 size, bool enabled, bool primary, const char* tooltip) {
@@ -169,18 +168,6 @@ namespace MatchLedger::Ui {
                                 draw->AddRectFilled({x, y}, {x + hole, y + hole}, cut);
                             }
                         }
-                        break;
-                    }
-                    case TransportIcon::Fullscreen: {
-                        // The four corners of a screen.
-                        const float halfWidth = std::round(r * 1.4f), halfHeight = std::round(r * 1.1f), arm = std::round(r * 0.8f);
-                        for (const float sideX : {-1.0f, 1.0f})
-                            for (const float sideY : {-1.0f, 1.0f}) {
-                                const float x = c.x + sideX * halfWidth, y = c.y + sideY * halfHeight;
-                                const float left = sideX < 0 ? x : x - barW, top = sideY < 0 ? y : y - barW;
-                                draw->AddRectFilled({sideX < 0 ? x : x - arm, top}, {sideX < 0 ? x + arm : x, top + barW}, ink);
-                                draw->AddRectFilled({left, sideY < 0 ? y : y - arm}, {left + barW, sideY < 0 ? y + arm : y}, ink);
-                            }
                         break;
                     }
                 }
@@ -295,8 +282,13 @@ namespace MatchLedger::Ui {
                 ImGui::GetWindowDrawList()->AddRectFilled({x - 1, top}, {x + 1, bottom}, UiColor::ScaleAlpha(Palette::Text, ImGui::GetStyle().Alpha));
             }
 
-            // Where the bar under the small view has that section, for the clip menu below to join its range bar to.
-            std::optional<ClipExport::Section> smallTimeline;
+            // Where the bar under the small view has that section, for the card below to join its range bar to.
+            struct CardSection {
+                ImGuiWindow* card = nullptr;
+                ClipExport::Section section;
+            };
+
+            std::optional<CardSection> smallTimeline;
 
             void SpeedSlider(const char* id, ImVec2 at, float width, float height, bool clickable = true) {
                 constexpr int Stops = static_cast<int>(PlaybackSpeeds.size());
@@ -323,7 +315,6 @@ namespace MatchLedger::Ui {
                             UiFeedback::Play(UiFeedback::Sound::Click);
                         }
                     }
-                    if (hovered) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
                     if (hovered && io.MouseWheel != 0.0f) {
                         const int dir = io.MouseWheel > 0.0f ? 1 : -1;
                         const int next = std::clamp(fightSpeed + dir, 0, Stops - 1);
@@ -383,10 +374,12 @@ namespace MatchLedger::Ui {
                 draw->AddRectFilled({left, cy - trackHalfH}, {thumbX, cy + trackHalfH}, UiColor::ScaleAlpha(played, alpha), trackHalfH);
                 const float top = cy - 7, bottom = cy + 7;
                 if (clip) {
-                    smallTimeline = SectionOf(*clip, scale);
-                    DrawSection(*smallTimeline, end, top, bottom);
-                    smallTimeline->edge = bottom;
-                    smallTimeline->bend = at.y + height;
+                    ImGuiWindow* const card = ImGui::GetCurrentWindow();
+                    auto section = SectionOf(*clip, scale);
+                    DrawSection(section, end, top, bottom);
+                    section.edge = bottom;
+                    section.bend = card->Rect().Max.y;
+                    smallTimeline = CardSection{card, section};
                 }
 
                 if (hovered && !active && end == SectionEnd::None) {
@@ -804,19 +797,15 @@ namespace MatchLedger::Ui {
                 ImGui::PopStyleVar();
             }
 
-            float ClipMenuPadding() {
-                return std::round(ImGui::GetFontSize() * 0.6f);
-            }
-
             // The clip menu on top of the timeline, as wide as it, with room at its foot for the lines that join the two.
             ImRect ClipMenuOver(const ImRect& area) {
                 const float font = ImGui::GetFontSize(), inset = std::round(font * 0.5f), joint = std::round(font * 1.8f);
-                const float bottom = area.Max.y - TimelineFoot(), controls = area.GetWidth() - (inset + ClipMenuPadding()) * 2;
-                return {{area.Min.x + inset, bottom - joint - ClipExport::ControlsHeight(controls) - inset}, {area.Max.x - inset, bottom}};
+                const float bottom = area.Max.y - TimelineFoot();
+                return {{area.Min.x + inset, bottom - joint - ClipExport::ControlsHeight() - inset}, {area.Max.x - inset, bottom}};
             }
 
             void ClipOver(const Snapshot& s, const ImRect& area, const std::optional<ClipExport::Section>& section) {
-                const float inset = std::round(ImGui::GetFontSize() * 0.5f), pad = ClipMenuPadding();
+                const float font = ImGui::GetFontSize(), inset = std::round(font * 0.5f), pad = std::round(font * 0.6f);
                 const ImRect menu = ClipMenuOver(area);
                 const ImVec2 at = menu.Min, size = menu.GetSize();
                 PictureLabel(at, size);
@@ -1032,6 +1021,7 @@ namespace MatchLedger::Ui {
                 const float floating = UpdateFloating();
                 const ImRect floatingArea = photoMode ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : FloatingRect(ImGui::GetCurrentWindow()->RootWindow->Rect());
                 const ImVec2 pixels = floating > 0 ? floatingArea.GetSize() : cardPixels;
+                fightCamera.aspect = pixels.x / (std::max)(pixels.y, 1.0f);
                 FightProbe::NoteFloating(floating > 0);
                 // Starting or stopping watching doesn't wait, so the view and the player's own capsule,
                 // icon and name change together in the frame of the click or key.
@@ -1049,8 +1039,13 @@ namespace MatchLedger::Ui {
                 if (fightPointedAt && PointerFree()) {
                     constexpr float Lighter = 0.55f;
                     litActors = fightPicture.actors;
-                    for (auto& actor : litActors)
-                        if (actor.player == fightPointedAt) actor.color = UiColor::Lerp(actor.color, IM_COL32_WHITE, Lighter);
+                    for (auto& actor : litActors) {
+                        if (actor.player != fightPointedAt) continue;
+                        actor.color = UiColor::Lerp(actor.color, IM_COL32_WHITE, Lighter);
+                        if (actor.outline)
+                            for (float& light : *actor.outline)
+                                light = std::lerp(light, 1.0f, Lighter);
+                    }
                     actors = litActors;
                 }
                 auto frame = DrawFightView(s, fightPicture, pixels, actors);
@@ -1098,65 +1093,7 @@ namespace MatchLedger::Ui {
                 if (floating > 0) FloatingFightView(s, fight, fights, marked, events, frame, pixels, floating, floatingArea);
             }
 
-            std::string EventText(const Snapshot& s, const FightEvent& event) {
-                const auto nameOf = [&s](int id) {
-                    const Player* player = PlayerById(s, id);
-                    return player ? PlayerName(*player) : std::string("Someone");
-                };
-                const std::string when = " at " + Duration(event.at);
-                switch (event.kind) {
-                    case FightEventKind::Kill:
-                        return nameOf(event.player) + " killed " + nameOf(event.victim) + when;
-                    case FightEventKind::Ultimate:
-                        return nameOf(event.player) + " used their ultimate" + when;
-                    default:
-                        return nameOf(event.player) + " respawned" + when;
-                }
-            }
-
-            // A row's columns: when, who, and to whom.
-            struct FeedColumns {
-                float width = 0;
-                float time = 0;
-                float arrow = 0;
-                float cell = 0;
-
-                explicit FeedColumns(float rowWidth) : width(rowWidth), time(ImGui::GetFontSize() * 2.9f), arrow(ImGui::GetFontSize() * 1.1f), cell((rowWidth - time - arrow - 8) * 0.5f) {}
-            };
-
-            float FeedRowHeight() {
-                return LineIcon() + 8;
-            }
-
-            // The match's best play, over the feed's rows whatever they are filtered to.
-            void MatchPlayRow(const Snapshot& s, const PlayRow& row, ImVec2 at, const FeedColumns& columns) {
-                const float height = FeedRowHeight(), alpha = ImGui::GetStyle().Alpha;
-                const float line = ImGui::GetTextLineHeight();
-                ImGui::SetCursorScreenPos(at);
-                const bool pressed = ImGui::InvisibleButton("##matchPlay", {columns.width, height});
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    UiWidgets::Tooltip("Watch the match's best play again.");
-                }
-
-                TableRow(at, {columns.width, height}, UiColor::Lerp(Palette::WindowBg, PotgGold, 0.1f));
-                const float half = ImGui::GetFontSize() * 0.3f;
-                const ImVec2 middle(at.x + 6 + half, std::round(at.y + height * 0.5f));
-                ImGui::GetWindowDrawList()->AddTriangleFilled({middle.x - half * 0.8f, middle.y - half}, {middle.x + half, middle.y}, {middle.x - half * 0.8f, middle.y + half}, UiColor::ScaleAlpha(PotgGold, alpha));
-                const float labelX = middle.x + half + 6;
-                const Player* player = PlayerById(s, row.play.player);
-                const float playerX = at.x + columns.time + columns.cell + columns.arrow;
-                TextAt({labelX, at.y + (height - line) * 0.5f}, playerX - labelX - 4, "Play of the game", PotgGold, true);
-                if (player) PlayerCell(s, *player, {playerX, at.y}, columns.cell - 4, height);
-                if (!pressed) return;
-
-                UiFeedback::Play(UiFeedback::Sound::Click);
-                const Fight play = PlayFight(s, row);
-                fightClock = play.start;
-                StartPlayIntro(s, row, play);
-            }
-
-            void FightFeed(const Snapshot& s, std::span<const FightEvent> events, double from, const PlayRow* matchPlay, ImVec2 at, ImVec2 size, bool follow) {
+            void FightFeed(const Snapshot& s, std::span<const FightEvent> events, double from, ImVec2 size, bool follow) {
                 std::vector<const FightEvent*> shown;
                 shown.reserve(events.size());
                 for (const auto& event : events) {
@@ -1164,20 +1101,14 @@ namespace MatchLedger::Ui {
                     if (feedFilter == 2 && event.kind != FightEventKind::Ultimate) continue;
                     shown.push_back(&event);
                 }
-
-                const float rowHeight = FeedRowHeight(), line = ImGui::GetTextLineHeight(), font = ImGui::GetFontSize();
-                const float listTop = matchPlay ? rowHeight : 0.0f;
-                size.y = (std::max)(rowHeight, size.y - listTop);
-                const bool overflow = static_cast<float>(shown.size()) * rowHeight > size.y;
-                const FeedColumns columns(overflow ? size.x - ScrollGutter() : size.x);
-                const float width = columns.width, timeWidth = columns.time, arrow = columns.arrow, cell = columns.cell;
-                if (matchPlay) MatchPlayRow(s, *matchPlay, at, columns);
-                ImGui::SetCursorScreenPos({at.x, at.y + listTop});
                 if (shown.empty()) {
-                    UiWidgets::EmptyState(feedFilter == 1 ? "No kills yet" : feedFilter == 2 ? "No ultimates yet" : "Nothing yet", "They show here as the match goes on.", nullptr, size);
+                    ImGui::Spacing();
+                    UiWidgets::Notice(UiWidgets::Tone::Neutral, "No matching events", feedFilter == 1 ? "No kills recorded yet." : feedFilter == 2 ? "No ultimates recorded yet." : "Events appear once the match unfolds.");
                     return;
                 }
-
+                const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight(), rowHeight = LineIcon() + 8;
+                const bool overflow = static_cast<float>(shown.size()) * rowHeight > size.y;
+                const float width = overflow ? size.x - ScrollGutter() : size.x, timeWidth = font * 2.9f, arrow = font * 1.1f, cell = (width - timeWidth - arrow - 8) * 0.5f;
                 UiWidgets::PrepareSmoothScroll("feed");
                 ImGui::BeginChild("feed", size, 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
                 UiWidgets::FinishSmoothScroll();
@@ -1192,6 +1123,8 @@ namespace MatchLedger::Ui {
                 }
                 auto* draw = ImGui::GetWindowDrawList();
                 const float alpha = ImGui::GetStyle().Alpha;
+                const auto& io = ImGui::GetIO();
+                const bool childHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 0});
                 ImGuiListClipper rows;
                 rows.Begin(static_cast<int>(shown.size()), rowHeight);
@@ -1202,10 +1135,15 @@ namespace MatchLedger::Ui {
                         const bool passed = event.at <= fightClock;
                         constexpr double LitSeconds = 1.5;
                         const bool recent = passed && fightClock - event.at < LitSeconds;
+                        const bool hovered = childHovered && io.MousePos.x >= at.x && io.MousePos.x < at.x + width && io.MousePos.y >= at.y && io.MousePos.y < at.y + rowHeight;
                         const auto* player = PlayerById(s, event.player);
                         const auto* victim = event.kind == FightEventKind::Kill ? PlayerById(s, event.victim) : nullptr;
-                        const ImU32 tint = event.kind == FightEventKind::Ultimate ? PotgGold : (event.kind == FightEventKind::Kill && player) ? TeamColor(s, *player) : Palette::Raised;
-                        TableRow(at, {width, rowHeight}, recent ? UiColor::Lerp(Palette::WindowBg, tint, 0.16f) : 0);
+                        if (recent) {
+                            const ImU32 tint = event.kind == FightEventKind::Ultimate ? PotgGold : (event.kind == FightEventKind::Kill && player) ? TeamColor(s, *player) : Palette::Raised;
+                            draw->AddRectFilled(at, {at.x + width, at.y + rowHeight}, UiColor::ScaleAlpha(UiColor::Lerp(Palette::BoxBg, tint, 0.16f), alpha), Metrics::ControlRounding);
+                        } else if (hovered) {
+                            draw->AddRectFilled(at, {at.x + width, at.y + rowHeight}, UiColor::ScaleAlpha(Palette::BoxHover, alpha), Metrics::ControlRounding);
+                        }
                         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha * (passed ? 1.0f : 0.42f));
                         const float textY = at.y + (rowHeight - line * 0.85f) * 0.5f;
                         TextAt({at.x + 6, textY}, timeWidth - 6, Duration(event.at), recent ? Palette::Text : Palette::TextMuted, recent, 0.85f);
@@ -1238,13 +1176,14 @@ namespace MatchLedger::Ui {
                         }
                         if (ImGui::IsItemHovered()) {
                             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                            UiWidgets::Tooltip((EventText(s, event) + "\nClick to jump there").c_str());
+                            UiWidgets::Tooltip(("Click to jump to " + Duration(event.at)).c_str());
                         }
                         ImGui::PopID();
                     }
                 }
                 ImGui::PopStyleVar();
-                EndScrollList();
+                UiWidgets::ScrollAffordance(0.0f, Palette::BoxBg);
+                ImGui::EndChild();
             }
 
             void LeaveEyes() {
@@ -1336,49 +1275,57 @@ namespace MatchLedger::Ui {
                 fightClock = time;
             }
 
-            bool HasFlow(const Snapshot& s) {
-                return s.timeline.size() >= 2 && s.timelineTeams[1] >= 0;
-            }
-
-            // What the flow shows and the kills so far, beside the plot, which has all of the height. Returns its width.
-            float FlowHead(const std::optional<Fight>& fight, bool hasFlow, ImVec2 at) {
-                constexpr const char* Leads[] = {"Damage lead", "Kill lead"};
-                constexpr float Scale = 0.89f;
-                const float width = UiWidgets::RingWordsWidth(Leads, 2), line = ImGui::GetTextLineHeight();
-                PanelLabel(at, "Match flow");
-                float y = at.y + line + Px(5);
-                ImGui::SetCursorScreenPos({at.x, y});
-                ImGui::BeginDisabled(!hasFlow);
-                UiWidgets::RingWords("flowMetric", Leads, 2, &flowMetric);
-                ImGui::EndDisabled();
-                y = ImGui::GetItemRectMax().y + Px(5);
-                if (!fight) return width;
-
-                float x = at.x;
-                const auto part = [&](const std::string& text, ImU32 color, bool strong) {
-                    const float textWidth = TextWidth(text, strong, Scale) + 2;
-                    TextAt({x, y}, textWidth, text, color, strong, Scale);
-                    x += textWidth;
-                };
-                part("Kills ", Palette::TextMuted, false);
-                part(std::to_string(fight->kills[0]), AllyColor, true);
-                part(" : ", Palette::TextMuted, false);
-                part(std::to_string(fight->kills[1]), EnemyColor, true);
-                return width;
-            }
-
-            void MatchFlow(const Snapshot& s, const std::vector<Fight>& fights, const std::optional<Fight>& fight, ImVec2 at, ImVec2 size) {
-                const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight();
-                const bool hasFlow = HasFlow(s);
+            void TimelineCard(const Snapshot& s, const std::vector<Fight>& fights, const std::optional<Fight>& fight, ImVec2 size) {
+                if (!UiWidgets::BeginCard("timeline", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                    UiWidgets::EndCard();
+                    return;
+                }
+                const auto cardAvail = ImGui::GetContentRegionAvail();
+                const float inner = cardAvail.x, font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight(), frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
+                const bool hasFlow = s.timeline.size() >= 2 && s.timelineTeams[1] >= 0;
                 auto* draw = ImGui::GetWindowDrawList();
                 const float alpha = ImGui::GetStyle().Alpha;
                 const double end = (std::max)(s.seconds, s.timeline.empty() ? 0.0 : s.timeline.back().at);
 
-                const float head = FlowHead(fight, hasFlow, at) + Px(18);
-                const ImVec2 body(at.x + head, at.y);
-                const float inner = size.x - head;
-                const float axisGap = Px(3), axisHeight = std::ceil(line * 0.80f);
-                const float plotHeight = std::floor(size.y - axisGap - axisHeight);
+                // Header: title + flow toggle on left; score + clock on right.
+                const auto top = ImGui::GetCursorScreenPos();
+                float cursorX = top.x;
+                const float titleWidth = TextWidth("Match flow", true) + 2;
+                TextAt({cursorX, top.y + (frame - line) * 0.5f}, titleWidth, "Match flow", Palette::Text, true);
+                cursorX += titleWidth + gap;
+
+                const char* metrics[] = {"Damage lead", "Kill lead"};
+                const float metricWidth = (std::min)(font * 12.2f, (std::max)(font * 8.5f, inner * 0.19f));
+                ImGui::SetCursorScreenPos({cursorX, top.y});
+                ImGui::BeginDisabled(!hasFlow);
+                UiWidgets::Segmented("flowMetric", metrics, 2, &flowMetric, metricWidth, frame);
+                ImGui::EndDisabled();
+                cursorX += metricWidth + gap * 1.25f;
+
+                // The clock lives in the player's bar above; this header only keeps the score.
+                float rightX = top.x + inner;
+                if (fight) {
+                    const std::string scoreStr = std::to_string(fight->kills[0]) + " : " + std::to_string(fight->kills[1]);
+                    const float scoreW = TextWidth(scoreStr, true, 1.0f) + 2;
+                    const float scoreBlockW = 10 + scoreW + 10 + 16;
+                    if (rightX - scoreBlockW > cursorX) {
+                        float sx = rightX - scoreBlockW + 8;
+                        const float cy = top.y + frame * 0.5f;
+                        draw->AddCircleFilled({sx + 4, cy}, 4, UiColor::ScaleAlpha(AllyColor, alpha));
+                        sx += 12;
+                        CenterText(sx, scoreW + 4, top.y + (frame - line) * 0.5f, scoreStr, Palette::Text, true, 1.0f);
+                        sx += scoreW + 8;
+                        draw->AddCircleFilled({sx + 4, cy}, 4, UiColor::ScaleAlpha(EnemyColor, alpha));
+                        rightX -= scoreBlockW + gap * 1.4f;
+                    }
+                }
+
+                // Plot and time axis strictly fit inside remaining card height with zero overflow.
+                const ImVec2 body(top.x, top.y + frame + gap * 0.7f);
+                const float axisGap = gap * 0.45f, axisHeight = line * 0.82f;
+                const float belowPlot = axisGap + axisHeight + 2.0f;
+                const float remaining = cardAvail.y - (body.y - top.y);
+                const float plotHeight = (std::max)(font * 2.0f, remaining - belowPlot);
                 const float axisY = body.y + plotHeight + axisGap;
 
                 const int firstTeam = Sides(s).first;
@@ -1396,8 +1343,7 @@ namespace MatchLedger::Ui {
                 const auto valueY = [&](double value) { return std::clamp(centerY - (plotHeight * 0.5f - 4) * static_cast<float>(value / range), body.y + 3.0f, body.y + plotHeight - 3.0f); };
                 const ImVec2 plotMin(x0, body.y), plotMax(x0 + plotWidth, body.y + plotHeight);
 
-                Hairline(plotMin, plotWidth);
-                Hairline({plotMin.x, plotMax.y - 1}, plotWidth);
+                draw->AddRectFilled(plotMin, plotMax, UiColor::ScaleAlpha(Palette::WindowBg, alpha), Metrics::ControlRounding);
                 draw->PushClipRect(plotMin, plotMax, true);
 
                 // Scored push/round bands behind the curve.
@@ -1427,9 +1373,6 @@ namespace MatchLedger::Ui {
                     curve.reserve(s.timeline.size());
                     for (const auto& point : s.timeline)
                         curve.push_back({timeX(point.at), valueY(lead(point))});
-                    // The parts of the fill share their edges, where smoothing each would show as lines.
-                    const ImDrawListFlags smoothing = draw->Flags;
-                    draw->Flags &= ~ImDrawListFlags_AntiAliasedFill;
                     for (std::size_t i = 1; i < curve.size(); ++i) {
                         const ImVec2 p0 = curve[i - 1], p1 = curve[i];
                         const bool played = !fight || (p0.x + p1.x) * 0.5f <= clockX;
@@ -1448,7 +1391,6 @@ namespace MatchLedger::Ui {
                             draw->AddTriangleFilled(mid, p1, {p1.x, centerY}, p1Ally ? allyFill : enemyFill);
                         }
                     }
-                    draw->Flags = smoothing;
                     draw->AddPolyline(curve.data(), static_cast<int>(curve.size()), UiColor::ScaleAlpha(Palette::Text, alpha * 0.92f), ImDrawFlags_None, 2.0f);
                 }
 
@@ -1477,13 +1419,13 @@ namespace MatchLedger::Ui {
                     draw->AddLine({clockX, body.y}, {clockX, body.y + plotHeight}, UiColor::ScaleAlpha(Palette::AccentBright, alpha), 2.0f);
                 }
                 draw->PopClipRect();
+                draw->AddRect(plotMin, plotMax, UiColor::ScaleAlpha(Palette::Rim, alpha), Metrics::ControlRounding);
                 if (fight) draw->AddRectFilled({clockX - 5, body.y - 3}, {clockX + 5, body.y + 5}, UiColor::ScaleAlpha(Palette::AccentBright, alpha), 3);
 
                 const auto rangeText = flowMetric == 0 ? Compact(range) : Number(range);
-                const float scaleRight = x0 - Px(6);
-                RightText(scaleRight, body.y, "+" + rangeText, Palette::TextMuted, false, 0.80f);
-                RightText(scaleRight, centerY - line * 0.42f, "Even", Palette::TextFaint, false, 0.80f);
-                RightText(scaleRight, body.y + plotHeight - line * 0.85f, "-" + rangeText, Palette::TextMuted, false, 0.80f);
+                TextAt(body, axisWidth - 4, "+" + rangeText, Palette::TextMuted, false, 0.80f);
+                TextAt({body.x, centerY - line * 0.42f}, axisWidth - 4, "Even", Palette::TextFaint, false, 0.80f);
+                TextAt({body.x, body.y + plotHeight - line * 0.85f}, axisWidth - 4, "-" + rangeText, Palette::TextMuted, false, 0.80f);
 
                 // Dragging anywhere on the graph moves the playback there.
                 ImGui::SetCursorScreenPos(plotMin);
@@ -1511,131 +1453,208 @@ namespace MatchLedger::Ui {
                 TextAt({x0, axisY}, plotWidth * 0.3f, "0:00", Palette::TextFaint, false, 0.80f);
                 CenterText(x0 + plotWidth * 0.35f, plotWidth * 0.3f, axisY, Duration(end * 0.5), Palette::TextFaint, false, 0.80f);
                 RightText(x0 + plotWidth, axisY, Duration(end), Palette::TextFaint, false, 0.80f);
+                ImGui::SetCursorScreenPos({body.x, axisY});
+                ImGui::Dummy({inner, axisHeight});
+                UiWidgets::EndCard();
             }
 
             // In the place of the match flow while a clip is chosen, so the replay above keeps its size and every control.
-            void ClipMenu(const Snapshot& s, ImVec2 at, ImVec2 size) {
-                const float spare = std::clamp(size.y - ClipExport::ControlsHeight(size.x), 0.0f, std::round(ImGui::GetFontSize() * 1.5f));
+            void ClipCard(const Snapshot& s, ImVec2 size) {
+                ImGuiWindow* const pageWindow = ImGui::GetCurrentWindow();
+                if (!UiWidgets::BeginCard("clip", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                    UiWidgets::EndCard();
+                    return;
+                }
+
+                const ImVec2 at = ImGui::GetCursorScreenPos(), room = ImGui::GetContentRegionAvail();
+                const float spare = std::clamp(room.y - ClipExport::ControlsHeight(), 0.0f, std::round(ImGui::GetFontSize() * 1.5f));
                 const ImVec2 controls(at.x, at.y + spare);
-                if (smallTimeline) ClipExport::JoinTimeline(ImGui::GetWindowDrawList(), *smallTimeline, controls, size.x, ClipExport::TimelineSide::Above);
-                ClipExport::Controls(s, controls, size.x, ClipExport::TimelineSide::Above);
+                if (smallTimeline) {
+                    // Over the foot of the card above, the gap between the two, and this card's head: a card's own list is
+                    // the only one that shows on it.
+                    const ImGuiWindow* const card = ImGui::GetCurrentWindow();
+                    ImRect gap = pageWindow->ClipRect;
+                    gap.Min.y = (std::max)(gap.Min.y, smallTimeline->section.bend);
+                    gap.Max.y = (std::min)(gap.Max.y, card->Pos.y);
+                    for (const auto& [draw, within] : {std::pair{smallTimeline->card->DrawList, smallTimeline->card->OuterRectClipped}, std::pair{pageWindow->DrawList, gap}, std::pair{card->DrawList, card->OuterRectClipped}}) {
+                        draw->PushClipRect(within.Min, within.Max, false);
+                        ClipExport::JoinTimeline(draw, smallTimeline->section, controls, room.x, ClipExport::TimelineSide::Above);
+                        draw->PopClipRect();
+                    }
+                }
+
+                ClipExport::Controls(s, controls, room.x, ClipExport::TimelineSide::Above);
+                ImGui::SetCursorScreenPos(at);
+                ImGui::Dummy(room);
+                UiWidgets::EndCard();
             }
 
-            // Why the picture shows none of the match, or less than it could. Null when it shows it all.
-            const char* PictureNote(const Snapshot& s, const Fight& fight, bool show3D) {
-                const auto tracks = FightTracks(s, fight);
-                if (tracks.empty()) return !s.streams && !s.streamsFile.empty() ? "This match's movement file couldn't be read, so players' movement doesn't show." : "Players' movement shows for matches recorded by this version.";
-                if (!show3D) return "This match was recorded before the 3D view, so it can't be shown.";
-                if (FightStillRunning(s, fight) && LocalTeam(s) >= 0) return "Opponents' movement shows once this fight is over.";
+            void ReplayViewCard(const Snapshot& s, const std::vector<Fight>& fights, const std::optional<Fight>& fight, ImVec2 size) {
+                if (!UiWidgets::BeginCard("replayView", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                    UiWidgets::EndCard();
+                    return;
+                }
+                if (!FightView::Supported() || !fight) {
+                    if (FightView::Supported())
+                        UiWidgets::Notice(UiWidgets::Tone::Neutral, "Replay unavailable", "The replay shows once the match starts.");
+                    else
+                        UiWidgets::Notice(UiWidgets::Tone::Neutral, "Requires DX11", nullptr);
+                    UiWidgets::EndCard();
+                    return;
+                }
+                const float inner = ImGui::GetContentRegionAvail().x, font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight(), frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
+                const auto& events = FightEvents(s, *fight);
+                const bool show3D = FightHasHeight(s, *fight);
+                const auto tracks = FightTracks(s, *fight);
+                const bool moved = !tracks.empty();
                 float lastPointAt = 0;
                 for (const auto& [id, track] : tracks)
                     lastPointAt = (std::max)(lastPointAt, track.points.back().at);
                 constexpr double LateEnough = 5;
-                const bool recordingEnded = fight.whole && fightClock > lastPointAt && FightWindow(fight).second - lastPointAt > LateEnough;
-                return recordingEnded ? "This match ran too long to record to its end." : nullptr;
-            }
+                const bool recordingEnded = fight->whole && moved && fightClock > lastPointAt && FightWindow(*fight).second - lastPointAt > LateEnough;
+                const char* note = !moved && !s.streams && !s.streamsFile.empty()      ? "This match's movement file couldn't be read, so players' movement doesn't show."
+                                   : !moved                                            ? "Players' movement shows for matches recorded by this version."
+                                   : !show3D                                           ? "This match was recorded before the 3D view, so it can't be shown."
+                                   : FightStillRunning(s, *fight) && LocalTeam(s) >= 0 ? "Opponents' movement shows once this fight is over."
+                                   : recordingEnded                                    ? "This match ran too long to record to its end."
+                                                                                       : nullptr;
 
-            void ReplayPicture(const Snapshot& s, const std::vector<Fight>& fights, const Fight& fight, ImVec2 at, ImVec2 size) {
-                if (ClipExport::HasView()) {
-                    // One 3D view serves the page and the clip, which has it until its last picture is drawn.
-                    if (Flying()) LeaveFullscreen();
-                    ClipExport::Panel(at, size);
-                } else {
-                    FightMap3D(s, fight, fights, FightEvents(s, fight), at, size);
-                }
-                ImGui::GetWindowDrawList()->AddRect(at, {at.x + size.x, at.y + size.y}, UiColor::ScaleAlpha(Palette::Rim, ImGui::GetStyle().Alpha), Metrics::ControlRounding);
-            }
+                // Top viewport bar: clickable roster portraits on the left, Play of the game and Fullscreen on the right.
+                auto* draw = ImGui::GetWindowDrawList();
+                const float alpha = ImGui::GetStyle().Alpha;
+                const auto barAt = ImGui::GetCursorScreenPos();
+                const float availBottom = barAt.y + ImGui::GetContentRegionAvail().y;
+                const float barHeight = (std::max)(frame, LineIcon() + 6);
+                float rightX = barAt.x + inner;
+                const auto barButton = [&](const char* label, const char* tip) {
+                    const float width = TextWidth(label, true) + font * 1.4f;
+                    rightX -= width;
+                    ImGui::SetCursorScreenPos({rightX, barAt.y + (barHeight - frame) * 0.5f});
+                    const bool pressed = UiWidgets::Button(label, {width, frame});
+                    if (ImGui::IsItemHovered()) UiWidgets::Tooltip(tip);
+                    rightX -= gap;
+                    return pressed;
+                };
 
-            // The buttons under the picture, with the seek bar between them, or on a line of its own where a match would
-            // be too short on it to steer.
-            struct ControlsLayout {
-                float line = 0;
-                bool seekBelow = false;
-
-                explicit ControlsLayout(float width) : line(std::round(ImGui::GetFontSize() * 1.45f)), seekBelow(width < Px(560)) {}
-
-                float SeekHeight() const {
-                    return std::round(ImGui::GetFontSize() * 1.2f);
-                }
-
-                float Height() const {
-                    return line + (seekBelow ? Px(4) + SeekHeight() : 0.0f);
-                }
-            };
-
-            void ReplayControls(const Snapshot& s, const std::vector<Fight>& fights, const Fight& fight, ImVec2 at, float width, const ControlsLayout& layout, bool show3D) {
-                constexpr float TextScale = 0.86f;
-                const float font = ImGui::GetFontSize(), gap = Px(10), between = Px(4), textY = at.y + (layout.line - ImGui::GetTextLineHeight() * TextScale) * 0.5f;
-                const ImVec2 step(std::round(layout.line * 1.25f), layout.line), play(std::round(layout.line * 1.48f), layout.line);
+                if (show3D && barButton("Fullscreen", "Open fullscreen replay view (cursor stays visible, Esc or click outside to close).")) TakeMouse();
                 const auto& plays = PlayRows(s);
-                const bool hasJumps = !fights.empty() || std::any_of(plays.begin(), plays.end(), [&s](const PlayRow& row) { return PlayListed(s, row); });
-
-                float x = at.x;
-                if (TransportButton("##prevReplay", TransportIcon::Prev, {x, at.y}, step, hasJumps, false, "Previous fight or play")) StepReplay(s, fights, false);
-                x += step.x + between;
-                const bool playPressed = TransportButton("##playReplay", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, at.y}, play, true, true, fightPlaying ? "Pause (Space)" : "Play (Space)");
-                x += play.x + between;
-                if (TransportButton("##nextReplay", TransportIcon::Next, {x, at.y}, step, hasJumps, false, "Next fight or play")) StepReplay(s, fights, true);
-                x += step.x + gap;
-                if (playPressed || (!ImGui::GetIO().WantTextInput && !ImGui::GetTopMostPopupModal() && ImGui::IsKeyPressed(ImGuiKey_Space, false))) TogglePlaying(s, fight);
-
-                float right = at.x + width - step.x;
-                if (TransportButton("##fullscreen", TransportIcon::Fullscreen, {right, at.y}, step, show3D && !ClipExport::HasView(), false, "Fullscreen (Esc or a click outside closes it)")) TakeMouse();
-                right = CaptureButtons(s, right - between, at.y, step, between, show3D) - gap;
-                const float speedWidth = TextWidth("0.25x", true, TextScale) + 4.0f;
-                right -= speedWidth;
-                CenterText(right, speedWidth, textY, SpeedText(fightSpeed), fightSpeed == 2 ? Palette::TextMuted : Palette::Text, true, TextScale);
-                const float sliderWidth = std::clamp(width * 0.16f, font * 5.2f, font * 8.2f);
-                right -= sliderWidth + between;
-                SpeedSlider("##replaySpeed", {right, at.y}, sliderWidth, layout.line, true);
-                right -= gap;
-
-                const double end = (std::max)(s.seconds, s.timeline.empty() ? 0.0 : s.timeline.back().at);
-                // Measured at the match's length, so the seek bar doesn't shift as the clock gains a digit.
-                const float clockWidth = TextWidth(Duration(end) + " / " + Duration(end), true, TextScale) + 4.0f;
-                TextAt({x, textY}, clockWidth, Duration(fightClock) + " / " + Duration(end), Palette::TextMuted, true, TextScale);
-                x += clockWidth + gap;
-                if (layout.seekBelow)
-                    ScrubSlider("##replayScrub", s, fight, {at.x, at.y + layout.line + Px(4)}, width, layout.SeekHeight());
-                else
-                    ScrubSlider("##replayScrub", s, fight, {x, at.y}, right - x, layout.line);
-            }
-
-            // Everyone's portraits as large as they fit side by side.
-            float RosterHeight(const Snapshot& s, float width) {
-                const auto teams = TeamRows(s);
-                const float count = static_cast<float>((std::max)(teams[0].size() + teams[1].size(), std::size_t{1}));
-                return (std::min)(Px(34), std::floor((width - Px(4) * (count + 3)) / count) + 4);
-            }
-
-            // Whose eyes to watch through and what happened when, beside the picture.
-            void ReplaySide(const Snapshot& s, const Fight& fight, ImVec2 at, ImVec2 size, bool show3D) {
-                const float rosterHeight = RosterHeight(s, size.x);
-                const RosterHit roster = Roster(s, at, rosterHeight, at.x + size.x, fightWatching ? fightWatching : selected);
+                const auto matchPlay = std::find_if(plays.begin(), plays.end(), [](const PlayRow& row) { return row.ofMatch; });
+                if (show3D && matchPlay != plays.end() && PlayListed(s, *matchPlay) && barButton("Play of the game", "Watch the match's best play again.")) {
+                    const Fight play = PlayFight(s, *matchPlay);
+                    fightClock = play.start;
+                    StartPlayIntro(s, *matchPlay, play);
+                }
+                const RosterHit roster = Roster(s, barAt, barHeight, rightX, fightWatching ? fightWatching : selected);
                 if (const Player* player = roster.hovered) {
-                    const bool watchable = show3D && CanWatch(s, fight, *player);
+                    const bool watchable = show3D && CanWatch(s, *fight, *player);
                     std::string tip = PlayerName(*player) + "  (" + ChampionName(*player) + ")";
                     if (watchable) tip += "\nClick for first-person view";
                     UiWidgets::Tooltip(tip.c_str());
                     if (roster.clicked) {
                         SelectPlayer(*player);
-                        if (watchable) WatchPlayer(s, fight, player->id);
+                        if (watchable) WatchPlayer(s, *fight, player->id);
                     }
                 }
 
-                constexpr const char* Filters[] = {"All", "Kills", "Ults"};
-                const float headY = at.y + rosterHeight + Px(8);
-                ImGui::SetCursorScreenPos({at.x + size.x - UiWidgets::RingWordsWidth(Filters, 3), headY});
-                UiWidgets::RingWords("feedFilter", Filters, 3, &feedFilter);
-                const float headHeight = ImGui::GetItemRectSize().y;
-                PanelLabel({at.x, std::round(headY + (headHeight - ImGui::GetTextLineHeight() * 0.89f) * 0.5f)}, "Match feed");
+                // Viewport canvas, the transport bar with the scrubber between the time and the speed, and the bottom status note.
+                const float bodyY = std::round(barAt.y + barHeight + gap * 0.55f);
+                const float transportH = std::round((std::max)(font * 1.45f, 22.0f));
+                const float transportGap = 4.0f;
+                const float noteH = note ? std::round(line * 0.84f + 4.0f) : 0.0f;
+                const float bodyHeight = (std::max)(font * 6.0f, availBottom - bodyY - (transportGap + transportH + noteH + 2.0f));
+                const ImVec2 body(barAt.x, bodyY);
+                if (show3D && ClipExport::HasView()) {
+                    // One 3D view serves the page and the clip, which has it until its last picture is drawn.
+                    if (Flying()) LeaveFullscreen();
+                    ClipExport::Panel(body, {inner, bodyHeight});
+                } else if (show3D) {
+                    FightMap3D(s, *fight, fights, events, body, {inner, bodyHeight});
+                } else {
+                    draw->AddRectFilled(body, {body.x + inner, body.y + bodyHeight}, UiColor::ScaleAlpha(Palette::WindowBg, alpha), Metrics::ControlRounding);
+                    ImGui::SetCursorScreenPos(body);
+                    ImGui::Dummy({inner, bodyHeight});
+                }
+                draw->AddRect(body, {body.x + inner, body.y + bodyHeight}, UiColor::ScaleAlpha(Palette::Rim, alpha), Metrics::ControlRounding);
 
-                const auto& plays = PlayRows(s);
-                const auto matchPlay = std::find_if(plays.begin(), plays.end(), [](const PlayRow& row) { return row.ofMatch; });
-                const bool matchPlayShows = show3D && matchPlay != plays.end() && PlayListed(s, *matchPlay);
-                const auto& events = FightEvents(s, fight);
-                const float listY = std::round(headY + headHeight + Px(4));
-                FightFeed(s, fight.liveDelay > 0 ? EventsSoFar(events, fightClock) : std::span<const FightEvent>(events), FightWindow(fight).first, matchPlayShows ? &*matchPlay : nullptr, {at.x, listY}, {size.x, at.y + size.y - listY}, fight.whole);
+                const float transportY = bodyY + bodyHeight + transportGap;
+                const ImVec2 tAt(barAt.x, transportY);
+                draw->AddRectFilled(tAt, {tAt.x + inner, tAt.y + transportH}, UiColor::ScaleAlpha(Palette::BoxBg, alpha), Metrics::ControlRounding);
+                draw->AddRect(tAt, {tAt.x + inner, tAt.y + transportH}, UiColor::ScaleAlpha(Palette::Rim, alpha), Metrics::ControlRounding);
+
+                const float padY = 2.0f, padX = 4.0f;
+                const float btnH = (std::max)(14.0f, transportH - padY * 2.0f);
+                const float stepBtnW = std::round(btnH * 1.25f);
+                const float playBtnW = std::round(btnH * 1.48f);
+                const float btnGap = 4.0f;
+                bool anyPlay = false;
+                for (const auto& row : PlayRows(s)) {
+                    if (PlayListed(s, row)) {
+                        anyPlay = true;
+                        break;
+                    }
+                }
+                const bool hasJumps = !fights.empty() || anyPlay;
+
+                float tx = tAt.x + padX;
+                const float ty = tAt.y + padY;
+                if (TransportButton("##prevReplay", TransportIcon::Prev, {tx, ty}, {stepBtnW, btnH}, hasJumps, false, "Previous fight or play")) StepReplay(s, fights, false);
+                tx += stepBtnW + btnGap;
+                const bool playPressed = TransportButton("##playReplay", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {tx, ty}, {playBtnW, btnH}, true, true, fightPlaying ? "Pause playback (Space)" : "Play playback (Space)");
+                tx += playBtnW + btnGap;
+                if (TransportButton("##nextReplay", TransportIcon::Next, {tx, ty}, {stepBtnW, btnH}, hasJumps, false, "Next fight or play")) StepReplay(s, fights, true);
+                tx += stepBtnW + gap;
+                if (playPressed || (!ImGui::GetIO().WantTextInput && !ImGui::GetTopMostPopupModal() && ImGui::IsKeyPressed(ImGuiKey_Space, false))) TogglePlaying(s, *fight);
+
+                const std::string speedStr = SpeedText(fightSpeed);
+                const float speedLabelW = TextWidth("0.25x", true, 0.86f) + 4.0f;
+                const float sliderW = std::clamp(inner * 0.24f, font * 5.2f, font * 8.2f);
+                float tRight = CaptureButtons(s, tAt.x + inner - padX, ty, {stepBtnW, btnH}, btnGap, show3D) - btnGap;
+                tRight -= speedLabelW;
+                CenterText(tRight, speedLabelW, tAt.y + (transportH - line * 0.86f) * 0.5f, speedStr, fightSpeed == 2 ? Palette::TextMuted : Palette::Text, true, 0.86f);
+                tRight -= sliderW + 4.0f;
+                SpeedSlider("##replaySpeed", {tRight, ty}, sliderW, btnH, true);
+                tRight -= gap;
+
+                const double totalEnd = (std::max)(s.seconds, s.timeline.empty() ? 0.0 : s.timeline.back().at);
+                const std::string clockStr = Duration(fightClock) + " / " + Duration(totalEnd);
+                // Measured at the match's length, so the scrubber doesn't shift as the clock gains a digit.
+                const float clockW = TextWidth(Duration(totalEnd) + " / " + Duration(totalEnd), true, 0.84f) + 4.0f;
+                if (tRight - tx > clockW + 4.0f) {
+                    TextAt({tx, tAt.y + (transportH - line * 0.84f) * 0.5f}, clockW, clockStr, Palette::TextMuted, true, 0.84f);
+                    tx += clockW + gap;
+                }
+                if (tRight - tx > font * 3) ScrubSlider("##replayScrub", s, *fight, {tx, ty}, tRight - tx, btnH);
+
+                if (note) {
+                    const float noteY = transportY + transportH + 3.0f;
+                    TextAt({barAt.x, noteY}, inner, note, Palette::TextFaint, false, 0.82f);
+                    ImGui::SetCursorScreenPos({barAt.x, noteY});
+                    ImGui::Dummy({inner, noteH});
+                } else {
+                    ImGui::SetCursorScreenPos({barAt.x, transportY + transportH});
+                    ImGui::Dummy({inner, 1.0f});
+                }
+                UiWidgets::EndCard();
+            }
+
+            void ReplayFeedCard(const Snapshot& s, const std::optional<Fight>& fight, ImVec2 size) {
+                if (!UiWidgets::BeginCard("replayFeed", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                    UiWidgets::EndCard();
+                    return;
+                }
+                const float inner = ImGui::GetContentRegionAvail().x, font = ImGui::GetFontSize(), frame = ImGui::GetFrameHeight();
+                const char* const filters[] = {"All", "Kills", "Ults"};
+                const float filterWidth = (std::min)(inner * 0.56f, font * 11.5f);
+                UiWidgets::Segmented("feedFilter", filters, 3, &feedFilter, TitleWithControl("Match feed", filterWidth), frame);
+                ImGui::Dummy({inner, 2});
+                if (!fight) {
+                    UiWidgets::Notice(UiWidgets::Tone::Neutral, "Feed unavailable", "The feed shows once the match starts.");
+                } else {
+                    const auto& events = FightEvents(s, *fight);
+                    const auto [from, to] = FightWindow(*fight);
+                    FightFeed(s, fight->liveDelay > 0 ? EventsSoFar(events, fightClock) : std::span<const FightEvent>(events), from, {inner, (std::max)(0.0f, ImGui::GetContentRegionAvail().y)}, fight->whole);
+                }
+                UiWidgets::EndCard();
             }
 
         } // namespace
@@ -1717,56 +1736,28 @@ namespace MatchLedger::Ui {
         } // namespace
 
         void ReplayPage(const Snapshot& s) {
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            const float width = ImGui::GetContentRegionAvail().x, room = UiWidgets::PageRoom();
+            const float width = ImGui::GetContentRegionAvail().x, height = PageHeight(), top = ImGui::GetCursorScreenPos().y;
             const auto fights = ReadFights(s);
             OpenWholeMatch(s);
-            const auto fight = RunClock(s, fights);
-            const bool supported = FightView::Supported();
-            const bool show3D = supported && fight && FightHasHeight(s, *fight);
-            const char* note = supported && fight ? PictureNote(s, *fight, show3D) : nullptr;
+            auto fight = RunClock(s, fights);
 
-            // The picture is 16:9 and as large as the feed's least width beside it and the flow's least height under it leave.
-            const float gap = UiWidgets::PageGrid().gap, flowGap = Px(14);
-            const float flowLeast = (std::max)(Px(78), ClipExport::ControlsHeight(width) + Px(6));
-            const float noteHeight = note && show3D ? ImGui::GetTextLineHeight() : 0.0f;
-            const float widest = width - gap - Px(270);
-            const ControlsLayout controls(widest);
-            const float under = Px(6) + controls.Height() + noteHeight;
-            const float highest = room - flowLeast - flowGap - under;
-            const float pictureWidth = std::floor((std::max)(Px(240), (std::min)(widest, highest * 16 / 9)));
-            const ImVec2 picture(pictureWidth, std::round(pictureWidth * 9 / 16));
-            const float theatre = picture.y + under;
-            const float flow = std::clamp(room - theatre - flowGap, flowLeast, Px(220));
-
+            // Theater-first layout: viewport + kill feed occupy top ~78-84%, momentum timeline below with no page scroll.
+            const bool hasFlow = s.timeline.size() >= 2 && s.timelineTeams[1] >= 0;
+            const float font = ImGui::GetFontSize(), rowGap = ImGui::GetStyle().ItemSpacing.y;
+            const float timelineMin = (std::min)(height * 0.30f, font * (hasFlow ? 7.4f : 5.6f));
+            const float timelineHeight = std::clamp(std::floor(height * (hasFlow ? 0.22f : 0.16f)), timelineMin, (std::max)(timelineMin, height * 0.28f));
+            const float theaterHeight = (std::max)(0.0f, height - timelineHeight - rowGap);
+            const auto columns = Columns(ImGui::GetCursorScreenPos().x, width, {0.68f, 0.32f});
             smallTimeline.reset();
-            ImGui::SetCursorScreenPos(at);
-            if (!fight) {
-                const bool waiting = s.active || s.following;
-                UiWidgets::EmptyState(waiting ? "Nothing to replay yet" : "No recording", waiting ? "The replay shows once the match starts." : "The replay is played from the match's recording, and this match has none.", nullptr, {width, theatre});
-            } else {
-                if (show3D) {
-                    ReplayPicture(s, fights, *fight, at, picture);
-                    if (noteHeight > 0) TextAt({at.x, at.y + theatre - noteHeight * 0.9f}, picture.x, note, Palette::TextMuted, false, 0.84f);
-                } else if (supported) {
-                    UiWidgets::EmptyState("No picture", note, nullptr, picture);
-                } else {
-                    UiWidgets::EmptyState("No picture", "The replay needs DirectX 11.", nullptr, picture);
-                }
-                if (supported) ReplayControls(s, fights, *fight, {at.x, at.y + picture.y + Px(6)}, picture.x, controls, show3D);
-                const float sideX = at.x + picture.x + gap;
-                ReplaySide(s, *fight, {sideX, at.y}, {at.x + width - sideX, theatre}, show3D);
-            }
-
+            ReplayViewCard(s, fights, fight, {columns[0].width, theaterHeight});
+            ImGui::SameLine(0, ColumnGap());
+            ReplayFeedCard(s, fight, {columns[1].width, theaterHeight});
             const bool choosingClip = ClipExport::Choosing(s);
             clipChoosing.store(choosingClip, std::memory_order_relaxed);
-            const ImVec2 flowAt(at.x, at.y + theatre + flowGap);
             if (choosingClip)
-                ClipMenu(s, flowAt, {width, flow});
-            else if (fight || HasFlow(s))
-                MatchFlow(s, fights, fight, flowAt, {width, flow});
-            ImGui::SetCursorScreenPos(at);
-            ImGui::Dummy({width, theatre + flowGap + flow});
+                ClipCard(s, {width, HeightLeft(top, height)});
+            else
+                TimelineCard(s, fights, fight, {width, HeightLeft(top, height)});
         }
 
         namespace {

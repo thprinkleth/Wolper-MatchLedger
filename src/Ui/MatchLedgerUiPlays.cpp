@@ -111,26 +111,31 @@ namespace MatchLedger::Ui::Detail {
             return count ? static_cast<float>(count) * (size + Px(5)) - Px(5) : 0.0f;
         }
 
-        // The play of the game across the page: who, what, who they took down, and Watch. Returns its height.
-        float MatchPlay(const Snapshot& s, const Play* play, ImVec2 at, float width) {
+        // The play of the game across the page: who, what, who they took down, and Watch.
+        void MatchPlay(const Snapshot& s, const Play* play, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            const float pad = PanelPadding();
             const float line = ImGui::GetTextLineHeight();
             if (!play) {
-                const float height = UiWidgets::TitleLineHeight();
-                const float labelWidth = TextWidth("Play of the game", true) + 2;
-                const float textY = at.y + std::round((height - line) * 0.5f);
-                TextAt({at.x, textY}, labelWidth, "Play of the game", PotgGold, true);
-                TextAt({at.x + labelWidth + Px(10), textY}, width - labelWidth - Px(10), s.active ? "Shows once the match is over." : "No plays in this match.", Palette::TextMuted);
-                return height;
+                const float height = Px(56);
+                PanelBox(at, {width, height});
+                PanelLabel({at.x + pad, at.y + (height - line * 0.89f) * 0.5f}, "Play of the game", PotgGold);
+                const float labelWidth = TextWidth("Play of the game", true, 0.89f) + Px(16);
+                TextAt({at.x + pad + labelWidth, at.y + (height - line * 0.93f) * 0.5f}, width - pad * 2 - labelWidth, s.active ? "Shows once the match is over." : "No plays in this match.", Palette::TextMuted, false, 0.93f);
+                ImGui::Dummy({width, height});
+                return;
             }
 
-            const float height = Px(92);
+            const float height = Px(124);
+            PanelBox(at, {width, height});
             const Player& player = KnownPlayer(s, play->player);
-            TeamPortrait(s, player, at, height);
-            const float textX = at.x + height + Px(18);
+            const float portrait = Px(92);
+            TeamPortrait(s, player, {at.x + pad, at.y + (height - portrait) * 0.5f}, portrait);
+            const float textX = at.x + pad + portrait + Px(20);
 
             const float frame = ImGui::GetFrameHeight();
             const float buttonWidth = Px(120);
-            const float buttonX = at.x + width - buttonWidth;
+            const float buttonX = at.x + width - pad - buttonWidth;
             const bool exports = ClipExport::Offered();
             const float buttonGap = Px(8);
             const float buttonsTop = at.y + (height - (exports ? frame * 2 + buttonGap : frame)) * 0.5f;
@@ -145,52 +150,45 @@ namespace MatchLedger::Ui::Detail {
                 if (blocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(blocked);
             }
 
-            // Who they took down stands in the page's second column, or as far right as the name and the buttons allow.
-            const std::string title = PlayName(*play);
-            const std::string name = PlayerName(player);
-            const std::string time = "at " + Duration(play->start);
-            const float textWidth = (std::max)(TextWidth(title, true, 1.7f), TextWidth(name, true) + Px(6) + TextWidth(time)) + 4;
+            // Who they took down, between the name and Watch.
             const auto victims = Victims(s, *play);
             const float victim = Px(50);
             const float victimsWidth = (std::min)(VictimRowWidth(victims.size(), victim), Px(400));
-            std::string figures = Compact(play->damage) + " damage";
-            if (play->assists) figures = Counted(static_cast<std::uint64_t>(play->assists), "assist", "assists") + "  /  " + figures;
-            const float blockWidth = (std::max)(victimsWidth, TextWidth(figures, false, 0.85f) + 2);
-            const UiWidgets::Grid grid = UiWidgets::PageGrid();
-            const float victimsX = (std::min)((std::max)(at.x + grid.column + grid.gap, textX + textWidth + Px(24)), buttonX - Px(24) - blockWidth);
+            const float victimsX = buttonX - Px(36) - victimsWidth;
             if (!victims.empty()) {
                 const float rowY = at.y + (height - victim - Px(6) - line * 0.85f) * 0.5f;
                 VictimRow(s, victims, {victimsX, rowY}, victim, victimsWidth);
-                TextAt({victimsX, rowY + victim + Px(6)}, blockWidth, figures, Palette::TextMuted, false, 0.85f);
+                std::string figures = Compact(play->damage) + " damage";
+                if (play->assists) figures = Counted(static_cast<std::uint64_t>(play->assists), "assist", "assists") + "  /  " + figures;
+                TextAt({victimsX, rowY + victim + Px(6)}, victimsWidth, figures, Palette::TextMuted, false, 0.85f);
             }
 
-            const float room = (victims.empty() ? buttonX : victimsX) - Px(16) - textX;
+            const float room = (victims.empty() ? buttonX : victimsX) - Px(24) - textX;
             const float blockHeight = line * 0.89f + Px(4) + line * 1.7f + Px(4) + line;
             const float top = at.y + (height - blockHeight) * 0.5f;
             PanelLabel({textX, top}, "Play of the game", PotgGold);
-            TextAt({textX, top + line * 0.89f + Px(4)}, room, title, Palette::Text, true, 1.7f);
+            TextAt({textX, top + line * 0.89f + Px(4)}, room, PlayName(*play), Palette::Text, true, 1.7f);
             const float byY = top + line * 0.89f + Px(4) + line * 1.7f + Px(4);
+            const std::string name = PlayerName(player);
             const float nameWidth = (std::min)(room, TextWidth(name, true) + 2);
             TextAt({textX, byY}, nameWidth, name, TeamColor(s, player), true);
-            TextAt({textX + nameWidth + Px(6), byY}, room - nameWidth - Px(6), time, Palette::TextMuted);
-            return height;
+            TextAt({textX + nameWidth + Px(6), byY}, room - nameWidth - Px(6), "at " + Duration(play->start), Palette::TextMuted);
+            ImGui::SetCursorScreenPos({at.x, at.y + height});
+            ImGui::Dummy({width, 0});
         }
 
+        constexpr float PinTitleScale = 0.93f;
+        constexpr float PinDetailScale = 0.82f;
         constexpr std::size_t PinVictims = 4;
 
-        // The chips' measures at a size of 1 or more.
         struct PinLayout {
-            explicit PinLayout(float size) : titleScale(0.93f * size), detailScale(0.82f * size), height(Px(48 * size)), pad(Px(6 * size)), portrait(Px(36 * size)), textGap(Px(10 * size)), victim(Px(24 * size)), stemGap(Px(18 * size)), laneGap(Px(10 * size)) {}
-
-            float titleScale;
-            float detailScale;
-            float height;
-            float pad;
-            float portrait;
-            float textGap;
-            float victim;
-            float stemGap; // Between the line and the nearest lane, room for the kill ticks.
-            float laneGap;
+            float height = Px(48); // A row.
+            float pad = Px(6);
+            float portrait = Px(36);
+            float textGap = Px(10);
+            float victim = Px(24);
+            float stemGap = Px(18); // Between the line and the nearest lane, room for the kill ticks.
+            float laneGap = Px(10);
         };
 
         // A listed play on the timeline: a chip over the line for your side (or the first team), under it for the
@@ -206,7 +204,7 @@ namespace MatchLedger::Ui::Detail {
             std::vector<const Player*> victims;
             bool above = true;
             float timeX = 0;
-            std::array<float, 5> anchors{}; // Where it may stand, most liked first.
+            std::array<float, 4> anchors{}; // Where it may stand, most liked first.
             float x = 0;
             float textWidth = 0;
             float timeSlot = 0;
@@ -225,10 +223,10 @@ namespace MatchLedger::Ui::Detail {
             pin.caption = ofMatch ? "Play of the game" : round ? "Best of round " + std::to_string(round) : std::string();
             pin.victims = Victims(s, play);
             pin.above = TeamColor(s, *pin.player) != EnemyColor;
-            pin.timeSlot = (std::max)(TextWidth(pin.time, false, layout.detailScale), TextWidth("Watch", true, layout.detailScale)) + 2;
-            const float title = TextWidth(PlayName(play), true, layout.titleScale) + 2 + Px(6) + pin.timeSlot;
-            float detail = TextWidth(pin.name, true, layout.detailScale) + 2;
-            if (!pin.caption.empty()) detail += Px(6) + TextWidth(pin.caption, false, layout.detailScale) + 2;
+            pin.timeSlot = (std::max)(TextWidth(pin.time, false, PinDetailScale), TextWidth("Watch", true, PinDetailScale)) + 2;
+            const float title = TextWidth(PlayName(play), true, PinTitleScale) + 2 + Px(6) + pin.timeSlot;
+            float detail = TextWidth(pin.name, true, PinDetailScale) + 2;
+            if (!pin.caption.empty()) detail += Px(6) + TextWidth(pin.caption, false, PinDetailScale) + 2;
             pin.textWidth = (std::max)(title, detail);
             const float victims = VictimRowWidth((std::min)(pin.victims.size(), PinVictims), layout.victim);
             pin.width = std::ceil(layout.pad + layout.portrait + layout.textGap + pin.textWidth + (victims > 0 ? Px(14) + victims : 0.0f) + Px(12));
@@ -240,52 +238,45 @@ namespace MatchLedger::Ui::Detail {
             return x >= pin.x - margin && x <= pin.x + pin.width + margin;
         }
 
-        constexpr int MaxLanes = 4;
+        constexpr int MaxLanes = 3;
 
-        float PinGap() {
-            return Px(8);
-        }
-
-        // Whether `pin` keeps clear of `placed`: it overlaps none in its lane, its stem passes none nearer the line, and
-        // it hides no stem of one farther out. Plays at nearly the same time share a stem.
-        bool Clear(const Pin& pin, std::span<Pin* const> placed) {
-            const float gap = PinGap();
+        // Whether `pin` keeps clear of `placed`: it overlaps none in its lane, its stem passes none nearer the line,
+        // and it hides no stem of one farther out. `stemClear` false lets its own stem run behind nearer pins.
+        bool Clear(const Pin& pin, std::span<Pin* const> placed, bool stemClear = true) {
+            const float gap = Px(8);
             return std::none_of(placed.begin(), placed.end(), [&](const Pin* other) {
                 if (other->lane == pin.lane) return other->x < pin.x + pin.width + gap && pin.x < other->x + other->width + gap;
-                if (std::fabs(other->timeX - pin.timeX) < gap) return false;
-                return other->lane > pin.lane ? Covers(pin, other->timeX) : Covers(*other, pin.timeX);
+                if (other->lane > pin.lane) return Covers(pin, other->timeX);
+                return stemClear && Covers(*other, pin.timeX);
             });
         }
 
-        // Pins in time order, depth first over each one's lanes and anchors, nearest lane first, until all are clear or
-        // the budget runs out.
-        bool StackPins(std::span<Pin* const> side, int& budget, std::size_t index = 0) {
+        // Depth first over each pin's lanes and anchors, nearest lane first, until every stem is clear or the
+        // budget runs out.
+        bool StackClear(std::span<Pin* const> side, std::size_t index, int& budget) {
             if (index == side.size()) return true;
             Pin& pin = *side[index];
             for (pin.lane = 0; pin.lane < MaxLanes; ++pin.lane) {
                 for (const float x : pin.anchors) {
                     if (--budget < 0) return false;
                     pin.x = x;
-                    if (Clear(pin, side.first(index)) && StackPins(side, budget, index + 1)) return true;
+                    if (Clear(pin, side.first(index)) && StackClear(side, index + 1, budget)) return true;
                 }
             }
             return false;
         }
 
-        // In the fewest lanes, each as far left as its stem lets it and in the nearest lane it fits.
-        void PackPins(std::span<Pin* const> side) {
-            std::vector<float> ends;
-            for (Pin* pin : side) {
-                const auto [leftmost, rightmost] = std::minmax_element(pin->anchors.begin(), pin->anchors.end());
-                const auto lane = std::find_if(ends.begin(), ends.end(), [&](float end) { return end + PinGap() <= *rightmost; });
-                pin->lane = static_cast<int>(lane - ends.begin());
-                if (lane == ends.end()) {
-                    pin->x = *leftmost;
-                    ends.push_back(pin->x + pin->width);
-                } else {
-                    pin->x = (std::max)(*leftmost, *lane + PinGap());
-                    *lane = pin->x + pin->width;
-                }
+        // Pins in time order. Where no layout keeps every stem clear, each takes the nearest lane it fits and its stem
+        // runs behind what is in the way.
+        void StackPins(std::span<Pin* const> side) {
+            int budget = 4000;
+            if (StackClear(side, 0, budget)) return;
+            for (std::size_t index = 0; index < side.size(); ++index) {
+                Pin& pin = *side[index];
+                pin.x = pin.anchors[0];
+                pin.lane = 0;
+                while (!Clear(pin, side.first(index), false))
+                    ++pin.lane;
             }
         }
 
@@ -310,17 +301,17 @@ namespace MatchLedger::Ui::Detail {
             TeamPortrait(s, *pin.player, {at.x + layout.pad, top + (layout.height - layout.portrait) * 0.5f}, layout.portrait);
 
             const float textX = at.x + layout.pad + layout.portrait + layout.textGap;
-            const float titleY = std::round(top + (layout.height - line * (layout.titleScale + layout.detailScale) - Px(3)) * 0.5f);
+            const float titleY = std::round(top + (layout.height - line * (PinTitleScale + PinDetailScale) - Px(3)) * 0.5f);
             const std::string title = PlayName(*pin.play);
-            const float titleWidth = TextWidth(title, true, layout.titleScale) + 2;
-            TextAt({textX, titleY}, titleWidth, title, Palette::Text, true, layout.titleScale);
-            const float timeY = titleY + line * (layout.titleScale - layout.detailScale) * 0.6f;
-            TextAt({textX + titleWidth + Px(6), timeY}, pin.timeSlot + 1, hovered ? "Watch" : pin.time, hovered ? Palette::Accent : Palette::TextMuted, hovered, layout.detailScale);
+            const float titleWidth = TextWidth(title, true, PinTitleScale) + 2;
+            TextAt({textX, titleY}, titleWidth, title, Palette::Text, true, PinTitleScale);
+            const float timeY = titleY + line * (PinTitleScale - PinDetailScale) * 0.6f;
+            TextAt({textX + titleWidth + Px(6), timeY}, pin.timeSlot + 1, hovered ? "Watch" : pin.time, hovered ? Palette::Accent : Palette::TextMuted, hovered, PinDetailScale);
 
-            const float detailY = titleY + line * layout.titleScale + Px(3);
-            const float nameWidth = TextWidth(pin.name, true, layout.detailScale) + 2;
-            TextAt({textX, detailY}, nameWidth, pin.name, TeamColor(s, *pin.player), true, layout.detailScale);
-            if (!pin.caption.empty()) TextAt({textX + nameWidth + Px(6), detailY}, pin.textWidth - nameWidth - Px(6), pin.caption, pin.ofMatch ? PotgGold : Palette::TextFaint, false, layout.detailScale);
+            const float detailY = titleY + line * PinTitleScale + Px(3);
+            const float nameWidth = TextWidth(pin.name, true, PinDetailScale) + 2;
+            TextAt({textX, detailY}, nameWidth, pin.name, TeamColor(s, *pin.player), true, PinDetailScale);
+            if (!pin.caption.empty()) TextAt({textX + nameWidth + Px(6), detailY}, pin.textWidth - nameWidth - Px(6), pin.caption, pin.ofMatch ? PotgGold : Palette::TextFaint, false, PinDetailScale);
 
             if (pin.victims.empty()) return;
             const float victims = VictimRowWidth((std::min)(pin.victims.size(), PinVictims), layout.victim);
@@ -417,108 +408,55 @@ namespace MatchLedger::Ui::Detail {
             draw->AddPolyline(points, count, color, ImDrawFlags_None, Px(1.5f));
         }
 
-        // Every listed play in time order, where it may stand but in no lane yet.
-        std::vector<Pin> PinsOf(const Snapshot& s, const ListedPlays& listed, const TimeAxis& axis, const PinLayout& layout, float left, float right) {
+        // The match from start to end: its rounds, every kill as a tick on the line (your side's above, the other's
+        // under it), and each listed play as a chip at its time, one click from watching.
+        void Timeline(const Snapshot& s, const PlayOfTheGame::Plays& plays, const ListedPlays& listed, float width) {
+            if (s.seconds <= 0) return;
+            const auto at = ImGui::GetCursorScreenPos();
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const float pad = PanelPadding();
+            const float line = ImGui::GetTextLineHeight();
+            const PinLayout layout;
+            const float left = at.x + pad;
+            const float right = at.x + width - pad;
+            const TimeAxis axis(plays, s.seconds, left, right);
+            const auto xOf = [&axis](double seconds) { return axis.X(seconds); };
+
             std::vector<Pin> pins;
             const auto add = [&](const Play& play, bool ofMatch, int round) {
                 Pin pin = MakePin(s, play, ofMatch, round, layout);
-                pin.timeX = axis.X(play.start);
-                // Its portrait over the stem, then the stem near either end of it or in its middle.
+                pin.timeX = xOf(play.start);
+                // Its portrait over the stem, then the stem near either end of it.
                 const auto standing = [&](float x) { return std::round(std::clamp(x, left, (std::max)(left, right - pin.width))); };
                 const float centre = layout.pad + layout.portrait * 0.5f;
                 const float edge = Px(10);
-                pin.anchors = {standing(pin.timeX - centre), standing(pin.timeX - edge), standing(pin.timeX + centre - pin.width), standing(pin.timeX + edge - pin.width), standing(pin.timeX - pin.width * 0.5f)};
+                pin.anchors = {standing(pin.timeX - centre), standing(pin.timeX - edge), standing(pin.timeX + centre - pin.width), standing(pin.timeX + edge - pin.width)};
                 pins.push_back(std::move(pin));
             };
             if (listed.ofMatch) add(*listed.ofMatch, true, 0);
             for (const ListedPlay& entry : listed.plays)
                 add(*entry.play, false, entry.round);
             std::sort(pins.begin(), pins.end(), [](const Pin& a, const Pin& b) { return a.timeX < b.timeX; });
-            return pins;
-        }
-
-        std::array<std::vector<Pin*>, 2> PinSides(std::vector<Pin>& pins) {
-            std::array<std::vector<Pin*>, 2> sides;
-            for (Pin& pin : pins)
-                sides[pin.above ? 0 : 1].push_back(&pin);
-            return sides;
-        }
-
-        // How far a side's lanes reach from the line.
-        float LanesReach(int lanes, const PinLayout& layout) {
-            return lanes ? static_cast<float>(lanes) * (layout.height + layout.laneGap) - layout.laneGap + layout.stemGap : Px(14);
-        }
-
-        struct PlacedPins {
-            PinLayout layout{1};
-            std::vector<Pin> pins;
-            // With no plays, one lane above the line holds the note that says so.
-            int lanesAbove = 1;
-            int lanesBelow = 0;
-
-            float Reach() const {
-                return LanesReach(lanesAbove, layout) + LanesReach(lanesBelow, layout);
+            for (const bool above : {true, false}) {
+                std::vector<Pin*> side;
+                for (Pin& pin : pins)
+                    if (pin.above == above) side.push_back(&pin);
+                StackPins(side);
             }
-        };
-
-        // As large as fits in `room` with every stem clear, else as large as fits with stems that run behind what is in
-        // the way. The lanes then spread over the room that is left.
-        PlacedPins PlacePins(const Snapshot& s, const ListedPlays& listed, const TimeAxis& axis, float left, float right, float room) {
-            struct Try {
-                float size;
-                bool clearStems;
-            };
-            PlacedPins placed;
-            for (const Try& next : {Try{1.25f, true}, Try{1.0f, true}, Try{1.25f, false}, Try{1.0f, false}}) {
-                placed.layout = PinLayout(next.size);
-                placed.pins = PinsOf(s, listed, axis, placed.layout, left, right);
-                if (placed.pins.empty()) break;
-                const auto sides = PinSides(placed.pins);
-                if (next.clearStems) {
-                    int budget = 2000;
-                    if (!StackPins(sides[0], budget) || !StackPins(sides[1], budget)) continue;
-                } else {
-                    for (const auto& side : sides)
-                        PackPins(side);
-                }
-                placed.lanesAbove = LaneCount(placed.pins, true);
-                placed.lanesBelow = LaneCount(placed.pins, false);
-                if (placed.Reach() <= room) break;
-            }
-
-            const float spare = room - placed.Reach();
-            if (spare <= 0) return placed;
-            // The gaps between lanes take half as much as the stems by the line.
-            const int gaps = (std::max)(0, placed.lanesAbove - 1) + (std::max)(0, placed.lanesBelow - 1);
-            const float share = spare / (2 + static_cast<float>(gaps) * 0.5f);
-            placed.layout.stemGap += std::floor(share);
-            placed.layout.laneGap += std::floor(share * 0.5f);
-            return placed;
-        }
-
-        // The match from start to end: its rounds, every kill as a tick on the line (your side's above, the other's
-        // under it), and each listed play as a chip at its time, one click from watching. It fills `room` or, with more
-        // plays than that holds, runs past it. Returns its height.
-        float Timeline(const Snapshot& s, const PlayOfTheGame::Plays& plays, const ListedPlays& listed, ImVec2 at, float width, float room) {
-            if (s.seconds <= 0) return 0;
-            auto* draw = ImGui::GetWindowDrawList();
-            const float alpha = ImGui::GetStyle().Alpha;
-            const float line = ImGui::GetTextLineHeight();
-            const float left = at.x;
-            const float right = at.x + width;
-            const TimeAxis axis(plays, s.seconds, left, right);
-            const auto xOf = [&axis](double seconds) { return axis.X(seconds); };
 
             const bool rounds = plays.spans.size() >= 2;
-            const float roundsHeight = rounds ? std::round(line * 0.89f + Px(12)) : 0.0f;
-            const float lanesRoom = room - roundsHeight - Px(10) - std::ceil(line * 0.82f);
-            const PlacedPins placed = PlacePins(s, listed, axis, left, right, lanesRoom);
-            const PinLayout& layout = placed.layout;
-            const std::vector<Pin>& pins = placed.pins;
-            const float lanesTop = at.y + roundsHeight;
-            const float axisY = std::round(lanesTop + LanesReach(placed.lanesAbove, layout));
-            const float lanesBottom = lanesTop + (std::max)(lanesRoom, placed.Reach());
+            const float roundsHeight = rounds ? std::round(line * 0.82f + Px(12)) : 0.0f;
+            // With no plays, one lane above the line holds the note that says so.
+            const int lanesAbove = pins.empty() ? 1 : LaneCount(pins, true);
+            const int lanesBelow = LaneCount(pins, false);
+            const auto extent = [&](int lanes) { return lanes ? static_cast<float>(lanes) * (layout.height + layout.laneGap) - layout.laneGap + layout.stemGap : Px(14); };
+            const float lanesTop = at.y + pad + roundsHeight;
+            const float axisY = std::round(lanesTop + extent(lanesAbove));
+            const float lanesBottom = axisY + extent(lanesBelow);
             const float scaleY = lanesBottom + Px(10);
+            const float height = scaleY + line * 0.78f + pad - at.y;
+            PanelBox(at, {width, height});
 
             // A mark falls in no break, and its time stays clear of its neighbours' and the ends'.
             const double step = ScaleStep(axis.liveSeconds, axis.liveWidth);
@@ -528,10 +466,10 @@ namespace MatchLedger::Ui::Detail {
                 if (axis.InCut(t) || x - lastMark < Px(56) || right - x < Px(48)) continue;
                 lastMark = x;
                 draw->AddLine({x, scaleY - Px(6)}, {x, scaleY - Px(2)}, UiColor::ScaleAlpha(Palette::BorderStrong, alpha), 1.0f);
-                CenterText(x - Px(30), Px(60), scaleY, Duration(t), Palette::TextFaint, false, 0.82f);
+                CenterText(x - Px(30), Px(60), scaleY, Duration(t), Palette::TextFaint, false, 0.78f);
             }
-            TextAt({left, scaleY}, Px(60), "0:00", Palette::TextFaint, false, 0.82f);
-            RightText(right, scaleY, Duration(s.seconds), Palette::TextFaint, false, 0.82f);
+            TextAt({left, scaleY}, Px(60), "0:00", Palette::TextFaint, false, 0.78f);
+            RightText(right, scaleY, Duration(s.seconds), Palette::TextFaint, false, 0.78f);
 
             for (const AxisPiece& piece : axis.pieces) {
                 if (piece.cut)
@@ -544,8 +482,8 @@ namespace MatchLedger::Ui::Detail {
                 const float to = xOf(plays.spans[round].end);
                 draw->AddLine({from, axisY}, {to, axisY}, UiColor::ScaleAlpha(Palette::BorderStrong, alpha), Px(2));
                 if (!rounds) continue;
-                draw->AddLine({from, at.y}, {from, lanesBottom}, UiColor::ScaleAlpha(Palette::Border, alpha), 1.0f);
-                TextAt({from + Px(8), at.y}, to - from - Px(10), "Round " + std::to_string(round + 1), Palette::TextMuted, true, 0.89f);
+                draw->AddLine({from, at.y + pad}, {from, lanesBottom}, UiColor::ScaleAlpha(Palette::Border, alpha), 1.0f);
+                TextAt({from + Px(8), at.y + pad}, to - from - Px(10), "Round " + std::to_string(round + 1), Palette::TextMuted, true, 0.82f);
             }
 
             for (const auto& kill : s.killLog) {
@@ -559,7 +497,7 @@ namespace MatchLedger::Ui::Detail {
 
             if (pins.empty()) {
                 const char* note = s.active ? "Plays show as each round ends." : "No plays in this match.";
-                CenterText(left, right - left, std::round(axisY - layout.stemGap * 0.5f - line), note, Palette::TextMuted);
+                CenterText(left, right - left, lanesTop + (layout.height - line * 0.93f) * 0.5f, note, Palette::TextMuted, false, 0.93f);
             }
 
             const auto laneTop = [&](const Pin& pin) {
@@ -582,7 +520,7 @@ namespace MatchLedger::Ui::Detail {
             }
             for (const Pin& pin : pins) {
                 const ImU32 color = pin.ofMatch ? PotgGold : TeamColor(s, *pin.player);
-                draw->AddCircleFilled({pin.timeX, axisY}, Px(6.5f), UiColor::ScaleAlpha(Palette::WindowBg, alpha));
+                draw->AddCircleFilled({pin.timeX, axisY}, Px(6.5f), UiColor::ScaleAlpha(Palette::BoxBg, alpha));
                 draw->AddCircleFilled({pin.timeX, axisY}, Px(4.5f), UiColor::ScaleAlpha(color, alpha));
             }
 
@@ -596,30 +534,31 @@ namespace MatchLedger::Ui::Detail {
                 if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 ImGui::PopID();
             }
-            return scaleY + std::ceil(line * 0.82f) - at.y;
+            ImGui::SetCursorScreenPos({at.x, at.y + height});
+            ImGui::Dummy({width, 0});
         }
 
     } // namespace
 
     void PlaysPage(const Snapshot& s) {
         if (!s.streams) {
-            UiWidgets::EmptyState("No recording", "Plays are found in the match's recording, and this match has none.");
+            UiWidgets::Notice(UiWidgets::Tone::Neutral, "No recording", "Plays are found in the match's recording, and this match has none.");
             return;
         }
         const auto plays = PlayOfTheGame::Read(s.streams.get());
         if (!plays) {
-            UiWidgets::EmptyState("Finding the plays", "This takes a moment after a match opens.");
+            UiWidgets::Notice(UiWidgets::Tone::Neutral, "Finding the plays", "This takes a moment after a match opens.");
             return;
         }
 
-        const ListedPlays listed = Listed(s, *plays);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float width = ImGui::GetContentRegionAvail().x;
-        const float room = UiWidgets::PageRoom();
-        const float top = MatchPlay(s, listed.ofMatch, at, width) + Px(22);
-        const float height = top + Timeline(s, *plays, listed, {at.x, at.y + top}, width, room - top);
-        ImGui::SetCursorScreenPos(at);
-        ImGui::Dummy({width, height});
+        if (BeginPageScroll("plays")) {
+            const ListedPlays listed = Listed(s, *plays);
+            const float width = ScrollInner();
+            MatchPlay(s, listed.ofMatch, width);
+            ImGui::Dummy({width, Px(2)});
+            Timeline(s, *plays, listed, width);
+        }
+        EndPageScroll();
     }
 
 } // namespace MatchLedger::Ui::Detail

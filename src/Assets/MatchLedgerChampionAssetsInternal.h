@@ -49,6 +49,11 @@ namespace MatchLedger::ChampionAssets::Detail {
     inline constexpr const char* ThirdPersonModel = "THIRD_PERSON_ASM_ID";
     inline constexpr const char* FirstPersonModel = "FIRST_PERSON_ASM_ID";
     inline constexpr const char* ClassChainKey = "@chain";
+    // Property "Force 3P View (0/1)" of an effect group's effects.
+    inline constexpr int ForceThirdPerson = 1654;
+    // TgDevice's TGEGT_ groups applied to the user: buildup, while firing, pre-hit delay, active, while holding.
+    inline constexpr int BuildupGroup = 262;
+    inline constexpr std::array<int, 5> UsersGroups{BuildupGroup, 263, 10455, 11073, 15173};
 
     using ClassValues = std::map<std::string, Json>;
     using ClassCache = std::map<int, ClassValues>;
@@ -108,6 +113,15 @@ namespace MatchLedger::ChampionAssets::Detail {
         // Generic1, which some projectiles' classes play as they fly in place of AlwaysOn (TgProj_FuriaQ's Pyre Strike,
         // turned off in its HideProjectile).
         std::optional<Row> generic1;
+
+        struct MarkRow {
+            std::vector<Effects::Decal> decals;
+            bool slotted = false;
+        };
+
+        // The decals of the groups that show where a shot stops, each group's of its first row alone, as the game's FxGet
+        // gives it, by lowercase name.
+        std::map<std::string, MarkRow, std::less<>> marks;
     };
 
     // DATA_SET_BOT_DEVICES' slot value of a champion's weapon, and those of its abilities.
@@ -115,6 +129,11 @@ namespace MatchLedger::ChampionAssets::Detail {
     constexpr std::array<int, 4> AbilitySlotValues = {996, 200, 199, 198};
     // Those of its other devices, each with its equip slot.
     constexpr std::array<std::pair<int, std::uint8_t>, 3> SupportSlots = {{{500, 12}, {502, 14}, {998, 18}}};
+    // The equip slots whose keys set off Bomb King's bombs: his detonator's for the sticky ones
+    // (TgDevice_BombKingInhand.ClientTriggerBombDetonation), and the poppy bomb's own (TgDevice_PoppyBomb.Use).
+    inline constexpr std::uint8_t StickyBombSetOffBySlot = 16;
+    inline constexpr std::uint8_t PoppyBombSetOffBySlot = 4;
+
     // A held model's rows for one device: the weapon's own are slot 221, the rest its owner's abilities' by their slot
     // value. Rows of no slot are everyone's. Each row shows the effect the shooter's skins swap it for.
 
@@ -396,6 +415,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::string ResourceName(const Call& call, int resource);
     OverlayMaterials MaterialVersions(const Call& call, int group, const std::string& own);
     OverlayMaterials Lowered(OverlayMaterials materials);
+    std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special);
     std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special);
     PieceFiles ReadDeployableFiles(const Call& call, int type);
     Json SkeletonOf(const Call& call, const Json& bot);
@@ -406,6 +426,21 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::shared_ptr<const WallPillar> BakeWallPillar(WallPillarFiles& files);
 
     // ---- Defined in MatchLedgerChampionAnimTree.cpp ----
+    // One of a tree node's children with its export and name.
+    struct TreeChild {
+        int index = -1; // -1 for an empty slot.
+        std::string name;
+    };
+
+    std::vector<TreeChild> ChildrenOf(const PackageFile& file, const PackageFile::Object* node);
+
+    // A direction node's clips clockwise from straight ahead, and the one it plays standing when it has one.
+    struct DirectionClips {
+        std::array<std::string, ChampionMoves::RunDirections> run;
+        std::string standing;
+    };
+
+    DirectionClips DirectionClipsOf(const PackageFile& file, const PackageFile::Object& node);
     float ReadTreeScale(const Call& call, int treeResource);
     ProjectileTurn ReadProjectileTurn(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadIntroAndLoop(const Call& call, const Json& assembly);
@@ -413,6 +448,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::pair<std::string, std::string> ReadDeployedClips(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadLobbyClips(PackageFile& file, const Found& tree);
     std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree);
+    std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, MountKind kind, int mountSkin);
     std::vector<std::pair<std::string, CameraKick>> ReadCameraKicks(PackageFiles& files, const Found& set);
     std::vector<std::pair<std::string, CameraKick>> ReadTreeCameraKicks(PackageFiles& files, const Found& tree);
     std::vector<PostureCamera> ReadPostureCameras(PackageFiles& files, const Found& tree);
@@ -429,4 +465,6 @@ namespace MatchLedger::ChampionAssets::Detail {
     ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands);
     void AssignDeviceSlots(const Call& call, ChampionMoves::TreeSlots& slots);
 
+    // ---- Defined in MatchLedgerChampionBodyParts.cpp ----
+    void ReadBodyPlays(PackageFile& file, const Found& tree, ChampionMoves::TreeSlots& slots);
 } // namespace MatchLedger::ChampionAssets::Detail

@@ -86,9 +86,6 @@ ActorOutput ActorVS(ActorInput input) {
 float4 ActorPS(ActorOutput input) : SV_Target {
     return float4(input.color.rgb * (0.6 + 0.5 * saturate(dot(normalize(input.normal), sun))), 1);
 }
-float4 HiddenActorPS(ActorOutput input) : SV_Target {
-    return float4(input.color.rgb, 0.4 * input.color.a);
-}
 struct SkinInput {
     float3 position : POSITION;
     float4 normal : NORMAL;
@@ -114,11 +111,6 @@ void SkinInWorld(SkinInput input, out float3 world, out float3 normal) {
     const float3 turned = float3(dot(x.xyz, input.normal.xyz), dot(y.xyz, input.normal.xyz), dot(z.xyz, input.normal.xyz));
     world = float3(dot(input.rootX, posed), dot(input.rootY, posed), dot(input.rootZ, posed));
     normal = float3(dot(input.rootX.xyz, turned), dot(input.rootY.xyz, turned), dot(input.rootZ.xyz, turned));
-}
-void Skin(SkinInput input, out float4 position, out float3 normal) {
-    float3 world;
-    SkinInWorld(input, world, normal);
-    position = mul(worldToClip, float4(world, 1));
 }
 struct LitOutput { float4 position : SV_Position; float3 normal : NORMAL; float2 uv : TEXCOORD0; float3 world : TEXCOORD1; };
 LitOutput SkinVS(SkinInput input) {
@@ -261,11 +253,11 @@ float4 ShadowPS(float4 position : SV_Position) : SV_Target {
 float4 ShadowMsPS(float4 position : SV_Position) : SV_Target {
     return ShadowAt(position, sceneDepthMs.Load(int2(position.xy), 0));
 }
-ActorOutput SkinFaintVS(SkinInput input) {
-    ActorOutput output;
-    Skin(input, output.position, output.normal);
-    output.color = input.color;
-    return output;
+// Where a model is on the picture, for the stencil alone.
+float4 SkinMarkVS(SkinInput input) : SV_Position {
+    float3 world, normal;
+    SkinInWorld(input, world, normal);
+    return mul(worldToClip, float4(world, 1));
 }
 )"
                                     // The compiler takes no longer piece of text than this in one.
@@ -326,9 +318,6 @@ float4 PropFlatPS(PropOutput input) : SV_Target {
 float4 PieceTintPS(PropOutput input) : SV_Target {
     return input.color;
 }
-float4 PieceFaintPS(PropOutput input) : SV_Target {
-    return float4(input.color.rgb, input.color.a * 0.4);
-}
 // A few pixels across at any distance, facing the eye: as near a single line of sight as samples can be counted over.
 float4 SightVS(float3 where : WHERE, uint vertex : SV_VertexID) : SV_Position {
     static const float2 Corners[6] = {float2(-1, -1), float2(1, -1), float2(-1, 1), float2(-1, 1), float2(1, -1), float2(1, 1)};
@@ -376,27 +365,6 @@ float4 GradePS(float4 position : SV_Position) : SV_Target {
     // Half a step of grain, so that a stretched dark or a soft corner shows no bands.
     const float grain = frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
     return float4(saturate(color + grain / 255), 1);
-}
-cbuffer Wash : register(b6) {
-    float4 wash; // x: how strong, 0 to 1; zw: the view's size in pixels.
-};
-float WashHash(float2 cell) {
-    return frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
-}
-float WashNoise(float2 at) {
-    const float2 cell = floor(at), within = frac(at), eased = within * within * (3 - 2 * within);
-    return lerp(lerp(WashHash(cell), WashHash(cell + float2(1, 0)), eased.x), lerp(WashHash(cell + float2(0, 1)), WashHash(cell + float2(1, 1)), eased.x), eased.y);
-}
-// The game's low-health red, whose own shader isn't in the caches read: a red that reaches in from the view's edges as the
-// strength grows, its front broken up into blotches, with a little over the whole view.
-float4 WashPS(float4 position : SV_Position) : SV_Target {
-    const float2 uv = position.xy / wash.zw;
-    const float fromMiddle = length((uv - 0.5) * 2) * 0.7071;
-    const float2 at = position.xy / wash.w * 5;
-    const float blotch = WashNoise(at) * 0.65 + WashNoise(at * 2.3 + 17) * 0.35;
-    const float reach = 1.15 - 0.9 * wash.x;
-    const float edge = smoothstep(reach - 0.15, reach + 0.15, fromMiddle + (blotch - 0.5) * 0.4);
-    return float4(0.7, 0.04, 0.04, saturate(edge * (0.5 + 0.35 * wash.x) + 0.1 * wash.x));
 }
 Texture2D<float4> modelLight : register(t0);
 Texture2DMS<float4> modelLightMs : register(t0);
@@ -518,7 +486,7 @@ float4 FocusCombineMsPS(float4 position : SV_Position) : SV_Target {
 }
 Texture2D<uint2> modelStencil : register(t3);
 Texture2DMS<uint2> modelStencilMs : register(t4);
-// The models' own stencil numbers, StencilFirstModel up to StencilFirstPiece.
+// The models' own stencil numbers, StencilFirstModel up to StencilPastModels.
 float IsModel(uint stencil) {
     return stencil >= 0x80 && stencil < 0xC0 ? 1 : 0;
 }
@@ -534,69 +502,46 @@ float4 ModelsMsPS(float4 position : SV_Position) : SV_Target {
         covered += IsModel(modelStencilMs.Load(int2(position.xy), sample).g);
     return float4(finishedPicture.Load(int3(position.xy, 0)).rgb, covered / samples);
 }
-cbuffer Halos : register(b4) {
-    // By stencil number: the colour, and in a how strong its halo is, negative where it shows through walls as well.
-    float4 haloOf[256];
+SamplerState clampLinear : register(s3);
+cbuffer Outlines : register(b4) {
+    float4 outlineOf[64]; // By stencil number from StencilFirstOutline up: the light it gives.
+    float4 glowScale;     // x: the picture's pixels to each of the glow's; yz: one over the glow's size, in the picture's pixels.
 };
-Texture2D<uint2> sceneStencil : register(t8);
-Texture2DMS<uint2> sceneStencilMs : register(t8);
-float Along(float depth) {
-    return depthToView.x / (depthToView.y + depth);
+Texture2D<uint2> outlineMarks : register(t8);
+Texture2DMS<uint2> outlineMarksMs : register(t8);
+Texture2D<float4> outlineGlow : register(t0);
+float3 OutlineAt(float2 texel, bool multisampled) {
+    const int2 at = int2(texel * glowScale.x);
+    const uint mark = (multisampled ? outlineMarksMs.Load(at, 0).g : outlineMarks.Load(int3(at, 0)).g) ^ 0x40;
+    return mark < 64 ? outlineOf[mark].rgb : 0;
 }
-static const int2 HaloTaps[24] = {int2(1, 0), int2(1, 1), int2(0, 1), int2(-1, 1), int2(-1, 0), int2(-1, -1), int2(0, -1), int2(1, -1),
-                                  int2(2, 1), int2(1, 2), int2(-1, 2), int2(-2, 1), int2(-2, -1), int2(-1, -2), int2(1, -2), int2(2, -1),
-                                  int2(3, 0), int2(2, 2), int2(0, 3), int2(-2, 2), int2(-3, 0), int2(-2, -2), int2(0, -3), int2(2, -2)};
-static const float HaloWeights[3] = {1, 0.6, 0.3};
-// A soft halo a few pixels wide outside the whole shape of each outlined model, as the game draws. A pixel mostly
-// surrounded by a shape is a hole in it, as a cut-out leaf leaves, and stays clear.
-float4 HaloPS(float4 position : SV_Position) : SV_Target {
-    static const float Edge = 6.3, Hole = 11.4, InFront = 0.5;
-    const int2 at = int2(position.xy);
-    if (sceneStencil.Load(int3(at, 0)).g != 0) discard;
-    const float along = Along(sceneDepth.Load(int3(at, 0)));
-    float covered = 0, shown = 0, strength = 0;
-    float3 color = 0;
-    [unroll] for (int i = 0; i < 24; ++i) {
-        const int2 tap = at + HaloTaps[i];
-        const float4 of = haloOf[sceneStencil.Load(int3(tap, 0)).g];
-        if (of.a == 0) continue;
-        const float weight = HaloWeights[i / 8];
-        covered += weight;
-        if (of.a > 0 && along < Along(sceneDepth.Load(int3(tap, 0))) - InFront) continue;
-        shown += weight;
-        color += of.rgb * weight;
-        strength += abs(of.a) * weight;
+// The game's silhouettes, drawn flat at half of the picture's width and height and then spread by two passes of these weights,
+// each of which doubles the light and stops at 1.
+float4 OutlineSpread(float2 texel, bool multisampled) {
+    static const float Weights[5] = {0.1117, 0.2365, 0.3036, 0.2365, 0.1117};
+    float3 spread = 0;
+    [unroll] for (int down = 0; down < 5; ++down) {
+        float3 across = 0;
+        [unroll] for (int right = 0; right < 5; ++right)
+            across += OutlineAt(texel + float2(right - 2, down - 2), multisampled) * Weights[right];
+        spread += min(1, across * 2) * Weights[down];
     }
-    if (shown == 0 || covered > Hole) discard;
-    return float4(color / shown, saturate(0.9 * pow(saturate(shown / Edge), 0.6) * strength / shown));
+    return float4(min(1, spread * 2), 0);
 }
-float4 HaloMsPS(float4 position : SV_Position) : SV_Target {
-    static const float Edge = 6.3, Hole = 11.4, InFront = 0.5;
-    const int2 at = int2(position.xy);
-    if (sceneStencilMs.Load(at, 0).g != 0) discard;
-    const float along = Along(sceneDepthMs.Load(at, 0));
-    float covered = 0, shown = 0, strength = 0;
-    float3 color = 0;
-    [unroll] for (int i = 0; i < 24; ++i) {
-        const int2 tap = at + HaloTaps[i];
-        const float4 of = haloOf[sceneStencilMs.Load(tap, 0).g];
-        if (of.a == 0) continue;
-        const float weight = HaloWeights[i / 8];
-        covered += weight;
-        if (of.a > 0 && along < Along(sceneDepthMs.Load(tap, 0)) - InFront) continue;
-        shown += weight;
-        color += of.rgb * weight;
-        strength += abs(of.a) * weight;
-    }
-    if (shown == 0 || covered > Hole) discard;
-    return float4(color / shown, saturate(0.9 * pow(saturate(shown / Edge), 0.6) * strength / shown));
+float4 OutlineGlowPS(float4 position : SV_Position) : SV_Target {
+    return OutlineSpread(position.xy, false);
+}
+float4 OutlineGlowMsPS(float4 position : SV_Position) : SV_Target {
+    return OutlineSpread(position.xy, true);
+}
+float4 OutlinePS(float4 position : SV_Position) : SV_Target {
+    return outlineGlow.SampleLevel(clampLinear, position.xy * glowScale.yz, 0);
 }
 cbuffer Stealth : register(b5) {
     float4 stealthOutline; // The material instance's baseloutline_color, in linear light. w: seconds.
     float4 stealthVisible; // x: SCAL_Visible.
 };
 Texture2D behind : register(t9); // The picture before the stealthed model, as encoded.
-SamplerState clampLinear : register(s3);
 // mat_stealth as it shows on a model: what is behind it, bent by the surface and shivering, under its outline colour,
 // which covers more of it and goes past white towards the edges.
 float4 StealthPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
@@ -624,8 +569,8 @@ float4 OverlayPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
 )";
 
         CompiledShaders CompileShaders() {
-            static constexpr const char* Entries[ShaderCount] = {"MapVS",       "ActorVS",  "SkinVS", "SkinFaintVS", "RingVS",    "SightVS",      "PropVS", "ShadowCastVS", "ShadowBoxVS", "ScreenVS",   "MapPS",    "CutoutPS",       "GreyPS",           "ActorPS",      "HiddenActorPS",  "PropImagePS",  "PropFlatPS",     "PieceTintPS",      "PieceFaintPS", "LitPS",
-                                                                 "LitCutoutPS", "ShadowPS", "HaloPS", "StealthPS",   "OverlayPS", "DesaturatePS", "WashPS", "CopyPS",       "GradePS",     "ShadowMsPS", "HaloMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS",     "ModelsMsPS"};
+            static constexpr const char* Entries[ShaderCount] = {"MapVS",    "ActorVS",   "SkinVS",    "SkinMarkVS", "RingVS",       "SightVS", "PropVS",  "ShadowCastVS", "ShadowBoxVS",   "ScreenVS",        "MapPS",          "CutoutPS",         "GreyPS",       "ActorPS",        "PropImagePS",  "PropFlatPS",     "PieceTintPS",      "LitPS",    "LitCutoutPS",
+                                                                 "ShadowPS", "OutlinePS", "StealthPS", "OverlayPS",  "DesaturatePS", "CopyPS",  "GradePS", "ShadowMsPS",   "OutlineGlowPS", "OutlineGlowMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS", "ModelsMsPS"};
             CompiledShaders compiled;
             for (int id = 0; id < ShaderCount && SUCCEEDED(compiled.result); ++id)
                 compiled.result = D3DCompile(ShaderSource, sizeof(ShaderSource) - 1, nullptr, nullptr, nullptr, Entries[id], id < MapPs ? "vs_4_0" : id >= ShadowMsPs ? "ps_5_0" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &compiled.code[static_cast<std::size_t>(id)], nullptr);

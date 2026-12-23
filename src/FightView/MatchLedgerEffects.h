@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -33,18 +34,25 @@ namespace MatchLedger::Effects {
     };
 
     SystemId Intern(const std::string& name, std::span<const Parameter> parameters);
-    // The same system as `system` with these parameters set, 0 for none. Any thread.
+    // The same system as `system` with these parameters set in place of its own, 0 for none. Any thread.
     SystemId WithParameters(SystemId system, std::span<const Parameter> parameters);
     // What a system was interned as, its parameters with it, which interns it again in any run. Empty for none. Any thread.
     std::string NameOf(SystemId system);
-    // A decal the game projects on the ground under an effect (a DATA_SET_SPECIAL_FX_DECALS row), as a system of its own:
-    // its material's picture lying flat, width by height engine units. One material for everyone, or one each for the
-    // owner, their team and their opponents (the row's material group); empty for none.
-    struct DecalMaterials {
-        std::string everyone, owner, friendly, enemy;
+    // A picture the game lays on the map's surfaces around a point (a DATA_SET_SPECIAL_FX_DECALS row), as a system of its
+    // own (System::decal), which Decals draws. Engine units and seconds.
+    struct Decal {
+        float width = 0, height = 0, thickness = 0;
+        float lifetime = 0;        // 0 for one that shows for as long as its effect goes on.
+        float fadeOut = 0;         // How long such a one takes to go once its effect stops.
+        bool attached = false;     // With a lifetime: goes along with what carries its effect.
+        bool surfaceColor = false; // The surface's own vertex colour counts in its material.
+        // The row's own material, and its group's for the owner, their team and their opponents, empty for none.
+        std::string material, owner, friendly, enemy;
     };
 
-    SystemId InternDecal(const DecalMaterials& materials, float width, float height);
+    SystemId InternDecal(const Decal& decal);
+    // Whether it is one, which is known before it is read. Any thread.
+    bool IsDecal(SystemId system);
 
     // What a weapon's fire mode shows, by when it shows it, each system with its scale.
     enum class Role : std::uint8_t {
@@ -60,7 +68,7 @@ namespace MatchLedger::Effects {
         // (TgProj_ImpalerArrow.PlayHitTargetFX while TgPawn_Longbow.r_bExplosiveImpalerArrow).
         Blast,
         // In place of its hit or wall effect where something else set it off (the server's special explosion): Fire Spit's
-        // burst as Drogoz's rocket meets it (TgProj_Loogie.HideProjectile's Loogie_Explosion).
+        // burst as Drogoz's rocket meets it (TgProj_Loogie.HideProjectile's Loogie_Explosion). Or its owner: Bomb King's bombs.
         Detonated,
         // In place of its hit, wall and in-air effects where its owner's talent asks for it: Pyromania's
         // (TgProj_Pyreball's ImaniPyromaniaExplosion while r_bIsDragonsFire).
@@ -87,8 +95,22 @@ namespace MatchLedger::Effects {
         if constexpr (!std::is_const_v<Self>) placed.system = name.empty() ? 0 : Intern(name);
     }
 
+    // A decal that a shot leaves on the surface it stops at (TgSpecialFx.SpawnDecalAt).
+    struct ShotMark {
+        Role role = Role::Impact; // Of the effect it comes with: Impact, Extra, Detonated or TalentBurst.
+        Placed decal;
+        float lifetime = 0;
+        // The top of its picture points the way the shot went along the surface, or up on a wall, but for a turn at random of
+        // at most this many degrees.
+        float turnedBy = 180;
+        // How far from the weapon it has its size, which grows with the distance. 0 for one size.
+        float sizedAt = 0;
+        bool operator==(const ShotMark&) const = default;
+    };
+
     struct ShotEffects {
         std::array<std::vector<Placed>, static_cast<std::size_t>(Role::Count)> roles;
+        std::vector<ShotMark> marks;
         const std::vector<Placed>& Of(Role role) const {
             return roles[static_cast<std::size_t>(role)];
         }
@@ -292,22 +314,44 @@ namespace MatchLedger::Effects {
         // movieStart, or from any when that is below zero: the wings of Lillith's bats.
         Curve movieRate;
         int movieStart = 0;
-        // Beams: how far one reaches with no target, and its width along its length when it tapers.
-        Curve beamDistance, taper;
+        // One end of a beam (ParticleModuleBeamSource and ParticleModuleBeamTarget).
+        struct BeamEnd {
+            Curve at;           // In the emitter's axes.
+            Curve added;        // Added to that in the world's axes (ParticleModuleBeamModifier).
+            bool stays = false; // Where it was as the beam began, wherever the emitter goes since.
+        } beamSource, beamTarget;
+
+        // Where a beam reaches: beamAhead units along the emitter's x axis, its own beamTarget, or where the game says for
+        // each effect (Placement::target).
+        enum class Reaches : std::uint8_t {
+            Ahead,
+            Own,
+            Given
+        } reaches = Reaches::Ahead;
+
+        float beamAhead = 0;
+        // It makes its particles where the beam of another emitter ends (ParticleModuleLocationEmitter on one), whose
+        // beamSource, beamTarget, reaches and beamAhead it has.
+        bool onBeamsEnd = false;
+        float beamSpeed = 0;     // Units a second its far end goes out from its source at, 0 for at once.
+        Curve taper, taperScale; // Its width along its length when it tapers, one times the other.
         bool tapers = false;
         int beamCount = 1;     // The most beams alive at once: a spawn while that many live is dropped.
         bool alwaysOn = false; // All of its beams stay lit, where one with a rate keeps only one so (bAlwaysOn).
-        int beamPieces = 8;    // Points along a beam.
+        int beamPieces = 0;    // Pieces one drawn as a curve is made of, 0 for a straight one.
         int sheets = 1;        // Strips turned evenly about the beam's length, the first facing the eye.
-        // Beam noise: points across the beam's length pushed aside by `range` (along x, across y, up z, in the beam's own
-        // axes) times rangeScale, moving out from the straight line at `speed` units a second.
+        // Points along a beam pushed off its line by `range`, in the emitter's axes, times rangeScale over the beam's life
+        // (ParticleModuleBeamNoise): lightning, whose points jump to new places every `lasts` seconds.
         struct Noise {
-            int points = 0, fewest = 0;
-            Curve range;
-            float rangeScale = 1, speed = 0;
+            int points = 0, fewest = 0; // How many, 0 for none.
+            Curve range, rangeScale;
+            float lasts = 0; // 0 for as long as the beam.
+            // At least this many units lie between two points: a shorter beam has fewer, pushed by shortScale at the share
+            // it has of them. 0 for as many whatever its length.
+            float each = 0;
+            Curve shortScale;
         } noise;
         float tileDistance = 0; // Ribbons and beams: units per repeat of the image along them, 0 for once.
-        float tiles = 1;        // A beam's repeats of its image along its length without tileDistance.
         int trailLimit = 0;     // A ribbon's most particles, 0 for no limit of its own.
         bool trailDiesWithSource = false;
         bool meshFacesVelocity = false;
@@ -359,9 +403,10 @@ namespace MatchLedger::Effects {
         // Seconds each of its emitters waits more before a loop, somewhere between the two (DelayLow and Delay).
         float delayLow = 0;
         float delay = 0;
-        bool ground = false;                          // A decal: it lies on the floor below where it is placed.
         bool collides = false;                        // An emitter's particles meet the map (Emitter::collision).
         std::shared_ptr<const EffectLook::Look> look; // The game's shaders for its materials, null when none could be read.
+        // A decal, which has no emitters and in `look` one material for each Relation.
+        std::optional<Decal> decal;
     };
 
     // Reads each system not yet asked for: ahead of what the tool has waiting by default, as for a picture that shows it now,
@@ -412,14 +457,16 @@ namespace MatchLedger::Effects {
         bool operator==(const Vec3&) const = default;
     };
 
+    // Where something stands, where its x points and where its z leans, square to that.
+    struct Stand {
+        Vec3 at;
+        Vec3 forward{1, 0, 0};
+        Vec3 up{0, 0, 1};
+    };
+
     // The way that what carries an effect went until now, for what the effect leaves in the world, as Evie's flight trail:
     // where it stood at even steps of the match's clock, so that every picture finds the same places, and stands now.
     struct Way {
-        struct Stand {
-            Vec3 at;
-            float yaw = 0; // Degrees.
-        };
-
         float step = 1;            // Seconds from one stand to the next.
         int countedEvery = 1;      // Steps of the clock after which its length is counted anew: its beginning may be long ago.
         long long first = 0;       // The step of the clock that the first stand is at.
@@ -446,10 +493,9 @@ namespace MatchLedger::Effects {
         std::shared_ptr<const Way> carriedBy;
         Vec3 at, forward{1, 0, 0};
         Vec3 up{0, 0, 1}; // Where its z leans, square to forward: a camera system turned about the view.
-        Vec3 target;      // Where a beam ends.
-        // A beam's image runs from its source to its target instead of back, as Seris's heal beam slides its band out to
-        // the ally.
-        bool imageFromSource = false;
+        Vec3 target;      // Where the beams end that the game gives an end (ReachesTarget), zero for nowhere yet.
+        // What the target is on, for the sparks those beams leave at their end. Null while it stands still.
+        std::shared_ptr<const Way> targetBy;
         float age = 0;              // Seconds since it started.
         float activeFor = PlaysOut; // Seconds it spawns for: a projectile's until it stops.
         float scale = 1;
@@ -524,6 +570,8 @@ namespace MatchLedger::Effects {
     void Simulate(const System& system, const Placement& placement, Frame& frame);
     // Whether an effect of this system is over at this age, having stopped spawning after activeFor.
     bool Over(const System& system, float age, float activeFor);
+    // Whether it has a beam that shows only between the effect and Placement::target.
+    bool ReachesTarget(const System& system);
     // The share of a particle that shows this far from the eye by its emitter's near and far culling: 1 without either.
     float SeenAt(const Emitter& emitter, float distance);
 } // namespace MatchLedger::Effects

@@ -297,16 +297,16 @@ namespace MatchLedger::Ui {
             killcam.skipped = !tracks.contains(LocalPlayer(s)->id);
             if (killcam.skipped) return;
 
+            const bool inPlaceOfWorld = KillcamInPlaceOfWorld();
+            const ImRect area = KillcamArea();
+            const ImVec2 size = area.GetSize(), pixels = inPlaceOfWorld ? KillcamLayer::TargetSize() : size;
             if (!killcam.pictureTaken || FightView::NewPictureDue()) {
                 killcam.pictureTaken = true;
-                killcam.picture = TakePicture(s, fight, FightEvents(s, fight), killcam.barFades, {}, killcam.clock, KillcamEyes(s, tracks), killcam.pictureShows);
+                killcam.picture = TakePicture(s, fight, FightEvents(s, fight), killcam.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, killcam.clock, KillcamEyes(s, tracks), killcam.pictureShows);
             }
 
             const FightPicture& picture = killcam.picture;
-            const bool inPlaceOfWorld = KillcamInPlaceOfWorld();
-            const ImRect area = KillcamArea();
-            const ImVec2 size = area.GetSize();
-            auto frame = FightView::Draw(s.map, picture.clock, picture.camera, picture.actors, picture.shots, picture.pieces, picture.bubbles, picture.effects, inPlaceOfWorld ? KillcamLayer::TargetSize() : size, Palette::WindowBg, picture.hands ? &*picture.hands : nullptr, picture.sights, {}, picture.points, picture.movers);
+            auto frame = FightView::Draw(s.map, picture.clock, picture.camera, picture.actors, picture.shots, picture.pieces, picture.bubbles, picture.effects, pixels, Palette::WindowBg, picture.hands ? &*picture.hands : nullptr, picture.sights, {}, picture.points, picture.movers);
             frame.loaded = EasedLoaded(frame.loaded);
             killcam.pictureShows = frame.status == FightView::Status::Ready;
             // Each time it comes back into sight, as after the menu, it fades in again.

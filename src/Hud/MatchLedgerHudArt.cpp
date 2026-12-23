@@ -15,7 +15,6 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <iterator>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -28,6 +27,7 @@
 #include "Support/MatchLedgerUpkQuery.h"
 #include "src/Game/GamePackage.h"
 #include "src/Game/LoadoutCatalogue.h"
+#include "src/Game/MapPictures.h"
 #ifdef _WIN32
 #include "src/Overlay/OverlayTexture.h"
 #endif
@@ -100,47 +100,10 @@ namespace MatchLedger::HudArt {
         // Loadout art shows up to about 120 menu px wide, so 256px stays sharp at the largest interface sizes.
         constexpr unsigned LoadoutArtWidest = 256;
 
-        constexpr const char* LoadingPackage = "LoadingScreen_SF.upk";
-        // Map pictures lie dimmed behind a list row, where half their width is sharp enough.
-        constexpr unsigned MapPictureWidest = 640;
-
-        struct MapPictureSource {
-            const char* level;
-            const char* texture;
-        };
-
-        // The game picks a loading screen by the map's ID (TgLobbyHUD's m_MapDetails), which a save doesn't keep, so this
-        // goes by the level's name: the first entry the name contains wins, a rework before its original.
-        constexpr MapPictureSource MapPictures[] = {
-            {"ascensionpeak", "loadingscreen.loading_ascensionpeak"},
-            {"bazaar", "loadingscreen.loading_bazaar"},
-            {"brightmarsh", "loadingscreen.loading_atrium"},
-            {"celestialfortress", "loadingscreen.loading_castle"},
-            {"dawnforge", "loadingscreen.loading_dawnforge"},
-            {"fishmarket", "loadingscreen.loading_spiral"},
-            {"frogisle", "loadingscreen.loading_isle"},
-            {"frozenguard", "loadingscreen.loading_nrigloo"},
-            {"icemines", "loadingscreen.loading_nrmines"},
-            {"jaguarfalls", "loadingscreen.loading_temple"},
-            {"serpentbeach_rw", "loadingscreen.loading_beachv2"},
-            {"serpentbeach", "loadingscreen.loading_beach"},
-            {"shattereddesert", "loadingscreen.loading_shattereddesert"},
-            {"splitstonequarry", "loadingscreen.loading_quarry"},
-            {"stonekeep_v2_day", "loadingscreen.loading_stonekeep_day"},
-            {"stonekeep", "loadingscreen.loading_stonekeep_night"},
-            {"timbermill", "loadingscreen.loading_oldmill"},
-            {"wardersgate", "loadingscreen.loading_wardersgatev1"},
-            {"throne", "loadingscreen.loading_throne"},
-            {"abyss", "loadingscreen.loading_abyss"},
-            {"maraudersport", "loadingscreen.loading_maraudersport"},
-            {"primalcourt", "loadingscreen.loading_tropicalarena"},
-            {"foremansrise", "loadingscreen.loading_quarry_onslaught"},
-            {"archives", "loadingscreen.loading_archives"},
-            {"snowfalljunction", "loadingscreen.loading_icearena"},
-            {"tradedistrict", "loadingscreen.loading_tradedistrict"},
-        };
-
-        constexpr int MapPictureCount = static_cast<int>(std::size(MapPictures));
+        // A map's band lies dimmed behind a list row, where half its width is sharp enough. Its whole picture is only
+        // shown small, in a list's row or a chart's bar.
+        constexpr unsigned MapBandWidest = 640;
+        constexpr unsigned MapWholeWidest = 320;
 
         struct Decoded {
             unsigned width = 0;
@@ -232,8 +195,13 @@ namespace MatchLedger::HudArt {
             Item,
             MoviePart,
             Loadout,
-            Map
+            MapBand,
+            MapWhole
         };
+
+        Kind MapKind(MapCut cut) {
+            return cut == MapCut::Band ? Kind::MapBand : Kind::MapWhole;
+        }
 
         using Key = std::pair<Kind, int>;
         constexpr int PartsPerArt = 1000;
@@ -560,29 +528,34 @@ namespace MatchLedger::HudArt {
             }
         }
 
-        // The middle band of a 16:9 loading screen, whose left and right fade into the two teams' colours.
-        GamePackage::Image MapBand(const GamePackage::Image& image) {
+        // Part of a 16:9 loading screen's height, as shares of it from the top, without its sides, which fade into the
+        // two teams' colours.
+        GamePackage::Image CutLoadingScreen(const GamePackage::Image& image, float from, float to) {
             constexpr float Side = 0.2f;
-            constexpr float Top = 0.38f;
-            constexpr float Bottom = 0.62f;
             if (image.pixels.size() != static_cast<std::size_t>(image.width) * image.height * 4) return {};
 
             const auto left = static_cast<unsigned>(static_cast<float>(image.width) * Side);
-            const auto top = static_cast<unsigned>(static_cast<float>(image.height) * Top);
-            const auto bottom = static_cast<unsigned>(static_cast<float>(image.height) * Bottom);
-            GamePackage::Image band{image.width - left * 2, bottom - top, {}};
-            const std::size_t rowBytes = static_cast<std::size_t>(band.width) * 4;
-            band.pixels.resize(rowBytes * band.height);
+            const auto top = static_cast<unsigned>(static_cast<float>(image.height) * from);
+            const auto bottom = static_cast<unsigned>(static_cast<float>(image.height) * to);
+            GamePackage::Image cut{image.width - left * 2, bottom - top, {}};
+            const std::size_t rowBytes = static_cast<std::size_t>(cut.width) * 4;
+            cut.pixels.resize(rowBytes * cut.height);
             for (unsigned y = top; y < bottom; ++y)
-                std::memcpy(band.pixels.data() + (y - top) * rowBytes, image.pixels.data() + (static_cast<std::size_t>(y) * image.width + left) * 4, rowBytes);
-            return band;
+                std::memcpy(cut.pixels.data() + (y - top) * rowBytes, image.pixels.data() + (static_cast<std::size_t>(y) * image.width + left) * 4, rowBytes);
+            return cut;
         }
 
         void ReadMapPicture(Key key) {
-            const std::string name = MapPictures[static_cast<std::size_t>(key.second)].texture;
-            const auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / LoadingPackage, {&name, 1});
+            const std::string name = MapPictures::Sources[static_cast<std::size_t>(key.second)].texture;
+            const auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / (std::string(MapPictures::Package) + ".upk"), {&name, 1});
             const auto image = images.find(name);
-            Finish(key, image == images.end() ? std::nullopt : WithLevels(MapBand(image->second), 0, 0, MapPictureWidest));
+            if (image == images.end()) {
+                Finish(key, std::nullopt);
+            } else if (key.first == Kind::MapBand) {
+                Finish(key, WithLevels(CutLoadingScreen(image->second, 0.38f, 0.62f), 0, 0, MapBandWidest));
+            } else {
+                Finish(key, WithLevels(CutLoadingScreen(image->second, 0, 1), 0, 0, MapWholeWidest));
+            }
         }
 
         void ReadPieces() {
@@ -744,19 +717,17 @@ namespace MatchLedger::HudArt {
     }
 
     int MapPictureOf(std::string_view level) {
-        const std::string lowered = Text::Lower(level);
-        for (int index = 0; index < MapPictureCount; ++index)
-            if (lowered.find(MapPictures[static_cast<std::size_t>(index)].level) != std::string::npos) return index;
-        return -1;
+        return MapPictures::Find(level);
     }
 
-    void RequestMapPictures(std::span<const int> pictures) {
+    void RequestMapPictures(std::span<const int> pictures, MapCut cut) {
+        const Kind kind = MapKind(cut);
         State& state = Shared();
         std::vector<Key> wanted;
         {
             std::scoped_lock lock(state.mutex);
             for (const int picture : pictures)
-                if (picture >= 0 && picture < MapPictureCount && state.entries.try_emplace({Kind::Map, picture}).second) wanted.push_back({Kind::Map, picture});
+                if (picture >= 0 && picture < MapPictures::Count && state.entries.try_emplace({kind, picture}).second) wanted.push_back({kind, picture});
         }
         // One job each, so what a page waits on can go between them.
         for (const Key& key : wanted)
@@ -790,8 +761,8 @@ namespace MatchLedger::HudArt {
         return device > 0 ? Find({Kind::Loadout, device}) : Picture{};
     }
 
-    Picture MapPicture(int picture) {
-        return picture >= 0 ? Find({Kind::Map, picture}) : Picture{};
+    Picture MapPicture(int picture, MapCut cut) {
+        return picture >= 0 ? Find({MapKind(cut), picture}) : Picture{};
     }
 
     void AddBlend(const ImDrawList*, const ImDrawCmd*) {

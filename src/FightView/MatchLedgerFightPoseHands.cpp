@@ -507,9 +507,9 @@ namespace MatchLedger::FightPose {
     std::optional<float> PlayReached(const ClipPlay& play, float at, float clock) {
         const float first = play.start + at / play.rate;
         if (first > clock || first >= play.ends) return std::nullopt;
-        if (!play.loops || play.seconds <= 0) return first;
         const float last = (std::min)(clock, std::nextafter(play.ends, -FLT_MAX));
-        return first + play.seconds * std::floor((last - first) / play.seconds);
+        const float reached = play.loops && play.seconds > 0 ? first + play.seconds * std::floor((last - first) / play.seconds) : first;
+        return reached >= play.from ? std::optional(reached) : std::nullopt;
     }
 
     RecoilTurn KickAt(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time) {
@@ -631,18 +631,11 @@ namespace MatchLedger::FightPose {
 
     void AddLandings(const ChampionAssets::CameraShake& land, const Track& track, double time, ViewShake& out) {
         constexpr float HardLandingSpeed = 2000, Weakest = 0.1f;
+        const TrackRecord* now = PointAt(track, time);
+        if (!now) return;
         const auto clock = static_cast<float>(time);
-        const auto points = track.points;
-        const auto end = std::upper_bound(points.begin(), points.end(), clock, [](float at, const TrackRecord& point) { return at < point.at; });
-        for (auto landed = end; landed - points.begin() > 2;) {
-            --landed;
-            if (clock - landed->at >= land.duration) break;
-            const TrackRecord& before = landed[-1];
-            if (!Falling(before) || Falling(*landed) || landed->at - before.at > LongestTrackGap || landed->at <= before.at) continue;
-            const float speed = (before.z - landed[-2].z) / (std::max)(before.at - landed[-2].at, 0.001f);
-            if (speed >= 0) continue;
-            const float scale = std::clamp(-speed / HardLandingSpeed, Weakest, 1.0f);
-            AddShake(land, clock - landed->at, scale, static_cast<std::uint32_t>(landed->at * 1000), out);
-        }
+        const Falls falls = FallsUntil(track.points, static_cast<int>(now - track.points.data()), clock);
+        for (const FallSpan& fall : falls.All())
+            if (fall.end <= clock && fall.landing > 0) AddShake(land, clock - fall.end, std::clamp(fall.landing / HardLandingSpeed, Weakest, 1.0f), static_cast<std::uint32_t>(fall.end * 1000), out);
     }
 } // namespace MatchLedger::FightPose

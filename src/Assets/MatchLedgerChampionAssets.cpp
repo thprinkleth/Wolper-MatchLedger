@@ -408,11 +408,19 @@ namespace MatchLedger::ChampionAssets {
                 return view == views_.end() ? DeviceView{} : view->second;
             }
 
-            void RequestStatusLooks(std::span<const int> groups) {
+            void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority) {
                 std::scoped_lock lock(mutex_);
                 for (const int group : groups) {
-                    if (group <= 0 || !statusLooks_.try_emplace(group).second) continue;
-                    GameFiles::Run(
+                    if (group <= 0) continue;
+                    const auto [look, added] = statusLooks_.try_emplace(group);
+                    if (look->second.known) continue;
+                    const std::string key = "status look " + std::to_string(group);
+                    if (!added) {
+                        BringForward(key, priority);
+                        continue;
+                    }
+                    Post(
+                        key,
                         [this, group, generation = generation_](const Call& call) {
                             if (!Current(generation)) return;
                             const auto look = Baked::Kept<StatusLook>(Baked::Key("status look", group), [&](StatusLook& read) {
@@ -425,9 +433,10 @@ namespace MatchLedger::ChampionAssets {
                             std::scoped_lock lock(mutex_);
                             if (generation == generation_) statusLooks_[group] = *look;
                         },
-                        GameFiles::Priority::Normal, ReadingEffects);
+                        priority, ReadingEffects);
                 }
             }
+
             StatusLook ReadStatusLook(int group, float characterSize) {
                 std::scoped_lock lock(mutex_);
                 const auto look = statusLooks_.find(group);
@@ -440,6 +449,18 @@ namespace MatchLedger::ChampionAssets {
                         system.placed.system = Effects::Intern(system.name, {&size, 1});
                 }
                 return sized->second;
+            }
+
+            bool SeenThroughWalls(int group) {
+                std::scoped_lock lock(mutex_);
+                const auto look = statusLooks_.find(group);
+                return look != statusLooks_.end() && look->second.seenThroughWalls;
+            }
+
+            bool ForcesThirdPerson(int group) {
+                std::scoped_lock lock(mutex_);
+                const auto look = statusLooks_.find(group);
+                return look != statusLooks_.end() && look->second.forcesThirdPerson;
             }
 
             void RequestOverlay(const std::string& material) {
@@ -1036,6 +1057,7 @@ namespace MatchLedger::ChampionAssets {
                 Found mesh, set;
                 std::string seat;
                 std::vector<std::uint8_t> body, clips, rider;
+                std::vector<ChampionMoves::ScaleNames> riderScales;
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
                 Limits limits;
                 Baked::Steady steady;
@@ -1083,7 +1105,7 @@ namespace MatchLedger::ChampionAssets {
             // A mount that can't be read stays null, and its champion rides on foot as before.
             void LoadMount(const Call& call, const Look& look, int mountSkin, unsigned generation) {
                 std::shared_ptr<const Model> model;
-                Found body;
+                WornBody rider;
                 Limits limits;
                 {
                     std::scoped_lock lock(mutex_);
@@ -1091,7 +1113,7 @@ namespace MatchLedger::ChampionAssets {
                     const auto found = wornBodies_.find(look);
                     if (generation != generation_ || entry == entries_.end() || !entry->second.model || found == wornBodies_.end()) return;
                     model = entry->second.model;
-                    body = found->second.mesh;
+                    rider = found->second;
                     limits = limits_;
                 }
                 const std::string kept = Baked::Key("mount", look, mountSkin, limits);
@@ -1099,7 +1121,7 @@ namespace MatchLedger::ChampionAssets {
                 auto files = std::make_shared<MountFiles>();
                 files->limits = limits;
                 try {
-                    files->mount = ReadMountFiles(call, look, mountSkin, body, generation, *files);
+                    files->mount = ReadMountFiles(call, look, mountSkin, rider, generation, *files);
                 } catch (const std::exception&) {
                     files->mount = nullptr;
                 }
@@ -1118,7 +1140,7 @@ namespace MatchLedger::ChampionAssets {
                 });
             }
 
-            std::shared_ptr<Mount> ReadMountFiles(const Call& call, const Look& look, int mountSkin, const Found& body, unsigned generation, MountFiles& files) {
+            std::shared_ptr<Mount> ReadMountFiles(const Call& call, const Look& look, int mountSkin, const WornBody& rider, unsigned generation, MountFiles& files) {
                 OpenTables(call);
                 const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                 if (!bot.is_object()) return nullptr;
@@ -1146,13 +1168,14 @@ namespace MatchLedger::ChampionAssets {
                 const auto known = Known(bodies_, *mesh, generation, BodyKept(*mesh, files.limits));
                 if (!known) files.body = ReadMesh(call, *mesh, files.limits.lod, files.limits.textures.largest);
                 if (mount->kind != MountKind::Seat) mount->kind = KindOfSkeleton(known ? RootJointName(*known) : RootJointName(files.body));
-                const auto rider = FindRiderSet(call, bot, mount->kind);
-                if (!rider) return nullptr;
+                const auto riderSet = FindRiderSet(call, bot, mount->kind);
+                if (!riderSet) return nullptr;
                 if (!Known(mountClips_, std::pair(*set, *mesh), generation, MountClipsKept(*set, *mesh, files.limits))) files.clips = ReadClips(call, *set, *mesh);
-                if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *rider, body);
+                if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *riderSet, rider.mesh);
                 mount->sockets = AlignedSockets(call, *mesh, *mesh);
+                PackageFiles packages;
+                if (const auto tree = rider.tree ? FindResource(call, rider.tree, "AnimTree") : std::nullopt) files.riderScales = ReadRiderScales(packages, *riderSet, *tree, mount->kind, mountSkin);
                 try {
-                    PackageFiles packages;
                     files.clipEffects = ReadClipEffects(packages, *set, {0, mountSkin, 0, {}});
                 } catch (const std::exception&) {
                     // Its clips then start no effects.
@@ -1171,8 +1194,8 @@ namespace MatchLedger::ChampionAssets {
                 }
                 call("package.close", {{"path", mesh->package}});
                 call("package.close", {{"path", set->package}});
-                call("package.close", {{"path", rider->package}});
-                call("package.close", {{"path", body.package}});
+                call("package.close", {{"path", riderSet->package}});
+                call("package.close", {{"path", rider.mesh.package}});
 
                 const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"m_fmountzoomoverride", "m_fmountscaleoverride"});
                 const auto number = [&defaults](const char* name) {
@@ -1195,8 +1218,9 @@ namespace MatchLedger::ChampionAssets {
                 mount.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, files.limits.textures, files.limits.materialQuality, files.limits.skyLight)); });
                 mount.clips = Shared(mountClips_, std::pair(files.set, files.mesh), generation, MountClipsKept(files.set, files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clips), *mount.body, nullptr, ChampionModel::Viewpoint::ThirdPerson, std::span(&files.seat, 1)); });
                 mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get()); });
-                mount.moves = ChampionMoves::FindRide(*mount.clips);
-                mount.riderMoves = ChampionMoves::FindRide(*mount.riderClips);
+                mount.moves = ChampionMoves::FindMountRide(*mount.clips, mount.kind == MountKind::Seat);
+                mount.riderMoves = ChampionMoves::FindRiderRide(*mount.riderClips, mount.moves);
+                mount.riderScales = ChampionMoves::FindScales(*mount.riderClips, files.riderScales);
                 if (!files.seat.empty()) mount.seat = mount.clips->FindJoint(files.seat);
                 if (mount.moves.stance.idle < 0 || mount.riderMoves.stance.idle < 0 || (mount.kind == MountKind::Seat && mount.seat < 0)) return nullptr;
                 for (auto& [name, effect] : files.clipEffects) {
@@ -1592,12 +1616,8 @@ namespace MatchLedger::ChampionAssets {
                             added.when = when;
                             added.beamTarget = beamTarget.value_or(0);
                             added.beamNeedsTarget = beamTarget.has_value();
-                            if (onMesh) {
-                                added.joint = onMesh->joint;
-                                added.offset = onMesh->offset;
-                                added.facing = onMesh->facing;
-                            }
-                            if (std::none_of(list.begin(), list.end(), [&added](const AbilityEffect& other) { return other.placed == added.placed && other.socket == added.socket && other.joint == added.joint && other.offset == added.offset && other.when == added.when && other.beamTarget == added.beamTarget; })) list.push_back(added);
+                            if (onMesh) added.onMesh = *onMesh;
+                            if (std::none_of(list.begin(), list.end(), [&added](const AbilityEffect& other) { return other.placed == added.placed && other.socket == added.socket && other.onMesh.joint == added.onMesh.joint && other.onMesh.offset == added.onMesh.offset && other.when == added.when && other.beamTarget == added.beamTarget; })) list.push_back(added);
                         }
                     };
                     // Beams a form's script makes from an effect of its own (a TgBeamHelper) rather than a display group,
@@ -1757,7 +1777,21 @@ namespace MatchLedger::ChampionAssets {
                 OpenTables(call);
                 StatusLook look;
                 const Json row = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", group);
-                const int fx = row.is_object() ? IntOf(row, "TARGET_FX_ID") : 0;
+                if (!row.is_object()) return look;
+                constexpr int NoCategory = 302;
+                look.category = IntOf(row, "CATEGORY_VALUE_ID");
+                look.behavior = IntOf(row, "BEHAVIOR_CATEGORY_VALUE_ID");
+                if (look.behavior == 0 || look.behavior == NoCategory) look.behavior = look.category;
+                constexpr int VisibleThroughWalls = 1707, Dazed = 1433, Stasis = 1051;
+                const bool usersOwn = std::ranges::find(UsersGroups, IntOf(row, "EFFECT_GROUP_TYPE_VALUE_ID")) != UsersGroups.end();
+                for (const auto& effect : row.value("DATA_SET_EFFECTS", Json::array())) {
+                    if (FloatOf(effect, "BASE_VALUE", 0) <= 0) continue;
+                    const int property = IntOf(effect, "PROP_ID");
+                    if (property == VisibleThroughWalls) look.seenThroughWalls = true;
+                    if (property == Dazed) look.dazes = true;
+                    if ((property == ForceThirdPerson && !usersOwn) || property == Stasis) look.forcesThirdPerson = true;
+                }
+                const int fx = IntOf(row, "TARGET_FX_ID");
                 if (!fx) return look;
                 const auto nameOf = [&call](int resource) {
                     const Json named = resource ? RowOf(call, "DATA_SET_RESOURCES", "RES_ID", resource) : Json();
@@ -2192,7 +2226,8 @@ namespace MatchLedger::ChampionAssets {
             }
 
             // A mesh's sockets in terms of the joints of the clips exported against another mesh (or the same one), each mesh's
-            // joints read once.
+            // joints read once. The game hangs a held weapon on the body's bones of the same names, so it is the posed mesh's
+            // bind pose that counts for both; a weapon's own often turns those bones another way.
             MeshSockets AlignedSockets(const Call& call, const Found& socketMesh, const Found& exportedMesh) {
                 MeshSockets sockets = SocketsOf(call, socketMesh);
                 if (sockets.empty()) return sockets;
@@ -2205,7 +2240,7 @@ namespace MatchLedger::ChampionAssets {
                     std::scoped_lock lock(readsMutex_);
                     return known.try_emplace(mesh, std::move(axes)).first->second;
                 };
-                const JointAxes engine = cached(engineAxes_, socketMesh, [&] { return EngineJointAxes(socketMesh); });
+                const JointAxes engine = cached(engineAxes_, exportedMesh, [&] { return EngineJointAxes(exportedMesh); });
                 const JointAxes exported = cached(exportedAxes_, exportedMesh, [&] { return ExportedJointAxes(call, exportedMesh); });
                 AlignSockets(sockets, engine, exported);
                 return sockets;
@@ -2527,12 +2562,20 @@ namespace MatchLedger::ChampionAssets {
         return Instance().ReadDeviceView(device);
     }
 
-    void RequestStatusLooks(std::span<const int> groups) {
-        Instance().RequestStatusLooks(groups);
+    void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority) {
+        Instance().RequestStatusLooks(groups, priority);
     }
 
     StatusLook ReadStatusLook(int group, float characterSize) {
         return Instance().ReadStatusLook(group, characterSize);
+    }
+
+    bool SeenThroughWalls(int group) {
+        return Instance().SeenThroughWalls(group);
+    }
+
+    bool ForcesThirdPerson(int group) {
+        return Instance().ForcesThirdPerson(group);
     }
 
     Look AssemblyLook(int assembly, int skin, int weaponSkin) {

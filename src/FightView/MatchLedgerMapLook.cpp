@@ -157,6 +157,7 @@ namespace MatchLedger::MapLook {
             std::array<float, 4> bounds{}; // The engine's sphere for it: middle and radius.
             Recolour recolour;
             int mover = -1; // In Scene::movers.
+            bool takesDecals = false;
         };
 
         class Loader {
@@ -443,7 +444,7 @@ namespace MatchLedger::MapLook {
                             scene_->movers.push_back({package->name, actor.value("export", std::size_t{0})});
                         }
                         for (const auto& part : *parts) {
-                            CollectPart(*package, part, *actorWorld, recolour, mover);
+                            CollectPart(*package, actor, part, *actorWorld, recolour, mover);
                             CollectEmitter(*package, actor, part, *actorWorld, recolour.team);
                             CollectCameraStops(*package, actor, part, *actorWorld);
                         }
@@ -632,7 +633,27 @@ namespace MatchLedger::MapLook {
                 return detailMode;
             }
 
-            void CollectPart(LevelPackage& level, const Json& part, const std::array<double, 16>& actorWorld, const Recolour& recolour, int mover) {
+            // Whether the engine's decals can lie on a placed mesh. It looks for what one touches among what players collide
+            // with, and by their classes the still meshes do, but for the grass.
+            static bool TakesDecals(LevelPackage& level, const Json& actor, std::size_t component) {
+                const std::string kind = actor.value("class", std::string());
+                bool collides = Text::ContainsAny(kind, {"staticmesh"}) && kind != "tgstaticmeshactorgrass";
+                bool takes = true;
+                const auto& exports = level.package.exports;
+                if (const auto data = level.package.ExportData(component))
+                    Objects::ReadComponentProperties(level.package, exports[component], *data, [&takes](const Objects::Property& property) {
+                        if (property.name == "collideactors" || property.name == "bacceptsdynamicdecals") takes = takes && property.flag;
+                    });
+                const std::size_t owner = actor.value("export", exports.size());
+                if (owner < exports.size() && owner != component)
+                    if (const auto data = level.package.ExportData(owner))
+                        Objects::ReadActorProperties(level.package, exports[owner], *data, [&collides](const Objects::Property& property) {
+                            if (property.name == "bcollideactors") collides = property.flag;
+                        });
+                return takes && collides;
+            }
+
+            void CollectPart(LevelPackage& level, const Json& actor, const Json& part, const std::array<double, 16>& actorWorld, const Recolour& recolour, int mover) {
                 if (part.value("kind", std::string()) != "mesh" || part.value("hidden", false)) return;
                 const std::string meshName = Text::LastName(Text::Lower(part.value("meshName", std::string())));
                 if (Text::ContainsAny(meshName, {"arealightcard", "lightblocker", "distanceblocker"})) return;
@@ -662,6 +683,7 @@ namespace MatchLedger::MapLook {
                 PlacedPart& added = placedParts_.back();
                 added.recolour = recolour;
                 added.mover = mover;
+                added.takesDecals = limits_.decals && !loaded->skeletal && mover < 0 && TakesDecals(level, actor, added.componentIndex);
                 float squared = 0;
                 for (int c = 0; c < 3; ++c) {
                     added.center[static_cast<std::size_t>(c)] = (low[c] + high[c]) * 0.5f;
@@ -722,6 +744,7 @@ namespace MatchLedger::MapLook {
                     pending.draw.indexCount = section.triangles * 3;
                     pending.draw.baseVertex = baseVertex;
                     pending.draw.flipped = placement.flipped;
+                    pending.draw.takesDecals = placed.takesDecals && section.collides && (!resolved || resolved->blend <= Blend::Masked);
                     pending.draw.center = placed.center;
                     pending.draw.radius = placed.radius;
                     pending.draw.mover = placed.mover;

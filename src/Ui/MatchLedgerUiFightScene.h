@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -65,6 +66,7 @@ namespace MatchLedger::Ui::Detail {
         float yaw = 0, pitch = 0;
         // Their point, or the one after it, may be of a pawn they possess (FightPose::MayBePossessed).
         bool mayBeOnPawn = false;
+        bool inSight = false; // The map leaves them in view. Looked for with opponents only.
     };
 
     struct FightEyes {
@@ -264,8 +266,13 @@ namespace MatchLedger::Ui::Detail {
         int watching = 0;
         bool watchedDead = false;
         float respawnIn = -1;
+        // How much earlier than the clock everyone but the watched player is shown, as that player's game had them.
+        double othersEarlier = 0;
         // The camera stands behind the watched player, or is on its way there or back, as the game's does for some abilities, emotes and mounts.
         bool outsideEyes = false;
+        // Whether what the game's camera has in front of the eye in first person shows: from the start of the way back, and
+        // with the camera so close behind them, as by a wall at their back, that their own body isn't drawn.
+        bool lensShown = false;
         // Through dead eyes: the game's camera behind their killer or a teammate, whose name is kept for the latter; and
         // how much of the white flash at the death is left, 0 to 1.
         bool deathCam = false;
@@ -301,11 +308,28 @@ namespace MatchLedger::Ui::Detail {
         float hudShown = 1;
     };
 
+    enum class Outlined : std::uint8_t {
+        Player,
+        BodyLeft,
+        Pet,
+        Deployable
+    };
+
+    // How opponents' bars and everyone's outlines come in and go out.
     struct BarFades {
+        struct OutlineFade {
+            float share = 0;
+            std::uint32_t picture = 0; // The one it was last asked for in.
+        };
+
         std::map<int, float> shown;
+        std::map<std::pair<Outlined, int>, OutlineFade> outlines;
+        std::uint32_t picture = 0; // Counts them.
         std::chrono::steady_clock::time_point at;
+        float step = 0; // Seconds from the picture before to this one.
         // Whose eyes the fades were for. A cut to other eyes starts them over, since what the old view saw says nothing about the new one.
         int watching = 0;
+        bool startOver = false; // This picture did.
         // Who can be seen is worked out against the map at once, for pictures drawn faster than the graphics card answers.
         bool atOnce = false;
     };
@@ -388,6 +412,8 @@ namespace MatchLedger::Ui::Detail {
     // Turned to where they aim, and as everyone else sees their body turn after that.
     std::optional<FightWalker> AimingBodyAt(const FightPose::Track& track, float clock);
     std::optional<FightWalker> FacingBodyAt(const FightPose::Track& track, float clock);
+    // As a picture shows it: players see their own body turn with their view.
+    std::optional<FightWalker> ShownBodyAt(const FightPose::Track& track, float clock, bool watched);
     // A body that fell stays where it was at `fellAt`.
     std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock, double fellAt = DBL_MAX);
     std::optional<FightEyes> EyesAt(const std::map<int, FightPose::Track>& tracks, const Player& player, double time);
@@ -409,8 +435,8 @@ namespace MatchLedger::Ui::Detail {
     void CheckWatching(const Snapshot& s, const Fight& fight);
     std::optional<Position> StandingAt(const FightPose::Track& track, float at);
     std::array<float, 3> AlongJoint(const float (&m)[3][4], const std::array<float, 3>& v);
-    std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnBody(const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, float bodyScale, float feet, const ChampionAssets::MeshSocket& socket);
-    std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnModel(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, const ChampionAssets::MeshSocket& socket);
+    std::optional<Effects::Stand> SocketOnBody(const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, float bodyScale, float feet, const ChampionAssets::MeshSocket& socket);
+    std::optional<Effects::Stand> SocketOnModel(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, const ChampionAssets::MeshSocket& socket);
     std::optional<Position> KeptSocket(const SocketKey& key, bool keep, const std::function<std::optional<Position>()>& work);
     Effects::Vec3 EffectVector(const Position& p);
     bool PlaceSystems(std::span<const Effects::Placed> systems, Effects::Placement placement, std::vector<Effects::Placement>& out);
@@ -443,8 +469,9 @@ namespace MatchLedger::Ui::Detail {
     // DoingsOf with the devices that switch the first-person tree's toggles, for the hands.
     FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock);
     ViewWhileFiring WhileFiringAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
-    // OnPawn is the stretch, from when to when, the player is on a pawn they possess, where one is near the moment.
-    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, const std::optional<std::pair<float, float>>& onPawn);
+    // HeldOut is when, from and to, something else than the player's own doings keeps the camera out of their eyes, near the
+    // moment and on its clock: the pawn they possess, a status.
+    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const std::pair<float, float>> heldOut);
     float MountOffsetShare(std::span<const PlayerStateRecord> states, float clock);
     double ClearShare(const Position& pivot, const Position& eye);
     Position ClearOfWalls(const Position& pivot, const Position& eye);
@@ -455,22 +482,73 @@ namespace MatchLedger::Ui::Detail {
     std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare = 0);
     float NotifiedFor(const FightPose::ClipPlay& play, float started);
     Effects::Vec3 Facing(double yawDegrees, double pitchDegrees);
+    // The way a body went over its last `reach` seconds and more: as far back as the body was there, so from where it came
+    // back to life on. None while it stood still.
+    std::shared_ptr<const Effects::Way> WayOf(const FightPose::Track& track, float clock, float reach);
     // The body that wears effects, for what they leave in the world behind it and what they spawn by the distance it went
     // (Placement::carriedBy): its way is worked out for the first effect that needs it, and again for one that needs more of it.
     struct Carrier {
         const FightPose::Track* track = nullptr;
         float clock = 0;
+        // Where a socket of its mesh stood at a moment. Unset while the mesh shows what this can't tell, as a dance: what is
+        // on its sockets then goes the body's way.
+        std::function<std::optional<Effects::Stand>(const ChampionAssets::MeshSocket& socket, float moment)> socketAt;
         std::shared_ptr<const Effects::Way> way; // Null while it stands still.
         float reaches = 0;                       // Seconds back that `way` was worked out for.
     };
 
-    bool AddEffects(std::span<const Effects::Placed> systems, Effects::Vec3 at, Effects::Vec3 forward, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr);
+    // Socket is the one of the carrier's that `stand` is of, if it is one.
+    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr, const ChampionAssets::MeshSocket* socket = nullptr);
+    // A deployable's effects over the area that the talent and cards its owner took give it.
+    std::vector<Effects::Placed> OverItsArea(std::span<const Effects::Placed> systems, const ChampionAssets::PieceLook& look, const PlayerStreams& owner);
+    // Where a shot stopped on the map.
+    struct MapHit {
+        double at = 0; // By the clock that is showing.
+        Position where;
+        Effects::Vec3 normal;                       // The surface's.
+        Effects::Vec3 way;                          // The shot's there, a unit vector.
+        float distance = 0;                         // From the shooter's eyes.
+        std::uint32_t seed = 0;                     // Its own.
+        Effects::Role role = Effects::Role::Impact; // What it shows there: that, Detonated or TalentBurst.
+        // Null for none, as what the shooter sees of it.
+        std::shared_ptr<const Effects::ShotEffects> effects, ownEffects;
+    };
+
+    struct MapHits {
+        std::vector<MapHit> hits;
+        bool known = true; // Whether everything they depend on was read and worked out.
+    };
+
+    // The hits on the map of the shots a player fired between two moments. Only of shots that leave marks.
+    MapHits MapHitsOf(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, double from, double to);
+    // A bomb that its owner set off where it lay (ChampionAssets::PieceLook::setOffBySlot).
+    struct SetOffBomb {
+        float at = 0;
+        std::int32_t id = 0;
+        std::uint8_t owner = NoStreamPlayer; // Stream slot.
+        Position where;
+        Effects::Vec3 normal;                                // Of the surface it was on.
+        std::shared_ptr<const Effects::ShotEffects> effects; // Of the shot it came from.
+    };
+
+    struct SetOffBombs {
+        std::vector<SetOffBomb> bombs;
+        bool known = true; // Whether everything they depend on was read.
+    };
+
+    // Those set off from one moment until just before another, of the ones that the recording's lists hold.
+    SetOffBombs BombsSetOff(const Snapshot& s, float from, float to);
+    // The decals that shots left on the map. With `atOnce` all that this moment needs are worked out before it returns.
+    void PlaceMarks(const Snapshot& s, const Fight& fight, double clock, int watching, int viewersTeam, bool atOnce, bool mayLoad, std::vector<Effects::Placement>& out);
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
+    // From when to when the statuses around the clock show their player from behind, each so much later.
+    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<std::pair<float, float>>& spans);
     // The looks of what the player's ability and support shots put on them for no time (DeviceView::firedGroups), as
     // statuses from each shot.
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans);
     const Effects::Placed& HeldShieldEffect();
-    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, bool enemiesShow, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
+    class Outlines;
+    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
     float RespawnIn(const Snapshot& s, const Player& player, double clock);
     SoundPlayer::Listener ListenerOf(const FightView::Camera& camera);
     SoundPlayer::Listener ListenerOf(const FightPicture& picture);

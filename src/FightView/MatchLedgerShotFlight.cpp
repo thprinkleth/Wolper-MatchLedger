@@ -1,6 +1,7 @@
 #include "FightView/MatchLedgerShotFlight.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -99,31 +100,40 @@ namespace MatchLedger::ShotFlight {
             return std::clamp((-b + std::sqrt(disc)) / a, 0.0, 1.0);
         }
 
-        // A stop read this long after the path came by it had lain or stuck there until then.
-        constexpr float LayUntilRead = 0.3f;
-
-        // Lets a recording's stop replace a traced one: the flight then ends at its moment closest to that point, no later than
-        // the stop was read where that moment is known.
-        void EndNear(Flight& flight, const Position& point, End end, std::optional<float> readAt) {
+        // When a flight comes nearest a point, up to a moment of it.
+        float NearestMoment(const Flight& flight, const Position& point, float until) {
             constexpr float Step = 1.0f / 240;
-            const float latest = (std::min)(flight.ends, readAt.value_or(flight.ends));
             float best = 0;
             double bestDistance = 1e30;
-            for (float t = 0; t <= latest; t += Step) {
+            for (float t = 0; t <= until; t += Step) {
                 const double distance = Length(Minus(StateAt(flight, t).at, point));
                 if (distance < bestDistance) {
                     bestDistance = distance;
                     best = t;
                 }
             }
+            return best;
+        }
 
-            std::erase_if(flight.legs, [best](const Leg& leg) { return leg.start > best && leg.start > 0; });
-            const State state = StateAt(flight, best);
+        // Ends a flight at a moment of it, its normal facing back along it.
+        void EndAt(Flight& flight, float at, const Position& stop, End end) {
+            std::erase_if(flight.legs, [at](const Leg& leg) { return leg.start > at && leg.start > 0; });
+            const State state = StateAt(flight, at);
             const double speed = (std::max)(Length(state.velocity), 1e-6);
-            flight.ends = best;
+            flight.ends = at;
             flight.end = end;
-            flight.stop = point;
+            flight.stop = stop;
             flight.normal = {static_cast<float>(-state.velocity[0] / speed), static_cast<float>(-state.velocity[1] / speed), static_cast<float>(-state.velocity[2] / speed)};
+        }
+
+        // A stop read this long after the path came by it had lain or stuck there until then.
+        constexpr float LayUntilRead = 0.3f;
+
+        // Lets a recording's stop replace a traced one: the flight then ends at its moment closest to that point, no later than
+        // the stop was read where that moment is known.
+        void EndNear(Flight& flight, const Position& point, End end, std::optional<float> readAt) {
+            const float best = NearestMoment(flight, point, (std::min)(flight.ends, readAt.value_or(flight.ends)));
+            EndAt(flight, best, point, end);
             flight.recorded = true;
             if (!readAt || *readAt - best <= LayUntilRead) return;
             flight.legs.push_back({best, point});
@@ -389,6 +399,111 @@ namespace MatchLedger::ShotFlight {
             return Position{earlier.x + (later.x - earlier.x) * mix, earlier.y + (later.y - earlier.y) * mix, earlier.z + (later.z - earlier.z) * mix};
         }
 
+        std::span<const DeployableRecord> Listed(const Streams& streams, const ListIndexRecord& list) {
+            return ListAt(streams.DeployableIndex().View(), streams.Deployables().View(), list.at);
+        }
+
+        // Since when the recording's lists name a deployable that this one of them names.
+        float ListedSince(const Streams& streams, const ListIndexRecord& list, std::int32_t id) {
+            const auto names = [&](const ListIndexRecord& each) { return std::ranges::any_of(Listed(streams, each), [id](const DeployableRecord& entry) { return entry.id == id; }); };
+            const auto index = streams.DeployableIndex().View();
+            const ListIndexRecord* first = LastAt(index, list.at);
+            while (first != index.data() && names(*(first - 1)))
+                --first;
+            return first->at;
+        }
+
+        // When a player next pressed a slot's key after one moment, no later than another.
+        std::optional<float> NextPress(const Streams& streams, std::uint8_t player, std::uint8_t slot, float after, float until) {
+            for (const FlashRecord& event : Window(streams.Flash().View(), after, until))
+                if (event.at > after && event.player == player && event.slot == slot && event.code == static_cast<std::uint8_t>(EventCode::Start)) return event.at;
+            return std::nullopt;
+        }
+
+        // Where the recording has what a bomb became, and from when on it is there to be drawn.
+        struct Stuck {
+            Position at;
+            float since = 0;
+        };
+
+        // Of the deployables its shooter's bombs became, the one that came about when this flight passed there, and before the
+        // press that set it off. `free` is the flight followed through the map, `struck` as in UntilSetOff.
+        std::optional<Stuck> StuckAt(const Shot& shot, const Flight& flight, const Flight& free, float launchAt, const std::optional<float>& pressed, int struck) {
+            constexpr float Early = 0.15f;
+            constexpr float Late = 0.75f;
+            const double off = struck >= 0 ? 300 : 100; // One on a player goes along with them before it is listed.
+            const Streams& streams = *shot.streams;
+            for (const ListIndexRecord& list : Window(streams.DeployableIndex().View(), launchAt, launchAt + free.ends + Late))
+                for (const DeployableRecord& entry : Listed(streams, list)) {
+                    if (entry.type != shot.ballistics.becomes || entry.owner != shot.shooter || entry.flags & DeployableDestroyed) continue;
+                    const PieceRecord* actor = ActorOf(streams, entry.id, list.at);
+                    const float since = actor ? actor->bornAt : ListedSince(streams, list, entry.id);
+                    if (pressed && since > *pressed + (actor ? 0 : Late)) continue;
+                    const float came = (std::min)(since, list.at);
+                    const Position at{entry.x, entry.y, entry.z};
+                    const float passes = NearestMoment(free, at, free.ends);
+                    if (came < launchAt + passes - Early || came > launchAt + passes + Late) continue;
+                    const Position expected = flight.recorded && struck < 0 ? flight.stop : StateAt(free, passes).at;
+                    if (Length(Minus(expected, at)) <= off) return Stuck{at, since};
+                }
+            return std::nullopt;
+        }
+
+        // A bomb (Ballistics::becomes) whose flight is worked out to where it stuck, from there on: until its place in the
+        // recording's lists takes over, or until it goes off with no list of it in between. `struck` is the stream slot of the
+        // player it is on, -1 for none.
+        Flight UntilSetOff(const Shot& shot, Flight flight, const Flight& free, float launchAt, const std::optional<float>& pressed, int struck) {
+            // The lists are half a second apart: one that lay longer is in them.
+            constexpr float MissedByLists = 0.75f;
+            const auto stayUntil = [&](float until) {
+                if (until <= flight.ends) return;
+                Leg lying{flight.ends, flight.stop};
+                if (struck >= 0) {
+                    const auto carrier = shot.streams->Of(struck).tracks.View();
+                    if (const auto then = PlayerOnTrack(carrier, launchAt + flight.ends), later = PlayerOnTrack(carrier, launchAt + until); then && later) {
+                        const Vector gone = Minus(*later, *then);
+                        const double seconds = until - flight.ends;
+                        lying.velocity = {gone[0] / seconds, gone[1] / seconds, gone[2] / seconds};
+                    }
+                }
+                flight.stop = StateOnLeg(lying, until - flight.ends).at;
+                flight.legs.push_back(lying);
+                flight.ends = until;
+            };
+
+            if (const auto stuck = StuckAt(shot, flight, free, launchAt, pressed, struck)) {
+                if (struck < 0) {
+                    flight = free;
+                    EndNear(flight, stuck->at, End::Placed, std::nullopt);
+                }
+                flight.end = End::Placed;
+                flight.landed = flight.ends;
+                stayUntil(stuck->since - launchAt);
+                return flight;
+            }
+            // Its owner's own game sets off one in the air at the press itself, before the server's word of that.
+            if (const float inAir = pressed.value_or(FLT_MAX) - shot.lead - launchAt; !flight.recorded && inAir < flight.ends) {
+                const float at = (std::max)(inAir, 0.0f);
+                EndAt(flight, at, StateAt(flight, at).at, End::Range);
+                flight.detonated = true;
+                return flight;
+            }
+            if (flight.end == End::Range) return flight;
+
+            flight.landed = flight.ends;
+            const float setOff = pressed.value_or(FLT_MAX) - launchAt;
+            const float listedBy = flight.ends + MissedByLists;
+            // A shield, as Makoa's dome, sets it off as it lands: the recording has it stop there, and never lying there.
+            const bool onShield = flight.recorded && struck < 0 && setOff > listedBy && shot.recordedUntil > launchAt + listedBy;
+            if (setOff > listedBy && !onShield) {
+                flight.end = End::Placed;
+                return flight;
+            }
+            if (!onShield) stayUntil(setOff);
+            flight.detonated = true;
+            return flight;
+        }
+
         Flight Work(const Shot& shot, const Collision* world) {
             const PlayerStreams& own = shot.streams->Of(shot.shooter);
             const ShotRecord& record = own.shots.View()[shot.index];
@@ -435,6 +550,13 @@ namespace MatchLedger::ShotFlight {
                     if (slot != shot.shooter && shot.teams[slot] >= 0 && shot.teams[slot] != shot.teams[shot.shooter]) targets.push_back(static_cast<int>(slot));
             const auto playerAt = [&shot](int target, float when) { return PlayerOnTrack(shot.streams->Of(target).tracks.View(), when); };
 
+            const auto pressed = ballistics.becomes ? NextPress(*shot.streams, shot.shooter, ballistics.setOffBySlot, record.at, record.at + 2 * LongestFlight) : std::nullopt;
+            const auto stopped = [&](Flight flight, int struck) {
+                if (!ballistics.becomes) return spawned(std::move(flight));
+                const Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
+                return spawned(UntilSetOff(shot, std::move(flight), free, launchAt, pressed, struck));
+            };
+
             if (spawn)
                 if (const auto* stop = StopOf(ring, *spawn)) {
                     if (ballistics.bounces != 0) return spawned(Followed(start, velocity, BouncesOf(ring, *spawn, *stop), *stop, ballistics, launchAt, world, playerAt));
@@ -442,8 +564,12 @@ namespace MatchLedger::ShotFlight {
                     const float read = stop->at - launchAt;
                     Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
                     if (read <= free.ends + 0.3f) {
-                        EndNear(free, recorded, stop->player < StreamPlayers ? End::Player : End::World, read);
+                        const bool onPlayer = stop->player < StreamPlayers;
+                        EndNear(free, recorded, onPlayer ? End::Player : End::World, read);
                         free.detonated = stop->type == ExplodedSpecial;
+                        if (!ballistics.becomes) return spawned(std::move(free));
+                        if (!free.detonated) return stopped(std::move(free), onPlayer ? stop->player : -1);
+                        free.end = End::Range; // Set off in the air.
                         return spawned(std::move(free));
                     }
                 }
@@ -453,6 +579,7 @@ namespace MatchLedger::ShotFlight {
                 constexpr float Late = 0.35f;
                 Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
                 for (const auto& hit : Window(combat, launchAt, launchAt + free.ends + Late)) {
+                    if (pressed && hit.at >= *pressed) break; // By the bomb's own blast.
                     if (hit.code != static_cast<std::uint8_t>(EventCode::Hit) || hit.source != shot.shooter || (record.device && hit.device && hit.device != record.device)) continue;
                     Position where{hit.x, hit.y, hit.z};
                     if (where.x == 0 && where.y == 0 && where.z == 0) {
@@ -463,10 +590,10 @@ namespace MatchLedger::ShotFlight {
                     if (DistanceToPath(free, where) > DirectHit) continue;
                     // Along the path with no map: its drawn surfaces can stand in the way where the game's collision doesn't.
                     EndNear(free, where, End::Player, spawn ? std::optional(hit.at - launchAt) : std::nullopt);
-                    return spawned(std::move(free));
+                    return stopped(std::move(free), hit.target < StreamPlayers ? hit.target : -1);
                 }
             }
-            return spawned(Simulate(start, velocity, ballistics, launchAt, world, targets, playerAt));
+            return stopped(Simulate(start, velocity, ballistics, launchAt, world, targets, playerAt), -1);
         }
 
         // Of one map: what is drawn, and what stops the camera behind a player.
@@ -514,8 +641,8 @@ namespace MatchLedger::ShotFlight {
                 if (entry.working) return entry.flight;
                 bool wanted = !entry.flight;
                 if (entry.flight) {
-                    // Hits and players' paths after the shot arrive as a live recording grows.
-                    constexpr float Margin = 0.5f, Step = 0.25f;
+                    // Hits, players' paths and lists after the shot arrive as a live recording grows.
+                    constexpr float Margin = 1, Step = 0.25f;
                     const ShotRecord& record = shot.streams->Of(shot.shooter).shots.View()[shot.index];
                     wanted = record.at + entry.flight->ends + Margin > entry.coveredUntil && shot.recordedUntil >= entry.coveredUntil + Step;
                 }
@@ -932,6 +1059,28 @@ namespace MatchLedger::ShotFlight {
 
     std::shared_ptr<const Flight> Find(const Shot& shot) {
         return Instance().Find(shot);
+    }
+
+    const PieceRecord* ActorOf(const Streams& streams, std::int32_t id, float at) {
+        constexpr float ComesWithin = 2;
+        const auto pieces = streams.Pieces().View();
+        auto frame = PieceFrameAt(pieces, at);
+        if (frame.empty()) frame = PieceFrameAfter(pieces, frame);
+        for (; !frame.empty() && frame.front().at <= at + ComesWithin; frame = PieceFrameAfter(pieces, frame))
+            for (const PieceRecord& piece : frame)
+                if (piece.kind == static_cast<std::uint8_t>(PieceKind::Deployable) && piece.id == id) return &piece;
+        return nullptr;
+    }
+
+    std::optional<float> SetOffAt(const Streams& streams, const ListIndexRecord& list, const DeployableRecord& bomb, std::uint8_t slot, float until) {
+        constexpr float ListsApart = 0.5f;
+        if (const PieceRecord* actor = ActorOf(streams, bomb.id, list.at)) return NextPress(streams, bomb.owner, slot, actor->bornAt, until);
+        const float listed = ListedSince(streams, list, bomb.id);
+        float stuck = listed - ListsApart;
+        // The key that throws it can be the one that sets it off: a press before its shot is the throw's.
+        for (const ShotRecord& shot : Window(streams.Of(bomb.owner).shots.View(), stuck, listed))
+            if (shot.slot == slot) stuck = shot.at;
+        return NextPress(streams, bomb.owner, slot, stuck, until);
     }
 
     void Release() {
