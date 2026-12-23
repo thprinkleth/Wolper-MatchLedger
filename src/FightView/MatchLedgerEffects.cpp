@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Assets/MatchLedgerBaked.h"
@@ -65,9 +66,9 @@ namespace MatchLedger::Effects {
                 GameFiles::Run([this, id, name = names_[id - 1], generation = generation_, limits = limits_](const Call& call) { Load(call, id, name, generation, limits); }, priority, "Loading effects", key);
             }
 
-            void SetLimits(const Limits& limits) {
+            bool SetLimits(const Limits& limits) {
                 std::scoped_lock lock(mutex_);
-                limits_ = limits;
+                return std::exchange(limits_, limits) != limits;
             }
 
             Loaded Read(SystemId id) {
@@ -228,8 +229,8 @@ namespace MatchLedger::Effects {
         return Instance().Read(id);
     }
 
-    void SetLimits(const Limits& limits) {
-        Instance().SetLimits(limits);
+    bool SetLimits(const Limits& limits) {
+        return Instance().SetLimits(limits);
     }
 
     void Release() {

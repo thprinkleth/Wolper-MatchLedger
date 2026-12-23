@@ -386,7 +386,8 @@ namespace MatchLedger::Effects {
         bool operator==(const Limits&) const = default;
     };
 
-    void SetLimits(const Limits& limits);
+    // Whether these are others than before: what those had read stays until Release.
+    bool SetLimits(const Limits& limits);
     // Forgets every system, and drops anything still being read when it arrives.
     void Release();
 

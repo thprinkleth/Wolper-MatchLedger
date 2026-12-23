@@ -421,6 +421,8 @@ namespace MatchLedger::FightView::Detail {
         [[nodiscard]] int ScaledSize(int pixels) const;
         void EnsureShadowAtlas(UINT atlasSize);
         void ApplyQuality();
+        // Champions and effects are read by these settings from now on, and those read by others go.
+        void LimitLoads(const Quality::Settings& wanted);
         // Remakes the models' and effects' samplers at the quality's anisotropy. The map's are made with its look.
         void FilterTextures();
         HRESULT CreateShadowObjects();

@@ -771,7 +771,11 @@ namespace MatchLedger::FightView {
             if (deviceObjectsTried_) return ready_;
             const auto& compiled = ShadersCompiledAway();
             shadersWaiting_ = compiled.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
-            if (shadersWaiting_) return false;
+            if (shadersWaiting_) {
+                // Loads don't wait for the shaders.
+                LimitLoads(Quality::Effective());
+                return false;
+            }
             deviceObjectsTried_ = true;
             ready_ = SUCCEEDED(CreateDeviceObjects(compiled.get()));
             return ready_;
@@ -1075,6 +1079,12 @@ namespace MatchLedger::FightView {
             }
         }
 
+        void Renderer::LimitLoads(const Quality::Settings& wanted) {
+            const bool championsChanged = ChampionAssets::SetLimits(ChampionLimits(wanted));
+            const bool effectsChanged = Effects::SetLimits(EffectLimits(wanted));
+            if (championsChanged || effectsChanged) ReleaseMatch();
+        }
+
         void Renderer::ApplyQuality() {
             const Quality::Settings wanted = Quality::Effective();
             const UINT nextSamples = ResolvedSamples(wanted.msaaSamples);
@@ -1082,8 +1092,7 @@ namespace MatchLedger::FightView {
                 qualityInitialized_ = true;
                 appliedQuality_ = wanted;
                 samples_ = nextSamples;
-                ChampionAssets::SetLimits(ChampionLimits(wanted));
-                Effects::SetLimits(EffectLimits(wanted));
+                LimitLoads(wanted);
                 FilterTextures();
                 EnsureShadowAtlas(wanted.shadowAtlasSize);
                 return;
@@ -1105,11 +1114,8 @@ namespace MatchLedger::FightView {
                 MapLook::Release();
                 lookProblem_.clear();
             }
-            if (modelsChanged || effectsChanged) {
-                ChampionAssets::SetLimits(ChampionLimits(wanted));
-                Effects::SetLimits(EffectLimits(wanted));
-                ReleaseMatch();
-            }
+            LimitLoads(wanted);
+            if (filteringChanged) ReleaseMatch();
             if (targetsChanged || shadowsChanged || mapChanged || modelsChanged || effectsChanged) {
                 dirty_ = true;
                 readiedAllThere_ = false;

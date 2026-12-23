@@ -568,9 +568,9 @@ namespace MatchLedger::ChampionAssets {
                 return found == mounts_.end() ? nullptr : found->second;
             }
 
-            void SetLimits(Limits limits) {
+            bool SetLimits(const Limits& limits) {
                 std::scoped_lock lock(mutex_);
-                limits_ = limits;
+                return std::exchange(limits_, limits) != limits;
             }
 
             void Release() {
@@ -2585,8 +2585,8 @@ namespace MatchLedger::ChampionAssets {
         return Instance().ReadAbilityEffects(look);
     }
 
-    void SetLimits(Limits limits) {
-        Instance().SetLimits(limits);
+    bool SetLimits(const Limits& limits) {
+        return Instance().SetLimits(limits);
     }
 
     void Release() {

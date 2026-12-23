@@ -790,7 +790,7 @@ namespace MatchLedger::ChampionAssets {
     // Null while being read.
     std::shared_ptr<const CameraShakes> ReadCameraShakes();
 
-    // Forgets everything, and anything still being read is dropped when it arrives.
+    // What the player's graphics settings decide of all that is read from now on.
     struct Limits {
         int lod = 1;
         Quality::TextureSizing textures{256};
@@ -802,6 +802,8 @@ namespace MatchLedger::ChampionAssets {
         bool operator==(const Limits&) const = default;
     };
 
-    void SetLimits(Limits limits);
+    // Whether these are others than before: what those had read stays until Release.
+    bool SetLimits(const Limits& limits);
+    // Forgets everything, and anything still being read is dropped when it arrives.
     void Release();
 } // namespace MatchLedger::ChampionAssets
