@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cfloat>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -387,7 +388,8 @@ namespace MatchLedger::Ui::Detail {
     // Turned to where they aim, and as everyone else sees their body turn after that.
     std::optional<FightWalker> AimingBodyAt(const FightPose::Track& track, float clock);
     std::optional<FightWalker> FacingBodyAt(const FightPose::Track& track, float clock);
-    std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock);
+    // A body that fell stays where it was at `fellAt`.
+    std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock, double fellAt = DBL_MAX);
     std::optional<FightEyes> EyesAt(const std::map<int, FightPose::Track>& tracks, const Player& player, double time);
     const FightBar* BarOfPlayer(std::span<const FightBar> bars, int player);
     BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float viewHeight);

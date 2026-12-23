@@ -299,15 +299,15 @@ namespace MatchLedger::Ui::Detail {
         return Turned(BodyAt(track, clock), FightAim::FacingAt(track, clock));
     }
 
-    std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock) {
+    std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock, double fellAt) {
         // A pawn's light environment looks again after its MinTimeBetweenFullUpdates, a second give or take. When isn't
         // recorded, so each player has a moment of their own, which also keeps the looks apart.
         constexpr double Every = 1;
         const double offset = std::remainder(player * 0.618034, Every);
         const double latest = std::floor((clock - offset) / Every) * Every + offset;
-        const auto last = BodyAt(track, static_cast<float>(latest));
+        const auto last = BodyAt(track, static_cast<float>((std::min)(latest, fellAt)));
         if (!last) return std::nullopt;
-        const auto before = BodyAt(track, static_cast<float>(latest - Every));
+        const auto before = BodyAt(track, static_cast<float>((std::min)(latest - Every, fellAt)));
         return FightView::LightFade{before ? before->at : last->at, last->at, static_cast<float>((clock - latest) / Every)};
     }
 
@@ -3344,6 +3344,7 @@ namespace MatchLedger::Ui::Detail {
             picture.actors.push_back({{last->x, last->y, last->z}, static_cast<float>(last->yaw), static_cast<float>(last->pitch), ViewTeamColor(s, *player, viewersTeam), look, pose, viewersTeam < 0 || player->team == viewersTeam || enemiesShow});
             picture.actors.back().outlined = false;
             picture.actors.back().player = id;
+            picture.actors.back().lit = LightFadeOf(track, id, shownAt, last->at);
             picture.actors.back().hitPulse = HitPulseAt(s, id, picture.watching, killedAt, clock);
         }
 
