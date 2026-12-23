@@ -1333,57 +1333,62 @@ namespace MatchLedger::FightPose {
         }
 
         namespace {
-            // How much of a joint some of a pose's clips show, as a control takes its strength from them. Of the clips for a part
-            // of the body only those from that joint on count.
-            float ShownBy(const Pose& pose, std::span<const int> clips, int joint) {
+            // How much of a joint a layer covers of what the ones before it show there. The first is the pose the others go over.
+            float CoverAt(const Pose& pose, const Clips& clips, int layer, int joint) {
+                const PoseLayer& each = pose.layers[static_cast<std::size_t>(layer)];
+                if (each.clip < 0 || each.additiveTo >= 0) return 0;
+                if (each.startJoint >= 0 && (joint < each.startJoint || joint >= clips.ends[static_cast<std::size_t>(each.startJoint)])) return 0;
+                return layer == 0 ? 1 : std::clamp(ChampionModel::ShareAt(pose, layer, joint), 0.0f, 1.0f);
+            }
+
+            // How much of a joint some of a pose's clips show, as a control takes its strength from them.
+            float ShownBy(const Pose& pose, const Clips& clips, std::span<const int> wanted, int joint) {
                 float shown = 0, under = 1;
                 for (int layer = pose.count - 1; layer >= 0 && under > 0; --layer) {
-                    const auto& each = pose.layers[static_cast<std::size_t>(layer)];
-                    if (each.clip < 0 || each.additiveTo >= 0 || (each.startJoint >= 0 && each.startJoint != joint)) continue;
-                    // The first layer is the pose the others go over.
-                    const float shows = layer == 0 ? under : under * std::clamp(ChampionModel::ShareAt(pose, layer, joint), 0.0f, 1.0f);
-                    if (std::ranges::find(clips, each.clip) != clips.end()) shown += shows;
+                    const float shows = under * CoverAt(pose, clips, layer, joint);
+                    if (std::ranges::find(wanted, pose.layers[static_cast<std::size_t>(layer)].clip) != wanted.end()) shown += shows;
                     under -= shows;
                 }
                 return shown;
             }
 
-            // The aim offset of the tree's branch that plays, and of the standing one, by how calm it is, as much as that one
-            // hasn't blended in yet: an ultimate's clip has none, and Imani's flame cannon leans her by a profile of its own.
-            // The standing one gives way to the clips it doesn't aim. Where the tree's aim nodes weren't read, the stance's aim
-            // clips as differences from its centre one.
-            void AddAim(Pose& pose, const Moves& moves, const Stance& stance, float calm, const ChainClip& shown, float pitch) {
+            // The aim offsets the clips on the upper body play through, each for as much as they show. Where the tree's aim nodes
+            // weren't read, the stance's aim clips as differences from its centre one.
+            void AddAim(Pose& pose, const Clips& clips, const Moves& moves, const Stance& stance, float pitch) {
                 // Where the game's aim offsets are at their full (TgAnimNodeAimOffset.GetAim).
                 constexpr float FullPitch = 17920 * 360.0f / 65536;
                 const float aimed = std::clamp(pitch / FullPitch, -1.0f, 1.0f);
-                if (!moves.aimsRead) {
+                if (moves.aims.empty()) {
                     const int aim = pitch >= 0 ? stance.aimUp : stance.aimDown;
                     if (stance.aimCentre >= 0 && aim >= 0) pose.Add({aim, 0, std::abs(aimed), moves.upperBody, stance.aimCentre});
                     return;
                 }
 
-                const auto add = [&](const std::shared_ptr<const ChampionModel::AimProfile>& profile, float share) {
-                    const auto place = std::ranges::find_if(pose.aims, [&](const ChampionModel::PoseAim& aim) { return !aim.profile || aim.profile == profile; });
-                    if (!profile || share <= 0 || place == pose.aims.end()) return;
-                    place->profile = profile;
-                    place->pitch += aimed * share;
-                };
-                const bool branch = shown.clip >= 0 && (shown.deviceSlot >= 0 || shown.support || shown.ability >= 0);
-                const float share = branch ? std::clamp(shown.weight, 0.0f, 1.0f) : 0;
-                const float aimless = moves.aimless.empty() || moves.upperBody < 0 ? 0 : ShownBy(pose, moves.aimless, moves.upperBody);
-                const float standing = (std::max)(1 - share - aimless, 0.0f);
-                add(moves.aims[static_cast<std::size_t>(ChampionMoves::TreeSlot::Idle)], standing * (1 - calm));
-                add(moves.calmAim, standing * calm);
-                if (share <= 0) return;
+                float under = 1;
+                for (int layer = pose.count - 1; layer >= 0 && under > 0; --layer) {
+                    const int clip = pose.layers[static_cast<std::size_t>(layer)].clip;
+                    const int aim = clip < 0 ? -1 : moves.clipAims[static_cast<std::size_t>(clip)];
+                    float cover = CoverAt(pose, clips, layer, moves.chest);
+                    // An aim node stands over all of its branch, also where its clip is on an arm alone, as Talus's shot on the run.
+                    if (aim >= 0 && cover < 1)
+                        for (const int arm : moves.arms)
+                            if (arm >= 0) cover = (std::max)(cover, CoverAt(pose, clips, layer, arm));
 
-                const auto slot = shown.support ? ChampionMoves::TreeSlot::Support : static_cast<ChampionMoves::TreeSlot>(static_cast<int>(ChampionMoves::TreeSlot::Alt) + (std::max)(shown.ability, 0));
-                add(shown.deviceSlot >= 0 ? moves.deviceSlots[static_cast<std::size_t>(shown.deviceSlot)].aim : moves.aims[static_cast<std::size_t>(slot)], share);
+                    const float shows = under * cover;
+                    under -= shows;
+                    if (aim < 0 || shows <= 0) continue;
+                    const auto& profile = moves.aims[static_cast<std::size_t>(aim)];
+                    const auto place = std::ranges::find_if(pose.aims, [&](const ChampionModel::PoseAim& each) { return !each.profile || each.profile == profile; });
+                    if (place == pose.aims.end()) continue;
+                    place->profile = profile;
+                    place->pitch += aimed * shows;
+                }
             }
 
             // The tree's control that rolls a joint as the pawn travels.
-            void AddRoll(Pose& pose, const ChampionMoves::Roll& roll, float travelled) {
+            void AddRoll(Pose& pose, const Clips& clips, const ChampionMoves::Roll& roll, float travelled) {
                 if (roll.joint < 0 || roll.degreesPerUnit <= 0) return;
-                const float strength = ShownBy(pose, roll.clips, roll.joint);
+                const float strength = ShownBy(pose, clips, roll.clips, roll.joint);
                 if (strength > 0) pose.Turn(roll.joint, ControlTurn(roll.axis, roll.degreesPerUnit * travelled, strength));
             }
 
@@ -1632,9 +1637,9 @@ namespace MatchLedger::FightPose {
             return stand;
         };
         // Since is when the clips that turn the body to where it goes came in, by the clock their doings are read at.
-        const auto facingIn = [&](const Pose& shown, const ChampionMoves::MovementTurn& turn, float since) {
+        const auto facingIn = [&](const Pose& shown, const Clips& from, const ChampionMoves::MovementTurn& turn, float since) {
             constexpr int Root = 0;
-            const float share = turn.clips.empty() ? 0 : ShownBy(shown, turn.clips, Root);
+            const float share = turn.clips.empty() ? 0 : ShownBy(shown, from, turn.clips, Root);
             if (share <= 0) return yaw;
             const float heading = HeadingAt(track, time, turn.rate, since - static_cast<float>(lead));
             return yaw + share * std::remainder(heading - yaw, 360.0f);
@@ -1663,7 +1668,7 @@ namespace MatchLedger::FightPose {
             const Pose danced = DancePose(*emote, acting.clock - dance->start, motion.speed);
             const bool turnsLater = emote->start >= 0 && !emote->movementTurn.TurnsWith(emote->start);
             const float turnsSince = dance->start + (turnsLater ? SecondsOf(*emote->clips, emote->start) : 0);
-            return {danced, facingIn(danced, emote->movementTurn, turnsSince), true};
+            return {danced, facingIn(danced, *emote->clips, emote->movementTurn, turnsSince), true};
         }
         const Flight flight = moves.soar.idle >= 0 ? FlightAt(points, index, clock) : Flight{};
         const float flying = flight.on ? Eased(0, FadeSeconds, flight.since) : 0;
@@ -1732,8 +1737,8 @@ namespace MatchLedger::FightPose {
         const unsigned skipped = (moves.soar.idle >= 0 ? 1u << MovementAbility : 0u) | (wholePosture ? 1u << posture : 0u);
         const ChainClip ability = AbilityShown(clips, moves.abilities, moves.support, moves.deviceSlots, moves.tree, doings, points, acting.index, acting.clock, skipped);
         AddDevicePlays(pose, plays, clips, moves, stance, toggle, ability, doings, points, acting, {clock, index}, motion);
-        AddAim(pose, moves, stance, calm.share, ability, pitch);
-        AddRoll(pose, moves.roll, TravelledAt(track, index, clock));
+        AddAim(pose, clips, moves, stance, pitch);
+        AddRoll(pose, clips, moves.roll, TravelledAt(track, index, clock));
         AddSpinners(pose, moves.spinners, doings, acting.clock);
         HideScaled(pose, clips, moves.scales);
         if (moves.facesMovement) return intoPosture({pose, yaw + motion.direction * RunShare(motion.speed)});
@@ -1742,7 +1747,7 @@ namespace MatchLedger::FightPose {
         const float lag = turned.degrees * turned.share;
         // A dash whose tree doesn't turn the body faces where the pawn does, as anything else: who looks round in the air
         // charges backwards.
-        if (lag == 0) return intoPosture({pose, facingIn(pose, moves.movementTurn, ability.use.start)});
+        if (lag == 0) return intoPosture({pose, facingIn(pose, clips, moves.movementTurn, ability.use.start)});
         pose.TurnInModel({moves.upperBody, ControlTurn({0, 0, 1}, lag, 1)});
         return intoPosture({pose, yaw - lag});
     }

@@ -2328,6 +2328,65 @@ namespace MatchLedger::ChampionAssets::Detail {
         return aimless;
     }
 
+    // Whether a blend by bones puts its target over the spine or an arm, and not just over legs, a cape or hair.
+    bool OverUpperBody(const PackageFile& file, const PackageFile::Object& blend) {
+        const auto bones = file.NamesIn(Field(blend.properties, "branchstartbonename"));
+        return std::any_of(bones.begin(), bones.end(), [](const std::string& bone) {
+            const std::string name = Lower(bone);
+            return name.starts_with("spine") || name.ends_with("clavicle") || name.ends_with("upperarm") || name.find("root") != std::string::npos;
+        });
+    }
+
+    // The tree's aim offsets and the one each clip plays through, that of the aim node above it. A clip has several ways through
+    // the tree: first counts the one with every toggle off, as a toggle's side may hold the usual clips under aim nodes of its
+    // own, and of a blend by bones the target, which the upper body shows. Last counts what never shows there.
+    void ReadClipAims(PackageFile& file, const Found& tree, ChampionMoves::TreeSlots& slots) {
+        const auto aimOf = [&](const PackageFile::Object& node) {
+            ChampionMoves::AimNames profile = ReadAimProfile(file, node);
+            if (profile.empty()) return -1;
+            const auto known = std::find(slots.aims.begin(), slots.aims.end(), profile);
+            const int number = static_cast<int>(known - slots.aims.begin());
+            if (known == slots.aims.end()) slots.aims.push_back(std::move(profile));
+            return number;
+        };
+
+        std::map<std::string, int> elsewhere;
+        for (const std::string_view state : {"inactive", "active", "inactivetoactive", "activetoinactive"}) {
+            std::map<std::string, int> found;
+            std::set<std::tuple<int, int, bool>> passed;
+            const auto walk = [&](const auto& self, int index, int aim, bool upper) -> void {
+                const auto* node = file.At(index);
+                if (!node || !passed.emplace(index, aim, upper).second) return;
+                if (node->className == "tganimnodeaimoffset") aim = aimOf(*node);
+
+                const auto take = [&](const std::string& clip) {
+                    if (!clip.empty() && clip != "none") (upper ? found : elsewhere).try_emplace(clip, aim);
+                };
+                take(file.NameIn(Field(node->properties, "animseqname")));
+                if (node->className == "tganimnodeblendanimsbydirection") {
+                    const DirectionClips clips = DirectionClipsOf(file, *node);
+                    take(clips.standing);
+                    for (const std::string& clip : clips.run)
+                        take(clip);
+                }
+
+                auto children = ChildrenOf(file, node);
+                const bool toggle = node->className.find("togglewithtransition") != std::string::npos;
+                const bool bones = node->className == "tganimblendperbone", over = bones && OverUpperBody(file, *node);
+                if (over) std::reverse(children.begin(), children.end());
+                for (const TreeChild& child : children)
+                    if (!toggle || child.name == state) self(self, child.index, aim, upper && (!bones || over || child.name != "target"));
+            };
+            walk(walk, tree.index, -1, true);
+            // One without an aim may only be the legs under a clip of this state.
+            for (const auto& [clip, aim] : found)
+                if (const auto [known, added] = slots.clipAims.try_emplace(clip, aim); !added && known->second < 0) known->second = aim;
+        }
+        slots.clipAims.merge(elsewhere);
+        for (const std::string& clip : ReadAimless(file, tree))
+            slots.clipAims[clip] = -1;
+    }
+
     // The PHYS_Custom child of the tree's physics node (TgAnimNodeBlendByPhysics keeps its children's EPhysics by name),
     // and an ability node's firing side under it.
     std::pair<std::string, std::string> ReadClimb(PackageFile& file, TreeReader& reader, int tree) {
@@ -2582,7 +2641,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     CollectGaits(file, speeds, {}, 0, seen, slots.gaits);
                 for (const int node : file.Inside(found->index, "tganimnodefidget"))
                     slots.idleBreaks.try_emplace(reader.FirstClip(node).first, reader.Breaks(node));
-                slots.aimless = ReadAimless(file, *found);
+                ReadClipAims(file, *found, slots);
             }
             if (reload >= 0) reader.Reload(reload, slots.reload);
             if (hands && !nodes.empty()) {
@@ -2708,31 +2767,6 @@ namespace MatchLedger::ChampionAssets::Detail {
                 }
             }
             if (!hands) {
-                std::map<int, int> known;
-                const auto aimUnder = [&](int child) {
-                    const int node = reader.FindNodeLike(child, "aimoffset");
-                    const auto* object = node >= 0 ? file.At(node) : nullptr;
-                    if (!object) return -1;
-                    const auto [entry, added] = known.try_emplace(node, static_cast<int>(slots.aims.size()));
-                    if (added) slots.aims.push_back(ReadAimProfile(file, *object));
-                    return slots.aims[static_cast<std::size_t>(entry->second)].empty() ? -1 : entry->second;
-                };
-
-                for (std::size_t slot = 0; slot < slots.slotAims.size(); ++slot)
-                    slots.slotAims[slot] = aimUnder(holderOf(static_cast<ChampionMoves::TreeSlot>(slot)).second);
-                // Vora's aims by a node of its own on each side of the combat node, Azaan's by the one above it on both.
-                const int combat = reader.CombatNode(idle);
-                int& standing = slots.slotAims[static_cast<std::size_t>(ChampionMoves::TreeSlot::Idle)];
-                slots.calmAim = aimUnder(reader.CombatSide(combat, "outofcombat"));
-                if (slots.calmAim < 0) slots.calmAim = standing;
-                if (const int own = aimUnder(reader.CombatSide(combat, "combat")); own >= 0) standing = own;
-
-                for (const int node : nodes) {
-                    const auto children = reader.Children(node);
-                    for (auto& own : slots.deviceSlots)
-                        if (own.aim < 0 && static_cast<std::size_t>(own.child) < children.size()) own.aim = aimUnder(children[static_cast<std::size_t>(own.child)].index);
-                }
-                if (std::all_of(slots.aims.begin(), slots.aims.end(), [](const ChampionMoves::AimNames& aim) { return aim.empty(); })) slots.aims.clear();
                 if (const int speeds = reader.FindNodeLike(idle, "blendbyspeed"); speeds >= 0) slots.stanceBySpeed = ClipsBySpeed(file, reader, speeds);
                 for (const int index : file.Inside(found->index, "blendbyintroduction"))
                     for (const auto& child : reader.Children(index))
