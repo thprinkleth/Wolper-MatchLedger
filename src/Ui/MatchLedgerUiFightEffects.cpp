@@ -545,8 +545,27 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        float LastBackInEyes(const FightPose::Doings& doings, double moment);
-    }
+        float LastBackInEyes(const FightPose::Doings& doings, std::span<const std::pair<float, float>> heldOut, double moment);
+
+        // When the weapon was last raised anew. One picture asks for the same moment several times.
+        float DrawnAt(const Snapshot& s, int id, const FightPose::Doings& doings, double clock) {
+            struct Kept {
+                const Streams* streams = nullptr;
+                int id = 0;
+                double clock = 0;
+                float drawn = 0;
+            };
+            static Kept kept;
+            const PlayerStreams* streams = s.streams ? s.StreamsOf(id) : nullptr;
+            if (!streams) return FLT_MAX;
+            if (kept.streams == s.streams.get() && kept.id == id && kept.clock == clock) return kept.drawn;
+            const double lead = ActionsLead(s, id);
+            std::vector<std::pair<float, float>> heldOut;
+            AddForcedThirdPerson(*streams, static_cast<float>(clock - lead), static_cast<float>(lead), false, heldOut);
+            kept = {s.streams.get(), id, clock, LastBackInEyes(doings, heldOut, clock)};
+            return kept.drawn;
+        }
+    } // namespace
 
     FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock) {
         FightPose::Doings doings = DoingsOf(s, id);
@@ -554,7 +573,7 @@ namespace MatchLedger::Ui::Detail {
         doings.reloadLonger = 0.1f;
         // The server's 24 ticks a second, and what the recording's moments may be off.
         doings.stopsLater = 1.0f / 24 + 0.008f;
-        doings.drawn = LastBackInEyes(doings, clock);
+        doings.drawn = DrawnAt(s, id, doings, clock);
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;
@@ -626,12 +645,12 @@ namespace MatchLedger::Ui::Detail {
 
         // When the camera last came back into a player's eyes by a moment, FLT_MAX for not within the time a weapon takes to
         // raise. TgWeaponMeshActor shows the hands and raises the weapon once the camera is this near to them.
-        float LastBackInEyes(const FightPose::Doings& doings, double moment) {
+        float LastBackInEyes(const FightPose::Doings& doings, std::span<const std::pair<float, float>> heldOut, double moment) {
             // The shortest the camera stays out is longer than a step.
             constexpr double LongestDraw = 1.8, Step = 0.3, Settled = 0.001;
             constexpr float ShownFrom = 0.05f;
             const FightPose::Track track{doings.points};
-            const auto outside = [&](double at) { return OutsideEyesAt(&track, doings, at, false, {}) != Outside::No; };
+            const auto outside = [&](double at) { return OutsideEyesAt(&track, doings, at, false, heldOut) != Outside::No; };
             if (outside(moment)) return FLT_MAX;
             double out = std::floor(moment / Step) * Step;
             for (; !outside(out); out -= Step)
@@ -640,7 +659,7 @@ namespace MatchLedger::Ui::Detail {
                 const double middle = (out + in) / 2;
                 (outside(middle) ? out : in) = middle;
             }
-            const CameraOut left = CameraOutAt(&track, doings, out, false, {});
+            const CameraOut left = CameraOutAt(&track, doings, out, false, heldOut);
             return static_cast<float>(out + (std::max)(left.share - ShownFrom, 0.0f) * InSeconds(left.why));
         }
 
