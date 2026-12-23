@@ -93,8 +93,15 @@ namespace MatchLedger::HudArt {
     // for one the game shows none for.
     int MapPictureOf(std::string_view level);
 
+    // How much of a map's picture, always without the team colours its sides fade into: a band across its middle for a
+    // wide row, or its whole height for a small picture of its own.
+    enum class MapCut {
+        Band,
+        Whole,
+    };
+
     // Any thread. Queues reading these map pictures.
-    void RequestMapPictures(std::span<const int> pictures);
+    void RequestMapPictures(std::span<const int> pictures, MapCut cut);
 
     // Presentation thread only. Counts the times a new graphics device dropped every picture, so that a caller who
     // asks for art once asks again.
@@ -106,8 +113,7 @@ namespace MatchLedger::HudArt {
     Picture ItemIcon(int item);
     // The art at its own aspect, with any letterboxing cut off.
     Picture LoadoutArt(int device);
-    // A band across the middle of the picture, without the team colours its sides fade into.
-    Picture MapPicture(int picture);
+    Picture MapPicture(int picture, MapCut cut);
 
     // Draw callbacks: what is drawn between them adds its light to what is under it, the movies' "add" blend.
     // ImDrawCallback_ResetRenderState can't end it, as it would also put the screen's viewport back inside a clip's

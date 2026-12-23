@@ -1,9 +1,8 @@
 #include "Ui/MatchLedgerUiCommon.h"
 
 #include <algorithm>
-#include <array>
-#include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Model/MatchLedgerCombat.h"
@@ -11,9 +10,6 @@
 namespace MatchLedger::Ui::Detail {
 
     namespace {
-        constexpr float TitleScale = 0.89f;
-        constexpr float FoundScale = 0.89f;
-
         std::string Findings(const Player& p) {
             std::string text;
             for (const auto& finding : p.combat.findings) {
@@ -35,59 +31,55 @@ namespace MatchLedger::Ui::Detail {
             return p.combat.detection == Detection::NoUnusualActivity ? Palette::Success : Palette::TextFaint;
         }
 
-        // Each column's edge, from the row's left.
         struct Layout {
+            float padding = 0;
+            float gap = 0;
+            float portrait = 0;
+            float name = 0;
+            float verdict = 0;
+            float rate = 0;
+            float report = 0;
             float rowHeight = 0;
-            float teamHeight = 0;
-            float nameLeft = 0;
-            float nameWidth = 0;
-            float verdictLeft = 0;
-            float verdictRight = 0;
-            float hitRateRight = 0;
-            float headshotsRight = 0;
-            float reportRight = 0;
-            float reportWidth = 0;
+            float headerHeight = 0;
+            float groupHeight = 0;
+
+            float NameLeft() const {
+                return padding + portrait + gap;
+            }
+
+            float VerdictLeft() const {
+                return NameLeft() + name + gap;
+            }
+
+            float HitRateRight() const {
+                return VerdictLeft() + verdict + gap + rate;
+            }
+
+            float HeadshotsRight() const {
+                return HitRateRight() + gap + rate;
+            }
+
+            float FoundLeft() const {
+                return HeadshotsRight() + gap * 2;
+            }
         };
 
-        Layout CheatLayout(const std::array<std::vector<const Player*>, 2>& teams, float width, float rowHeight) {
-            const float gap = Px(14);
-            const float rate = Px(76);
-            const UiWidgets::Grid grid = UiWidgets::PageGrid();
+        Layout CheatLayout(const Snapshot& s) {
             Layout layout;
-            layout.rowHeight = rowHeight;
-            layout.teamHeight = ImGui::GetTextLineHeight() + Px(12);
-            layout.nameLeft = rowHeight - 2 + gap;
-            layout.nameWidth = NameWidth(teams);
-            const float afterName = layout.nameLeft + layout.nameWidth + gap;
-            layout.verdictLeft = grid.columns >= 3 ? (std::max)(grid.column + grid.gap, afterName) : afterName;
-            layout.reportRight = width - Px(4);
-            layout.reportWidth = ReportButtonWidth();
-            if (grid.columns >= 4) {
-                layout.headshotsRight = grid.Span(3);
-                layout.hitRateRight = layout.headshotsRight - std::round(grid.column * 0.5f);
-            } else {
-                layout.headshotsRight = layout.reportRight - layout.reportWidth - gap * 2;
-                layout.hitRateRight = layout.headshotsRight - rate - gap;
-            }
-            layout.verdictRight = layout.hitRateRight - rate;
+            layout.padding = Px(16);
+            layout.gap = Px(16);
+            layout.portrait = Px(30);
+            layout.verdict = Px(150);
+            layout.rate = Px(80);
+            layout.report = ReportButtonWidth();
+            layout.rowHeight = Px(38);
+            layout.headerHeight = Px(28);
+            layout.groupHeight = Px(28);
+            float widest = 0;
+            for (const auto& [id, p] : s.players)
+                widest = (std::max)(widest, TextWidth(PlayerName(p), true) + (p.local ? TextWidth("you", false, 0.92f) + Px(8) : 0.0f));
+            layout.name = std::clamp(widest + Px(10), Px(120), Px(240));
             return layout;
-        }
-
-        // The verdict and, for a flagged player, what it rests on under it.
-        void Verdict(const Player& p, ImVec2 at, float width, float rowHeight) {
-            const float line = ImGui::GetTextLineHeight();
-            const float dot = Px(4);
-            const float indent = dot * 2 + Px(8);
-            const float room = width - indent;
-            const bool flagged = Flagged(p);
-            const std::string found = Findings(p);
-            const float blockHeight = found.empty() ? line : line + line * FoundScale;
-            const float textY = at.y + std::round((rowHeight - blockHeight) * 0.5f);
-            ImGui::GetWindowDrawList()->AddCircleFilled({at.x + dot, textY + line * 0.55f}, dot, UiColor::ScaleAlpha(VerdictColor(p), ImGui::GetStyle().Alpha));
-            TextAt({at.x + indent, textY}, room, VerdictText(p), flagged ? VerdictColor(p) : Palette::TextMuted, flagged);
-            if (found.empty()) return;
-            TextAt({at.x + indent, textY + line}, room, found, Palette::Text, false, FoundScale);
-            if (TextWidth(found, false, FoundScale) > room) HoverTooltip({at.x + indent, at.y}, {room, rowHeight}, found);
         }
 
         // The hit and headshot rates the aim checks look at.
@@ -95,81 +87,127 @@ namespace MatchLedger::Ui::Detail {
             const auto [hits, shots] = HitCounts(p);
             const bool hitRate = shots >= 20;
             const bool headshots = ShowsHeadshotRate(p);
-            RightText(left + layout.hitRateRight, y, hitRate ? Rate(hits, shots) : "-", hitRate ? Palette::Text : Palette::TextFaint);
-            RightText(left + layout.headshotsRight, y, headshots ? Rate(p.aim.headshots, p.aim.hits) : "-", headshots ? Palette::Text : Palette::TextFaint);
+            RightText(left + layout.HitRateRight(), y, hitRate ? Rate(hits, shots) : "-", hitRate ? Palette::Text : Palette::TextFaint);
+            RightText(left + layout.HeadshotsRight(), y, headshots ? Rate(p.aim.headshots, p.aim.hits) : "-", headshots ? Palette::Text : Palette::TextFaint);
         }
 
-        void PlayerRow(const Player& p, const Layout& layout, ImVec2 at, float width) {
+        void PlayerRow(const Snapshot& s, const Player& p, const Layout& layout, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            const float line = ImGui::GetTextLineHeight();
+            const float textY = at.y + (layout.rowHeight - line) * 0.5f;
+            const ImVec2 end(at.x + width, at.y + layout.rowHeight);
+            const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(at, end);
+            const bool flagged = Flagged(p);
             // A flagged player stays in their team's order, marked by a tint of the verdict's colour.
-            TableRow(at, {width, layout.rowHeight}, Flagged(p) ? UiColor::ScaleAlpha(VerdictColor(p), 0.1f) : p.local ? UiColor::ScaleAlpha(Palette::Fill, 0.45f) : 0);
-            Portrait(p.champion, {at.x, at.y + 1}, layout.rowHeight - 2);
-            WhoCell(p, {at.x + layout.nameLeft, at.y}, layout.nameWidth, layout.rowHeight);
-            Verdict(p, {at.x + layout.verdictLeft, at.y}, layout.verdictRight - layout.verdictLeft, layout.rowHeight);
-            Rates(p, layout, at.x, at.y + std::round((layout.rowHeight - ImGui::GetTextLineHeight()) * 0.5f));
+            if (hovered)
+                ImGui::GetWindowDrawList()->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::BoxHover, ImGui::GetStyle().Alpha));
+            else if (flagged)
+                ImGui::GetWindowDrawList()->AddRectFilled(at, end, UiColor::ScaleAlpha(VerdictColor(p), ImGui::GetStyle().Alpha * 0.1f));
+            Hairline(at, width);
+
+            const float right = end.x - layout.padding;
+            TeamPortrait(s, p, {at.x + layout.padding, at.y + (layout.rowHeight - layout.portrait) * 0.5f}, layout.portrait);
+            WhoCell(p, {at.x + layout.NameLeft(), at.y}, layout.name, layout.rowHeight);
+
+            auto* draw = ImGui::GetWindowDrawList();
+            const float dot = Px(4);
+            const float verdictX = at.x + layout.VerdictLeft();
+            draw->AddCircleFilled({verdictX + dot, at.y + layout.rowHeight * 0.5f}, dot, UiColor::ScaleAlpha(VerdictColor(p), ImGui::GetStyle().Alpha));
+            TextAt({verdictX + dot * 2 + Px(8), textY}, layout.verdict - dot * 2 - Px(8), VerdictText(p), flagged ? VerdictColor(p) : Palette::TextMuted, flagged);
+            Rates(p, layout, at.x, textY);
+
+            const float foundX = at.x + layout.FoundLeft();
+            const float foundWidth = right - layout.report - layout.gap - foundX;
+            const std::string found = Findings(p);
+            TextAt({foundX, textY}, foundWidth, found, Palette::Text);
+            if (TextWidth(found) > foundWidth) HoverTooltip({foundX, at.y}, {foundWidth, layout.rowHeight}, found);
 
             ImGui::SetCursorScreenPos(at);
             ImGui::PushID(p.id);
-            if (ImGui::InvisibleButton("##open", {layout.headshotsRight, layout.rowHeight})) OpenPlayer(p.id);
+            if (ImGui::InvisibleButton("##open", {foundX - at.x - layout.gap, layout.rowHeight})) OpenPlayer(p.id);
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ImGui::PopID();
-            const float button = (std::min)(ImGui::GetFrameHeight(), layout.rowHeight - Px(4));
-            ReportButton(p, at.x + layout.reportRight, at.y + std::round((layout.rowHeight - button) * 0.5f), button, layout.reportWidth);
+            const float frame = ImGui::GetFrameHeight();
+            ReportButton(p, right, at.y + (layout.rowHeight - frame) * 0.5f, frame, layout.report);
+            ImGui::SetCursorScreenPos({at.x, end.y});
         }
 
-        // How many were flagged, on one line with the rates' titles.
-        void Summary(const std::array<std::vector<const Player*>, 2>& teams, const Layout& layout, ImVec2 at, float height) {
-            std::size_t players = 0;
-            std::size_t flagged = 0;
-            std::size_t checked = 0;
-            for (const auto& team : teams) {
-                for (const Player* p : team) {
-                    ++players;
-                    flagged += Flagged(*p);
-                    checked += p->combat.detection != Detection::Unavailable;
-                }
-            }
-            const float textY = at.y + std::round((height - ImGui::GetTextLineHeight()) * 0.5f);
+        // How many were flagged, at the head of the table's own box.
+        void Summary(const std::vector<const Player*>& players, const Layout& layout, float width) {
+            const auto flagged = static_cast<std::size_t>(std::count_if(players.begin(), players.end(), [](const Player* p) { return Flagged(*p); }));
+            const auto checked = static_cast<std::size_t>(std::count_if(players.begin(), players.end(), [](const Player* p) { return p->combat.detection != Detection::Unavailable; }));
+            const auto at = ImGui::GetCursorScreenPos();
+            const float left = at.x + layout.padding;
+            const float y = at.y + Px(14);
             const std::string text = flagged ? Counted(flagged, "player flagged", "players flagged") : checked ? "No one was flagged" : "No data yet";
             const float textWidth = TextWidth(text, true) + 2;
-            TextAt({at.x, textY}, textWidth, text, flagged ? Palette::Warning : Palette::Text, true);
-            const float countLeft = at.x + textWidth + Px(10);
-            TextAt({countLeft, textY}, at.x + layout.verdictRight - countLeft, std::to_string(checked) + " of " + std::to_string(players) + " players checked", Palette::TextMuted);
-            const float titleY = textY + ImGui::GetTextLineHeight() * (1 - TitleScale) * 0.8f;
-            RightText(at.x + layout.hitRateRight, titleY, "Hit rate", Palette::TextMuted, true, TitleScale);
-            RightText(at.x + layout.headshotsRight, titleY, "Headshots", Palette::TextMuted, true, TitleScale);
+            TextAt({left, y}, textWidth, text, flagged ? Palette::Warning : Palette::Text, true);
+            const float countLeft = left + textWidth + Px(10);
+            TextAt({countLeft, y}, at.x + width - layout.padding - countLeft, std::to_string(checked) + " of " + std::to_string(players.size()) + " players checked", Palette::TextMuted);
+            ImGui::SetCursorScreenPos({at.x, y + ImGui::GetTextLineHeight() + Px(6)});
+        }
+
+        void Header(const Layout& layout, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            const float scale = 0.89f;
+            const float y = at.y + (layout.headerHeight - ImGui::GetTextLineHeight() * scale) * 0.5f;
+            TextAt({at.x + layout.VerdictLeft(), y}, layout.verdict, "Verdict", Palette::TextMuted, true, scale);
+            RightText(at.x + layout.HitRateRight(), y, "Hit rate", Palette::TextMuted, true, scale);
+            RightText(at.x + layout.HeadshotsRight(), y, "Headshots", Palette::TextMuted, true, scale);
+            TextAt({at.x + layout.FoundLeft(), y}, width - layout.FoundLeft(), "What was found", Palette::TextMuted, true, scale);
+            ImGui::SetCursorScreenPos({at.x, at.y + layout.headerHeight});
+        }
+
+        // The team's name over its players, in the scoreboard's order.
+        void TeamRows(const Snapshot& s, const std::vector<const Player*>& rows, bool first, const Layout& layout, float width) {
+            const auto at = ImGui::GetCursorScreenPos();
+            PanelLabel({at.x + layout.padding, at.y + (layout.groupHeight - ImGui::GetTextLineHeight() * 0.89f) * 0.5f}, SideName(s, first), first ? AllyColor : EnemyColor);
+            ImGui::SetCursorScreenPos({at.x, at.y + layout.groupHeight});
+            for (const Player* p : rows)
+                PlayerRow(s, *p, layout, width);
         }
 
     } // namespace
 
     void CheatCheckPage(const Snapshot& s) {
         if (!Combat::Available()) {
-            UiWidgets::EmptyState("No cheat check", "This copy of Match Ledger was built without the cheat check.");
+            UiWidgets::Notice(UiWidgets::Tone::Neutral, "No cheat check", "This copy of Match Ledger was built without the cheat check.");
             return;
         }
 
-        const auto teams = TeamRows(s);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
         const float width = ImGui::GetContentRegionAvail().x;
-        const float summaryHeight = std::round(ImGui::GetFontSize() * 1.7f);
-        const auto rows = static_cast<float>((std::max)(std::size_t{1}, teams[0].size() + teams[1].size()));
-        const float sides = teams[1].empty() ? 1.0f : 2.0f;
-        const float teamHeight = ImGui::GetTextLineHeight() + Px(12);
-        const float rowHeight = std::clamp(std::floor((UiWidgets::PageRoom() - summaryHeight - teamHeight * sides) / rows), Px(26), Px(48));
-        const Layout layout = CheatLayout(teams, width, rowHeight);
-        Summary(teams, layout, at, summaryHeight);
+        const Layout layout = CheatLayout(s);
+        const auto players = PlayersByTeam(s);
 
-        float y = at.y + summaryHeight;
-        for (std::size_t side = 0; side < teams.size(); ++side) {
-            if (teams[side].empty()) continue;
-            PanelLabel({at.x, y + teamHeight - ImGui::GetTextLineHeight() * TitleScale - Px(5)}, SideName(s, side == 0), side == 0 ? AllyColor : EnemyColor);
-            y += teamHeight;
-            for (const Player* p : teams[side]) {
-                PlayerRow(*p, layout, {at.x, y}, width);
-                y += rowHeight;
-            }
+        std::vector<std::pair<std::vector<const Player*>, bool>> teams;
+        const auto [first, second] = Sides(s);
+        for (const auto& [team, isFirst] : {std::pair{first, true}, std::pair{second, false}}) {
+            std::vector<const Player*> rows;
+            for (const Player* p : players)
+                if (p->team == team) rows.push_back(p);
+            if (!rows.empty()) teams.push_back({std::move(rows), isFirst});
         }
-        ImGui::SetCursorScreenPos(at);
-        ImGui::Dummy({width, y - at.y});
+
+        // The table is one card down to the foot, which scrolls within itself when the players don't fit.
+        const auto boxAt = ImGui::GetCursorScreenPos();
+        const float boxHeight = BeginCardsToFoot();
+        PanelBox(boxAt, {width, boxHeight}, false);
+        UiWidgets::PrepareSmoothScroll("cheatCheck");
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+        const bool open = ImGui::BeginChild("cheatCheck", {width, boxHeight}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        ImGui::PopStyleVar();
+        UiWidgets::FinishSmoothScroll();
+        if (open) {
+            const float inner = ScrollInner();
+            Summary(players, layout, inner);
+            Header(layout, inner);
+            for (const auto& [rows, isFirst] : teams)
+                TeamRows(s, rows, isFirst, layout, inner);
+            ImGui::Dummy({inner, Px(4)});
+            PanelRim(boxAt, {width, boxHeight});
+        }
+        EndScrollList(true);
+        EndPageToFoot();
     }
 
 } // namespace MatchLedger::Ui::Detail
