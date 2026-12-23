@@ -129,6 +129,11 @@ namespace MatchLedger::ChampionAssets::Detail {
     constexpr std::array<int, 4> AbilitySlotValues = {996, 200, 199, 198};
     // Those of its other devices, each with its equip slot.
     constexpr std::array<std::pair<int, std::uint8_t>, 3> SupportSlots = {{{500, 12}, {502, 14}, {998, 18}}};
+    // The equip slots whose keys set off Bomb King's bombs: his detonator's for the sticky ones
+    // (TgDevice_BombKingInhand.ClientTriggerBombDetonation), and the poppy bomb's own (TgDevice_PoppyBomb.Use).
+    inline constexpr std::uint8_t StickyBombSetOffBySlot = 16;
+    inline constexpr std::uint8_t PoppyBombSetOffBySlot = 4;
+
     // A held model's rows for one device: the weapon's own are slot 221, the rest its owner's abilities' by their slot
     // value. Rows of no slot are everyone's. Each row shows the effect the shooter's skins swap it for.
 

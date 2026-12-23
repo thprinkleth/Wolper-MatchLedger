@@ -509,7 +509,7 @@ namespace MatchLedger::Ui::Detail {
         Effects::Vec3 way;                          // The shot's there, a unit vector.
         float distance = 0;                         // From the shooter's eyes.
         std::uint32_t seed = 0;                     // Its own.
-        Effects::Role role = Effects::Role::Impact; // What it shows there: that or TalentBurst.
+        Effects::Role role = Effects::Role::Impact; // What it shows there: that, Detonated or TalentBurst.
         // Null for none, as what the shooter sees of it.
         std::shared_ptr<const Effects::ShotEffects> effects, ownEffects;
     };
@@ -521,6 +521,23 @@ namespace MatchLedger::Ui::Detail {
 
     // The hits on the map of the shots a player fired between two moments. Only of shots that leave marks.
     MapHits MapHitsOf(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, double from, double to);
+    // A bomb that its owner set off where it lay (ChampionAssets::PieceLook::setOffBySlot).
+    struct SetOffBomb {
+        float at = 0;
+        std::int32_t id = 0;
+        std::uint8_t owner = NoStreamPlayer; // Stream slot.
+        Position where;
+        Effects::Vec3 normal;                                // Of the surface it was on.
+        std::shared_ptr<const Effects::ShotEffects> effects; // Of the shot it came from.
+    };
+
+    struct SetOffBombs {
+        std::vector<SetOffBomb> bombs;
+        bool known = true; // Whether everything they depend on was read.
+    };
+
+    // Those set off from one moment until just before another, of the ones that the recording's lists hold.
+    SetOffBombs BombsSetOff(const Snapshot& s, float from, float to);
     // The decals that shots left on the map. With `atOnce` all that this moment needs are worked out before it returns.
     void PlaceMarks(const Snapshot& s, const Fight& fight, double clock, int watching, int viewersTeam, bool atOnce, bool mayLoad, std::vector<Effects::Placement>& out);
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);

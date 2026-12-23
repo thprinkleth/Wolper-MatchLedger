@@ -68,7 +68,7 @@ namespace MatchLedger::Effects {
         // (TgProj_ImpalerArrow.PlayHitTargetFX while TgPawn_Longbow.r_bExplosiveImpalerArrow).
         Blast,
         // In place of its hit or wall effect where something else set it off (the server's special explosion): Fire Spit's
-        // burst as Drogoz's rocket meets it (TgProj_Loogie.HideProjectile's Loogie_Explosion).
+        // burst as Drogoz's rocket meets it (TgProj_Loogie.HideProjectile's Loogie_Explosion). Or its owner: Bomb King's bombs.
         Detonated,
         // In place of its hit, wall and in-air effects where its owner's talent asks for it: Pyromania's
         // (TgProj_Pyreball's ImaniPyromaniaExplosion while r_bIsDragonsFire).
@@ -97,7 +97,7 @@ namespace MatchLedger::Effects {
 
     // A decal that a shot leaves on the surface it stops at (TgSpecialFx.SpawnDecalAt).
     struct ShotMark {
-        Role role = Role::Impact; // Of the effect it comes with: Impact, Extra or TalentBurst.
+        Role role = Role::Impact; // Of the effect it comes with: Impact, Extra, Detonated or TalentBurst.
         Placed decal;
         float lifetime = 0;
         // The top of its picture points the way the shot went along the surface, or up on a wall, but for a turn at random of

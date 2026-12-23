@@ -1856,6 +1856,7 @@ namespace MatchLedger::Ui::Detail {
                             result.shapes.push_back({ShotFlight::StateAt(*flight, (std::max)(0.0f, tail)).at, head.at, color, flown.projectile, 0, moving ? since : flight->legs.back().start, flown.projectileAssembly});
                             continue;
                         }
+                        if (flight->end == ShotFlight::End::Placed) continue; // TakePieces shows it from there on.
                         // As the game's projectile: a player hit shows its hit effect alone, facing along the flight; a surface its
                         // wall effect and a run-out its fizzle, facing back; one that goes off at its range its in-air burst,
                         // facing the world's X.
@@ -1870,7 +1871,7 @@ namespace MatchLedger::Ui::Detail {
                         // A grenade that hits a player just after a bounce shows its wall effect.
                         const bool justBounced = flown.grenade && LastTouched(*flight, ends);
                         if (flight->detonated && flownEffects && !flownEffects->Of(Effects::Role::Detonated).empty()) {
-                            stopped.forward = ahead;
+                            stopped.forward = flown.ballistics.setOffBySlot ? Effects::Vec3{flight->normal[0], flight->normal[1], flight->normal[2]} : ahead;
                             PlaceEffects(flownEffects, Effects::Role::Detonated, stopped, result.effects);
                             continue;
                         }
@@ -1973,8 +1974,9 @@ namespace MatchLedger::Ui::Detail {
                     }
                     const ChampionAssets::ShotStyle& flown = swapped && swapped->kind == ChampionAssets::ShotKind::Flying ? *swapped : style;
                     const auto& effects = flown.effects;
-                    if (!LeavesMarks(effects) || flight->end == ShotFlight::End::Range) continue;
-                    if (flight->detonated && !effects->Of(Effects::Role::Detonated).empty()) continue;
+                    if (!LeavesMarks(effects) || flight->end == ShotFlight::End::Range || flight->end == ShotFlight::End::Placed) continue;
+                    const bool setOff = flight->detonated && flown.ballistics.setOffBySlot;
+                    if (flight->detonated && !setOff && !effects->Of(Effects::Role::Detonated).empty()) continue;
                     if (SupportEquip(shot.slot) && effects->Of(Effects::Role::Flight).empty()) continue;
 
                     const float gone = GoneAfter(*flight, flown.ballistics);
@@ -1988,6 +1990,7 @@ namespace MatchLedger::Ui::Detail {
                     MapHit hit{shot.at - lead + static_cast<double>(each) * style.burst.secondsApart + gone};
                     hit.seed = static_cast<std::uint32_t>(shooter) << 24 ^ static_cast<std::uint32_t>(index) ^ static_cast<std::uint32_t>(each) * 0x9e3779b9u;
                     hit.effects = hit.ownEffects = effects;
+                    if (setOff) hit.role = Effects::Role::Detonated;
                     if (!effects->Of(Effects::Role::TalentBurst).empty()) {
                         if (!ChampionAssets::ReadAbilityEffects(look)) found.known = false;
                         if (TookTalent(s, player, shooter, &ChampionAssets::AbilityEffects::burstTalent)) hit.role = Effects::Role::TalentBurst;

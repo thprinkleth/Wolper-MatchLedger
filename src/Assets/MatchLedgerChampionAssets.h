@@ -456,6 +456,8 @@ namespace MatchLedger::ChampionAssets {
         // (m_nInitHUDOverlayDisplayMask, m_InitHUDOverlayEnemyViewDist).
         bool outlined = false;
         float opponentsOutlineWithin = 0;
+        // A bomb that lies where it stuck until its owner presses the key of this slot (ShotFlight::SetOffAt), 0 for any other.
+        std::uint8_t setOffBySlot = 0;
     };
 
     // The parameters by which a deployable's script hands its systems the radius it acts in (TgDeployable.ScaleFXList), which

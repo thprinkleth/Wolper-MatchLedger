@@ -630,7 +630,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr double LongestDraw = 1.8, Step = 0.3, Settled = 0.001;
             constexpr float ShownFrom = 0.05f;
             const FightPose::Track track{doings.points};
-            const auto outside = [&](double at) { return OutsideEyesAt(&track, doings, at, false, std::nullopt) != Outside::No; };
+            const auto outside = [&](double at) { return OutsideEyesAt(&track, doings, at, false, {}) != Outside::No; };
             if (outside(moment)) return FLT_MAX;
             double out = std::floor(moment / Step) * Step;
             for (; !outside(out); out -= Step)
@@ -639,7 +639,7 @@ namespace MatchLedger::Ui::Detail {
                 const double middle = (out + in) / 2;
                 (outside(middle) ? out : in) = middle;
             }
-            const CameraOut left = CameraOutAt(&track, doings, out, false, std::nullopt);
+            const CameraOut left = CameraOutAt(&track, doings, out, false, {});
             return static_cast<float>(out + (std::max)(left.share - ShownFrom, 0.0f) * InSeconds(left.why));
         }
 
@@ -2058,6 +2058,8 @@ namespace MatchLedger::Ui::Detail {
                         // Its mesh's origin is its feet. A model faces a quarter turn round from its mesh, as a pawn's does.
                         constexpr float MeshToModel = 90;
                         FightView::Actor actor{{at.x, at.y, at.z + loaded.model->Feet()}, static_cast<float>(at.yaw) + MeshToModel, 0, color, model, played, outline, false};
+                        actor.meshPitch = at.pitch;
+                        actor.meshRoll = at.roll;
                         if (const std::string& material = look->overlay.For(relationOf(team, entry.owner)); !material.empty()) {
                             if (mayLoad) ChampionAssets::RequestOverlay(material);
                             const auto overlay = ChampionAssets::ReadOverlay(material);
@@ -2135,8 +2137,14 @@ namespace MatchLedger::Ui::Detail {
             return look && look->name == "TgDeploy_ChurchillShield";
         };
 
+        // The lists still hold a bomb for up to a second after that.
+        const auto setOff = [&](const DeployableRecord& entry, const ListIndexRecord& list) {
+            const auto look = ChampionAssets::ReadDeployable(entry.type);
+            return look && look->setOffBySlot && ShotFlight::SetOffAt(streams, list, entry, look->setOffBySlot, clock).has_value();
+        };
+
         for (const auto& entry : now) {
-            if (hiddenFromOwner(entry)) continue;
+            if (hiddenFromOwner(entry) || setOff(entry, *frame)) continue;
             const PieceRecord* pose = poseIn(piecesNow, entry.id);
             if (!pose) pose = firstPoseAfter(entry.id, clock);
             // A held shield is up while the list names it, though its actor can reach this client seconds later (Fernando's
@@ -2168,7 +2176,7 @@ namespace MatchLedger::Ui::Detail {
         std::vector<std::int32_t> early;
         for (const ListIndexRecord* ahead = next; ahead && ahead < index.data() + index.size() && ahead->at - clock <= ListedWithin; ++ahead) {
             for (const auto& entry : listOf(ahead)) {
-                if (findIn(now, entry.id) || std::find(early.begin(), early.end(), entry.id) != early.end() || entry.flags & DeployableDestroyed || hiddenFromOwner(entry)) continue;
+                if (findIn(now, entry.id) || std::find(early.begin(), early.end(), entry.id) != early.end() || entry.flags & DeployableDestroyed || hiddenFromOwner(entry) || setOff(entry, *ahead)) continue;
                 const PieceRecord* pose = firstPoseAfter(entry.id, clock);
                 if (!pose || pose->bornAt > clock) continue;
                 early.push_back(entry.id);
@@ -2180,6 +2188,12 @@ namespace MatchLedger::Ui::Detail {
                 }
                 add(entry, at, pose, carry.has_value());
             }
+        }
+
+        for (const SetOffBomb& bomb : BombsSetOff(s, clock - EffectsPlayOutWithin, std::nextafter(clock, FLT_MAX)).bombs) {
+            const int team = teamOf(bomb.owner, 0xff);
+            if (hidden(team)) continue;
+            AddEffects(bomb.effects->Of(Effects::Role::Detonated), {EffectVector(bomb.where), bomb.normal}, clock - bomb.at, Effects::PlaysOut, 1, static_cast<std::uint32_t>(bomb.id) ^ 0x5bd1e995u, relationOf(team, bomb.owner), picture.effects);
         }
 
         // Broken: gone from one of the last frames, or marked destroyed in it, before its time ran out.

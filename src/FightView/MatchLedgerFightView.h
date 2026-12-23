@@ -157,6 +157,9 @@ namespace MatchLedger::FightView {
         // engine gives what is left of the light all round as a sky light, which changes only from up to down.
         bool skyLight = false;
         std::optional<LightFade> lit; // Without, the light where it stands.
+        // Degrees its mesh is turned besides its yaw, as a bomb that lies against a wall. A player stands upright.
+        float meshPitch = 0;
+        float meshRoll = 0;
         // The material parameters the game's scripts set on their meshes as they go, as Vivian's gun shows the rounds left.
         // Only sections drawn with the game's own shaders show them.
         ChampionLook::MeshSettings settings;
