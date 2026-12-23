@@ -2579,11 +2579,11 @@ namespace MatchLedger::Ui::Detail {
             std::weak_ptr<const Streams> streams;
             std::uint64_t session = 0;
             bool shields = false;
-            std::array<std::size_t, StreamPlayers> vitals{}, shots{}, emotes{}, loadouts{}, points{};
+            std::array<std::size_t, StreamPlayers> vitals{}, shots{}, emotes{}, loadouts{}, points{}, effects{};
             std::array<std::array<std::size_t, AbilityEquipSlots.size()>, StreamPlayers> abilities{};
             std::size_t deployables = 0, pieces = 0;
             std::vector<ChampionAssets::AbilityShots> devices, abilityShots;
-            std::vector<int> types, weapons, loadoutDevices;
+            std::vector<int> types, weapons, loadoutDevices, statuses;
             std::vector<std::pair<int, int>> pets;
             std::vector<ChampionAssets::Look> shapes; // What polymorphs turn players into.
         };
@@ -2629,6 +2629,10 @@ namespace MatchLedger::Ui::Detail {
                 for (const int device : loadouts[i].devices)
                     if (device > 0) add(state.loadoutDevices, device);
             state.loadouts[slot] = loadouts.size();
+            const auto effects = streams.effects.View();
+            for (std::size_t i = state.effects[slot]; i < effects.size(); ++i)
+                add(state.statuses, effects[i].group);
+            state.effects[slot] = effects.size();
             for (std::size_t a = 0; a < streams.abilities.size(); ++a) {
                 const auto uses = streams.abilities[a].View();
                 for (std::size_t i = state.abilities[slot][a]; i < uses.size(); ++i)
@@ -2733,6 +2737,7 @@ namespace MatchLedger::Ui::Detail {
         // What looking through someone's eyes needs, so the first look through them has nothing left to read.
         if (models) {
             ChampionAssets::RequestDeviceViews(state.loadoutDevices, Ahead);
+            ChampionAssets::RequestStatusLooks(state.statuses, Ahead);
             ChampionAssets::RequestShotStyles(state.weapons, Ahead);
             ChampionAssets::RequestCameraShakes();
             Effects::Request(CommonScreenEffects(), Ahead);
@@ -3243,8 +3248,9 @@ namespace MatchLedger::Ui::Detail {
                 picture.watchedDead = eyes->held && std::none_of(player.lives.begin(), player.lives.end(), [clock](const Life& life) { return life.start <= clock && clock <= life.end; });
                 if (picture.watchedDead) picture.respawnIn = RespawnIn(s, player, clock);
                 const auto track = tracks.find(watching);
+                const PlayerStreams* streams = s.StreamsOf(watching);
                 // Read ahead of their first use, so the camera knows at once where to stand.
-                if (const PlayerStreams* streams = mayLoad ? s.StreamsOf(watching) : nullptr)
+                if (streams && mayLoad)
                     if (const auto* loadout = LastAt(streams->loadout.View(), static_cast<float>(clock))) ChampionAssets::RequestDeviceViews(loadout->devices);
                 const auto doings = DoingsOf(s, watching);
                 // On a pawn they possess, or just off it while the camera comes back in.
@@ -3255,8 +3261,11 @@ namespace MatchLedger::Ui::Detail {
                     if (!possessed) wasPossessed = PossessedAt(player, track->second, clock - CameraMoveSeconds);
                 }
 
-                const Possessed* nearPawn = possessed ? &*possessed : wasPossessed ? &*wasPossessed : nullptr;
-                const CameraOut out = picture.watchedDead ? CameraOut{} : CameraOutAt(track == tracks.end() ? nullptr : &track->second, doings, acting, mayLoad, nearPawn ? std::optional(nearPawn->Times(track->second)) : std::nullopt);
+                std::vector<std::pair<float, float>> heldOut;
+                // TgPawn_ImaniAvatar.ShouldBeFirstPersonThisTick is never true.
+                if (const Possessed* nearPawn = possessed ? &*possessed : wasPossessed ? &*wasPossessed : nullptr) heldOut.push_back(nearPawn->Times(track->second));
+                if (streams && !picture.watchedDead) AddForcedThirdPerson(*streams, static_cast<float>(clock), static_cast<float>(acting - clock), mayLoad, heldOut);
+                const CameraOut out = picture.watchedDead ? CameraOut{} : CameraOutAt(track == tracks.end() ? nullptr : &track->second, doings, acting, mayLoad, heldOut);
                 picture.outsideEyes = out.share > 0;
                 picture.lensShown = out.now == Outside::No;
                 const TrackRecord* point = track == tracks.end() ? nullptr : FightPose::PointAt(track->second, clock);

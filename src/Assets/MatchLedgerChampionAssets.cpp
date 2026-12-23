@@ -408,11 +408,19 @@ namespace MatchLedger::ChampionAssets {
                 return view == views_.end() ? DeviceView{} : view->second;
             }
 
-            void RequestStatusLooks(std::span<const int> groups) {
+            void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority) {
                 std::scoped_lock lock(mutex_);
                 for (const int group : groups) {
-                    if (group <= 0 || !statusLooks_.try_emplace(group).second) continue;
-                    GameFiles::Run(
+                    if (group <= 0) continue;
+                    const auto [look, added] = statusLooks_.try_emplace(group);
+                    if (look->second.known) continue;
+                    const std::string key = "status look " + std::to_string(group);
+                    if (!added) {
+                        BringForward(key, priority);
+                        continue;
+                    }
+                    Post(
+                        key,
                         [this, group, generation = generation_](const Call& call) {
                             if (!Current(generation)) return;
                             const auto look = Baked::Kept<StatusLook>(Baked::Key("status look", group), [&](StatusLook& read) {
@@ -425,9 +433,10 @@ namespace MatchLedger::ChampionAssets {
                             std::scoped_lock lock(mutex_);
                             if (generation == generation_) statusLooks_[group] = *look;
                         },
-                        GameFiles::Priority::Normal, ReadingEffects);
+                        priority, ReadingEffects);
                 }
             }
+
             StatusLook ReadStatusLook(int group, float characterSize) {
                 std::scoped_lock lock(mutex_);
                 const auto look = statusLooks_.find(group);
@@ -446,6 +455,12 @@ namespace MatchLedger::ChampionAssets {
                 std::scoped_lock lock(mutex_);
                 const auto look = statusLooks_.find(group);
                 return look != statusLooks_.end() && look->second.seenThroughWalls;
+            }
+
+            bool ForcesThirdPerson(int group) {
+                std::scoped_lock lock(mutex_);
+                const auto look = statusLooks_.find(group);
+                return look != statusLooks_.end() && look->second.forcesThirdPerson;
             }
 
             void RequestOverlay(const std::string& material) {
@@ -1767,12 +1782,14 @@ namespace MatchLedger::ChampionAssets {
                 look.category = IntOf(row, "CATEGORY_VALUE_ID");
                 look.behavior = IntOf(row, "BEHAVIOR_CATEGORY_VALUE_ID");
                 if (look.behavior == 0 || look.behavior == NoCategory) look.behavior = look.category;
-                constexpr int VisibleThroughWalls = 1707, Dazed = 1433;
+                constexpr int VisibleThroughWalls = 1707, Dazed = 1433, Stasis = 1051;
+                const bool usersOwn = std::ranges::find(UsersGroups, IntOf(row, "EFFECT_GROUP_TYPE_VALUE_ID")) != UsersGroups.end();
                 for (const auto& effect : row.value("DATA_SET_EFFECTS", Json::array())) {
                     if (FloatOf(effect, "BASE_VALUE", 0) <= 0) continue;
                     const int property = IntOf(effect, "PROP_ID");
                     if (property == VisibleThroughWalls) look.seenThroughWalls = true;
                     if (property == Dazed) look.dazes = true;
+                    if ((property == ForceThirdPerson && !usersOwn) || property == Stasis) look.forcesThirdPerson = true;
                 }
                 const int fx = IntOf(row, "TARGET_FX_ID");
                 if (!fx) return look;
@@ -2545,8 +2562,8 @@ namespace MatchLedger::ChampionAssets {
         return Instance().ReadDeviceView(device);
     }
 
-    void RequestStatusLooks(std::span<const int> groups) {
-        Instance().RequestStatusLooks(groups);
+    void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority) {
+        Instance().RequestStatusLooks(groups, priority);
     }
 
     StatusLook ReadStatusLook(int group, float characterSize) {
@@ -2555,6 +2572,10 @@ namespace MatchLedger::ChampionAssets {
 
     bool SeenThroughWalls(int group) {
         return Instance().SeenThroughWalls(group);
+    }
+
+    bool ForcesThirdPerson(int group) {
+        return Instance().ForcesThirdPerson(group);
     }
 
     Look AssemblyLook(int assembly, int skin, int weaponSkin) {

@@ -469,8 +469,9 @@ namespace MatchLedger::Ui::Detail {
     // DoingsOf with the devices that switch the first-person tree's toggles, for the hands.
     FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock);
     ViewWhileFiring WhileFiringAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
-    // OnPawn is the stretch, from when to when, the player is on a pawn they possess, where one is near the moment.
-    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, const std::optional<std::pair<float, float>>& onPawn);
+    // HeldOut is when, from and to, something else than the player's own doings keeps the camera out of their eyes, near the
+    // moment and on its clock: the pawn they possess, a status.
+    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const std::pair<float, float>> heldOut);
     float MountOffsetShare(std::span<const PlayerStateRecord> states, float clock);
     double ClearShare(const Position& pivot, const Position& eye);
     Position ClearOfWalls(const Position& pivot, const Position& eye);
@@ -523,6 +524,8 @@ namespace MatchLedger::Ui::Detail {
     // The decals that shots left on the map. With `atOnce` all that this moment needs are worked out before it returns.
     void PlaceMarks(const Snapshot& s, const Fight& fight, double clock, int watching, int viewersTeam, bool atOnce, bool mayLoad, std::vector<Effects::Placement>& out);
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
+    // From when to when the statuses around the clock show their player from behind, each so much later.
+    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<std::pair<float, float>>& spans);
     // The looks of what the player's ability and support shots put on them for no time (DeviceView::firedGroups), as
     // statuses from each shot.
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans);
