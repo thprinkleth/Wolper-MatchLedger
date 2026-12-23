@@ -381,7 +381,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<DeviceSlot> ReadDeviceSlots(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
             std::vector<DeviceSlot> found;
             for (const auto& each : slots.deviceSlots)
-                if (const auto chain = ChainOf(clips, each.names, idle); each.equip && chain.Any()) found.push_back({each.equip, chain, each.play, nullptr, each.child});
+                if (const auto chain = ChainOf(clips, each.names, idle); each.equip && chain.Any()) found.push_back({each.equip, chain, each.play, each.child});
             return found;
         }
 
@@ -398,6 +398,16 @@ namespace MatchLedger::ChampionMoves {
                 std::sort(profile->bones.begin(), profile->bones.end(), [](const ChampionModel::AimBone& a, const ChampionModel::AimBone& b) { return a.joint < b.joint; });
                 aims.push_back(std::move(profile));
             }
+            return aims;
+        }
+
+        // As Moves::clipAims.
+        std::vector<int> ReadClipAims(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
+            if (slots.aims.empty()) return {};
+            const auto usual = idle < 0 ? slots.clipAims.end() : slots.clipAims.find(clips.all[static_cast<std::size_t>(idle)].name);
+            std::vector<int> aims(clips.all.size(), usual == slots.clipAims.end() ? 0 : usual->second);
+            for (const auto& [name, aim] : slots.clipAims)
+                if (const int clip = clips.Find(name); clip >= 0) aims[static_cast<std::size_t>(clip)] = aim;
             return aims;
         }
 
@@ -773,18 +783,13 @@ namespace MatchLedger::ChampionMoves {
 
         moves.soar = {clips.Find("soar_intro"), clips.Find("soar_idle"), clips.Find("soar_run_f"), clips.Find("soar_outro"), clips.Find("soar_bank_cc"), clips.Find("soar_bank_lc"), clips.Find("soar_bank_rc"), clips.Find("soar_bank_cu"), clips.Find("soar_bank_cd")};
         moves.upperBody = clips.FindJoint("spine");
+        moves.chest = (std::max)(clips.FindJoint("spine1"), moves.upperBody);
+        moves.arms = {clips.FindJoint("l_upperarm"), clips.FindJoint("r_upperarm")};
         moves.abilities = ReadAbilities(clips, slots, moves.stance.idle);
         moves.support = ChainOf(clips, slots[TreeSlot::Support], moves.stance.idle);
         moves.deviceSlots = ReadDeviceSlots(clips, slots, moves.stance.idle);
-        const auto aims = ReadAims(clips, slots);
-        const auto aimAt = [&aims](int index) { return index >= 0 && static_cast<std::size_t>(index) < aims.size() ? aims[static_cast<std::size_t>(index)] : nullptr; };
-        moves.aimsRead = !aims.empty();
-        for (std::size_t slot = 0; slot < moves.aims.size(); ++slot)
-            moves.aims[slot] = aimAt(slots.slotAims[slot]);
-        moves.calmAim = aimAt(slots.calmAim);
-        for (DeviceSlot& slot : moves.deviceSlots)
-            for (const auto& named : slots.deviceSlots)
-                if (named.equip == slot.equip) slot.aim = aimAt(named.aim);
+        moves.aims = ReadAims(clips, slots);
+        moves.clipAims = ReadClipAims(clips, slots, moves.stance.idle);
         for (std::size_t ability = 0; ability < AbilitySlots; ++ability) {
             const StanceNames& legs = slots.slots[static_cast<std::size_t>(TreeSlot::Alt) + ability].legs;
             moves.postures[ability] = legs.run[0].empty() ? PostureOf(clips, moves.abilities[ability], moves.stance.idle) : TreeStance(clips, legs, moves.stance);
@@ -800,8 +805,6 @@ namespace MatchLedger::ChampionMoves {
         moves.calm = ReadCalm(clips, slots.calm, moves.stance);
         TakeGaits(moves, clips, slots.gaits);
         TakeIdleBreaks(moves, clips, slots.idleBreaks);
-        for (const std::string& name : slots.aimless)
-            if (const int clip = clips.Find(name); clip >= 0) moves.aimless.push_back(clip);
         moves.fallBlends = slots.fallBlends;
         moves.roll = {slots.roll.joint.empty() ? -1 : clips.FindJoint(slots.roll.joint), slots.roll.axis, slots.roll.degreesPerSecond};
         for (const std::string& name : slots.roll.clips)

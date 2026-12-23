@@ -223,6 +223,7 @@ namespace MatchLedger::ChampionModel {
         int joint = -1;
         std::array<float, 4> centre{0, 0, 0, 1}, up{0, 0, 0, 1}, down{0, 0, 0, 1};
         std::array<float, 3> centreMove{}, upMove{}, downMove{}; // Metres.
+        bool operator==(const AimBone&) const = default;
     };
 
     // An aim node's profile: its bones in the clips' joint order.
@@ -244,8 +245,7 @@ namespace MatchLedger::ChampionModel {
         // What the layers' parts are of, null for a pose without any, and how much the body goes each way, adding up to 1.
         std::shared_ptr<const BodyParts> bodyParts;
         std::array<float, BodyWay::Count> going{};
-        // Aim offsets over the layers' result, in order: the stance's in combat and out of it and the one of the branch that
-        // plays, those that show first.
+        // Aim offsets over the layers' result, in order: those of the clips that show.
         std::array<PoseAim, 3> aims;
         bool swappedWeapon = false; // The second of two weapons in one mesh.
         // A weapon that falls from dead hands is still there, unlike one thrown at someone.

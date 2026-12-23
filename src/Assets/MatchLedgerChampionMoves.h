@@ -464,13 +464,13 @@ namespace MatchLedger::ChampionMoves {
         std::uint8_t equip = 0;
         SlotNames names;
         SlotPlay play;
-        int aim = -1; // As TreeSlots::slotAims.
     };
 
     // A bone of an aim node's profile by name, as ChampionModel::AimBone.
     struct AimBoneName {
         std::string bone;
         ChampionModel::AimBone offsets;
+        bool operator==(const AimBoneName&) const = default;
     };
 
     using AimNames = std::vector<AimBoneName>;
@@ -711,15 +711,11 @@ namespace MatchLedger::ChampionMoves {
         // 03, then 01 again), each within supportStanceReset seconds of the one before. Empty for a slot that doesn't.
         std::vector<std::string> supportStances;
         float supportStanceReset = 0;
-        // Third person only: the profiles of the tree's aim nodes (TgAnimNodeAimOffset), and which of them each slot's
-        // branch plays through, -1 for a branch with none: an ultimate's clip doesn't follow the aim, and Imani's flame
-        // cannon leans her whole body by a profile of its own.
+        // Third person only: the profiles of the tree's aim nodes (TgAnimNodeAimOffset), each once, and the one each clip plays
+        // through, -1 for none: most reloads and breaks of an idle don't follow the aim, and Imani's flame cannon leans her
+        // whole body by a profile of its own.
         std::vector<AimNames> aims;
-        std::array<int, static_cast<std::size_t>(TreeSlot::Count)> slotAims{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-        int calmAim = -1; // The idle slot's out of combat.
-        // Third person only: the clips of the idle slot that don't follow the aim, as many that break an idle: its aim node
-        // gives way while they show (TgAnimBlendByNodeName).
-        std::vector<std::string> aimless;
+        std::map<std::string, int> clipAims;
         // Third person only: what of the body each slot's clips show on.
         std::vector<PartBlend> partBlends;
         std::vector<std::vector<BlendSides>> places;
@@ -824,7 +820,6 @@ namespace MatchLedger::ChampionMoves {
         std::uint8_t equip = 0;
         AbilityClips chain;
         SlotPlay play;
-        std::shared_ptr<const ChampionModel::AimProfile> aim; // As Moves::aims.
         // As DeviceSlotNames's.
         int child = -1;
     };
@@ -973,14 +968,15 @@ namespace MatchLedger::ChampionMoves {
         TreePlays tree;
         // A dance's clips are its emote item's own set (ChampionAssets::Emote). One champion keeps one in this set, which plays when those aren't there.
         int emote = -1;
-        // The aim offset each slot's branch of the tree plays through, as TreeSlots::slotAims: null for none. All null
-        // where the tree's aim nodes couldn't be read, and the stance's aim clips then stand in.
-        std::array<std::shared_ptr<const ChampionModel::AimProfile>, static_cast<std::size_t>(TreeSlot::Count)> aims;
-        std::shared_ptr<const ChampionModel::AimProfile> calmAim; // The idle slot's out of combat.
-        bool aimsRead = false;
-        std::vector<int> aimless; // As TreeSlots::aimless.
+        // As TreeSlots::aims, and for each clip which of them it plays through. Clips the tree doesn't have go by the stance's.
+        // Empty where the tree's aim nodes couldn't be read, and the stance's aim clips then stand in.
+        std::vector<std::shared_ptr<const ChampionModel::AimProfile>> aims;
+        std::vector<int> clipAims;
         // Where a clip for the upper body starts. -1 when the body has no spine, as Yagorath's.
         int upperBody = -1;
+        // Where a slot's clip for the upper body shows, or one for an arm alone.
+        int chest = -1;
+        std::array<int, 2> arms{-1, -1};
         // Which parts of the body the slots' clips show on, and the part of a clip the tree doesn't have: all of a body that
         // stands, the upper one of any other.
         std::shared_ptr<const ChampionModel::BodyParts> bodyParts;
