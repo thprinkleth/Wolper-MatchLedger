@@ -35,6 +35,8 @@
 #include <vector>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Audio/MatchLedgerSoundBanks.h"
+#include "Audio/MatchLedgerSoundEngine.h"
+#include "Audio/MatchLedgerSoundMixer.h"
 #include "Audio/MatchLedgerSoundNames.h"
 #include "Audio/MatchLedgerWwiseApi.h"
 #include "Product/MatchLedgerRuntime.h"
@@ -44,8 +46,6 @@
 #include "Capture/MatchLedgerGameReads.h"
 #include "src/Game/GameContext.h"
 #include "src/Hooks/DetourTransaction.h"
-#else
-#include "Audio/MatchLedgerWebWwise.h"
 #endif
 
 namespace MatchLedger::SoundPlayer {
@@ -78,6 +78,7 @@ namespace MatchLedger::SoundPlayer {
         constexpr std::uint32_t StereoChannels = 2 | (1u << 8) | (3u << 12);
 
         using Runner = std::function<void(std::function<void()>)>;
+        using FileRunner = std::function<void(GameFiles::Job)>;
 
 #ifdef _WIN32
         Wwise GameWwise() {
@@ -108,7 +109,7 @@ namespace MatchLedger::SoundPlayer {
         }
 #else
         Wwise GameWwise() {
-            return WebWwise::Engine();
+            return SoundEngine::Engine();
         }
 #endif
 
@@ -221,7 +222,8 @@ namespace MatchLedger::SoundPlayer {
 
         class Player {
         public:
-            explicit Player(Wwise wwise, Runner runAside = {}, std::filesystem::path cooked = {}) : wwise_(wwise), runAside_(std::move(runAside)), cooked_(std::move(cooked)) {}
+            // What the runners are given holds the player, which has to outlive it.
+            Player(Wwise wwise, Runner runAside, FileRunner readFiles, std::filesystem::path cooked) : wwise_(wwise), runAside_(std::move(runAside)), readFiles_(std::move(readFiles)), cooked_(std::move(cooked)) {}
 
             Player(const Player&) = delete;
             Player& operator=(const Player&) = delete;
@@ -315,6 +317,7 @@ namespace MatchLedger::SoundPlayer {
 
             Wwise wwise_;
             Runner runAside_;
+            FileRunner readFiles_;
             std::filesystem::path cooked_;
             SoundSchedule schedule_;
             std::uint8_t eyes_ = NoStreamPlayer;
@@ -1209,16 +1212,13 @@ namespace MatchLedger::SoundPlayer {
             }
             if (devices.empty()) return;
 
-            // The player lives as long as the module, so the job may hold it.
-            GameFiles::Run(
-                [this, devices = std::move(devices)](const GameFiles::Call& call) {
-                    const auto read = SoundBanks::ReadTakeHitSounds(call, devices);
-                    std::scoped_lock lock(everyonesLock_);
-                    auto merged = takeHits_ ? std::make_shared<std::map<int, SoundBanks::TakeHitSounds>>(*takeHits_) : std::make_shared<std::map<int, SoundBanks::TakeHitSounds>>();
-                    merged->insert(read.begin(), read.end());
-                    takeHits_ = std::move(merged);
-                },
-                GameFiles::Priority::Idle);
+            readFiles_([this, devices = std::move(devices)](const GameFiles::Call& call) {
+                const auto read = SoundBanks::ReadTakeHitSounds(call, devices);
+                std::scoped_lock lock(everyonesLock_);
+                auto merged = takeHits_ ? std::make_shared<std::map<int, SoundBanks::TakeHitSounds>>(*takeHits_) : std::make_shared<std::map<int, SoundBanks::TakeHitSounds>>();
+                merged->insert(read.begin(), read.end());
+                takeHits_ = std::move(merged);
+            });
         }
 
         // --- Bank hooks and player singleton ---
@@ -1271,7 +1271,7 @@ namespace MatchLedger::SoundPlayer {
 
         Player& Instance() {
             static Player* const player = [] {
-                static Player made(HookedWwise(), GameFiles::RunAside, Runtime::CookedFolder());
+                static Player made(HookedWwise(), GameFiles::RunAside, [](GameFiles::Job job) { GameFiles::Run(std::move(job), GameFiles::Priority::Idle); }, Runtime::CookedFolder());
                 madePlayer.store(&made, std::memory_order_release);
                 return &made;
             }();
@@ -1528,6 +1528,18 @@ namespace MatchLedger::SoundPlayer {
             return std::nullopt;
         }
 
+#ifdef _WIN32
+        // The game's mix is made for a listener who turns it down. What still comes too loud bends instead of being cut.
+        std::int16_t ToPcm(float sample) {
+            constexpr float Level = 0.4f;
+            constexpr float Straight = 0.7f;
+            constexpr float Rest = 1.0f - Straight;
+            float loud = std::abs(sample) * Level;
+            if (loud > Straight) loud = Straight + Rest * std::tanh((loud - Straight) / Rest);
+            return static_cast<std::int16_t>(std::lround(std::copysign(loud, sample) * INT16_MAX));
+        }
+#endif
+
     } // namespace
 
     // --- Public entry points ---
@@ -1604,7 +1616,7 @@ namespace MatchLedger::SoundPlayer {
     void SetOutputRate(float rate) {
         constexpr float Slowest = 0.1f;
         constexpr float Fastest = 4.0f;
-        WebWwise::SetOutputRate(std::isfinite(rate) ? std::clamp(rate, Slowest, Fastest) : 1.0f);
+        SoundEngine::SetOutputRate(std::isfinite(rate) ? std::clamp(rate, Slowest, Fastest) : 1.0f);
     }
 
     void OnGameTick() {}
@@ -1621,7 +1633,7 @@ namespace MatchLedger::SoundPlayer {
 #else
         // The game tick that unloads banks in game; the browser's engine runs on this thread.
         if (Player* const player = madePlayer.load(std::memory_order_acquire)) player->UnloadUnwanted();
-        WebWwise::Pump();
+        SoundEngine::Pump();
 #endif
 
         // Poll every frame so a draft is noticed even when no view is open.
@@ -1642,6 +1654,67 @@ namespace MatchLedger::SoundPlayer {
             lastPlay = 0;
         }
     }
+
+#ifdef _WIN32
+    struct Rendering::State {
+        // The engine is one for the whole module.
+        static inline std::mutex engineTaken;
+
+        std::unique_lock<std::mutex> engine{engineTaken};
+        const Streams& streams;
+        double clock;
+        std::int64_t mixed = 0;
+        Player player{SoundEngine::Engine(), [](const std::function<void()>& work) { work(); }, [](const GameFiles::Job& job) { job(GameFiles::CallFromAside()); }, Runtime::CookedFolder()};
+
+        State(const Streams& played, double from) : streams(played), clock(from) {}
+
+        ~State() {
+            SoundEngine::Reset();
+        }
+
+        void Play(const Listener& listener, const Hearing& hearing) {
+            player.Play(streams, this, clock + static_cast<double>(mixed) / SampleRate, true, listener, hearing, 1.0f, true);
+        }
+    };
+
+    static_assert(Rendering::SampleRate == SoundMixer::SampleRate);
+
+    Rendering::Rendering(const Streams& streams, std::uint8_t recorder, double from) {
+        // What plays on from just before the start is heard from the start.
+        constexpr double LeadIn = 5.0;
+        leadIn_ = std::llround((std::min)(from, LeadIn) * SampleRate);
+        state_ = std::make_unique<State>(streams, from - static_cast<double>(leadIn_) / SampleRate);
+        state_->player.SetScreenSounds(SoundBanks::ReadScreenSounds(GameFiles::CallFromAside()));
+        // The first call reads the banks and the events' facts, the second finds them read.
+        for (int call = 0; call < 2; ++call)
+            state_->Play({}, {.recorder = recorder});
+    }
+
+    Rendering::~Rendering() = default;
+
+    void Rendering::Next(const Listener& listener, const Hearing& hearing, std::span<std::int16_t> samples) {
+        constexpr int Step = SampleRate / 120;
+        std::array<float, Step> left{};
+        std::array<float, Step> right{};
+        const auto mix = [&](int count) {
+            state_->Play(listener, hearing);
+            SoundEngine::Pump();
+            SoundMixer::Render(left.data(), right.data(), count);
+            state_->mixed += count;
+        };
+        for (; leadIn_ > 0; leadIn_ -= Step)
+            mix(static_cast<int>((std::min)(leadIn_, std::int64_t{Step})));
+
+        for (std::size_t done = 0; done < samples.size() / 2;) {
+            const int count = static_cast<int>((std::min)(samples.size() / 2 - done, std::size_t{Step}));
+            mix(count);
+            for (int i = 0; i < count; ++i, ++done) {
+                samples[done * 2] = ToPcm(left[i]);
+                samples[done * 2 + 1] = ToPcm(right[i]);
+            }
+        }
+    }
+#endif
 
     float Volume() {
         return userVolume.load(std::memory_order_relaxed);

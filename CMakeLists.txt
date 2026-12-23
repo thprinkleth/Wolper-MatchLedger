@@ -170,8 +170,11 @@ wolper_add_product(
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerSettings.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundBanks.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundCapture.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundEngine.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundMixer.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundNames.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundPlayer.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerWwiseBank.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Hud/MatchLedgerTitles.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerProductExtension.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoFile.cpp"
@@ -238,10 +241,10 @@ set(WOLPER_MATCH_LEDGER_WEB_VIEW
 set(WOLPER_MATCH_LEDGER_WEB_UI
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Anticheat/DeviceCatalogue.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundBanks.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundEngine.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundMixer.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundNames.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundPlayer.cpp"
-    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerWebMixer.cpp"
-    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerWebWwise.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerWwiseBank.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerKillcamLayerWeb.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerQuality.cpp"
@@ -293,10 +296,10 @@ wolper_add_web_viewer(
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Web/MatchLedgerWebMain.cpp"
     INCLUDE_DIRS "${WOLPER_RUNTIME_ROOT}/products/matchledger" "${WOLPER_RUNTIME_ROOT}/products/matchledger/src" ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_INCLUDE_DIRS}
     LIBRARIES WolperLzma
-    # The sound mixer runs on the browser's audio thread (Audio/MatchLedgerWebMixer.cpp).
-    LINK_OPTIONS "--js-library=${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerWebMixer.js" -sAUDIO_WORKLET -sWASM_WORKERS)
+    # The sound mixer runs on the browser's audio thread (Audio/MatchLedgerSoundMixer.cpp).
+    LINK_OPTIONS "--js-library=${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundMixer.js" -sAUDIO_WORKLET -sWASM_WORKERS)
 if(EMSCRIPTEN)
-    set_property(TARGET WolperMatchLedgerWeb APPEND PROPERTY LINK_DEPENDS "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerWebMixer.js")
+    set_property(TARGET WolperMatchLedgerWeb APPEND PROPERTY LINK_DEPENDS "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerSoundMixer.js")
 endif()
 if(EMSCRIPTEN)
     target_link_libraries(WolperMatchLedgerWeb PRIVATE WolperWebD3D11)

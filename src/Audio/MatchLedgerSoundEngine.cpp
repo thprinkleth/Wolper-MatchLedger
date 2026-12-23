@@ -1,10 +1,9 @@
-#include "Audio/MatchLedgerWebWwise.h"
-
-#include <emscripten/emscripten.h>
+#include "Audio/MatchLedgerSoundEngine.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cwctype>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -18,11 +17,12 @@
 #include <utility>
 #include <vector>
 #include "Assets/MatchLedgerGameFiles.h"
-#include "Audio/MatchLedgerWebMixer.h"
+#include "Audio/MatchLedgerSoundMixer.h"
 #include "Audio/MatchLedgerWwiseBank.h"
 #include "Product/MatchLedgerRuntime.h"
+#include "src/Game/UpkTool.h"
 
-namespace MatchLedger::WebWwise {
+namespace MatchLedger::SoundEngine {
 
     namespace {
 
@@ -171,6 +171,19 @@ namespace MatchLedger::WebWwise {
             return WwiseApi::AkSuccess;
         }
 
+#ifdef _WIN32
+        // --- Sounds read as they are first played: nothing plays on until they are in ---
+
+        void Fetch(const Catalogue& from, std::uint32_t medium) {
+            if (SoundMixer::Has(medium)) return;
+            UpkTool::Reply reply;
+            if (const auto at = from.media.find(medium); at != from.media.end()) reply = UpkTool::ReadSound(at->second.package->path, at->second.medium.offset, at->second.medium.size);
+            if (reply.error.empty() && !reply.payloads.empty())
+                SoundMixer::PutSamples(medium, reply.payloads.front(), reply.result.value("channels", 1), reply.result.value("sampleRate", SoundMixer::SampleRate));
+            else
+                SoundMixer::PutSamples(medium, {}, 1, SoundMixer::SampleRate);
+        }
+#else
         // --- Sounds fetched through the game-file reader, handed to the page on the main thread ---
 
         struct Arrival {
@@ -185,7 +198,7 @@ namespace MatchLedger::WebWwise {
         int chainsAhead = 0;
 
         // `then` runs once the sound is in, or at once when it was asked for before.
-        void Fetch(const Catalogue& from, std::uint32_t medium, GameFiles::Priority priority, std::function<void()> then = {}) {
+        void Fetch(const Catalogue& from, std::uint32_t medium, GameFiles::Priority priority = GameFiles::Priority::Urgent, std::function<void()> then = {}) {
             const auto at = from.media.find(medium);
             bool first = false;
             {
@@ -264,8 +277,9 @@ namespace MatchLedger::WebWwise {
             for (; starting > 0; --starting)
                 FetchAhead();
         }
+#endif
 
-        // --- Game objects, voices and actions: the page's main thread only ---
+        // --- Game objects, voices and actions: one thread only, the page's main one in the browser ---
 
         struct Vec {
             float x = 0.0f;
@@ -372,20 +386,22 @@ namespace MatchLedger::WebWwise {
         std::unordered_map<std::uint32_t, Ducking> ducked;
         std::vector<Pending> pending;
         std::shared_ptr<const Catalogue> playingFrom = Current();
-        std::mt19937 random{std::random_device{}()};
         int nextVoice = 1;
         int nextSequence = 1;
         std::uint32_t nextPlaying = 1;
         float outputRate = 1.0f;
         bool listenerMoved = true;
+        double pumpedAt = 0.0;
 
-        double Now() {
-            return emscripten_get_now() / 1000.0;
+        // Seeded at its first use: a static's start runs while Windows loads this module.
+        std::mt19937& Random() {
+            static std::mt19937 random{std::random_device{}()};
+            return random;
         }
 
         float Spread(const Ranged& value) {
             if (value.min == 0.0f && value.max == 0.0f) return value.value;
-            return value.value + std::uniform_real_distribution<float>(std::min(value.min, value.max), std::max(value.min, value.max))(random);
+            return value.value + std::uniform_real_distribution<float>(std::min(value.min, value.max), std::max(value.min, value.max))(Random());
         }
 
         // Wwise's filter amounts, 0 to 100, as cutoff frequencies, after Audiokinetic's table: a low-pass falls
@@ -485,7 +501,7 @@ namespace MatchLedger::WebWwise {
             return voice.threeD && (object.listeners & 2u);
         }
 
-        WebMixer::Mix MixerMix(const Voice& voice) {
+        SoundMixer::Mix MixerMix(const Voice& voice) {
             return {static_cast<float>(voice.sentGain), static_cast<float>(voice.sentRate), static_cast<float>(voice.sentLowCut), static_cast<float>(voice.sentHighCut), voice.sentAt.x, voice.sentAt.y, voice.sentAt.z};
         }
 
@@ -531,12 +547,12 @@ namespace MatchLedger::WebWwise {
             voice.sentLowCut = lowCut;
             voice.sentHighCut = highCut;
             voice.sentAt = at;
-            if (!force) WebMixer::Update(id, MixerMix(voice));
+            if (!force) SoundMixer::Update(id, MixerMix(voice));
         }
 
         void StopVoice(int id, Voice& voice, float fade) {
             voice.stopped = true;
-            WebMixer::Stop(id, fade);
+            SoundMixer::Stop(id, fade);
         }
 
         bool Contains(const std::vector<std::uint32_t>& list, std::uint32_t id) {
@@ -628,11 +644,11 @@ namespace MatchLedger::WebWwise {
             Route(voice);
 
             Limit(voice);
-            Fetch(*playingFrom, sound.medium, GameFiles::Priority::Urgent);
+            Fetch(*playingFrom, sound.medium);
 
             const int voiceId = nextVoice++;
             Send(voiceId, voice, true);
-            WebMixer::Start(voiceId, {sound.medium, delay, sound.loop, Spatial(voice, objects[object]), fadeIn, MixerMix(voice)});
+            SoundMixer::Start(voiceId, {sound.medium, delay, sound.loop, Spatial(voice, objects[object]), fadeIn, MixerMix(voice)});
             if (sequence) {
                 if (const auto found = sequences.find(sequence); found != sequences.end()) ++found->second.voices;
             }
@@ -658,14 +674,14 @@ namespace MatchLedger::WebWwise {
                 for (std::size_t i = 0; i < place.bag.size(); ++i) {
                     if (!avoided(place.bag[i])) open.push_back(i);
                 }
-                const std::size_t index = open.empty() ? 0 : open[std::uniform_int_distribution<std::size_t>(0, open.size() - 1)(random)];
+                const std::size_t index = open.empty() ? 0 : open[std::uniform_int_distribution<std::size_t>(0, open.size() - 1)(Random())];
                 chosen = place.bag[index];
                 place.bag.erase(place.bag.begin() + static_cast<std::ptrdiff_t>(index));
             } else {
                 double total = 0.0;
                 for (const auto& item : node.playlist)
                     total += avoided(item.node) ? 0.0 : std::max(item.weight, 1);
-                double roll = std::uniform_real_distribution<double>(0.0, total)(random);
+                double roll = std::uniform_real_distribution<double>(0.0, total)(Random());
                 chosen = node.playlist.front().node;
                 for (const auto& item : node.playlist) {
                     if (avoided(item.node)) continue;
@@ -723,7 +739,7 @@ namespace MatchLedger::WebWwise {
             // Trigger rate starts the next item on time, whether this one still plays or not.
             constexpr std::uint8_t TriggerRate = 5;
             if (node->transitionMode == TriggerRate)
-                pending.push_back({Now() + node->transitionTime, playing.object, playing.playing, nullptr, sequence});
+                pending.push_back({SoundMixer::Now() + node->transitionTime, playing.object, playing.playing, nullptr, sequence});
             else if (nextVoice == before)
                 PlayNext(sequence);
         }
@@ -737,7 +753,7 @@ namespace MatchLedger::WebWwise {
             constexpr std::uint8_t DelayTransition = 3;
             if (!node || node->transitionMode == TriggerRate) return;
             const double gap = node->transitionMode == DelayTransition ? node->transitionTime : 0.0;
-            pending.push_back({Now() + gap, found->second.object, found->second.playing, nullptr, sequence});
+            pending.push_back({SoundMixer::Now() + gap, found->second.object, found->second.playing, nullptr, sequence});
         }
 
         void PlayNode(std::uint32_t id, std::uint64_t object, std::uint32_t playing, double delay, float fadeIn, int sequence, int depth, const Blend& blend) {
@@ -844,7 +860,7 @@ namespace MatchLedger::WebWwise {
                     return;
                 case BreakAction:
                     for (const auto& [id, voice] : voices) {
-                        if (voice.object == object && Contains(voice, action.target)) WebMixer::EndLoop(id);
+                        if (voice.object == object && Contains(voice, action.target)) SoundMixer::EndLoop(id);
                     }
                     return;
                 case PlayEventAction:
@@ -863,7 +879,7 @@ namespace MatchLedger::WebWwise {
                 if (!action) continue;
                 const double delay = Spread(action->delay);
                 if (delay > 0.0) {
-                    pending.push_back({Now() + delay, object, playing, action, 0});
+                    pending.push_back({SoundMixer::Now() + delay, object, playing, action, 0});
                 } else {
                     Act(*action, object, playing, depth);
                 }
@@ -1017,27 +1033,31 @@ namespace MatchLedger::WebWwise {
         made.unloadBank = UnloadBank;
         made.queryObjects = QueryObjects;
         made.positioning = Positioning;
+#ifndef _WIN32
         made.prefetch = Prefetch;
+#endif
         return made;
     }
 
     void SetOutputRate(float rate) {
         if (rate == outputRate) return;
         outputRate = rate;
-        WebMixer::SetRate(rate);
+        SoundMixer::SetRate(rate);
     }
 
     void Pump() {
+#ifndef _WIN32
         std::vector<Arrival> arrived;
         {
             std::scoped_lock hold(fetchLock);
             arrived.swap(arrivals);
         }
         for (const auto& arrival : arrived)
-            WebMixer::PutMedium(arrival.medium, arrival.bytes);
+            SoundMixer::PutMedium(arrival.medium, arrival.bytes);
+#endif
 
         playingFrom = Current();
-        const double now = Now();
+        const double now = SoundMixer::Now();
         std::vector<Pending> due;
         std::erase_if(pending, [now, &due](const Pending& waiting) {
             if (waiting.at > now) return false;
@@ -1053,7 +1073,7 @@ namespace MatchLedger::WebWwise {
         }
 
         static std::vector<int> ended;
-        WebMixer::TakeEnded(ended);
+        SoundMixer::TakeEnded(ended);
         for (const int id : ended) {
             const auto found = voices.find(id);
             if (found == voices.end()) continue;
@@ -1067,12 +1087,32 @@ namespace MatchLedger::WebWwise {
             const Vec at = Page(heard->second.at);
             const Vec front = Page(heard->second.front);
             const Vec top = Page(heard->second.top);
-            WebMixer::SetListener({at.x, at.y, at.z}, {front.x, front.y, front.z}, {top.x, top.y, top.z});
+            SoundMixer::SetListener({at.x, at.y, at.z}, {front.x, front.y, front.z}, {top.x, top.y, top.z});
         }
-        static double lastPump = now;
-        Duck(now - std::exchange(lastPump, now));
+        Duck(now - std::exchange(pumpedAt, now));
         for (auto& [id, voice] : voices)
             Send(id, voice, false);
     }
 
-} // namespace MatchLedger::WebWwise
+#ifdef _WIN32
+    void Reset() {
+        objects.clear();
+        listeners.clear();
+        voices.clear();
+        sequences.clear();
+        picks.clear();
+        states.clear();
+        ducked.clear();
+        pending.clear();
+        pumpedAt = 0.0;
+        {
+            std::scoped_lock hold(banksLock);
+            loaded.clear();
+            Rebuild();
+        }
+        playingFrom = Current();
+        SoundMixer::Reset();
+    }
+#endif
+
+} // namespace MatchLedger::SoundEngine

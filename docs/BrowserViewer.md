@@ -79,7 +79,7 @@ Where things live in the browser:
 The 3D view is the in-game Direct3D 11 renderer unchanged, running on a Direct3D 11 layer over WebGPU
 (`runtime/src/Web/D3D11`, see its `README.md`). The game's own pixel shaders are translated from DXBC to WGSL in the
 browser; the renderer's own HLSL is compiled ahead, at build time. Sound is a small Wwise engine
-(`src/Audio/MatchLedgerWebWwise.*`) that plays the game's sound packages behind the same calls the in-game replay
+(`src/Audio/MatchLedgerSoundEngine.*`) that plays the game's sound packages behind the same calls the in-game replay
 makes of the game's Wwise, through a mixer of its own on the browser's audio thread (see [Sound](#sound)).
 
 ## Serving it
@@ -355,9 +355,9 @@ frame. The rules the viewer follows:
 
 ### Sound
 
-The Wwise engine (`MatchLedgerWebWwise.cpp`) runs on the main thread once a frame: it turns the replay's events into
+The Wwise engine (`MatchLedgerSoundEngine.cpp`) runs on the main thread once a frame: it turns the replay's events into
 voices, and works out each voice's volume, pitch, filters and place from its sound's containers, buses, game
-parameters and distance curves. A voice is then played by one mixer (`MatchLedgerWebMixer.cpp`) on the browser's
+parameters and distance curves. A voice is then played by one mixer (`MatchLedgerSoundMixer.cpp`) on the browser's
 audio thread, an audio worklet that shares the viewer's memory (emscripten's Wasm Audio Worklets, `-sAUDIO_WORKLET`):
 
 - The main thread queues each start, change, stop and end of a loop for the audio thread, and only when something
@@ -367,12 +367,14 @@ audio thread, an audio worklet that shares the viewer's memory (emscripten's Was
   followed over 20 ms, so nothing steps audibly.
 - The page's sound runs at 48 kHz, the rate of most of the game's sounds, and the browser resamples it to the
   speakers' rate. Up to 256 voices play at once.
-- Sounds arrive as Ogg Vorbis or WAV files, which the page keeps as they came (`MatchLedgerWebMixer.js`). One is
+- Sounds arrive as Ogg Vorbis or WAV files, which the page keeps as they came (`MatchLedgerSoundMixer.js`). One is
   decoded the first time it plays, by the browser, at the sample rate the file states, into the viewer's memory.
   Decoded sounds past 192 MB that nothing is playing are dropped, the longest unheard first, and decoded again when
   needed. A voice whose sound is still being decoded starts as far into it as it would be by then.
 - Nothing is heard before the page is first clicked or a key pressed (browsers start sound only then); the voices
   started before are dropped.
+
+In the game the same engine and mixer make the sound of a saved clip, both on the thread that writes the file.
 
 Before 2026-12-15 every voice was a chain of WebAudio nodes (a buffer source, a filter worklet, a gain and a panner)
 that the main thread steered with about 39,000 `setTargetAtTime` calls a second. Each such call makes the browser
@@ -640,8 +642,8 @@ seeks and pauses, the mixer still played, and a pause was silent.
   - The product's page: `runtime/products/matchledger/web/`.
   - Its browser entry point: `src/Web/MatchLedgerWebMain.cpp`.
   - The player page: `Ui::RenderPlayer` and `PlayerPage` (in `Ui/MatchLedgerUiReplay.cpp`).
-  - The sound engine: `src/Audio/MatchLedgerWebWwise.*` and `MatchLedgerWwiseBank.*`; its mixer and the page's
-    decoder: `src/Audio/MatchLedgerWebMixer.*`.
+  - The sound engine: `src/Audio/MatchLedgerSoundEngine.*` and `MatchLedgerWwiseBank.*`; its mixer and the page's
+    decoder: `src/Audio/MatchLedgerSoundMixer.*`.
   - Shared browser code: `runtime/src/Web` (host, storage, the D3D11 layer).
   - The reader in the browser: `runtime/src/Game/upk/web` and `runtime/src/Game/UpkToolWeb.cpp`.
 - **The same code serves the game and the page.** Windows and browser code stay in the same `.cpp` behind

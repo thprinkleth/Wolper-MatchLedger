@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <span>
 #include "Model/MatchLedgerModel.h"
 
 // Plays recorded match sounds through the game's Wwise engine on dedicated emitters heard by
@@ -52,5 +54,27 @@ namespace MatchLedger::SoundPlayer {
 
     float Volume();
     void SetVolume(float volume);
+
+#ifdef _WIN32
+    // A stretch of a match's sounds as samples, for a saved clip: mixed by Wolper's own sound engine, as fast as it can,
+    // and heard by no one meanwhile. Made, used and destroyed on one thread, which reads the game's files as it goes.
+    // Another one waits until this one is destroyed.
+    class Rendering {
+    public:
+        static constexpr int SampleRate = 48000;
+
+        // The streams must outlive it.
+        Rendering(const Streams& streams, std::uint8_t recorder, double from);
+        ~Rendering();
+
+        // The next samples, left and right in turn, as heard from there.
+        void Next(const Listener& listener, const Hearing& hearing, std::span<std::int16_t> samples);
+
+    private:
+        struct State;
+        std::unique_ptr<State> state_;
+        std::int64_t leadIn_ = 0; // Samples still to mix before the first to keep.
+    };
+#endif
 
 } // namespace MatchLedger::SoundPlayer

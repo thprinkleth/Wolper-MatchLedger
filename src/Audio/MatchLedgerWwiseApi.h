@@ -50,8 +50,8 @@ namespace MatchLedger::WwiseApi {
 
     static_assert(sizeof(ObjectInfo) == 12 && sizeof(PositioningInfo) == 0x3c);
 
-    // The sound engine calls the replay player makes: the game's Wwise on Windows, the browser viewer's own engine
-    // (MatchLedgerWebWwise) there.
+    // The sound engine calls the replay player makes: the game's Wwise in game, and Wolper's own engine
+    // (MatchLedgerSoundEngine) in the browser viewer and for a saved clip.
     struct Wwise {
         using BankCallback = void (*)(std::uint32_t bank, const void* inMemory, int result, int pool, void* cookie);
 

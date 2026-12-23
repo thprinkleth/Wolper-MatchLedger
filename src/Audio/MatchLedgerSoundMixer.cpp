@@ -1,7 +1,9 @@
-#include "Audio/MatchLedgerWebMixer.h"
+#include "Audio/MatchLedgerSoundMixer.h"
 
+#ifndef _WIN32
 #include <emscripten/emscripten.h>
 #include <emscripten/webaudio.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -10,21 +12,25 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <numbers>
+#include <numeric>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-// MatchLedgerWebMixer.js.
+#ifndef _WIN32
+// MatchLedgerSoundMixer.js.
 extern "C" {
 void ml_mixer_keep_file(std::uint32_t medium, const std::uint8_t* bytes, std::size_t size);
 void ml_mixer_decode(std::uint32_t medium);
 void ml_mixer_resume_on_input(EMSCRIPTEN_WEBAUDIO_T context);
 void ml_mixer_pcm_filled(std::uint32_t medium, int ok);
 }
+#endif
 
-namespace MatchLedger::WebMixer {
+namespace MatchLedger::SoundMixer {
 
     namespace {
 
@@ -32,9 +38,6 @@ namespace MatchLedger::WebMixer {
         constexpr int MostVoices = 256;
         constexpr std::uint32_t QueueSize = 8192;
         constexpr std::size_t MostWaiting = 65536;
-        // The browser resamples the mix to the speakers' rate; the game's sounds are mostly 48 kHz, so most play
-        // sample for sample.
-        constexpr int AskedRate = 48000;
         // A voice's settings follow a change over this time, as WebAudio's setTargetAtTime did.
         constexpr float Follow = 0.02f;
         // A voice cut or started mid-waveform clicks; Wwise fades it over a few milliseconds instead.
@@ -42,8 +45,6 @@ namespace MatchLedger::WebMixer {
         // A voice that starts later than this, as one whose sound was still being decoded, starts as far into its
         // sound as it would be by now; one that starts sooner plays from its beginning, keeping its attack.
         constexpr float LateStart = 0.02f;
-        // The page plays the game's mix at the game's own 100%, which is far louder than a page should be.
-        constexpr float OutputGain = 0.2f;
         // Wwise's filter amounts of 0 are no filter at all, rather than one at 20 kHz or 17 Hz.
         constexpr float NoLowCut = 20000.0f;
         constexpr float NoHighCut = 17.0f;
@@ -84,9 +85,9 @@ namespace MatchLedger::WebMixer {
         std::atomic<std::uint32_t> endedRead{0};
         std::atomic<std::int64_t> framesDone{0};
         std::atomic<float> speed{1.0f};
-        std::atomic<int> outputRate{AskedRate};
+        std::atomic<int> outputRate{SampleRate};
 
-        // --- The audio thread ---
+        // --- The audio thread, which on Windows is the caller's own ---
 
         using Vec3 = std::array<float, 3>;
 
@@ -347,13 +348,7 @@ namespace MatchLedger::WebMixer {
             return true;
         }
 
-        bool Process(int, const AudioSampleFrame*, int outputCount, AudioSampleFrame* outputs, int, const AudioParamFrame*, void*) {
-            if (outputCount < 1 || outputs[0].numberOfChannels < 2) return true;
-            const int count = outputs[0].samplesPerChannel;
-            float* left = outputs[0].data;
-            float* right = left + count;
-            std::fill_n(left, count * outputs[0].numberOfChannels, 0.0f);
-
+        void MixInto(float* left, float* right, int count) {
             const std::int64_t now = framesDone.load(std::memory_order_relaxed);
             const std::uint32_t written = queueWritten.load(std::memory_order_acquire);
             std::uint32_t read = queueRead.load(std::memory_order_relaxed);
@@ -366,11 +361,23 @@ namespace MatchLedger::WebMixer {
             for (std::size_t slot = 0; slot < slots.size(); ++slot) {
                 if (slots[slot].playing && !Render(slots[slot], left, right, count, now, follow, playSpeed)) End(slot);
             }
+            framesDone.store(now + count, std::memory_order_release);
+        }
+
+#ifndef _WIN32
+        bool Process(int, const AudioSampleFrame*, int outputCount, AudioSampleFrame* outputs, int, const AudioParamFrame*, void*) {
+            // The page plays the game's mix at the game's own 100%, which is far louder than a page should be.
+            constexpr float OutputGain = 0.2f;
+            if (outputCount < 1 || outputs[0].numberOfChannels < 2) return true;
+            const int count = outputs[0].samplesPerChannel;
+            float* left = outputs[0].data;
+            std::fill_n(left, count * outputs[0].numberOfChannels, 0.0f);
+            MixInto(left, left + count, count);
             for (int i = 0; i < 2 * count; ++i)
                 left[i] *= OutputGain;
-            framesDone.store(now + count, std::memory_order_release);
             return true;
         }
+#endif
 
         // --- The main thread ---
 
@@ -394,12 +401,17 @@ namespace MatchLedger::WebMixer {
             Play play;
         };
 
-        EMSCRIPTEN_WEBAUDIO_T context = 0;
-        bool ready = false;
+        // The first is taken from the end.
+        std::vector<int> EverySlot() {
+            std::vector<int> every(MostVoices);
+            std::iota(every.rbegin(), every.rend(), 0);
+            return every;
+        }
+
         std::unordered_map<std::uint32_t, Sound> sounds;
         std::unordered_map<int, Started> voices;
         std::array<int, MostVoices> slotVoice{};
-        std::vector<int> freeSlots;
+        std::vector<int> freeSlots = EverySlot();
         std::vector<int> endedHere;
         std::deque<Command> overflow;
         std::size_t decodedBytes = 0;
@@ -454,8 +466,8 @@ namespace MatchLedger::WebMixer {
             Send(command);
         }
 
-        // Decoded sounds past the budget that nothing plays are dropped, the longest unheard first; the page keeps
-        // their files and decodes them again when they play.
+        // Decoded sounds past the budget that nothing plays are dropped, the longest unheard first, and decoded again
+        // when they play: the page keeps their files.
         void Trim() {
             if (decodedBytes <= DecodedBudget) return;
             std::vector<std::pair<std::uint64_t, std::uint32_t>> idle;
@@ -471,6 +483,15 @@ namespace MatchLedger::WebMixer {
                 sound = {};
             }
         }
+
+#ifdef _WIN32
+        // Nothing has to be up before a voice can play.
+        bool Begin() {
+            return true;
+        }
+#else
+        EMSCRIPTEN_WEBAUDIO_T context = 0;
+        bool ready = false;
 
         void WhenNodeMade(EMSCRIPTEN_WEBAUDIO_T, bool success, void*) {
             if (!success) {
@@ -493,20 +514,76 @@ namespace MatchLedger::WebMixer {
             emscripten_create_wasm_audio_worklet_processor_async(context, &processor, WhenNodeMade, nullptr);
         }
 
-        void Begin() {
-            if (context) return;
-            const EmscriptenWebAudioCreateAttributes attributes{.latencyHint = "balanced", .sampleRate = AskedRate};
+        // Starts the output at the first call; true once a voice can play.
+        bool Begin() {
+            if (context) return ready && emscripten_audio_context_state(context) == AUDIO_CONTEXT_STATE_RUNNING;
+            const EmscriptenWebAudioCreateAttributes attributes{.latencyHint = "balanced", .sampleRate = SampleRate};
             context = emscripten_create_audio_context(&attributes);
             outputRate.store(emscripten_audio_context_sample_rate(context), std::memory_order_relaxed);
             ml_mixer_resume_on_input(context);
-            for (int slot = MostVoices - 1; slot >= 0; --slot)
-                freeSlots.push_back(slot);
             constexpr std::uint32_t StackSize = 64 * 1024;
             void* stack = std::aligned_alloc(16, StackSize);
             emscripten_start_wasm_audio_worklet_thread_async(context, stack, StackSize, WhenWorkletStarted, nullptr);
+            return false;
         }
+#endif
 
     } // namespace
+
+#ifdef _WIN32
+    double Now() {
+        return static_cast<double>(framesDone.load(std::memory_order_relaxed)) / SampleRate;
+    }
+
+    bool Has(std::uint32_t medium) {
+        const auto found = sounds.find(medium);
+        return found != sounds.end() && (found->second.decoded || found->second.failed);
+    }
+
+    void PutSamples(std::uint32_t medium, std::span<const std::uint8_t> samples, int channels, int rate) {
+        // Before this one is in, which nothing plays yet.
+        Trim();
+        Sound& sound = sounds[medium];
+        sound.used = ++useCount;
+        sound.pcm = samples.empty() ? nullptr : static_cast<float*>(std::malloc(samples.size()));
+        if (!sound.pcm) {
+            sound.failed = true;
+            return;
+        }
+        std::memcpy(sound.pcm, samples.data(), samples.size());
+        sound.frames = static_cast<std::uint32_t>(samples.size() / (channels * sizeof(float)));
+        sound.channels = channels;
+        sound.rate = rate;
+        sound.decoded = true;
+        decodedBytes += samples.size();
+    }
+
+    void Render(float* left, float* right, int count) {
+        std::fill_n(left, count, 0.0f);
+        std::fill_n(right, count, 0.0f);
+        MixInto(left, right, count);
+    }
+
+    void Reset() {
+        for (const auto& [medium, sound] : sounds)
+            std::free(sound.pcm);
+        sounds.clear();
+        voices.clear();
+        slotVoice = {};
+        freeSlots = EverySlot();
+        endedHere.clear();
+        overflow.clear();
+        decodedBytes = 0;
+        slots = {};
+        listener = {};
+        queueRead.store(queueWritten.load());
+        endedRead.store(endedWritten.load());
+        framesDone.store(0);
+    }
+#else
+    double Now() {
+        return emscripten_get_now() / 1000.0;
+    }
 
     void PutMedium(std::uint32_t medium, std::span<const std::uint8_t> bytes) {
         if (!bytes.empty()) {
@@ -518,11 +595,12 @@ namespace MatchLedger::WebMixer {
         for (const int id : std::exchange(sound.waiting, {}))
             EndHere(id);
     }
+#endif
 
     void Start(int id, const Play& play) {
-        Begin();
+        const bool canPlay = Begin();
         Sound& sound = sounds[play.medium];
-        if (!ready || emscripten_audio_context_state(context) != AUDIO_CONTEXT_STATE_RUNNING || freeSlots.empty() || sound.failed) {
+        if (!canPlay || freeSlots.empty() || sound.failed) {
             endedHere.push_back(id);
             return;
         }
@@ -537,8 +615,10 @@ namespace MatchLedger::WebMixer {
             SendStart(voice, sound);
             return;
         }
+#ifndef _WIN32
         sound.waiting.push_back(id);
         if (!std::exchange(sound.asked, true)) ml_mixer_decode(play.medium);
+#endif
     }
 
     void Update(int id, const Mix& mix) {
@@ -612,12 +692,13 @@ namespace MatchLedger::WebMixer {
         speed.store(rate, std::memory_order_relaxed);
     }
 
-} // namespace MatchLedger::WebMixer
+} // namespace MatchLedger::SoundMixer
 
-// The page's decoder (MatchLedgerWebMixer.js) asks for room for a decoded sound, planar, then says whether it filled
+#ifndef _WIN32
+// The page's decoder (MatchLedgerSoundMixer.js) asks for room for a decoded sound, planar, then says whether it filled
 // it. No room means it has nothing to fill.
 extern "C" EMSCRIPTEN_KEEPALIVE float* ml_mixer_pcm_room(std::uint32_t medium, std::uint32_t frames, int channels, int rate) {
-    using namespace MatchLedger::WebMixer;
+    using namespace MatchLedger::SoundMixer;
     Sound& sound = sounds[medium];
     if (sound.decoded || sound.pcm) return nullptr;
     sound.pcm = static_cast<float*>(std::malloc(std::size_t{frames} * channels * sizeof(float)));
@@ -629,7 +710,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE float* ml_mixer_pcm_room(std::uint32_t medium, s
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void ml_mixer_pcm_filled(std::uint32_t medium, int ok) {
-    using namespace MatchLedger::WebMixer;
+    using namespace MatchLedger::SoundMixer;
     Sound& sound = sounds[medium];
     if (sound.decoded) return;
     sound.asked = false;
@@ -649,3 +730,4 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ml_mixer_pcm_filled(std::uint32_t medium, i
     }
     Trim();
 }
+#endif

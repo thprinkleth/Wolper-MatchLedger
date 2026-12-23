@@ -25,6 +25,7 @@ namespace MatchLedger::VideoFile {
     struct Writer::Shared {
         std::filesystem::path file;
         Format format;
+        OpenSound openSound;
         std::mutex mutex;
         std::condition_variable wake;
         std::deque<std::vector<std::uint8_t>> waiting;
@@ -39,6 +40,7 @@ namespace MatchLedger::VideoFile {
         // Megabytes of pictures waiting for the encoder, or two pictures where one is larger.
         constexpr std::size_t MostWaitingBytes = 48 * 1024 * 1024;
         constexpr LONGLONG TicksPerSecond = 10'000'000;
+        constexpr UINT32 SoundChannels = 2;
 
         std::size_t PictureBytes(const Format& format) {
             return static_cast<std::size_t>(format.width) * static_cast<std::size_t>(format.height) * 3 / 2;
@@ -62,8 +64,42 @@ namespace MatchLedger::VideoFile {
             return result;
         }
 
+        HRESULT SetSoundBasics(IMFMediaType* type, const GUID& subtype) {
+            HRESULT result = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+            if (SUCCEEDED(result)) result = type->SetGUID(MF_MT_SUBTYPE, subtype);
+            if (SUCCEEDED(result)) result = type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, SoundRate);
+            if (SUCCEEDED(result)) result = type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, SoundChannels);
+            if (SUCCEEDED(result)) result = type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+            return result;
+        }
+
+        HRESULT AddSound(IMFSinkWriter* sink, std::uint32_t bitsPerSecond, DWORD& stream) {
+            ComPtr<IMFMediaType> encoded;
+            HRESULT result = MFCreateMediaType(&encoded);
+            if (SUCCEEDED(result)) result = SetSoundBasics(encoded.Get(), MFAudioFormat_AAC);
+            if (SUCCEEDED(result)) result = encoded->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bitsPerSecond / 8);
+            if (SUCCEEDED(result)) result = sink->AddStream(encoded.Get(), &stream);
+            if (FAILED(result)) return result;
+
+            constexpr UINT32 FrameBytes = SoundChannels * sizeof(std::int16_t);
+            ComPtr<IMFMediaType> samples;
+            result = MFCreateMediaType(&samples);
+            if (SUCCEEDED(result)) result = SetSoundBasics(samples.Get(), MFAudioFormat_PCM);
+            if (SUCCEEDED(result)) result = samples->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, FrameBytes);
+            if (SUCCEEDED(result)) result = samples->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SoundRate * FrameBytes);
+            if (SUCCEEDED(result)) result = sink->SetInputMediaType(stream, samples.Get(), nullptr);
+            return result;
+        }
+
+        struct Sink {
+            ComPtr<IMFSinkWriter> writer;
+            DWORD pictures = 0;
+            DWORD sound = 0;
+        };
+
         // Media Foundation's writer for one file, with the graphics card's encoder when `hardware`.
-        HRESULT OpenSink(const std::filesystem::path& path, const Format& format, bool hardware, ComPtr<IMFSinkWriter>& sink, DWORD& stream) {
+        HRESULT OpenSink(const std::filesystem::path& path, const Format& format, bool withSound, bool hardware, Sink& opened) {
+            auto& [sink, stream, sound] = opened;
             ComPtr<IMFAttributes> attributes;
             HRESULT result = MFCreateAttributes(&attributes, 3);
             if (FAILED(result)) return result;
@@ -100,28 +136,30 @@ namespace MatchLedger::VideoFile {
             result = sink->SetInputMediaType(stream, pictures.Get(), encoding.Get());
             // An encoder that takes none of these settings still encodes.
             if (FAILED(result)) result = sink->SetInputMediaType(stream, pictures.Get(), nullptr);
+            if (SUCCEEDED(result) && withSound) result = AddSound(sink.Get(), format.soundBitsPerSecond, sound);
             if (FAILED(result)) return result;
             return sink->BeginWriting();
         }
 
-        HRESULT WritePicture(IMFSinkWriter* sink, DWORD stream, const Format& format, const std::vector<std::uint8_t>& picture, int frame) {
-            const auto bytes = static_cast<DWORD>(picture.size());
+        // A picture, or the sound that goes with it.
+        HRESULT Write(IMFSinkWriter* sink, DWORD stream, std::span<const std::byte> content, int frame, int framesPerSecond) {
+            const auto bytes = static_cast<DWORD>(content.size());
             ComPtr<IMFMediaBuffer> buffer;
             HRESULT result = MFCreateMemoryBuffer(bytes, &buffer);
             if (FAILED(result)) return result;
             BYTE* data = nullptr;
             result = buffer->Lock(&data, nullptr, nullptr);
             if (FAILED(result)) return result;
-            std::memcpy(data, picture.data(), bytes);
+            std::memcpy(data, content.data(), bytes);
             buffer->Unlock();
             buffer->SetCurrentLength(bytes);
 
             ComPtr<IMFSample> sample;
             result = MFCreateSample(&sample);
             if (SUCCEEDED(result)) result = sample->AddBuffer(buffer.Get());
-            const LONGLONG at = TimeOfFrame(frame, format.framesPerSecond);
+            const LONGLONG at = TimeOfFrame(frame, framesPerSecond);
             if (SUCCEEDED(result)) result = sample->SetSampleTime(at);
-            if (SUCCEEDED(result)) result = sample->SetSampleDuration(TimeOfFrame(frame + 1, format.framesPerSecond) - at);
+            if (SUCCEEDED(result)) result = sample->SetSampleDuration(TimeOfFrame(frame + 1, framesPerSecond) - at);
             if (SUCCEEDED(result)) result = sink->WriteSample(stream, sample.Get());
             return result;
         }
@@ -129,14 +167,17 @@ namespace MatchLedger::VideoFile {
         // The pictures as they come, until the last or a cancel. True for a whole file.
         template<class SharedState>
         bool WriteAll(SharedState& shared, const std::filesystem::path& path) {
-            ComPtr<IMFSinkWriter> sink;
-            DWORD stream = 0;
-            if (FAILED(OpenSink(path, shared.format, true, sink, stream))) {
-                sink.Reset();
+            const int rate = shared.format.framesPerSecond;
+            const bool withSound = shared.openSound != nullptr;
+            Sink sink;
+            if (FAILED(OpenSink(path, shared.format, withSound, true, sink))) {
+                sink = {};
                 DeleteFileW(path.c_str());
-                if (FAILED(OpenSink(path, shared.format, false, sink, stream))) return false;
+                if (FAILED(OpenSink(path, shared.format, withSound, false, sink))) return false;
             }
 
+            const NextSamples nextSamples = withSound ? shared.openSound() : NextSamples{};
+            std::vector<std::int16_t> samples;
             for (int frame = 0;; ++frame) {
                 std::vector<std::uint8_t> picture;
                 {
@@ -148,12 +189,18 @@ namespace MatchLedger::VideoFile {
                     shared.waiting.pop_front();
                 }
 
-                if (FAILED(WritePicture(sink.Get(), stream, shared.format, picture, frame))) return false;
+                if (FAILED(Write(sink.writer.Get(), sink.pictures, std::as_bytes(std::span(picture)), frame, rate))) return false;
+                if (withSound) {
+                    const auto samplesBefore = [rate](int picture) { return static_cast<std::size_t>(picture) * SoundRate / rate; };
+                    samples.resize((samplesBefore(frame + 1) - samplesBefore(frame)) * SoundChannels);
+                    nextSamples(samples);
+                    if (FAILED(Write(sink.writer.Get(), sink.sound, std::as_bytes(std::span(samples)), frame, rate))) return false;
+                }
                 shared.written.store(frame + 1, std::memory_order_relaxed);
                 std::lock_guard lock(shared.mutex);
                 shared.spare.push_back(std::move(picture));
             }
-            return SUCCEEDED(sink->Finalize());
+            return SUCCEEDED(sink.writer->Finalize());
         }
 
         template<class SharedState>
@@ -186,11 +233,12 @@ namespace MatchLedger::VideoFile {
 
     } // namespace
 
-    std::unique_ptr<Writer> Writer::Start(const std::filesystem::path& file, const Format& format) {
+    std::unique_ptr<Writer> Writer::Start(const std::filesystem::path& file, const Format& format, OpenSound openSound) {
         if (format.width <= 0 || format.height <= 0 || format.width % 2 || format.height % 2 || format.framesPerSecond <= 0) return nullptr;
         auto shared = std::make_shared<Shared>();
         shared->file = file;
         shared->format = format;
+        shared->openSound = std::move(openSound);
         bool running = false;
         if (!LaunchPinnedWorker(running, [shared] { Run(*shared); }, THREAD_PRIORITY_BELOW_NORMAL)) return nullptr;
         return std::unique_ptr<Writer>(new Writer(std::move(shared)));

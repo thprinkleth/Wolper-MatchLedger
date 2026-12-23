@@ -1,4 +1,4 @@
-// The page's half of MatchLedgerWebMixer.cpp, on its main thread: keeps each sound file as the game-file reader made
+// The page's half of MatchLedgerSoundMixer.cpp, on its main thread: keeps each sound file as the game-file reader made
 // it (Ogg Vorbis or WAV), outside the viewer's memory, and decodes one when the mixer asks, at the sound's own sample
 // rate, into the viewer's memory. A sound of more than two channels is mixed down as WebAudio mixes for two speakers.
 

@@ -16,6 +16,7 @@
 #include <ctime>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -24,6 +25,7 @@
 
 #include "Assets/MatchLedgerChampionAssets.h"
 #include "Assets/MatchLedgerGameFiles.h"
+#include "Audio/MatchLedgerSoundPlayer.h"
 #include "FightView/MatchLedgerD3D11Util.h"
 #include "FightView/MatchLedgerKillcamLayer.h"
 #include "Product/MatchLedgerQuality.h"
@@ -74,6 +76,12 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return {s.finishedAt, s.session, s.matchId};
         }
 
+        // Where a picture's sound is heard from, and through whose ears.
+        struct Ears {
+            SoundPlayer::Listener listener;
+            SoundPlayer::Hearing hearing;
+        };
+
         struct Clip {
             Stage stage = Stage::Idle;
             bool sheetOpen = false;
@@ -107,6 +115,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             // Pictures drawn in each of the game's frames, as many as its frame time leaves room for.
             int atOnce = 1;
             std::unique_ptr<VideoFile::Writer> writer;
+            // One for each picture, set before the picture goes to the writer, whose thread reads it only then.
+            std::shared_ptr<std::vector<Ears>> ears;
             std::vector<std::uint8_t> readInto;
             std::filesystem::path file;
             std::uintmax_t bytes = 0;
@@ -245,6 +255,11 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return static_cast<std::uint32_t>(Usual * std::pow(height / 1080.0, 1.7) * std::pow(framesPerSecond / 60.0, 0.7));
         }
 
+        // Under a limit the picture needs the bits more.
+        std::uint32_t SoundBits(const ClipSettings& settings) {
+            return settings.underLimit ? 96'000 : 192'000;
+        }
+
         // An encoder keeps to its rate only over a while. Measured, a file has the bits of up to this many seconds.
         double SecondsOfBits(double seconds) {
             return seconds + (std::min)(seconds / 8, 0.75);
@@ -262,7 +277,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             Saved saved{height, rate, CleanBits(height, rate)};
             if (!settings.underLimit) return saved;
 
-            const double allowed = settings.limit * MebiByte * 8 * ShareOfLimit / SecondsOfBits(seconds);
+            const double allowed = (std::max)(0.0, settings.limit * MebiByte * 8 * ShareOfLimit / SecondsOfBits(seconds) - SoundBits(settings));
             const auto fair = [allowed](const Saved& each) { return allowed >= (std::min)(static_cast<double>(each.bitsPerSecond), each.PixelsPerSecond() * FairBitsPerPixel); };
             const auto reduceTo = [&](int smaller, int slower) {
                 if (!fair(saved)) saved = {(std::min)(height, smaller), (std::min)(rate, slower), CleanBits((std::min)(height, smaller), (std::min)(rate, slower)), true};
@@ -277,8 +292,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         // The most it comes to: a quiet picture has too little in it to use all its bits.
-        double MostBytes(const Saved& saved, double seconds) {
-            return saved.bitsPerSecond / 8.0 * SecondsOfBits(seconds);
+        double MostBytes(const ClipSettings& settings, const Saved& saved, double seconds) {
+            return (saved.bitsPerSecond + SoundBits(settings)) / 8.0 * SecondsOfBits(seconds);
         }
 
         std::string FileStem(const Snapshot& s, int watching, double from) {
@@ -582,6 +597,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             }
 
             clip.fades = std::move(fades);
+            (*clip.ears)[static_cast<std::size_t>(number)] = {ListenerOf(clip.picture), EyesHearing(s, clip.picture)};
             Composite(s, drawn, {number, place});
             return true;
         }
@@ -624,6 +640,19 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             UiFeedback::Play(UiFeedback::Sound::Confirm);
         }
 
+        // None for a match recorded without its players' movements.
+        VideoFile::OpenSound SoundOf(std::shared_ptr<const Snapshot> match, std::shared_ptr<const std::vector<Ears>> ears, double from) {
+            static_assert(VideoFile::SoundRate == SoundPlayer::Rendering::SampleRate);
+            if (!match->streams) return {};
+            return [match = std::move(match), ears = std::move(ears), from]() -> VideoFile::NextSamples {
+                const auto rendering = std::make_shared<SoundPlayer::Rendering>(*match->streams, EyesHearing(*match, {}).recorder, from);
+                return [match, ears, rendering, picture = std::size_t{0}](std::span<std::int16_t> samples) mutable {
+                    const Ears& heard = (*ears)[picture++];
+                    rendering->Next(heard.listener, heard.hearing, samples);
+                };
+            };
+        }
+
         void Start() {
             const Snapshot& s = *clip.match;
             const ClipSettings settings = ClipExportSettings();
@@ -656,7 +685,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 return;
             }
 
-            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, saved.bitsPerSecond});
+            clip.ears = std::make_shared<std::vector<Ears>>(static_cast<std::size_t>(clip.frames));
+            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, saved.bitsPerSecond, SoundBits(settings)}, SoundOf(clip.match, clip.ears, clip.from));
             if (!clip.writer) {
                 Fail("The video file could not be started.");
                 return;
@@ -1100,7 +1130,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const float height = ImGui::GetFrameHeight();
             const float textY = std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f);
 
-            const std::string picture = std::to_string(saved.height) + "p, " + std::to_string(saved.framesPerSecond) + " fps", fileSize = "up to " + SizeText(MostBytes(saved, seconds));
+            const std::string picture = std::to_string(saved.height) + "p, " + std::to_string(saved.framesPerSecond) + " fps", fileSize = "up to " + SizeText(MostBytes(settings, saved, seconds));
 
             // The two that end it, at the right.
             const std::string tooLong = saved.fits ? std::string{} : "Too long for " + std::to_string(settings.limit) + " MiB";
@@ -1110,7 +1140,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             ImGui::BeginDisabled(blocked != nullptr);
             const bool exported = UiWidgets::Button("Export clip", {0, height}, UiWidgets::ButtonKind::Primary);
             ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(blocked ? blocked : (picture + ", " + fileSize + "\nSaved without sound in Videos\\Wolper").c_str());
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(blocked ? blocked : (picture + ", " + fileSize + "\nSaved in Videos\\Wolper").c_str());
             right -= ImGui::GetStyle().ItemSpacing.x + UiWidgets::ButtonWidth("Cancel");
             ImGui::SetCursorScreenPos({right, at.y});
             const bool cancelled = UiWidgets::Button("Cancel", {0, height});
