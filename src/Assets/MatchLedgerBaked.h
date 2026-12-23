@@ -19,7 +19,7 @@ namespace MatchLedger::Baked {
     // Raised whenever a load would make something else of the same game files than it did, or a kept struct's fields
     // change places: what was kept until then is left behind. A field added, taken out or made another type needs no
     // raise, as each type is kept under its shape (Blob::Shape).
-    inline constexpr std::uint32_t Edition = 6;
+    inline constexpr std::uint32_t Edition = 7;
 
     namespace Detail {
         template<typename T>

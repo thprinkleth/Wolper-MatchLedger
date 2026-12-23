@@ -302,7 +302,7 @@ namespace MatchLedger::Ui {
             const ImVec2 size = area.GetSize(), pixels = inPlaceOfWorld ? KillcamLayer::TargetSize() : size;
             if (!killcam.pictureTaken || FightView::NewPictureDue()) {
                 killcam.pictureTaken = true;
-                killcam.picture = TakePicture(s, fight, FightEvents(s, fight), killcam.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, killcam.clock, KillcamEyes(s, tracks), killcam.pictureShows);
+                killcam.picture = TakePicture(s, fight, killcam.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, killcam.clock, KillcamEyes(s, tracks), killcam.pictureShows);
             }
 
             const FightPicture& picture = killcam.picture;

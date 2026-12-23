@@ -745,9 +745,10 @@ namespace MatchLedger::ChampionAssets {
         // By the equip slot whose ring events are the device's: table slots 500, 502 and 998 are equipped at EQP_SUPPORT_2,
         // EQP_SUPPORT_3 and EQP_SUPPORT (12, 14, 18).
         std::map<std::uint8_t, SupportDevice> support;
-        // What the champion shows for as long as they live: rows of their own assemblies in the display groups WhileAlive
-        // and AlwaysOn for no slot (TgPawn's FxActivateGroupSelf), as the ring around Grover that his healing reaches.
-        std::vector<AbilityEffect> alive;
+        // What the champion shows for as long as they live, as the ring around Grover that his healing reaches, and on their
+        // dead body too, as Bomb King's glow: rows of their own assemblies in the display groups WhileAlive and AlwaysOn for
+        // no slot (TgPawn's FxActivateGroupSelf).
+        std::vector<AbilityEffect> alive, always;
         // What the held weapon shows in third person, each when its heldWhen says, on its worn mesh's sockets: on a posed model only.
         std::vector<AbilityEffect> held;
         // What each ability turns on on the first-person held model, by ability as bySlot, on Hands::sockets.

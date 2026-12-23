@@ -1028,7 +1028,7 @@ namespace MatchLedger::Ui {
                 const bool intro = PlayIntroStep(s, fight);
                 const int pictureEyes = fightPicture.heardThrough ? fightPicture.heardThrough : fightPicture.watching;
                 if (!intro && (newFight || pictureEyes != fightWatching || FightView::NewPictureDue())) {
-                    TakeFightPicture(s, fight, events);
+                    TakeFightPicture(s, fight);
                 } else {
                     ++FightProbe::Current().counts.held;
                 }

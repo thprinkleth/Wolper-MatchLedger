@@ -297,6 +297,7 @@ namespace MatchLedger::FightAim {
     }
 
     std::optional<Aim> FacingAt(const FightPose::Track& track, double time) {
+        if (track.fall) time = (std::min)(time, track.fall->killedAt);
         if (track.own) return Recorded(track, time);
         const auto& aims = track.aims;
         // The points hold the pawn's own turn.
@@ -321,6 +322,7 @@ namespace MatchLedger::FightAim {
     }
 
     std::optional<Aim> At(const FightPose::Track& track, double time) {
+        if (track.fall) time = (std::min)(time, track.fall->killedAt);
         const auto recorded = Recorded(track, time);
         if (!recorded) return std::nullopt;
         // The recording player's own aim is their controller's, exact and many times a second, while their shots go

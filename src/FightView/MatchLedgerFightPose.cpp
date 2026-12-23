@@ -1381,7 +1381,55 @@ namespace MatchLedger::FightPose {
         using namespace Detail;
     } // namespace
 
+    double Fall::LandsAt() const {
+        return killedAt + std::sqrt(2 * drop / Gravity);
+    }
+
+    Position Fall::At(double time) const {
+        const double since = (std::max)(time - killedAt, 0.0);
+        return {from.x, from.y, from.z - (std::min)(Gravity * since * since / 2, drop)};
+    }
+
+    namespace {
+        // Someone killed, from then on.
+        Stand ChooseDead(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, double lead) {
+            const Fall& fall = *track.fall;
+            const TrackRecord& last = track.points.back();
+            const Stance& stance = StanceAt(model.moves, last);
+            const double landsAt = fall.LandsAt();
+            if (time >= landsAt && stance.death >= 0) {
+                const Clips& clips = *model.clips;
+                Pose pose;
+                pose.swappedWeapon = &stance == &model.moves.swapped;
+                pose.dying = true;
+                pose.Add({stance.death, (std::min)(static_cast<float>(time - landsAt), LastFrame(SecondsOf(clips, stance.death)))});
+                HideScaled(pose, clips, model.moves.scales);
+                return {pose, yaw};
+            }
+
+            // Points of the fall and of standing after it, on from theirs, and one ahead of the moment as in any track.
+            constexpr double FallStep = 0.1;
+            constexpr double StandStep = 0.5;
+            std::vector<TrackRecord> points(track.points.begin(), track.points.end());
+            for (double at = fall.killedAt, step = 0; at < time + step; at += step) {
+                const bool falls = at < landsAt;
+                const Position place = fall.At(at);
+                points.push_back({static_cast<float>(at), static_cast<float>(place.x), static_cast<float>(place.y), static_cast<float>(place.z), last.yaw, last.pitch, (last.flags & TrackActiveQ) | (falls ? TrackFalling : 0)});
+                step = falls ? FallStep : StandStep;
+            }
+            std::vector<float> travelled(track.travelled.begin(), track.travelled.end());
+            travelled.resize(points.size(), travelled.back());
+            Track onwards = track;
+            onwards.points = points;
+            onwards.travelled = travelled;
+            onwards.fall.reset();
+            return Choose(model, onwards, doings, player, time, yaw, pitch, nullptr, lead);
+        }
+    } // namespace
+
     Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote, double lead) {
+        if (track.fall && time >= track.fall->killedAt) return ChooseDead(model, track, doings, player, time, yaw, pitch, lead);
+
         const auto clock = static_cast<float>(time);
         const TrackRecord* now = PointAt(track, time);
         if (!now || Polymorphed(*now)) return {{}, yaw};
@@ -1581,18 +1629,6 @@ namespace MatchLedger::FightPose {
         else if (chain.hold >= 0)
             AddLooped(pose, clips, chain.hold, since - lead);
         HideScaled(pose, clips, model.moves.scales);
-        return pose;
-    }
-
-    Pose Dying(const ChampionAssets::Model& model, const Track& track, double clock, double killedAt) {
-        const TrackRecord* last = PointAt(track, killedAt);
-        const Stance& stance = last ? StanceAt(model.moves, *last) : model.moves.stance;
-        Pose pose;
-        pose.swappedWeapon = &stance == &model.moves.swapped;
-        pose.dying = true;
-        if (stance.death < 0 || clock < killedAt) return pose;
-        const auto since = static_cast<float>(clock - killedAt);
-        if (since < SecondsOf(*model.clips, stance.death)) pose.Add({stance.death, since});
         return pose;
     }
 

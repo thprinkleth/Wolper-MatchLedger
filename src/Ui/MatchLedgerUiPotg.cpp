@@ -1243,29 +1243,39 @@ namespace MatchLedger::Ui::Detail {
             return 1 - up * up * (3 - 2 * up);
         }
 
+        // Whether a body comes within `room` of a place: its pawn's cylinder (PenetratedBy's). Nothing over one that lies dead
+        // is near it.
+        bool BodyWithin(const FightView::Actor& actor, const Position& at, double room) {
+            constexpr double Radius = 35;
+            constexpr double HalfHeight = 70;
+            constexpr double LyingHeight = 40;
+            const double overFeet = at.z - actor.where.z + HalfHeight;
+            const double top = actor.pose.dying ? LyingHeight : 2 * HalfHeight + room;
+            return overFeet > -room && overFeet < top && std::hypot(actor.where.x - at.x, actor.where.y - at.y) < Radius + room;
+        }
+
         FightPicture DirectedPicture(const Snapshot& s, const Fight& fight, BarFades& fades, const DirectedShot& shot, double clock, int player, const std::map<int, FightPose::Track>& tracks, bool mayLoad) {
             const FightView::Camera& camera = *shot.camera;
-            FightPicture picture = TakePicture(s, fight, FightEvents(s, fight), fades, camera, clock, 0, mayLoad, player);
-            // Nobody else stands in the lens or between it and whom it frames: anyone whose pawn cylinder (PenetratedBy's)
-            // comes within Room of the lens, or of the line from it to the player or their opponent short of them. The
-            // player's own body goes once the lens is within OwnRoom of it, on its way into their head.
-            constexpr double Room = 50, OwnRoom = 25, Radius = 35, HalfHeight = 70, ShortOf = 0.9;
+            FightPicture picture = TakePicture(s, fight, fades, camera, clock, 0, mayLoad, player);
+            // Nobody else is in the lens or between it and whom it frames: anyone whose body comes within Room of the lens, or
+            // of the line from it to the player or their opponent short of them. The player's own body goes once the lens is
+            // within OwnRoom of it, on its way into their head.
+            constexpr double Room = 50, OwnRoom = 25, ShortOf = 0.9;
             const Position lens = FightView::EyeOf(camera);
             std::vector<Position> framed;
             for (const auto& actor : picture.actors)
                 if (actor.player == player || (shot.opponent && actor.player == shot.opponent)) framed.push_back(actor.where);
-            const auto within = [](const Position& at, const Position& to, double room) { return std::abs(at.z - to.z) < HalfHeight + room && std::hypot(at.x - to.x, at.y - to.y) < Radius + room; };
             const auto inTheWay = [&](const FightView::Actor& actor) {
-                if (actor.player == player) return shot.toEyes && within(actor.where, lens, OwnRoom);
+                if (actor.player == player) return shot.toEyes && BodyWithin(actor, lens, OwnRoom);
                 if (shot.opponent && actor.player == shot.opponent) return false;
                 const Position& at = actor.where;
-                if (within(at, lens, Room)) return true;
+                if (BodyWithin(actor, lens, Room)) return true;
                 for (const Position& subject : framed) {
                     const double dx = subject.x - lens.x, dy = subject.y - lens.y, dz = subject.z - lens.z, length = dx * dx + dy * dy + dz * dz;
                     if (length <= 0) continue;
                     const double along = ((at.x - lens.x) * dx + (at.y - lens.y) * dy + (at.z - lens.z) * dz) / length;
                     if (along <= 0 || along >= ShortOf) continue;
-                    if (within(at, {lens.x + dx * along, lens.y + dy * along, lens.z + dz * along}, Room)) return true;
+                    if (BodyWithin(actor, {lens.x + dx * along, lens.y + dy * along, lens.z + dz * along}, Room)) return true;
                 }
                 return false;
             };
@@ -1430,7 +1440,7 @@ namespace MatchLedger::Ui::Detail {
         }
 
         FightPicture RunPicture(const Snapshot& s, PotgShow& show, const Fight& fight, const std::optional<ShotPlace>& place, double clock, double seconds, double run) {
-            constexpr double Grey = 0.45, OwnRoom = 25, Radius = 35, HalfHeight = 70;
+            constexpr double Grey = 0.45, OwnRoom = 25;
             FightView::Camera camera = place ? Framed(*place, 1) : FightView::Camera{};
             const auto smooth = [](double from, double to, double x) {
                 const double t = std::clamp((x - from) / (to - from), 0.0, 1.0);
@@ -1438,9 +1448,9 @@ namespace MatchLedger::Ui::Detail {
             };
 
             camera.desaturation = static_cast<float>(Grey * smooth(0, 0.25, seconds) * (1 - smooth(0.6 * run, run, seconds)));
-            FightPicture picture = TakePicture(s, fight, FightEvents(s, fight), show.barFades, camera, clock, 0, show.pictureShows, show.play->player);
+            FightPicture picture = TakePicture(s, fight, show.barFades, camera, clock, 0, show.pictureShows, show.play->player);
             const Position lens = FightView::EyeOf(camera);
-            std::erase_if(picture.actors, [&](const FightView::Actor& actor) { return std::abs(actor.where.z - lens.z) < HalfHeight + OwnRoom && std::hypot(actor.where.x - lens.x, actor.where.y - lens.y) < Radius + OwnRoom; });
+            std::erase_if(picture.actors, [&](const FightView::Actor& actor) { return BodyWithin(actor, lens, OwnRoom); });
             picture.walkers.clear();
             picture.bars.clear();
             picture.sights.clear();
@@ -1917,7 +1927,7 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
-    bool TakeDirectedPicture(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events) {
+    bool TakeDirectedPicture(const Snapshot& s, const Fight& fight) {
         const PotgShow* show = ListedPlayDirected();
         if (!show) return false;
         const auto tracks = FightTracks(s, fight);
@@ -1928,7 +1938,7 @@ namespace MatchLedger::Ui::Detail {
             return true;
         }
 
-        fightPicture = TakePicture(s, fight, events, fightBarFades, fightCamera, fightClock, fightWatching, fightPictureShows, 0, HandsLoweredAt(shot->hud));
+        fightPicture = TakePicture(s, fight, fightBarFades, fightCamera, fightClock, fightWatching, fightPictureShows, 0, HandsLoweredAt(shot->hud));
         fightPicture.hudShown = shot->hud;
         return true;
     }
@@ -2093,7 +2103,7 @@ namespace MatchLedger::Ui::Detail {
                 potg.picture = DirectedPicture(s, fight, potg.barFades, *shot, clock, play.player, tracks, potg.pictureShows);
             } else {
                 const float hud = shot ? shot->hud : 1;
-                potg.picture = TakePicture(s, fight, FightEvents(s, fight), potg.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud));
+                potg.picture = TakePicture(s, fight, potg.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud));
                 potg.picture.hudShown = hud;
             }
         }

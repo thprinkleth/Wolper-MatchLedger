@@ -227,7 +227,6 @@ namespace MatchLedger::ChampionMoves {
             found.land = FindMove(names, stance, {"jump", "land"});
             FindFire(found, names, stance);
             found.reload = FindFirstMove(names, stance, {{"reload", "start"}, {"reload"}});
-            found.death = FindMove(names, stance, {"death"});
             FindAim(found, names, stance);
             found.stunned = FindMove(names, stance, {"stunned"});
             found.feared = FindMove(names, stance, {"feared"});
@@ -752,6 +751,11 @@ namespace MatchLedger::ChampionMoves {
         if (moreThanRuns && clips.Find(slots.stance.run[0]) >= 0) TakeRuns(moves.stance, slots.stance, [&clips](const std::string& name) { return clips.Find(name); });
         if (const auto* swapped = usual ? SwappedFamily(names, families, usual->first) : nullptr) moves.swapped = ReadStance(names, swapped->first, WithEveryDirection(swapped->second.clips));
         TakeClimb(moves.stance, moves.swapped, clips, slots);
+
+        // By the names the game asks for: TgPawn.GetDeathAnimName's, and TgPawn_Owl's while Strix holds the pistol.
+        moves.stance.death = clips.Find("death");
+        const int withPistol = clips.Find("pistol_death");
+        moves.swapped.death = withPistol >= 0 ? withPistol : moves.stance.death;
 
         moves.soar = {clips.Find("soar_intro"), clips.Find("soar_idle"), clips.Find("soar_run_f"), clips.Find("soar_outro"), clips.Find("soar_bank_cc"), clips.Find("soar_bank_lc"), clips.Find("soar_bank_rc"), clips.Find("soar_bank_cu"), clips.Find("soar_bank_cd")};
         moves.upperBody = clips.FindJoint("spine");
