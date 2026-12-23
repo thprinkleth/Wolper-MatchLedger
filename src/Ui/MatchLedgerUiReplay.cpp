@@ -1678,32 +1678,49 @@ namespace MatchLedger::Ui {
 #endif
             }
 
-            // `last` is where the recording stops the clock, which can come before the play's end.
-            void ReturnFromWatch(double last) {
-                if (watchReturnTo < 0 || PlayIntroRuns()) return;
-                // A frame at the fastest speed moves the clock well under a second.
-                constexpr double Slack = 1;
-                const double end = (std::min)(watchReturnTo, last);
-                const bool ran = fightClock >= end && fightClock <= end + Slack;
-                if (!Flying() || fightClock < watchReturnFrom - Slack || fightClock > end + Slack || (!fightPlaying && !ran)) {
-                    watchReturnTo = -1;
-                    return;
-                }
-                // It waits at its start while the map is read, so none of it runs unseen.
-                if (!fightPictureShows) {
-                    fightClock = watchReturnFrom;
-                    return;
-                }
-                if (!ran) return;
-                watchReturnTo = -1;
+            void GoBackFromWatch() {
                 fightPlaying = false;
                 ClipExport::SuggestEyes(fightWatching);
                 StopWatching();
-                page = watchReturnPage;
+                page = std::exchange(watchReturnPage, -1);
+            }
+
+            // `last` is where the recording stops the clock, which can come before the play's end. `played` says that the
+            // clock ran this frame.
+            void ReturnFromWatch(const Snapshot& s, double last, bool played) {
+                // The opening ends by itself once the view is closed.
+                if (watchReturnPage < 0 || PlayIntroRuns()) return;
+                const bool clipping = ClipExport::Choosing(s) || ClipExport::HasView();
+                if (!Flying()) {
+                    if (ResumesFlying()) return;
+                    // The clip menu and an export go on in the small view.
+                    if (clipping)
+                        watchReturnPage = -1;
+                    else
+                        GoBackFromWatch();
+                    return;
+                }
+                if (watchReturnTo < 0) return;
+                // A frame at the fastest speed moves the clock well under a second.
+                constexpr double Slack = 1;
+                const double end = (std::min)(watchReturnTo, last);
+                if (clipping || fightClock < watchReturnFrom - Slack || fightClock > end + Slack) {
+                    watchReturnTo = -1;
+                    return;
+                }
+                if (played && fightClock >= end) GoBackFromWatch();
+            }
+
+            // The fullscreen view lapses once it is no longer drawn, which one slow frame, as while a map is read, is not.
+            void KeepFlyingThroughSlowFrames() {
+                static int drawnFrame = -2;
+                const int frame = ImGui::GetFrameCount();
+                if (std::exchange(drawnFrame, frame) == frame - 1 && fightFlying.load(std::memory_order_relaxed)) fightFlyingSeen.store(Platform::TickMs(), std::memory_order_relaxed);
             }
 
             // The clock runs here, so everything drawn reads the same moment.
             std::optional<Fight> RunClock(const Snapshot& s, const std::vector<Fight>& fights) {
+                KeepFlyingThroughSlowFrames();
                 auto fight = ResolveFight(s);
                 replayTransportKeys.store(fight.has_value(), std::memory_order_relaxed);
                 if (!fight) return fight;
@@ -1713,7 +1730,9 @@ namespace MatchLedger::Ui {
                 const double now = ReplayFrameSeconds();
                 const double sinceDrawn = now - fightClockDrawnAt;
                 fightClockDrawnAt = now;
-                if (fightPlaying) {
+                // A play waits while the map is read, so none of it runs unseen.
+                const bool runs = fightPlaying && (watchReturnTo < 0 || fightPictureShows);
+                if (runs) {
                     // A live replay plays on while the menu is closed and the page isn't drawn.
                     const double passed = fight->liveDelay > 0 ? sinceDrawn : ImGui::GetIO().DeltaTime;
                     const double before = fightClock;
@@ -1728,7 +1747,7 @@ namespace MatchLedger::Ui {
                 }
                 fightClock = std::clamp(fightClock, from, to);
                 // Before the play's own stop, which pauses the clock.
-                ReturnFromWatch(to);
+                ReturnFromWatch(s, to, runs);
                 StopAtPlayEnd();
                 if (fight->whole) fight->kills = KillsUntil(s, FightEvents(s, *fight), fightClock);
                 return fight;
@@ -1764,11 +1783,18 @@ namespace MatchLedger::Ui {
             constexpr double WatchLeadIn = 1.5;
             // A death is watched from this long before it to this long after.
             constexpr double DeathBefore = 3, DeathAfter = 2;
+
+            // Where there is no fullscreen view to close, the viewer stays on Replay.
+            void ReturnAfterWatching(int from, double end) {
+                if (!Flying()) return;
+                watchReturnPage = from;
+                watchReturnFrom = fightClock;
+                watchReturnTo = end;
+            }
         } // namespace
 
         void WatchFrom(const Snapshot& s, double at) {
             page = Replay;
-            watchReturnTo = -1;
             OpenWholeMatch(s);
             const Fight whole = WholeMatch(s);
             fightClock = std::clamp(at - WatchLeadIn, whole.start, (std::max)(whole.start, whole.end));
@@ -1778,7 +1804,6 @@ namespace MatchLedger::Ui {
 
         void WatchAs(const Snapshot& s, int id) {
             page = Replay;
-            watchReturnTo = -1;
             OpenWholeMatch(s);
             WatchPlayer(s, WholeMatch(s), id);
             UiFeedback::Play(UiFeedback::Sound::Click);
@@ -1788,10 +1813,8 @@ namespace MatchLedger::Ui {
             const int from = page;
             WatchFrom(s, at - DeathBefore);
             if (PlayerById(s, killer)) WatchAs(s, killer);
-            watchReturnFrom = fightClock;
-            watchReturnTo = at + DeathAfter;
-            watchReturnPage = from;
-            ClipExport::Suggest(s, watchReturnFrom, watchReturnTo);
+            ReturnAfterWatching(from, at + DeathAfter);
+            ClipExport::Suggest(s, fightClock, at + DeathAfter);
         }
 
         void ExportStretch(const Snapshot& s, double from, double to, int player) {
@@ -1799,7 +1822,6 @@ namespace MatchLedger::Ui {
             OpenWholeMatch(s);
             if (!ClipExport::Open(s, from, to)) return;
             page = Replay;
-            watchReturnTo = -1;
             if (const auto clip = ClipExport::Chosen(s)) fightClock = clip->from;
             fightWatching = PlayerById(s, player) ? player : 0;
         }
@@ -1809,13 +1831,14 @@ namespace MatchLedger::Ui {
         }
 
         void WatchPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title, bool ofMatch) {
+            const int from = page;
             page = Replay;
-            watchReturnTo = -1;
             OpenWholeMatch(s);
             const PlayRow row{title, play, ofMatch};
             const Fight fight = PlayFight(s, row);
             fightClock = fight.start;
             StartPlayIntro(s, row, fight);
+            ReturnAfterWatching(from, play.end);
             ClipExport::Suggest(s, fight.start, fight.end);
             UiFeedback::Play(UiFeedback::Sound::Click);
         }

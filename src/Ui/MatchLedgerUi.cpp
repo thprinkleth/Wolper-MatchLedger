@@ -343,7 +343,11 @@ namespace MatchLedger::Ui {
             if (page == History || page == Record) Archive::Refresh();
             previousPage = page;
         }
-        if (page != Replay) replayTransportKeys.store(false, std::memory_order_relaxed);
+        if (page != Replay) {
+            replayTransportKeys.store(false, std::memory_order_relaxed);
+            watchReturnPage = -1;
+            watchReturnTo = -1;
+        }
 
         const bool showsMatch = s && !s->players.empty();
         if (page == History) {

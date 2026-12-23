@@ -73,6 +73,7 @@ namespace MatchLedger::Archive {
 
     struct ChampionRecord {
         std::string champion;
+        int profile = 0; // Player::profile, or 0 where no match has it.
         int games = 0;
         int wins = 0;
         int losses = 0;
@@ -103,9 +104,6 @@ namespace MatchLedger::Archive {
         int flagged = 0; // Matches where the cheat check flagged them.
     };
 
-    // How many of the last matches the trend goes back.
-    constexpr std::size_t TrendMatches = 25;
-
     struct TrendBar {
         double damagePerMinute = 0;
         std::size_t match = 0; // In the summary's matches.
@@ -134,7 +132,7 @@ namespace MatchLedger::Archive {
         int wins = 0;
         int losses = 0;
         int run = 0;                           // The newest matches won in a row, or lost in a row as a negative number.
-        std::vector<TrendBar> trend;           // Oldest first.
+        std::vector<TrendBar> trend;           // Every match with a result you played in, oldest first.
         std::vector<ChampionRecord> champions; // Most played first.
         std::map<int, MetPlayer> met;          // By player ID, in matches with a result.
         std::size_t metRepeatedly = 0;

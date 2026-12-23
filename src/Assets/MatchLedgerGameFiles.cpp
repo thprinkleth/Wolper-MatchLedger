@@ -169,6 +169,13 @@ namespace MatchLedger::GameFiles {
                 });
             }
 
+            // Lets go of every record. Blocks until the packs are gone; false when another game process adds to them.
+            bool Clear() {
+                std::promise<bool> cleared;
+                Later([this, &cleared] { cleared.set_value(StartOver()); });
+                return cleared.get_future().get();
+            }
+
         private:
             struct Pack {
                 FileUtil::FileHandle data;
@@ -383,6 +390,14 @@ namespace MatchLedger::GameFiles {
                 return true;
             }
 
+            bool StartOver() {
+                if (!newest_ || (!newestEnd_ && !older_ && !leaving_)) return true;
+                if (!newest_->index || !StartNewPack()) return false;
+                LetGo(std::move(leaving_));
+                LetGo(std::move(older_));
+                return true;
+            }
+
             void LetGoOfLeavingWhenDue() {
                 constexpr auto LongerThanALoad = std::chrono::minutes(2);
                 if (leaving_ && std::chrono::steady_clock::now() - leavingSince_ > LongerThanALoad) LetGo(std::move(leaving_));
@@ -535,6 +550,10 @@ namespace MatchLedger::GameFiles {
                 store_.Store(hash, [key = std::move(key), reply = std::move(reply)] { return Encode(key, reply); });
             }
 
+            bool Clear() {
+                return store_.Clear();
+            }
+
         private:
             static constexpr std::uint32_t Magic = 0x32434C57; // "WLC2"
 #ifdef _WIN32
@@ -636,6 +655,10 @@ namespace MatchLedger::GameFiles {
                     std::memcpy(record.data() + sizeof(header), key.data(), key.size());
                     return record;
                 });
+            }
+
+            bool Clear() {
+                return store_.Clear();
             }
 
         private:
@@ -1123,6 +1146,25 @@ namespace MatchLedger::GameFiles {
 
     void KeepBaked(std::string key, std::function<std::vector<std::uint8_t>(std::size_t ahead)> bytes) {
         BakedStore::Shared().Keep(std::move(key), std::move(bytes));
+    }
+
+    std::uint64_t KeptBytes() {
+        std::uint64_t total = 0;
+        for (const char* name : {"tool-cache", "baked"}) {
+            std::error_code error;
+            for (fs::recursive_directory_iterator at(CacheRoot(name), error), end; !error && at != end; at.increment(error)) {
+                std::error_code gone;
+                const std::uintmax_t size = at->file_size(gone);
+                if (!gone) total += size;
+            }
+        }
+        return total;
+    }
+
+    bool ForgetKept() {
+        const bool answers = ReplyCache::Shared().Clear();
+        const bool baked = BakedStore::Shared().Clear();
+        return answers && baked;
     }
 
     unsigned PassingRefusals() {

@@ -430,9 +430,9 @@ namespace MatchLedger::Ui {
 
             void KillcamAndPlaysSection() {
                 UiWidgets::BeginSection("Killcam and plays");
-                AtomicSwitch("Killcam", showKillcam, "While you are dead, your last seconds through your killer's eyes. Click to skip.");
-                AtomicSwitch("Play of the game", showPotg, "After the match. Click to skip.");
-                AtomicSwitch("Play of the round", showPotr, "Back in spawn between rounds.");
+                AtomicSwitch("Killcam", showKillcam);
+                AtomicSwitch("Play of the game", showPotg);
+                AtomicSwitch("Play of the round", showPotr, "The round's 2nd best play when its best is kept for the play of the game.");
 
                 static constexpr UiWidgets::Segment cameras[] = {
                     {"First person", nullptr, true, "The whole play through the player's eyes."},
@@ -460,7 +460,7 @@ namespace MatchLedger::Ui {
                 };
 
                 int camera = playCamera.load(std::memory_order_relaxed);
-                if (playRow("playCamera", cameraLabel, cameras, 4, &camera, "Also for plays opened on Replay.")) playCamera.store(camera, std::memory_order_relaxed);
+                if (playRow("playCamera", cameraLabel, cameras, 4, &camera, "How plays are filmed, also those you open on Plays: through the player's eyes, from outside, or a mix of both.")) playCamera.store(camera, std::memory_order_relaxed);
                 int intro = playIntro.load(std::memory_order_relaxed);
                 if (playRow("playIntro", introLabel, intros, 3, &intro, nullptr)) playIntro.store(intro, std::memory_order_relaxed);
                 UiWidgets::EndSection();
@@ -468,12 +468,12 @@ namespace MatchLedger::Ui {
 
             void RecordingSection(bool* recording) {
                 UiWidgets::BeginSection("Recording");
-                if (UiWidgets::SwitchRow("Record matches", recording, "Saved matches stay while it is off.")) Runtime::SetRecording(*recording);
+                if (UiWidgets::SwitchRow("Record matches", recording)) Runtime::SetRecording(*recording);
                 UiWidgets::EndSection();
             }
 
             void ReplaysSection() {
-                UiWidgets::BeginSection("Replays", "Also for the killcam and plays.");
+                UiWidgets::BeginSection("Replays");
                 if (const std::string& problem = FightView::GameLookProblem(); !problem.empty()) UiWidgets::StatusLine(UiWidgets::Tone::Warning, "This map shows the plain look", problem.c_str());
                 float volume = SoundPlayer::Volume() * 100;
                 const auto volumeText = [](float value, char* buffer, std::size_t size) {
@@ -544,6 +544,9 @@ namespace MatchLedger::Ui {
             UiWidgets::BeginColumns("settings", 2, ImGui::GetFontSize() * 22);
             MatchCardsSection();
             if (FightView::Supported()) KillcamAndPlaysSection();
+#ifdef _WIN32
+            SavedDataSection();
+#endif
             UiWidgets::NextColumn();
             RecordingSection(recording);
             if (FightView::Supported()) {

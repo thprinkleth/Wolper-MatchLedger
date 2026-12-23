@@ -820,6 +820,10 @@ namespace MatchLedger::Storage {
             b.IntVal(id);
             b.Raw(",\"team\":");
             b.IntVal(p.team);
+            if (p.queueGroup > 0) {
+                b.Raw(",\"queueGroup\":");
+                b.IntVal(p.queueGroup);
+            }
             b.Raw(",\"name\":");
             b.Str(p.name);
             b.Raw(",\"champion\":");
@@ -1168,6 +1172,7 @@ namespace MatchLedger::Storage {
             auto& p = s.players[id];
             p.id = id;
             p.team = Integer(item, "team", -1);
+            p.queueGroup = Integer(item, "queueGroup");
             p.name = Text(item, "name");
             p.champion = Text(item, "champion");
             p.local = Flag(item, "local");

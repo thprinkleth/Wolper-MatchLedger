@@ -58,6 +58,7 @@ namespace MatchLedger::Archive {
         struct Digest {
             MatchRow row;
             bool hasLocal = false;
+            int profile = 0;
             std::uint64_t hits = 0;
             std::uint64_t shots = 0;
             std::array<double, EquipSlots> damageByAbility{};
@@ -108,6 +109,7 @@ namespace MatchLedger::Archive {
             if (!local) return digest;
 
             digest->hasLocal = true;
+            digest->profile = local->profile;
             row.champion = local->champion;
             row.localId = local->id;
             row.items = local->shop;
@@ -163,6 +165,7 @@ namespace MatchLedger::Archive {
 
             auto& record = champions[row.champion];
             record.champion = row.champion;
+            if (match.profile > 0) record.profile = match.profile;
             ++record.games;
             record.wins += row.result == Result::Win;
             record.losses += row.result == Result::Loss;
@@ -246,8 +249,6 @@ namespace MatchLedger::Archive {
                 RecordChampion(champions, digest);
                 RecordMetPlayers(summary->met, digest);
             }
-
-            if (summary->trend.size() > TrendMatches) summary->trend.erase(summary->trend.begin(), summary->trend.end() - TrendMatches);
 
             summary->champions.reserve(champions.size());
             for (auto& [name, record] : champions)

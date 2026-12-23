@@ -103,12 +103,12 @@ namespace MatchLedger::Ui::Detail {
     inline double fightClock = 0;
     inline double fightClockDrawnAt = 0; // Seconds, as ReplayFrameSeconds.
     inline bool fightPlaying = false;
-    // A play or killcam started from another page, as the stretch of the match it shows: once the clock has run to its
-    // end the fullscreen view closes and that page shows again. Pausing, seeking away or leaving the view first forgets
-    // it.
+    // The page a play or a death was opened fullscreen from, or -1: it shows again as the fullscreen view closes.
+    inline int watchReturnPage = -1;
+    // The stretch of the match it was opened on: the view closes by itself as the clock plays to its end. Without an end
+    // (-1), which seeking away from it leaves, only the viewer closes it.
     inline double watchReturnFrom = 0;
     inline double watchReturnTo = -1;
-    inline int watchReturnPage = Plays;
     inline std::pair<std::int64_t, double> fightCameraFor{-1, 0};
     // Flying holds fullscreen spectator mode. It lapses by itself once the view stops being
     // drawn, so a closed menu can never keep swallowing the player's keys.

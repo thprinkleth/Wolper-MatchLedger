@@ -6,10 +6,13 @@
 #include <cmath>
 #include <cstddef>
 #include <map>
+#include <numeric>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "Anticheat/DeviceCatalogue.h"
 #include "Hud/MatchLedgerHudArt.h"
 #include "src/Game/LoadoutCatalogue.h"
 
@@ -96,9 +99,8 @@ namespace MatchLedger::Ui::Detail {
         // The recording names the weapon only rarely: the champion's own devices from the game's tables fill what it
         // left out, once HudArt has read them.
         bool FillFromTables(PlayerLoadout& loadout, int champion) {
-            const HudArt::ChampionDevices table = HudArt::DevicesOf(champion);
-            if (table.weapon <= 0) return false;
-            const std::array<int, 5> own{table.weapon, table.ultimate, table.q, table.f, table.altFire};
+            const LoadoutDevices own = ChampionDevices(champion);
+            if (own[0] <= 0) return false;
             for (std::size_t index = 0; index < own.size(); ++index)
                 if (loadout.devices[index] <= 0) loadout.devices[index] = own[index];
             return true;
@@ -316,6 +318,54 @@ namespace MatchLedger::Ui::Detail {
         }
         ImGui::Dummy({width, margin});
         UiWidgets::EndTooltip();
+    }
+
+    LoadoutDevices ChampionDevices(int profile) {
+        const HudArt::ChampionDevices table = HudArt::DevicesOf(profile);
+        return {table.weapon, table.ultimate, table.q, table.f, table.altFire};
+    }
+
+    int SlotDevice(const LoadoutDevices& devices, int slot) {
+        const auto held = std::find(LoadoutDeviceSlots.begin(), LoadoutDeviceSlots.end(), slot);
+        return held == LoadoutDeviceSlots.end() ? 0 : devices[static_cast<std::size_t>(held - LoadoutDeviceSlots.begin())];
+    }
+
+    std::string SourceName(const SourceSlot& slot, int device) {
+        const std::string_view game = LocalAnticheat::DeviceCatalogue::NameFor(device);
+        return game.empty() ? slot.name : std::string(game);
+    }
+
+    void AbilityIcon(int device, ImU32 color, ImVec2 at, float size) {
+        auto* draw = ImGui::GetWindowDrawList();
+        const float alpha = ImGui::GetStyle().Alpha;
+        const ImVec2 end(at.x + size, at.y + size);
+        const float rounding = Px(4);
+        if (const HudArt::Picture icon = HudArt::DeviceIcon(device)) {
+            // The HUD draws an icon 80 across and shows 3 to 75 of it.
+            constexpr float From = 3.0f / 80, To = 75.0f / 80;
+            draw->AddImageRounded(icon.texture, at, end, {From, From}, {To, To}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), rounding);
+        } else {
+            draw->AddRectFilled(at, end, UiColor::ScaleAlpha(color, alpha * 0.35f), rounding);
+        }
+        draw->AddRect(at, end, UiColor::ScaleAlpha(color, alpha), rounding, 0, Px(1.5f));
+    }
+
+    AbilityParts PartsOf(const std::array<double, EquipSlots>& damage, const LoadoutDevices& devices) {
+        AbilityParts parts{};
+        AbilityPart& other = parts.back();
+        other.damage = std::accumulate(damage.begin(), damage.end(), 0.0);
+        for (std::size_t index = 0; index < DamageSourceSlots.size(); ++index) {
+            const SourceSlot& slot = DamageSourceSlots[index];
+            parts[index] = {SlotDevice(devices, slot.slot), slot.color, damage[static_cast<std::size_t>(slot.slot)]};
+            other.damage -= parts[index].damage;
+        }
+        // What is left over from adding up is rounding, not damage.
+        if (other.damage < 0.5) other.damage = 0;
+        return parts;
+    }
+
+    double TotalOf(const AbilityParts& parts) {
+        return std::accumulate(parts.begin(), parts.end(), 0.0, [](double total, const AbilityPart& part) { return total + part.damage; });
     }
 
 } // namespace MatchLedger::Ui::Detail

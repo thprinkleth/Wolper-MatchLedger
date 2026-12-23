@@ -203,12 +203,16 @@ namespace MatchLedger::FightProbe {
         }
     }
 
+    inline std::filesystem::path LogPath() {
+        return Storage::Directory().parent_path() / L"fight-view-timing.txt";
+    }
+
     inline void WriteLine(std::string line) {
         static const HANDLE file = [] {
-            const auto folder = Storage::Directory().parent_path();
+            const auto path = LogPath();
             std::error_code error;
-            std::filesystem::create_directories(folder, error);
-            return CreateFileW((folder / L"fight-view-timing.txt").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            std::filesystem::create_directories(path.parent_path(), error);
+            return CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         }();
         if (file == INVALID_HANDLE_VALUE) return;
         line += "\r\n";

@@ -83,14 +83,6 @@ namespace MatchLedger::Ui::Detail {
             return victims;
         }
 
-        // Plays shows again once what starts here has run to its end.
-        void WatchListed(const Snapshot& s, const Play& play, const std::string& title, bool ofMatch) {
-            WatchPlay(s, play, title, ofMatch);
-            watchReturnFrom = fightClock;
-            watchReturnTo = play.end;
-            watchReturnPage = Plays;
-        }
-
         // The victims' portraits from `at`, as many as fit in `width`, the rest counted after them.
         void VictimRow(const Snapshot& s, const std::vector<const Player*>& victims, ImVec2 at, float size, float width) {
             const float gap = Px(5);
@@ -140,7 +132,7 @@ namespace MatchLedger::Ui::Detail {
             const float buttonGap = Px(8);
             const float buttonsTop = at.y + (height - (exports ? frame * 2 + buttonGap : frame)) * 0.5f;
             ImGui::SetCursorScreenPos({buttonX, buttonsTop});
-            if (UiWidgets::Button("Watch", {buttonWidth, frame}, UiWidgets::ButtonKind::Primary)) WatchListed(s, *play, "Play of the game", true);
+            if (UiWidgets::Button("Watch", {buttonWidth, frame}, UiWidgets::ButtonKind::Primary)) WatchPlay(s, *play, "Play of the game", true);
             if (exports) {
                 const char* blocked = ClipExport::Working() ? nullptr : ClipExport::Unavailable(s);
                 ImGui::SetCursorScreenPos({buttonX, buttonsTop + frame + buttonGap});
@@ -530,7 +522,7 @@ namespace MatchLedger::Ui::Detail {
                 DrawPin(s, pin, top, isHovered(pin), layout);
                 ImGui::SetCursorScreenPos({pin.x, top});
                 ImGui::PushID(static_cast<int>(index));
-                if (ImGui::InvisibleButton("##pin", {pin.width, layout.height})) WatchListed(s, *pin.play, pin.ofMatch ? "Play of the game" : pin.round ? "Play of round " + std::to_string(pin.round) : PlayName(*pin.play), pin.ofMatch);
+                if (ImGui::InvisibleButton("##pin", {pin.width, layout.height})) WatchPlay(s, *pin.play, pin.ofMatch ? "Play of the game" : pin.round ? "Play of round " + std::to_string(pin.round) : PlayName(*pin.play), pin.ofMatch);
                 if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 ImGui::PopID();
             }

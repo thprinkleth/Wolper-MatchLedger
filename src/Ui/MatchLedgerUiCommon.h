@@ -101,6 +101,7 @@ namespace MatchLedger::Ui::Detail {
 
     // Weapon, ultimate, Q, F and alternate fire: the equip slots whose devices a loadout record keeps, in its order.
     inline constexpr std::array<int, 5> LoadoutDeviceSlots{1, 2, 3, 4, 16};
+    using LoadoutDevices = std::array<int, LoadoutDeviceSlots.size()>;
 
     // An item as a player ended the match with it, and when it reached each of its levels for the last time: a level
     // sold back and bought again counts from the second purchase.
@@ -117,7 +118,7 @@ namespace MatchLedger::Ui::Detail {
         std::array<int, 5> cards{};
         std::array<int, 5> cardLevels{};
         // The devices in LoadoutDeviceSlots as last seen, else the champion's own from the game's tables; 0 if unknown.
-        std::array<int, 5> devices{};
+        LoadoutDevices devices{};
         std::vector<ItemBought> items; // In shop-slot order, at most four.
     };
 
@@ -172,13 +173,13 @@ namespace MatchLedger::Ui::Detail {
     // Opens Replay through this player's eyes, fullscreen.
     void WatchAs(const Snapshot& s, int id);
     // Opens Replay on the death at `at` through the killer's eyes, from a moment before it; the page it was opened from
-    // shows again once it has played.
+    // shows again once it has played or its view is closed.
     void WatchDeath(const Snapshot& s, double at, int killer);
     // Opens Replay with the clip menu on this stretch, through this player's eyes.
     void ExportStretch(const Snapshot& s, double from, double to, int player);
     // That on the stretch WatchDeath shows.
     void ExportDeath(const Snapshot& s, double at, int killer);
-    // Opens Replay on a play, with the play of the game's opening.
+    // Opens Replay on a play, with the play of the game's opening, and goes back as WatchDeath does.
     void WatchPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title, bool ofMatch);
 #ifndef _WIN32
     void PlayerPage(const Snapshot& s, int watch);
@@ -349,6 +350,27 @@ namespace MatchLedger::Ui::Detail {
     // The talent's, card's or item's art, name, level and text at that level while the box is hovered, and with
     // `bought` the time the item reached each level.
     void LoadoutHover(int device, int level, ImVec2 at, ImVec2 size, const ItemBought* bought = nullptr);
+    // A champion's own devices from the game's tables, in LoadoutDeviceSlots' order; all 0 until HudArt has read them.
+    LoadoutDevices ChampionDevices(int profile);
+    // The device held in an equip slot, 0 for a slot a loadout doesn't keep.
+    int SlotDevice(const LoadoutDevices& devices, int slot);
+    // The game's name for the device, or the slot's where it isn't known.
+    std::string SourceName(const SourceSlot& slot, int device);
+    // The ability's HUD icon, cut to the window the HUD shows it through, in a rim of its colour that ties it to its
+    // part of a bar or ring. Without an icon, the colour alone.
+    void AbilityIcon(int device, ImU32 color, ImVec2 at, float size);
+
+    struct AbilityPart {
+        int device = 0;
+        ImU32 color = OtherSourceColor;
+        double damage = 0;
+    };
+
+    using AbilityParts = std::array<AbilityPart, DamageSourceSlots.size() + 1>;
+
+    // Damage by the ability that dealt it, with the device in each slot: in DamageSourceSlots' order, the rest last.
+    AbilityParts PartsOf(const std::array<double, EquipSlots>& damage, const LoadoutDevices& devices);
+    double TotalOf(const AbilityParts& parts);
     bool ShowsWholeMatch(const Snapshot& s);
     double GameNow(const Snapshot& s);
     Fight WholeMatch(const Snapshot& s);
@@ -394,6 +416,8 @@ namespace MatchLedger::Ui::Detail {
     void OptionsPage(bool* recording);
 #ifdef _WIN32
     void StreamingPage(bool recording);
+    // What the product keeps on disk, each kind with a way to delete it.
+    void SavedDataSection();
 #endif
 
 } // namespace MatchLedger::Ui::Detail

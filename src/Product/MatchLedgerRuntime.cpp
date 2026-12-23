@@ -24,6 +24,7 @@
 #include "Ui/MatchLedgerUi.h"
 #include "src/Game/ChampionNames.h"
 #include "src/Game/GameContext.h"
+#include "src/Game/LobbyUpdates.h"
 #include "src/Platform/ReadableMemory.h"
 #include "src/State/OverlayState.h"
 
@@ -862,6 +863,10 @@ namespace MatchLedger::Runtime {
                     }
                 }
 
+                if (namesDue && pri->r_nPlayerId > 0) {
+                    if (const auto member = LobbyUpdates::Details(pri->r_nPlayerId)) player->queueGroup = member->groupId;
+                }
+
                 // The pawn they control isn't their own while they possess another, as Imani her dragon.
                 static_assert(offsetof(ATgRepInfo_Player, r_nPawnId) == 0x0484 && offsetof(ATgRepInfo_Player, r_nControlledPawnId) == 0x0488);
                 const bool avatar = pawn && pri->r_nPawnId > 0 && pri->r_nControlledPawnId != pri->r_nPawnId && pawn->r_nPawnId == pri->r_nControlledPawnId;
@@ -1424,6 +1429,8 @@ namespace MatchLedger::Runtime {
         Quality::PollLiveVideoSettings(now);
         PollHealFeedMode(now);
         if (recording.load(std::memory_order_relaxed)) {
+            // In the menu already, as only the lobby before a match names the parties.
+            LobbyUpdates::EnsureInstalled();
             Poll();
             return;
         }

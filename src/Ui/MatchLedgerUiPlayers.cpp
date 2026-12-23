@@ -7,13 +7,10 @@
 #include <cstdio>
 #include <numeric>
 #include <string>
-#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include "Anticheat/DeviceCatalogue.h"
-#include "Hud/MatchLedgerHudArt.h"
 #include "Model/MatchLedgerCombat.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerMath.h"
@@ -362,34 +359,6 @@ namespace MatchLedger::Ui::Detail {
             return height;
         }
 
-        // The device the loadout holds in an equip slot, 0 for a slot it doesn't keep.
-        int SlotDevice(const PlayerLoadout& loadout, int slot) {
-            const auto held = std::find(LoadoutDeviceSlots.begin(), LoadoutDeviceSlots.end(), slot);
-            return held == LoadoutDeviceSlots.end() ? 0 : loadout.devices[static_cast<std::size_t>(held - LoadoutDeviceSlots.begin())];
-        }
-
-        std::string SourceName(const SourceSlot& slot, int device) {
-            const std::string_view game = LocalAnticheat::DeviceCatalogue::NameFor(device);
-            return game.empty() ? slot.name : std::string(game);
-        }
-
-        // The ability's HUD icon, cut to the window the HUD shows it through, in a rim of its colour that ties it to its
-        // part of a bar or ring. Without an icon, the colour alone.
-        void AbilityIcon(int device, ImU32 color, ImVec2 at, float size) {
-            auto* draw = ImGui::GetWindowDrawList();
-            const float alpha = ImGui::GetStyle().Alpha;
-            const ImVec2 end(at.x + size, at.y + size);
-            const float rounding = Px(4);
-            if (const HudArt::Picture icon = HudArt::DeviceIcon(device)) {
-                // The HUD draws an icon 80 across and shows 3 to 75 of it.
-                constexpr float From = 3.0f / 80, To = 75.0f / 80;
-                draw->AddImageRounded(icon.texture, at, end, {From, From}, {To, To}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), rounding);
-            } else {
-                draw->AddRectFilled(at, end, UiColor::ScaleAlpha(color, alpha * 0.35f), rounding);
-            }
-            draw->AddRect(at, end, UiColor::ScaleAlpha(color, alpha), rounding, 0, Px(1.5f));
-        }
-
         struct Source {
             std::string name;
             int device = 0;
@@ -546,7 +515,7 @@ namespace MatchLedger::Ui::Detail {
             double named = 0;
             for (const SourceSlot& slot : DamageSourceSlots) {
                 const auto index = static_cast<std::size_t>(slot.slot);
-                const int device = SlotDevice(loadout, slot.slot);
+                const int device = SlotDevice(loadout.devices, slot.slot);
                 sources.push_back({.name = SourceName(slot, device), .device = device, .color = slot.color, .amount = p.damageByAbility[index], .uses = p.abilityUses[index]});
                 named += p.damageByAbility[index];
             }
@@ -578,7 +547,7 @@ namespace MatchLedger::Ui::Detail {
             for (const SourceSlot& slot : HealingSourceSlots) {
                 const auto index = static_cast<std::size_t>(slot.slot);
                 const double amount = healing.likeliest[index];
-                const int device = SlotDevice(loadout, slot.slot);
+                const int device = SlotDevice(loadout.devices, slot.slot);
                 sources.push_back({.name = SourceName(slot, device), .device = device, .color = slot.color, .amount = amount, .unsure = (std::min)(healing.unsure[index], amount), .couldAdd = healing.couldAdd[index]});
                 named += amount;
             }
@@ -610,34 +579,6 @@ namespace MatchLedger::Ui::Detail {
                     ImGui::Dummy({width, rowHeight});
                 }
             }
-        }
-
-        struct AbilityPart {
-            int device = 0;
-            ImU32 color = OtherSourceColor;
-            double damage = 0;
-        };
-
-        using AbilityParts = std::array<AbilityPart, DamageSourceSlots.size() + 1>;
-
-        // One side of a pair's damage by the ability that dealt it, as Damage by ability splits it, with the source's
-        // device in each slot: in DamageSourceSlots' order, the rest last.
-        AbilityParts PartsOf(const Pair& pair, const PlayerLoadout& source) {
-            AbilityParts parts{};
-            AbilityPart& other = parts.back();
-            other.damage = std::accumulate(pair.damageByAbility.begin(), pair.damageByAbility.end(), 0.0);
-            for (std::size_t index = 0; index < DamageSourceSlots.size(); ++index) {
-                const SourceSlot& slot = DamageSourceSlots[index];
-                parts[index] = {SlotDevice(source, slot.slot), slot.color, pair.damageByAbility[static_cast<std::size_t>(slot.slot)]};
-                other.damage -= parts[index].damage;
-            }
-            // What is left over from adding up is rounding, not damage.
-            if (other.damage < 0.5) other.damage = 0;
-            return parts;
-        }
-
-        double TotalOf(const AbilityParts& parts) {
-            return std::accumulate(parts.begin(), parts.end(), 0.0, [](double total, const AbilityPart& part) { return total + part.damage; });
         }
 
         const AbilityPart& TopPart(const AbilityParts& parts) {
@@ -871,7 +812,7 @@ namespace MatchLedger::Ui::Detail {
             parts.reserve(rows.size());
             bool byAbility = false;
             for (const Matchup& row : rows) {
-                parts.emplace_back(PartsOf(row.dealt, own), PartsOf(row.taken, LoadoutOf(s, *row.opponent)));
+                parts.emplace_back(PartsOf(row.dealt.damageByAbility, own.devices), PartsOf(row.taken.damageByAbility, LoadoutOf(s, *row.opponent).devices));
                 byAbility = byAbility || TotalOf(parts.back().first) > 0 || TotalOf(parts.back().second) > 0;
             }
             // Each side's top ability stands at the tip of its bar.

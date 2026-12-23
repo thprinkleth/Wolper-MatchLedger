@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace MatchLedger::Ui::Detail {
@@ -123,12 +124,44 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // The queue groups of more than one player, the first side's first. A party's number is its place in here, from 1
+        // on, so it has the same colour as on the scoreboard shown in game.
+        std::vector<int> Parties(const Snapshot& s, int firstTeam) {
+            std::vector<std::pair<bool, int>> groups;
+            for (const auto& [id, p] : s.players) {
+                const auto queuedAlong = [&p = p](const auto& entry) { return entry.second.queueGroup == p.queueGroup; };
+                if (p.queueGroup > 0 && std::count_if(s.players.begin(), s.players.end(), queuedAlong) > 1) groups.emplace_back(p.team != firstTeam, p.queueGroup);
+            }
+            std::sort(groups.begin(), groups.end());
+            groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
+            std::vector<int> parties;
+            for (const auto& [enemy, group] : groups)
+                parties.push_back(group);
+            return parties;
+        }
+
+        // A bar in the party's colour at the start of the row, which names the others in it.
+        void PartyMark(const Snapshot& s, const Player& p, const std::vector<int>& parties, const Layout& layout, ImVec2 at) {
+            const auto party = std::find(parties.begin(), parties.end(), p.queueGroup);
+            if (party == parties.end()) return;
+            const ImU32 color = Palette::Party(static_cast<int>(party - parties.begin()) + 1);
+            const float inset = std::round(layout.rowHeight * 0.16f);
+            const ImVec2 from(at.x + Px(6), at.y + inset);
+            const ImVec2 to(from.x + Px(3), at.y + layout.rowHeight - inset);
+            ImGui::GetWindowDrawList()->AddRectFilled(from, to, UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha), Px(1.5f));
+
+            std::string others;
+            for (const auto& [id, other] : s.players)
+                if (other.queueGroup == p.queueGroup && id != p.id) others += (others.empty() ? "In a party with " : ", ") + PlayerName(other);
+            HoverTooltip(at, {layout.padding + layout.portrait, layout.rowHeight}, others);
+        }
+
         // The left edge of the K / D / A column, then each figure's, measured from the row's left.
         float FiguresLeft(const Layout& layout) {
             return layout.padding + layout.portrait + layout.gap + layout.name + layout.gap + layout.talent + layout.gap + layout.deck + layout.gap + layout.items + layout.gap;
         }
 
-        void PlayerRow(const Snapshot& s, const Player& p, const Layout& layout, float width) {
+        void PlayerRow(const Snapshot& s, const Player& p, const std::vector<int>& parties, const Layout& layout, float width) {
             const auto at = ImGui::GetCursorScreenPos();
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
@@ -148,6 +181,7 @@ namespace MatchLedger::Ui::Detail {
             if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ImGui::PopID();
 
+            PartyMark(s, p, parties, layout, at);
             float x = at.x + layout.padding;
             TeamPortrait(s, p, {x, at.y + (layout.rowHeight - layout.portrait) * 0.5f}, layout.portrait);
             x += layout.portrait + layout.gap;
@@ -188,7 +222,7 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        void TeamBox(const Snapshot& s, int team, bool first, const Layout& layout, float width) {
+        void TeamBox(const Snapshot& s, int team, bool first, const std::vector<int>& parties, const Layout& layout, float width) {
             std::vector<const Player*> members;
             for (const auto& [id, p] : s.players)
                 if (p.team == team) members.push_back(&p);
@@ -200,7 +234,7 @@ namespace MatchLedger::Ui::Detail {
             TeamHeader(s, first, layout, at);
             ImGui::SetCursorScreenPos({at.x, at.y + layout.headerHeight});
             for (const Player* p : members)
-                PlayerRow(s, *p, layout, width);
+                PlayerRow(s, *p, parties, layout, width);
             PanelRim(at, {width, height});
             ImGui::SetCursorScreenPos({at.x, at.y + height});
             ImGui::Dummy({width, 0});
@@ -214,9 +248,10 @@ namespace MatchLedger::Ui::Detail {
             const float inner = ScrollInner();
             const Layout layout = ScoreboardLayout(s, pageHeight, inner);
             const auto [first, second] = Sides(s);
-            TeamBox(s, first, true, layout, inner);
+            const std::vector<int> parties = Parties(s, first);
+            TeamBox(s, first, true, parties, layout, inner);
             ImGui::Dummy({inner, Px(TeamGap)});
-            TeamBox(s, second, false, layout, inner);
+            TeamBox(s, second, false, parties, layout, inner);
         }
         EndPageScroll();
     }
