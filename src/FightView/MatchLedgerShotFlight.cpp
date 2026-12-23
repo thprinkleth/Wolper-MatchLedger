@@ -15,8 +15,8 @@ namespace MatchLedger::ShotFlight {
         using Vector = std::array<double, 3>;
         // The pawn's collision cylinder, with a projectile's own few units around it.
         constexpr double PawnRadius = 35 + 8, PawnHalfHeight = 68;
-        // A projectile slower than this after a bounce off a floor lies still.
-        constexpr double RestSpeed = 60;
+        // A projectile slower than this after a bounce off a floor lies still (TgProj_FreeGrenade.HitWall).
+        constexpr double RestSpeed = 20;
         // A floor faces up at least this much, as the game's landing does.
         constexpr double FloorNormalZ = 0.7;
         constexpr int MostBounces = 12;
@@ -47,7 +47,10 @@ namespace MatchLedger::ShotFlight {
 
         State StateOnLeg(const Leg& leg, double t) {
             const double g = leg.gravity;
-            return {{leg.from.x + leg.velocity[0] * t, leg.from.y + leg.velocity[1] * t, leg.from.z + leg.velocity[2] * t + 0.5 * g * t * t}, {leg.velocity[0], leg.velocity[1], leg.velocity[2] + g * t}};
+            if (leg.drag <= 0) return {{leg.from.x + leg.velocity[0] * t, leg.from.y + leg.velocity[1] * t, leg.from.z + leg.velocity[2] * t + 0.5 * g * t * t}, {leg.velocity[0], leg.velocity[1], leg.velocity[2] + g * t}};
+            const double kept = std::exp(-leg.drag * t), covered = (1 - kept) / leg.drag;
+            const double settled = g / leg.drag, rising = leg.velocity[2] - settled; // It ends up falling at the speed at which the drag holds it.
+            return {{leg.from.x + leg.velocity[0] * covered, leg.from.y + leg.velocity[1] * covered, leg.from.z + rising * covered + settled * t}, {leg.velocity[0] * kept, leg.velocity[1] * kept, rising * kept + settled}};
         }
 
         // Where a segment first enters an upright cylinder, as a share of the segment, with the side it came in by.
@@ -96,12 +99,17 @@ namespace MatchLedger::ShotFlight {
             return std::clamp((-b + std::sqrt(disc)) / a, 0.0, 1.0);
         }
 
-        // Lets a recording's stop replace a traced one: the flight then ends at its moment closest to that point.
-        void EndNear(Flight& flight, const Position& point, End end, bool recorded) {
+        // A stop read this long after the path came by it had lain or stuck there until then.
+        constexpr float LayUntilRead = 0.3f;
+
+        // Lets a recording's stop replace a traced one: the flight then ends at its moment closest to that point, no later than
+        // the stop was read where that moment is known.
+        void EndNear(Flight& flight, const Position& point, End end, std::optional<float> readAt) {
             constexpr float Step = 1.0f / 240;
+            const float latest = (std::min)(flight.ends, readAt.value_or(flight.ends));
             float best = 0;
             double bestDistance = 1e30;
-            for (float t = 0; t <= flight.ends; t += Step) {
+            for (float t = 0; t <= latest; t += Step) {
                 const double distance = Length(Minus(StateAt(flight, t).at, point));
                 if (distance < bestDistance) {
                     bestDistance = distance;
@@ -116,7 +124,10 @@ namespace MatchLedger::ShotFlight {
             flight.end = end;
             flight.stop = point;
             flight.normal = {static_cast<float>(-state.velocity[0] / speed), static_cast<float>(-state.velocity[1] / speed), static_cast<float>(-state.velocity[2] / speed)};
-            flight.recorded = recorded;
+            flight.recorded = true;
+            if (!readAt || *readAt - best <= LayUntilRead) return;
+            flight.legs.push_back({best, point});
+            flight.ends = *readAt;
         }
 
         double DistanceToPath(const Flight& flight, const Position& point) {
@@ -132,6 +143,7 @@ namespace MatchLedger::ShotFlight {
             std::uint8_t shooter = 0;
             std::size_t index = 0;
             int burstIndex = 0;
+            bool asSent = false;
             auto operator<=>(const Key&) const = default;
         };
 
@@ -189,19 +201,47 @@ namespace MatchLedger::ShotFlight {
         }
 
         // The server sends a spawn already moved on along its flight by about its shooter's latency (Sha Lin's arrows 0.11 s,
-        // over 1,000 units): carried back to where it passes the launch, so the flight leaves the weapon at the shot's moment.
-        // A spawn far off the line through the launch is left where it is.
-        void BackToLaunch(Position& at, Vector& velocity, const Position& launch, float gravity) {
-            constexpr double MostLead = 0.5, OffLine = 150;
-            const double speedSquared = Dot(velocity, velocity);
-            if (speedSquared < 1e-6) return;
-            const Vector ahead = Minus(at, launch);
-            const double lead = Dot(ahead, velocity) / speedSquared;
-            if (lead <= 0 || lead > MostLead) return;
-            const Vector off{ahead[0] - velocity[0] * lead, ahead[1] - velocity[1] * lead, ahead[2] - velocity[2] * lead};
+        // over 1,000 units), and the game shows it from there. Seen from outside it leaves the weapon at the shot instead and,
+        // at twice its pace, catches up with where the game has it, or goes straight to its stop where that comes first. A
+        // spawn far off the line through the launch is left where it is.
+        void LeaveWeapon(Flight& flight, const Position& launch) {
+            constexpr double MostLead = 0.5, OffLine = 150, CatchingUp = 2;
+            const Leg first = flight.legs.front();
+            const double speed = Length(first.velocity);
+            if (speed < 1e-3) return;
+            const Vector ahead = Minus(first.from, launch);
+            const double lead = Dot(ahead, first.velocity) / (speed * speed);
+            if (std::abs(lead) > MostLead) return;
+            const Vector off{ahead[0] - first.velocity[0] * lead, ahead[1] - first.velocity[1] * lead, ahead[2] - first.velocity[2] * lead};
             if (Length(off) > OffLine) return;
-            at = {at.x - velocity[0] * lead, at.y - velocity[1] * lead, at.z - velocity[2] * lead + 0.5 * gravity * lead * lead};
-            velocity[2] -= gravity * lead;
+
+            const float joins = (std::max)(first.start, static_cast<float>(lead) - first.start);
+            const auto leaveFor = [&launch](const Position& to, float seconds) {
+                const Vector way = Minus(to, launch);
+                return Leg{0, launch, {way[0] / seconds, way[1] / seconds, way[2] / seconds}};
+            };
+            if (joins >= flight.ends) {
+                flight.shows = 0;
+                flight.ends = (std::max)({flight.ends, static_cast<float>(Length(Minus(flight.stop, launch)) / (speed * CatchingUp)), 0.001f});
+                flight.legs = {leaveFor(flight.stop, flight.ends)};
+                return;
+            }
+            if (lead <= 0) return;
+
+            flight.shows = 0;
+            const auto later = std::upper_bound(flight.legs.begin(), flight.legs.end(), joins, [](float time, const Leg& each) { return time < each.start; });
+            const Leg joined = *std::prev(later);
+            const State met = StateOnLeg(joined, joins - joined.start);
+            std::vector<Leg> legs{leaveFor(met.at, joins), {joins, met.at, met.velocity, joined.gravity, joined.drag}};
+            legs.insert(legs.end(), later, flight.legs.end());
+            flight.legs = std::move(legs);
+        }
+
+        // How hard one falls that left its weapon at this speed.
+        float GravityAt(const Ballistics& ballistics, double speed) {
+            if (ballistics.leastSpeed <= 0 || ballistics.speed <= ballistics.leastSpeed) return ballistics.gravity;
+            const auto drawn = static_cast<float>(std::clamp((speed - ballistics.leastSpeed) / (ballistics.speed - ballistics.leastSpeed), 0.0, 1.0));
+            return ballistics.leastSpeedGravity + (ballistics.gravity - ballistics.leastSpeedGravity) * drawn;
         }
 
         // The projectile row a spawn put out, which the ring keeps above the mode's id in nOwnerFireModeId.
@@ -261,19 +301,28 @@ namespace MatchLedger::ShotFlight {
         // A bouncing projectile the ring followed, from its launch through each bounce it holds to where it went off. Between
         // them it is played out on the map, which catches the smaller bounces and where it comes to lie. Each recorded event is
         // read a little after it happened, so a bounce happens where the path before it passes nearest its place, no later than
-        // it was read; the stop, likewise, unless the path only reaches it long before, when it lay there until its fuse or land
-        // timer set it off at the moment it was read.
+        // it was read; the stop, likewise, unless the path only reaches it long before, when it lay there until its fuse set it
+        // off at the moment it was read. The game's own land timer sets it off before word of that comes.
         Flight Followed(const Position& start, const Vector& velocity, std::span<const ProjectileRecord* const> bounces, const ProjectileRecord& stop, const Ballistics& ballistics, float launchAt, const Collision* world, const PlayerAt& playerAt) {
-            constexpr float Step = 1.0f / 240, Late = 0.3f;
+            constexpr float Step = 1.0f / 240, TimerReadLate = 0.15f;
+            const float stopRead = stop.at - launchAt;
             Ballistics between = ballistics;
             between.bounces = -1;
             between.range = 0;
-            between.restSeconds = 0;
+            // Only watched for here.
+            between.restSeconds = ballistics.restSeconds > 0 && ballistics.fuseSeconds <= 0 ? LongestFlight : 0;
             between.fuseSeconds = 0;
             Flight flight;
             float from = 0;
             Position at = start;
             Vector moving = velocity;
+            const auto land = [&](float when) {
+                // Its timer would have set it off sooner than it went off: that was no floor.
+                if (stopRead - when > ballistics.restSeconds + TimerReadLate) return;
+                flight.landed = when;
+                between.restSeconds = 0;
+                between.gravity *= ballistics.landedGravity;
+            };
             // Follows from the last recorded state, whose leg comes first, toward a recorded place read at a moment, up to when
             // it got nearest that place or, where it may have lain there, up to the moment read. Gives that end.
             bool lay = false;
@@ -289,41 +338,44 @@ namespace MatchLedger::ShotFlight {
                         nearest = t;
                     }
                 }
-                lay = mayLie && readAt - nearest > Late;
+                lay = mayLie && readAt - nearest > LayUntilRead;
                 const float until = lay ? readAt : nearest;
                 for (Leg leg : piece.legs) {
                     if (leg.start > 0 && leg.start + from >= until) break;
+                    leg.bounced |= leg.start == 0 && !flight.legs.empty();
                     leg.start += from;
                     flight.legs.push_back(leg);
                 }
+                if (piece.landed >= 0 && from + piece.landed < until) land(from + piece.landed);
                 return until;
             };
 
             for (const ProjectileRecord* bounce : bounces) {
+                constexpr float SameBounce = 0.05f;
+                // The drawn surface may lie a few units before the game's.
+                constexpr double OffSurface = 8;
                 const Position place{bounce->x, bounce->y, bounce->z};
-                from = follow(place, bounce->at - launchAt, false);
-                at = place;
+                const float until = follow(place, bounce->at - launchAt, false);
+                while (flight.legs.size() > 1 && flight.legs.back().bounced && flight.legs.back().start > (std::max)(from, until - SameBounce))
+                    flight.legs.pop_back();
+                const Leg& last = flight.legs.back();
+                const Vector before = StateOnLeg(last, until - last.start).velocity;
+                if (between.restSeconds > 0 && before[2] < 0 && bounce->vz > 0) land(until);
+                from = until;
                 moving = {bounce->vx, bounce->vy, bounce->vz};
+                const Vector turned{moving[0] - before[0], moving[1] - before[1], moving[2] - before[2]};
+                at = Along(place, turned, OffSurface / (std::max)(Length(turned), 1.0));
             }
             const Position recorded{stop.x, stop.y, stop.z};
-            flight.ends = follow(recorded, stop.at - launchAt, true);
+            flight.ends = follow(recorded, stopRead, true);
+            if (flight.landed >= 0) flight.ends = (std::min)(flight.ends, flight.landed + ballistics.restSeconds);
+            std::erase_if(flight.legs, [&flight](const Leg& leg) { return leg.start > flight.ends; });
             flight.stop = recorded;
             flight.end = lay ? End::Rest : End::World;
             flight.recorded = true;
             const State last = StateAt(flight, flight.ends);
             const double speed = Length(last.velocity);
             if (speed > 1e-6) flight.normal = {static_cast<float>(-last.velocity[0] / speed), static_cast<float>(-last.velocity[1] / speed), static_cast<float>(-last.velocity[2] / speed)};
-            if (ballistics.restSeconds > 0 && flight.legs.size() > 1) flight.landed = (std::max)(flight.legs[1].start, flight.ends - ballistics.restSeconds);
-            return flight;
-        }
-
-        // A flight found along the game's curve, drawn straight from its launch instead, ending when that one did.
-        Flight Straightened(Flight flight, const Position& start, const Vector& velocity) {
-            flight.legs = {{0, start, velocity, 0}};
-            flight.landed = -1;
-            flight.stop = StateAt(flight, flight.ends).at;
-            const double speed = Length(velocity);
-            if (speed > 1e-6) flight.normal = {static_cast<float>(-velocity[0] / speed), static_cast<float>(-velocity[1] / speed), static_cast<float>(-velocity[2] / speed)};
             return flight;
         }
 
@@ -347,21 +399,33 @@ namespace MatchLedger::ShotFlight {
             if (ballistics.range <= 0) ballistics.range = static_cast<float>(reach);
             Position start = shot.start;
             Vector velocity{aim[0] * ballistics.speed, aim[1] * ballistics.speed, aim[2] * ballistics.speed + ballistics.tossZ};
-            const float launchAt = record.at + static_cast<float>(shot.burstIndex) * shot.burst.secondsApart;
+            const float shownAt = record.at - shot.lead + static_cast<float>(shot.burstIndex) * shot.burst.secondsApart;
+            float launchAt = shownAt;
             const auto ring = shot.streams->Projectiles().View();
             const ProjectileRecord* spawn = shot.burst.count > 1 ? BurstSpawnOf(ring, shot.shooter, record.at, aim, shot.burstIndex, shot.burst) : SpawnOf(ring, shot.shooter, record.at, aim);
             if (spawn && shot.burst.count <= 1) spawn = InFiringOrder(ring, own.shots.View(), shot.index, shot.shooter, *spawn, aim);
             if (spawn) {
-                start = {spawn->x, spawn->y, spawn->z};
                 velocity = {spawn->vx, spawn->vy, spawn->vz};
-                BackToLaunch(start, velocity, shot.start, ballistics.gravity);
+                ballistics.gravity = GravityAt(ballistics, Length(velocity));
             }
-            const auto spawned = [spawn](Flight flight) {
-                if (spawn) flight.projectile = SpawnedProjectileOf(*spawn);
+            // The recorder's own game had already thrown theirs when the server's word of it came.
+            if (spawn && !(shot.recorders && !ballistics.serverFirst)) {
+                start = {spawn->x, spawn->y, spawn->z};
+                launchAt = spawn->at;
+            }
+            // From the spawn's moment to the shot's.
+            const auto spawned = [&](Flight flight) {
+                if (!spawn) return flight;
+                const float waits = launchAt - shownAt;
+                for (Leg& leg : flight.legs)
+                    leg.start += waits;
+                if (flight.landed >= 0) flight.landed += waits;
+                flight.ends = (std::max)(flight.ends + waits, 0.0f);
+                flight.shows = (std::max)(waits, 0.0f);
+                flight.projectile = SpawnedProjectileOf(*spawn);
+                if (!shot.asSent) LeaveWeapon(flight, shot.start);
                 return flight;
             };
-            // A recorded end found along the game's curve, for a flight drawn straight.
-            const auto drawn = [&](Flight flight) { return spawned(ballistics.straightToAim ? Straightened(std::move(flight), start, velocity) : std::move(flight)); };
 
             // With hits recorded, the recording says who was hit, and no player is traced.
             const auto combat = shot.streams->Combat().View();
@@ -372,14 +436,15 @@ namespace MatchLedger::ShotFlight {
             const auto playerAt = [&shot](int target, float when) { return PlayerOnTrack(shot.streams->Of(target).tracks.View(), when); };
 
             if (spawn)
-                if (const auto* stop = StopOf(ring, *spawn); stop && (!ballistics.straightToAim || stop->type == ExplodedSpecial)) {
+                if (const auto* stop = StopOf(ring, *spawn)) {
                     if (ballistics.bounces != 0) return spawned(Followed(start, velocity, BouncesOf(ring, *spawn, *stop), *stop, ballistics, launchAt, world, playerAt));
                     const Position recorded{stop->x, stop->y, stop->z};
+                    const float read = stop->at - launchAt;
                     Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
-                    if (stop->at - spawn->at <= free.ends + 0.3f) {
-                        EndNear(free, recorded, End::World, true);
+                    if (read <= free.ends + 0.3f) {
+                        EndNear(free, recorded, stop->player < StreamPlayers ? End::Player : End::World, read);
                         free.detonated = stop->type == ExplodedSpecial;
-                        return drawn(std::move(free));
+                        return spawned(std::move(free));
                     }
                 }
             if (!combat.empty() && ballistics.stopsAtPlayers) {
@@ -397,11 +462,10 @@ namespace MatchLedger::ShotFlight {
                     }
                     if (DistanceToPath(free, where) > DirectHit) continue;
                     // Along the path with no map: its drawn surfaces can stand in the way where the game's collision doesn't.
-                    EndNear(free, where, End::Player, true);
-                    return drawn(std::move(free));
+                    EndNear(free, where, End::Player, spawn ? std::optional(hit.at - launchAt) : std::nullopt);
+                    return spawned(std::move(free));
                 }
             }
-            if (ballistics.straightToAim) ballistics.gravity = 0;
             return spawned(Simulate(start, velocity, ballistics, launchAt, world, targets, playerAt));
         }
 
@@ -444,7 +508,7 @@ namespace MatchLedger::ShotFlight {
             std::shared_ptr<const Flight> Find(const Shot& shot) {
                 if (!shot.streams || shot.shooter >= StreamPlayers || shot.index >= shot.streams->Of(shot.shooter).shots.View().size()) return nullptr;
                 std::scoped_lock lock(mutex_);
-                const Key key{shot.streams.get(), shot.shooter, shot.index, shot.burstIndex};
+                const Key key{shot.streams.get(), shot.shooter, shot.index, shot.burstIndex, shot.asSent};
                 auto& entry = entries_[key];
                 if (entry.streams.expired() && entry.flight) entry = {};
                 if (entry.working) return entry.flight;
@@ -738,7 +802,8 @@ namespace MatchLedger::ShotFlight {
         // Steps short enough that a curve is followed closely and a moving player can't slip between two.
         constexpr double StepUnits = 150, ShortestStep = 1.0 / 240, LongestStep = 1.0 / 20;
         Flight flight;
-        flight.legs.push_back({0, from, velocity, ballistics.gravity});
+        float gravity = ballistics.gravity;
+        flight.legs.push_back({0, from, velocity, gravity, ballistics.drag});
         double t = 0;
         int bounced = 0;
         // When its own fuse or, once it has landed, its land timer sets it off. A running fuse keeps the land timer
@@ -799,7 +864,8 @@ namespace MatchLedger::ShotFlight {
                 flight.normal = {static_cast<float>(-moving[0] / speed), static_cast<float>(-moving[1] / speed), static_cast<float>(-moving[2] / speed)};
                 return flight;
             }
-            const bool bounces = what == End::World ? ballistics.bounces != 0 : !ballistics.stopsAtPlayers;
+            const bool floor = normal[2] >= FloorNormalZ;
+            const bool bounces = what == End::World ? ballistics.bounces != 0 && !(floor && ballistics.stopsOnFloors) : !ballistics.stopsAtPlayers;
             if (!bounces) return flight;
             const Vector before = StateOnLeg(leg, at - leg.start).velocity;
             const Vector n{normal[0], normal[1], normal[2]};
@@ -822,15 +888,15 @@ namespace MatchLedger::ShotFlight {
                 moving = {moving[0] * damping, moving[1] * damping, moving[2] * damping};
             }
             ++bounced;
-            const bool floor = normal[2] >= FloorNormalZ;
-            if (floor && ballistics.restSeconds > 0 && !fused && goesOff >= LongestFlight) {
+            if (floor && ballistics.restSeconds > 0 && !fused && flight.landed < 0) {
                 goesOff = (std::min)(at + ballistics.restSeconds, static_cast<double>(LongestFlight));
                 flight.landed = static_cast<float>(at);
+                gravity *= ballistics.landedGravity;
             }
             if (ballistics.bounces > 0 && bounced >= ballistics.bounces) return flight;
             if (bounced >= MostBounces || (floor && Length(moving) < RestSpeed)) return lieUntil(point, ballistics.restSeconds > 0 || fused ? goesOff : at);
             // Off the surface a little, so the next step doesn't find it again at once.
-            flight.legs.push_back({flight.ends, Along(point, n, 1.0), moving, ballistics.gravity});
+            flight.legs.push_back({flight.ends, Along(point, n, 1.0), moving, gravity, ballistics.drag, true});
             t = at;
         }
 

@@ -34,12 +34,15 @@ namespace MatchLedger::ChampionAssets::Detail {
             values = ReadClassDefaults(call, classResource,
                                        {"physics",
                                         "bbounce",
-                                        "m_fgravityscale",
                                         "m_busegravityzoverride",
                                         "m_fgravityzoverride",
+                                        "m_fbouncegravityzmultiplier",
+                                        "m_bneedsfrictionoverride",
+                                        "m_ffrictionoverride",
                                         "m_ftossz",
                                         "m_bexplodeontouch",
                                         "m_bexplodeongeometry",
+                                        "m_bexplodeonfloor",
                                         "m_bsticktowalls",
                                         "m_nbouncestoexplode",
                                         "m_fbouncedamping",
@@ -58,9 +61,15 @@ namespace MatchLedger::ChampionAssets::Detail {
                                         "m_fscaleincreaseperfoot",
                                         "m_fprojectileelementfanangle",
                                         "m_fspeedtoactivatebouncefx",
+                                        "m_bcanspawnonclientfirst",
+                                        "m_trackingsettings",
                                         "speed",
                                         "bcollideworld"},
                                        &chain);
+            // Viktor's grenade takes its bounce from him (TgProj_FragGrenade.SetCookedInfo).
+            if (std::find(chain.begin(), chain.end(), "tgproj_fraggrenade") != chain.end())
+                for (auto& [name, value] : ReadDefaultsOfClass(call, "TgPawn_Viktor", {"m_fbouncedampingvertmin", "m_fbouncedampingvertmax", "m_fbouncedampinghorizmin", "m_fbouncedampinghorizmax"}))
+                    values.insert_or_assign(name, value);
         } catch (const std::exception&) {
             // A class that can't be read flies straight.
         }
@@ -91,10 +100,31 @@ namespace MatchLedger::ChampionAssets::Detail {
         return false;
     }
 
+    // The engine moves a falling projectile by the speed each step ends with, then changes that speed by as much again
+    // (AActor::physFalling): it falls, and the air slows it, at twice the rate its class or mode gives.
+    constexpr float FallsTwice = 2;
+    // WorldInfo.DefaultGravityZ, which the maps leave as it is.
+    constexpr float WorldGravity = -750;
+
+    // A falling projectile's upward acceleration, from its class's own GetGravityZ. A class's m_fGravityScale never counts:
+    // the player's record of projectile overrides, all at 1, is written over it at each spawn (GetSimProjOverrides).
+    float GravityOf(const ClassValues& values, const std::map<int, float>& properties) {
+        constexpr int GravityOverride = 1983, FireSpitGravityScale = 1049;
+        const auto property = [&properties](int id) {
+            const auto found = properties.find(id);
+            return found == properties.end() ? std::nullopt : std::optional(found->second);
+        };
+
+        if (OfClass(values, "tgproj_atlasrmb")) return property(GravityOverride).value_or(0) * FallsTwice;
+        if (OfClass(values, "tgproj_loogie")) return WorldGravity * property(FireSpitGravityScale).value_or(1) * FallsTwice;
+        if (!OfClass(values, "tgproj_freegrenade")) return WorldGravity * FallsTwice;
+        const bool overrides = FlagIn(values, "m_busegravityzoverride", false) || OfClass(values, "tgproj_churchillward");
+        return property(GravityOverride).value_or(overrides ? NumberIn(values, "m_fgravityzoverride", 0) : WorldGravity) * FallsTwice;
+    }
+
     // A projectile's flight as its class plays it out on the client. Properties are the mode's, by ID, in the table's units.
     ShotFlight::Ballistics BallisticsOf(const Json& projectile, const ClassValues& values, const std::map<int, float>& properties, float speed) {
-        // WorldInfo.DefaultGravityZ, which the maps leave as it is.
-        constexpr float WorldGravity = -750, UnitsPerTableUnit = 16, FreeGrenadeDamping = 0.25f;
+        constexpr float UnitsPerTableUnit = 16, FreeGrenadeDamping = 0.25f;
         constexpr int RangeProperty = 5, RadiusProperty = 6, CustomValue5 = 1596;
         const auto property = [&properties](int id) {
             const auto found = properties.find(id);
@@ -112,6 +142,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         // Declared by TgProj_IceStorm alone, whose ExplodeOnTarget stops the storm at a wall for the rest of its range's time.
         flight.staysAtWalls = FlagIn(values, "m_bchecklosforhit", false);
         flight.hitsWorld = FlagIn(values, "bcollideworld", true);
+        // As TgDevice.CanSpawnOnClientFirst, which lets every grenade whatever its class's flag says.
+        flight.serverFirst = !OfClass(values, "tgproj_freegrenade") && (!FlagIn(values, "m_bcanspawnonclientfirst", true) || StructFlagIn(values, "m_trackingsettings", "busestracking"));
         flight.hugsGround = NumberIn(values, "m_fmaxstepupangle", 0) > 0;
         flight.growth = NumberIn(values, "m_fscaleincreaseperfoot", 0) / UnitsPerTableUnit;
         if (flight.hugsGround) {
@@ -123,8 +155,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         const auto physics = values.find("physics");
         const bool falling = physics != values.end() && physics->second.is_string() && Lower(physics->second.get<std::string>()).find("falling") != std::string::npos;
         if (!falling) return flight;
-        const float overridden = NumberIn(values, "m_fgravityzoverride", 0);
-        flight.gravity = FlagIn(values, "m_busegravityzoverride", false) && overridden != 0 ? overridden : WorldGravity * NumberIn(values, "m_fgravityscale", 1);
+        flight.gravity = GravityOf(values, properties);
+        if (FlagIn(values, "m_bneedsfrictionoverride", false)) flight.drag = NumberIn(values, "m_ffrictionoverride", 0) * FallsTwice;
+        // Sha Lin's bow gives its arrow a speed and a share of gravity between two of the mode's custom values each, by how far
+        // it is drawn (TgDevice_LongbowInhand).
+        if (OfClass(values, "tgproj_greatbow")) {
+            constexpr int LeastDrawnGravity = 1050, DrawnGravity = 1594, LeastDrawnSpeed = 1595;
+            flight.gravity = WorldGravity * property(DrawnGravity) * FallsTwice;
+            flight.leastSpeed = property(LeastDrawnSpeed) * UnitsPerTableUnit;
+            flight.leastSpeedGravity = WorldGravity * property(LeastDrawnGravity) * FallsTwice;
+        }
         const int tableToss = IntOf(projectile, "TOSS_Z");
         flight.tossZ = tableToss ? static_cast<float>(tableToss) : NumberIn(values, "m_ftossz", 0);
         const bool sticks = FlagIn(values, "m_bsticktowalls", false) || TextOf(projectile, "STICK_TO_WALL_FLAG") == "y";
@@ -132,9 +172,11 @@ namespace MatchLedger::ChampionAssets::Detail {
         const bool fromMode = FlagIn(values, "m_beventloadpropsfromfiremode", false);
         const auto setting = [&](int id, const char* name, float otherwise) { return fromMode && properties.contains(id) ? property(id) : NumberIn(values, name, otherwise); };
         if (FlagIn(values, "bbounce", false) && !FlagIn(values, "m_bexplodeongeometry", false) && !sticks) {
-            constexpr int WallLeast = 1049, WallMost = 1050, FloorLeast = 1594, FloorMost = 1595, UpLimit = 1057;
+            constexpr int WallLeast = 1049, WallMost = 1050, FloorLeast = 1594, FloorMost = 1595, UpLimit = 1057, LandedGravity = 1058;
             const int tableBounces = IntOf(projectile, "MAX_NBR_OF_BOUNCES"), classBounces = static_cast<int>(NumberIn(values, "m_nbouncestoexplode", 0));
             flight.bounces = tableBounces > 0 ? tableBounces : classBounces > 0 ? classBounces : -1;
+            flight.stopsOnFloors = FlagIn(values, "m_bexplodeonfloor", false);
+            flight.landedGravity = setting(LandedGravity, "m_fbouncegravityzmultiplier", 1);
             flight.bounceDamping = NumberIn(values, "m_fbouncedamping", FreeGrenadeDamping);
             // Grenades that set their own damping by angle do it in ApplyBounce, whatever the default flag says.
             flight.wallDamping = {setting(WallLeast, "m_fbouncedampingvertmin", 0), setting(WallMost, "m_fbouncedampingvertmax", 0)};
@@ -143,6 +185,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
 
         flight.restSeconds = setting(CustomValue5, "m_fpostlandduration", 0);
+        // Willo's seedling and Betty's cluster bomb ask their mode instead (GetPostLandDuration).
+        constexpr int CustomValue1 = 1049;
+        if ((OfClass(values, "tgproj_seedling") || OfClass(values, "tgproj_clustergrenade")) && property(CustomValue1) > 0) flight.restSeconds = property(CustomValue1);
         // Viktor's grenade times itself from its spawn (TgProj_FragGrenade.SetCookedInfo): custom value 2 for a throw
         // that wasn't cooked, shorter toward custom value 3 the longer it was, which isn't recorded.
         constexpr int CustomValue2 = 1050;
@@ -621,7 +666,6 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.bounceEffectSpeed = NumberIn(projectileClass, "m_fspeedtoactivatebouncefx", style.bounceEffectSpeed);
                 style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb");
                 style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
-                style.ballistics.straightToAim = OfClass(projectileClass, "tgproj_loogie");
                 lookOf(style, true, projectile, styles.size(), classRows);
                 style.chain = static_cast<int>(NumberIn(form, "m_nchainmeshid", 0));
                 if (style.chain) style.chainSocket = NameIn(form, "m_chainsocket");

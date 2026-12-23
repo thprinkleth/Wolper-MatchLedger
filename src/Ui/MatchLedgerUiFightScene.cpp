@@ -641,18 +641,20 @@ namespace MatchLedger::Ui::Detail {
             Position eyes, end, along;
         };
 
-        std::optional<ShotAim> AimOfShot(const FightPose::Track& track, const Player& player, const ShotRecord& shot, bool projectile = false) {
+        // `lead` is how long before its record the shot left them (ActionsLead).
+        std::optional<ShotAim> AimOfShot(const FightPose::Track& track, const Player& player, const ShotRecord& shot, bool projectile = false, double lead = 0) {
             // Right in front of the eyes, the end is behind where a shot leaves.
             constexpr double ShortestReach = 30;
             // Some projectiles' Fire holds where the projectile spawned, not where it was aimed, as Betty's grenade launcher
             // and Hail of Bombs do: an end this near takes its way from the recorded aim, and reaches past any flight.
             constexpr double SpawnedNear = 150, AimedReach = 100000, Radians = 0.017453292519943295;
-            const auto eyes = EyesWhenFired(track, player, shot.at);
+            const auto firedAt = static_cast<float>(shot.at - lead);
+            const auto eyes = EyesWhenFired(track, player, firedAt);
             if (!eyes) return std::nullopt;
             const Position end{shot.x, shot.y, shot.z};
             const double reach = std::hypot(end.x - eyes->x, end.y - eyes->y, end.z - eyes->z);
             if (projectile && reach <= SpawnedNear) {
-                const auto aim = FightAim::At(track, shot.at);
+                const auto aim = FightAim::At(track, firedAt);
                 if (!aim) return std::nullopt;
                 const double yaw = aim->yaw * Radians, pitch = aim->pitch * Radians;
                 const Position along{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
@@ -1399,7 +1401,7 @@ namespace MatchLedger::Ui::Detail {
                 std::optional<float> next;
                 for (std::size_t leg = flight.legs.size(); leg-- > 1;) {
                     const auto& bounce = flight.legs[leg];
-                    if (std::hypot(bounce.velocity[0], bounce.velocity[1], bounce.velocity[2]) <= bounceShowsFaster) continue;
+                    if (!bounce.bounced || std::hypot(bounce.velocity[0], bounce.velocity[1], bounce.velocity[2]) <= bounceShowsFaster) continue;
                     if (since >= bounce.start) {
                         Effects::Placement bounced = placed;
                         bounced.flightFrom = bounce.start;
@@ -1524,7 +1526,7 @@ namespace MatchLedger::Ui::Detail {
                     // player it hit.
                     if (style.kind == ChampionAssets::ShotKind::Line && SupportEquip(shot.slot)) {
                         if (!traced || !RoleShows(effects, Effects::Role::Tracer, age)) continue;
-                        const auto aim = AimOfShot(track, *player, shot);
+                        const auto aim = AimOfShot(track, *player, shot, false, lead);
                         if (!aim) continue;
                         const Position start = socketAt(sockets.tracer, firedAt, true).value_or(FromEyes(*aim, GuessedStart));
                         constexpr float HitsBefore = 0.05f, HitsAfter = 0.3f;
@@ -1549,7 +1551,7 @@ namespace MatchLedger::Ui::Detail {
                     // An ability's instant shot shows only where the game gives it a beam, as Lian's Presence; its flash is
                     // the ability's own effect.
                     if (style.kind == ChampionAssets::ShotKind::Line && (PrimaryShot(shot) || traced)) {
-                        const auto aim = AimOfShot(track, *player, shot);
+                        const auto aim = AimOfShot(track, *player, shot, false, lead);
                         if (!aim) continue;
                         const Effects::Vec3 along = EffectVector(aim->along);
                         placed.age = age;
@@ -1617,7 +1619,7 @@ namespace MatchLedger::Ui::Detail {
                         PlaceGroundRun(style, effects, shot, track, age, placed, result.effects);
                         continue;
                     }
-                    const auto aim = AimOfShot(track, *player, shot, true);
+                    const auto aim = AimOfShot(track, *player, shot, true, lead);
                     if (!aim) continue;
                     const auto& offset = (index & 1) && style.otherLaunch ? style.otherLaunch : style.launch;
                     const Position launch = FromEyes(*aim, offset.value_or(GuessedStart));
@@ -1626,7 +1628,7 @@ namespace MatchLedger::Ui::Detail {
                         const float since = age - static_cast<float>(each) * style.burst.secondsApart;
                         if (since < 0) break;
                         const ShotAim thrown = BurstAim(*aim, each, style.burst);
-                        ShotFlight::Shot asked{s.streams, shooter, index, launch, thrown.end, style.ballistics, teams, recordedUntil, each, style.burst};
+                        ShotFlight::Shot asked{s.streams, shooter, index, launch, thrown.end, style.ballistics, teams, recordedUntil, each, style.burst, static_cast<float>(lead), player->local, own && player->local};
                         const auto flight = ShotFlight::Find(asked);
                         if (!flight) continue;
                         // What flies is the projectile the server spawned, where the device's script swapped the mode's own.
@@ -1645,10 +1647,13 @@ namespace MatchLedger::Ui::Detail {
                             PlaceMuzzle(effects, moreRows, style.turnSockets.empty() ? std::string() : style.turnSockets[index % style.turnSockets.size()], placed, result.effects);
                             if (style.turnSockets.empty() && !moreRows.empty()) PlaceMoreRows(moreRows, Effects::Role::Muzzle, placed, socketNow, launch, result.effects);
                         }
+                        if (since < flight->shows) continue;
                         placed.forward = EffectVector(thrown.along);
                         placed.at = EffectVector(launch);
                         placed.flight = flight;
-                        placed.activeFor = flown.flightEndsOnLanding && flight->landed >= 0 ? flight->landed : ends;
+                        placed.flightFrom = flight->shows;
+                        placed.age = since - flight->shows;
+                        placed.activeFor = (std::max)((flown.flightEndsOnLanding && flight->landed >= 0 ? flight->landed : ends) - flight->shows, 0.0f);
                         PlaceEffects(flownEffects, Effects::Role::Flight, placed, result.effects);
                         // A support device's fire shows only through its flight effects.
                         if (SupportEquip(shot.slot) && (!flownEffects || flownEffects->Of(Effects::Role::Flight).empty())) continue;
@@ -1688,7 +1693,7 @@ namespace MatchLedger::Ui::Detail {
                         // A grenade that hits a player just after a bounce shows its wall effect, as TgProj_FreeGrenade's
                         // PlayHitTargetFX does within 0.4 s of its last hit.
                         constexpr float RecentBounce = 0.4f;
-                        const bool justBounced = flown.grenade && flight->legs.size() > 1 && ends - flight->legs.back().start < RecentBounce;
+                        const bool justBounced = flown.grenade && std::any_of(flight->legs.begin(), flight->legs.end(), [ends](const ShotFlight::Leg& leg) { return leg.bounced && ends - leg.start < RecentBounce; });
                         if (flight->detonated && flownEffects && !flownEffects->Of(Effects::Role::Detonated).empty()) {
                             stopped.forward = ahead;
                             PlaceEffects(flownEffects, Effects::Role::Detonated, stopped, result.effects);

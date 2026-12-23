@@ -26,12 +26,18 @@ namespace MatchLedger::ShotFlight {
     struct Ballistics {
         float speed = 0;   // Along the aim.
         float gravity = 0; // Upward acceleration, negative for a fall. 0 flies straight.
+        float drag = 0;    // The share of its speed the air takes from it each second, as from Mal'Damba's shots.
         float tossZ = 0;   // Upward speed added at launch.
         float range = 0;   // Straight distance from the launch at which it ends. 0 for none.
         float radius = 0;  // Of its explosion, 0 for none.
+        // One that can leave its weapon slower than speed, falling more the slower it is: this slow it falls by leastSpeedGravity,
+        // as an arrow of Sha Lin's let go at once. 0 for none.
+        float leastSpeed = 0;
+        float leastSpeedGravity = 0;
         // Off the map. 0 doesn't bounce; negative bounces until it comes to rest.
         int bounces = 0;
-        float bounceDamping = 1; // The share of its speed a bounce keeps.
+        bool stopsOnFloors = false; // Bounces off walls alone (m_bExplodeOnFloor).
+        float bounceDamping = 1;    // The share of its speed a bounce keeps.
         // Off a floor and off a wall, the share kept goes from the first to the second as the hit gets more glancing,
         // as the game's bilinear bounce damping does. All 0 for bounceDamping alone.
         std::array<float, 2> floorDamping{}, wallDamping{};
@@ -39,6 +45,7 @@ namespace MatchLedger::ShotFlight {
         float bounceUpLimit = 0;
         // How long after it first lands it goes off, as the game's land timer. 0 goes off once it lies still.
         float restSeconds = 0;
+        float landedGravity = 1; // The share of its gravity left once that timer runs, as of Dredge's shells.
         // How long after launch it goes off whatever it is doing, as a timer set when it spawns. 0 for none.
         float fuseSeconds = 0;
         bool stopsAtPlayers = true;
@@ -49,10 +56,8 @@ namespace MatchLedger::ShotFlight {
         // Stopped by the map, it stays there, still going, until its range at its speed would have taken it.
         bool staysAtWalls = false;
         bool hitsWorld = true; // False for a class that passes through the map (bCollideWorld off), as Furia's Pyre Strike.
-        // Drawn flying straight where it was aimed, though the game drops it, as Drogoz's Fire Spit (TgProj_Loogie). Gravity
-        // stays the game's for finding the recording's detonations and player hits, which end it where the line is then;
-        // the recording's stops on the map are left for the map along the line.
-        bool straightToAim = false;
+        // The shooter's own game shows it only once the server's word of it comes; others it spawns itself, at the shot.
+        bool serverFirst = false;
         // It runs along the ground the shooter stands on, the way they face, growing by growth for every unit it runs, as Raum's
         // stomp (TgProj_RaumStomp's m_fMaxStepUpAngle and m_fScaleIncreasePerFoot). One that passes through the map keeps
         // the height it started at, as Furia's Pyre Strike.
@@ -74,12 +79,15 @@ namespace MatchLedger::ShotFlight {
         float secondsApart = 0;
     };
 
-    // One stretch between bounces: position at a time since launch is from + velocity * t + gravity * t^2 / 2, t from start.
+    // One stretch of a flight, from start seconds after the launch until the next: thrown from there at this velocity, it falls
+    // and is slowed by the air alone.
     struct Leg {
         float start = 0;
         Position from;
         std::array<double, 3> velocity{};
         float gravity = 0;
+        float drag = 0;
+        bool bounced = false; // It came off a surface there.
     };
 
     enum class End : std::uint8_t {
@@ -102,6 +110,9 @@ namespace MatchLedger::ShotFlight {
         // The projectile row the server spawned, from the ring, 0 where it holds no spawn of the shot. A device's script may
         // throw another than its mode's, as Sha Lin's bow throws Crippling Arrow's while it is loaded.
         int projectile = 0;
+        // From when on it is seen: one the server spawned shows only once word of that comes, unless it was made to leave the
+        // weapon.
+        float shows = 0;
     };
 
     struct State {
@@ -193,6 +204,12 @@ namespace MatchLedger::ShotFlight {
         // Which projectile of the shot's burst this is, its aim end already turned for it.
         int burstIndex = 0;
         Burst burst;
+        float lead = 0; // How long before its record the shot shows (ActionsLead). A flight's seconds count from there.
+        // By the player who recorded it, whose own game found what it hit before word of that came from the server.
+        bool recorders = false;
+        // A projectile the server spawned shows from the moment word of it came, where it had got to by then, as in the game.
+        // Else it leaves the weapon at the shot and catches up with that.
+        bool asSent = false;
     };
 
     // The flight once worked out, else null and asks for it. A flight found before the map was ready is

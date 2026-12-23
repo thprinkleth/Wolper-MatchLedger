@@ -1472,8 +1472,8 @@ namespace MatchLedger::Ui::Detail {
         };
 
         void PlaceBagBombs(const Snapshot& s, float clock, bool mayLoad, const std::function<std::optional<BagThrower>(float, std::int32_t)>& throwerOf, std::vector<Effects::Placement>& out) {
-            // WorldInfo.DefaultGravityZ, which the maps leave as it is. A bag throws for a few seconds after it is written.
-            constexpr float WorldGravity = -750, LookBack = 15, BlastSeconds = 3;
+            // Projectiles fall at twice the world's gravity (BallisticsOf). A bag throws for a few seconds after it is written.
+            constexpr float BombGravity = -1500, LookBack = 15, BlastSeconds = 3;
             constexpr std::size_t MostKept = 2048;
             using Key = std::tuple<const void*, const void*, std::size_t>;
             // Worked out once each against the map, as every picture asks for each bomb in the air.
@@ -1506,7 +1506,7 @@ namespace MatchLedger::Ui::Detail {
                     if (!flight) {
                         ShotFlight::Ballistics ballistics;
                         ballistics.speed = bag.speed;
-                        ballistics.gravity = WorldGravity;
+                        ballistics.gravity = BombGravity;
                         ballistics.bounces = -1;
                         ballistics.bounceDamping = 0;
                         ballistics.fuseSeconds = bag.fuse;
