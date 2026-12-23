@@ -122,6 +122,13 @@ namespace MatchLedger::FightPose::Detail {
         return {first, (first + 1) % ChampionMoves::RunDirections, turns - std::floor(turns)};
     }
 
+    // How a stance's legs go at a moment: how far it is from standing to running, and each direction's part in the run,
+    // which add up to 1.
+    struct Running {
+        float share = 0;
+        std::array<float, ChampionMoves::RunDirections> toward{};
+    };
+
     struct Motion {
         float speed = 0;     // Units a second along the floor.
         float direction = 0; // Degrees clockwise from where the player faces.
@@ -286,6 +293,12 @@ namespace MatchLedger::FightPose::Detail {
     float TravelledAt(const Track& track, int index, float clock);
     float RunShare(float speed);
     float RunPhase(const Clips& clips, const Stance& stance, float travelled);
+    // Units a second that only going somewhere makes, read over a stretch and the ones beside it: the game puts other
+    // players back where the server has them again and again, which cancels out.
+    inline constexpr float SurelyGoing = 60;
+    Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait);
+    // The times are the standing clip's and the run's. Share is how far the stance has taken over from what the pose holds.
+    void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, float idleTime, float runTime, float share = 1);
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity.
     Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0);
     // When the climb a climbing point is part of began.
@@ -293,6 +306,7 @@ namespace MatchLedger::FightPose::Detail {
     // What a fall node shows, blending between its children. Differences from `standing` add up; whole poses (-1) blend with
     // what the pose holds, which stands for the node's own standing child.
     void AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight = 1, int standing = -1);
+    void AddFallPlays(std::vector<ClipPlay>& plays, const Clips& clips, const FallNode& node, const Falls& falls, float clock);
     void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales);
 
     // Defined in MatchLedgerFightPoseActions.cpp

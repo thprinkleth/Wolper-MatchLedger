@@ -732,18 +732,28 @@ namespace MatchLedger::ChampionMoves {
 
     Moves Find(const ChampionModel::Clips& clips, const TreeSlots& slots);
 
-    // A mount's clips, or its rider's, which name theirs the same with "mount_" in front and play in step with the mount's.
+    // A mount's clips, or its rider's, which name theirs the same with "mount_" in front, and how its tree plays them. The
+    // trees of one kind of mount agree on that, and so do those of all champions.
     struct Ride {
-        // Run is forward only, at 0, for a mount that turns to where it goes; others have the four sides at 0, 2, 4 and 6.
+        // Run is forward only, at 0, for a mount that turns to where it goes.
         Stance stance;
-        // Leaning into a turn, as differences from the centre clip.
+        FallBlends fallBlends;
+        // Leaning into a turn of the look, as differences from the centre clip: all the way at fullLean degrees a second,
+        // which the lean follows at leanRate (TgAnimNodeAimOffset_Charge).
         int leanCentre = -1, leanLeft = -1, leanRight = -1;
+        float fullLean = 270;
+        float leanRate = 4;
+        // How fast the mount turns to where it goes, or to where its rider looks.
+        float headingRate = 20;
+        // Ridden on a seat of its own and not at the pawn's own place.
+        bool seated = false;
         bool TurnsToMovement() const {
             return stance.run[4] < 0;
         }
     };
 
-    Ride FindRide(const ChampionModel::Clips& clips);
+    Ride FindMountRide(const ChampionModel::Clips& clips, bool seated);
+    Ride FindRiderRide(const ChampionModel::Clips& clips, const Ride& mount);
 
     // What a first-person clip does. Names decide what they can and the tree's slots the rest.
     struct HandMoves {

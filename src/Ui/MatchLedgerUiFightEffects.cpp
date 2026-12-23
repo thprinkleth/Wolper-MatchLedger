@@ -1132,12 +1132,12 @@ namespace MatchLedger::Ui::Detail {
             return kept.emplace(key, work()).first->second;
         }
 
-        std::optional<SocketSpot> MountSocketAt(const ChampionAssets::Mount& mount, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float moment, const std::string& socket) {
+        std::optional<SocketSpot> MountSocketAt(const ChampionAssets::Mount& mount, const ChampionAssets::Model& model, const FightPose::Track& track, float moment, const std::string& socket) {
             const auto found = mount.sockets.find(socket);
             if (found == mount.sockets.end()) return std::nullopt;
             return KeptSpot({&mount, track.points.data(), moment, 0.0f, socket}, [&]() -> std::optional<SocketSpot> {
                 const auto body = FacingBodyAt(track, moment);
-                const auto riding = body ? FightPose::Ride(mount, track, player, moment, body->yaw) : std::nullopt;
+                const auto riding = body ? FightPose::Ride(mount, track, moment) : std::nullopt;
                 if (!riding) return std::nullopt;
                 return SocketOnBody(*mount.clips, riding->mount, body->at, riding->yaw, mount.scale, model.Feet(), found->second);
             });
@@ -1169,7 +1169,7 @@ namespace MatchLedger::Ui::Detail {
 
             const auto seed = static_cast<std::uint32_t>(player) * 2654435761u;
             if (!mount.clipEffects.empty())
-                for (const auto& play : FightPose::MountPlays(mount, track, player, clock)) {
+                for (const auto& play : FightPose::MountPlays(mount, track, clock)) {
                     for (std::size_t each = 0; each < mount.clipEffects.size(); ++each) {
                         const auto& effect = mount.clipEffects[each];
                         const auto started = effect.clip == play.clip ? FightPose::PlayReached(play, effect.at, clock) : std::nullopt;
@@ -1177,13 +1177,13 @@ namespace MatchLedger::Ui::Detail {
                         if (!started || (effect.attached && !placed)) continue;
                         request(effect.effect.placed);
                         const auto loaded = Effects::Read(effect.effect.placed.system);
-                        // The pass before may still burn as the next one starts.
-                        for (const float from : {*started, *started - play.seconds}) {
+                        // The passes before may still burn as the next one starts.
+                        for (float from = *started; from >= play.from; from -= play.seconds) {
                             const float activeFor = NotifiedFor(play, from);
-                            if (from < *since || (loaded.system && Effects::Over(*loaded.system, clock - from, activeFor))) continue;
-                            const auto at = effect.attached ? placed : MountSocketAt(mount, model, track, player, from, effect.effect.socket);
+                            if (loaded.system && Effects::Over(*loaded.system, clock - from, activeFor)) break;
+                            const auto at = effect.attached ? placed : MountSocketAt(mount, model, track, from, effect.effect.socket);
                             if (at) AddEffects(std::span(&effect.effect.placed, 1), at->first, at->second, clock - from, activeFor, 1, seed ^ static_cast<std::uint32_t>(from * 1000) ^ static_cast<std::uint32_t>(0x6000 + each), relation, out, effect.attached ? &carrier : nullptr);
-                            if (!play.loops) break;
+                            if (!play.loops || !loaded.system) break;
                         }
                     }
                 }

@@ -727,32 +727,85 @@ namespace MatchLedger::ChampionMoves {
         return moves;
     }
 
-    Ride FindRide(const ChampionModel::Clips& clips) {
-        const auto find = [&clips](std::initializer_list<std::string_view> names) {
+    namespace {
+        int RidingClip(const ChampionModel::Clips& clips, std::initializer_list<std::string_view> names) {
             for (const auto name : names) {
                 if (const int clip = clips.Find("mount_" + std::string(name)); clip >= 0) return clip;
                 if (const int clip = clips.Find(name); clip >= 0) return clip;
             }
             return -1;
-        };
-
-        Ride ride;
-        ride.stance.idle = find({"idle"});
-        ride.stance.run[0] = find({"run_f"});
-        // Only a mount ridden on a socket has these, and no turning to where it goes.
-        if (const int back = find({"run_b"}); back >= 0) {
-            ride.stance.run[2] = find({"run_r"});
-            ride.stance.run[4] = back;
-            ride.stance.run[6] = find({"run_l"});
         }
 
-        ride.stance.takeOff = find({"jump_prejump"});
-        ride.stance.jumpUp = find({"jump_upstate"});
-        ride.stance.jumpDown = find({"jump_downstate"});
-        ride.stance.land = find({"jump_land"});
-        ride.leanCentre = find({"lean_c", "cc", "aims_c"});
-        ride.leanLeft = find({"lean_l", "lc", "aims_l"});
-        ride.leanRight = find({"lean_r", "rc", "aims_r"});
+        Ride StraightRide(const ChampionModel::Clips& clips, bool seated) {
+            Ride ride;
+            ride.stance.idle = RidingClip(clips, {"idle"});
+            ride.stance.run[0] = RidingClip(clips, {"run_f"});
+            // Any movement at all sets it going.
+            ride.stance.gait = {2, 0.2f, 0.5f};
+            ride.seated = seated;
+            return ride;
+        }
+
+        void TakeRidingFalls(Ride& ride, const ChampionModel::Clips& clips, float riseToFall) {
+            ride.stance.takeOff = RidingClip(clips, {"jump_prejump"});
+            ride.stance.jumpUp = RidingClip(clips, {"jump_upstate"});
+            ride.stance.jumpDown = RidingClip(clips, {"jump_downstate"});
+            ride.stance.land = RidingClip(clips, {"jump_land"});
+
+            constexpr float Other = 0.25f;
+            auto& blends = ride.fallBlends.seconds;
+            for (auto& from : blends)
+                from.fill(Other);
+            FallBlends::Set(blends, FallState::Standing, FallState::TakeOff, 0.15f);
+            FallBlends::Set(blends, FallState::TakeOff, FallState::Rise, 0.1f);
+            FallBlends::Set(blends, FallState::Rise, FallState::Fall, riseToFall);
+            FallBlends::Set(blends, FallState::Fall, FallState::Land, 0.1f);
+            FallBlends::Set(blends, FallState::Land, FallState::Standing, 0.2f);
+        }
+
+        void TakeLeans(Ride& ride, const ChampionModel::Clips& clips) {
+            ride.leanCentre = RidingClip(clips, {"lean_c", "cc", "aims_c"});
+            ride.leanLeft = RidingClip(clips, {"lean_l", "lc", "aims_l"});
+            ride.leanRight = RidingClip(clips, {"lean_r", "rc", "aims_r"});
+        }
+    } // namespace
+
+    Ride FindMountRide(const ChampionModel::Clips& clips, bool seated) {
+        Ride ride = StraightRide(clips, seated);
+        TakeLeans(ride, clips);
+        if (seated) {
+            ride.fullLean = 90;
+            ride.leanRate = 1.75f;
+        }
+
+        // Only a mount with a seat has these, and then neither jumps nor turns to where it goes.
+        const int back = RidingClip(clips, {"run_b"});
+        if (back < 0) {
+            TakeRidingFalls(ride, clips, seated ? 0.3f : 0.4f);
+            return ride;
+        }
+
+        const int right = RidingClip(clips, {"run_r"}), left = RidingClip(clips, {"run_l"});
+        ride.stance.run = WithEveryDirection({ride.stance.run[0], RidingClip(clips, {"run_fr", "run_r"}), right, RidingClip(clips, {"run_br", "run_b"}), back, RidingClip(clips, {"run_bl", "run_b"}), left, RidingClip(clips, {"run_fl", "run_l"})});
+        ride.stance.gait.turnRate = 1;
+        ride.headingRate = 15;
+        return ride;
+    }
+
+    Ride FindRiderRide(const ChampionModel::Clips& clips, const Ride& mount) {
+        Ride ride = StraightRide(clips, mount.seated);
+        if (!mount.seated) {
+            TakeRidingFalls(ride, clips, 0.2f);
+            TakeLeans(ride, clips);
+            return ride;
+        }
+
+        // On a seat the rider neither jumps nor leans.
+        if (mount.TurnsToMovement()) return ride;
+        const int right = RidingClip(clips, {"run_r"}), left = RidingClip(clips, {"run_l"});
+        ride.stance.run = WithEveryDirection({ride.stance.run[0], right, right, right, RidingClip(clips, {"run_b"}), left, left, left});
+        ride.stance.gait.toRun = 0.4f;
+        ride.stance.gait.turnRate = 3.25f;
         return ride;
     }
 

@@ -1360,6 +1360,64 @@ namespace MatchLedger::ChampionAssets::Detail {
         return scales;
     }
 
+    // The clips of the branch a champion's tree plays on a mount, each with the names of all nodes it plays under.
+    std::map<std::string, std::set<std::string>> ReadRidingClips(PackageFile& file, const Found& tree, MountKind kind, int mountSkin) {
+        constexpr int Deepest = 16;
+        const auto childInUse = [&](const PackageFile::Object& node, const std::vector<TreeChild>& children) -> int {
+            if (node.className == "tganimblendbymounttype") {
+                const std::string_view name = kind == MountKind::Horse ? "horse" : kind == MountKind::Cat ? "cat" : "vehicle";
+                return static_cast<int>(std::find_if(children.begin(), children.end(), [name](const TreeChild& child) { return child.name == name; }) - children.begin());
+            }
+            int inUse = 0;
+            file.ForEachStruct(Field(node.properties, "m_skinmap"), [&](const Members& entry) {
+                if (IntegerIn(Field(entry, "nmountskinid"), 0) == mountSkin) inUse = IntegerIn(Field(entry, "nchildindex"), 0);
+            });
+            return inUse;
+        };
+
+        std::map<std::string, std::set<std::string>> clips;
+        const auto collect = [&](auto& self, int index, int depth, std::set<std::string> names) -> void {
+            const auto* node = index >= 0 && depth <= Deepest ? file.At(index) : nullptr;
+            if (!node) return;
+            names.insert(file.NameIn(Field(node->properties, "nodename")));
+            const auto add = [&](const std::string& clip) {
+                if (!clip.empty() && clip != "none") clips[clip].insert(names.begin(), names.end());
+            };
+            add(file.NameIn(Field(node->properties, "animseqname")));
+            if (node->className == "tganimnodeblendanimsbydirection")
+                for (const std::string& run : DirectionClipsOf(file, *node).run)
+                    add(run);
+
+            const auto children = ChildrenOf(file, node);
+            const bool byMount = node->className.find("blendbymount") != std::string::npos;
+            const int inUse = byMount ? childInUse(*node, children) : -1;
+            for (int child = 0; child < static_cast<int>(children.size()); ++child)
+                if (!byMount || child == inUse) self(self, children[static_cast<std::size_t>(child)].index, depth + 1, names);
+        };
+
+        // Where a tree picks by the mount's type, the node that picks by its skin is under that one.
+        auto mounts = file.Inside(tree.index, "blendbymounttype");
+        if (mounts.empty()) mounts = file.Inside(tree.index, "blendbymountskin");
+        for (const int mount : mounts)
+            collect(collect, mount, 0, {});
+        return clips;
+    }
+
+    // The branches for the kinds of mounts name their clips alike, so what a node hides goes by the branch in use here.
+    std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, MountKind kind, int mountSkin) {
+        auto scales = ReadClipScales(files, set, tree);
+        try {
+            PackageFile& file = FileOf(files, tree.package);
+            const auto clips = ReadRidingClips(file, tree, kind, mountSkin);
+            for (const auto& [name, controls] : ReadControlJoints(file, tree))
+                for (const auto& control : controls)
+                    for (const auto& [clip, nodes] : clips)
+                        if (std::any_of(control.nodeNames.begin(), control.nodeNames.end(), [&nodes](const std::string& node) { return nodes.contains(node); })) scales.push_back({clip, control.joint, {{0.0f, control.nodeScale}}});
+        } catch (const std::exception&) {
+        }
+        return scales;
+    }
+
     // A key of an InterpCurveVector, as InterpCurve::Eval reads it.
     struct CurveKey {
         float in = 0;

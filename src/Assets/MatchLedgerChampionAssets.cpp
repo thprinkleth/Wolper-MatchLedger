@@ -1033,6 +1033,7 @@ namespace MatchLedger::ChampionAssets {
                 Found mesh, set;
                 std::string seat;
                 std::vector<std::uint8_t> body, clips, rider;
+                std::vector<ChampionMoves::ScaleNames> riderScales;
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
                 Limits limits;
                 Baked::Steady steady;
@@ -1080,7 +1081,7 @@ namespace MatchLedger::ChampionAssets {
             // A mount that can't be read stays null, and its champion rides on foot as before.
             void LoadMount(const Call& call, const Look& look, int mountSkin, unsigned generation) {
                 std::shared_ptr<const Model> model;
-                Found body;
+                WornBody rider;
                 Limits limits;
                 {
                     std::scoped_lock lock(mutex_);
@@ -1088,7 +1089,7 @@ namespace MatchLedger::ChampionAssets {
                     const auto found = wornBodies_.find(look);
                     if (generation != generation_ || entry == entries_.end() || !entry->second.model || found == wornBodies_.end()) return;
                     model = entry->second.model;
-                    body = found->second.mesh;
+                    rider = found->second;
                     limits = limits_;
                 }
                 const std::string kept = Baked::Key("mount", look, mountSkin, limits);
@@ -1096,7 +1097,7 @@ namespace MatchLedger::ChampionAssets {
                 auto files = std::make_shared<MountFiles>();
                 files->limits = limits;
                 try {
-                    files->mount = ReadMountFiles(call, look, mountSkin, body, generation, *files);
+                    files->mount = ReadMountFiles(call, look, mountSkin, rider, generation, *files);
                 } catch (const std::exception&) {
                     files->mount = nullptr;
                 }
@@ -1115,7 +1116,7 @@ namespace MatchLedger::ChampionAssets {
                 });
             }
 
-            std::shared_ptr<Mount> ReadMountFiles(const Call& call, const Look& look, int mountSkin, const Found& body, unsigned generation, MountFiles& files) {
+            std::shared_ptr<Mount> ReadMountFiles(const Call& call, const Look& look, int mountSkin, const WornBody& rider, unsigned generation, MountFiles& files) {
                 OpenTables(call);
                 const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                 if (!bot.is_object()) return nullptr;
@@ -1143,13 +1144,14 @@ namespace MatchLedger::ChampionAssets {
                 const auto known = Known(bodies_, *mesh, generation, BodyKept(*mesh, files.limits));
                 if (!known) files.body = ReadMesh(call, *mesh, files.limits.lod, files.limits.textures.largest);
                 if (mount->kind != MountKind::Seat) mount->kind = KindOfSkeleton(known ? RootJointName(*known) : RootJointName(files.body));
-                const auto rider = FindRiderSet(call, bot, mount->kind);
-                if (!rider) return nullptr;
+                const auto riderSet = FindRiderSet(call, bot, mount->kind);
+                if (!riderSet) return nullptr;
                 if (!Known(mountClips_, std::pair(*set, *mesh), generation, MountClipsKept(*set, *mesh, files.limits))) files.clips = ReadClips(call, *set, *mesh);
-                if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *rider, body);
+                if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *riderSet, rider.mesh);
                 mount->sockets = AlignedSockets(call, *mesh, *mesh);
+                PackageFiles packages;
+                if (const auto tree = rider.tree ? FindResource(call, rider.tree, "AnimTree") : std::nullopt) files.riderScales = ReadRiderScales(packages, *riderSet, *tree, mount->kind, mountSkin);
                 try {
-                    PackageFiles packages;
                     files.clipEffects = ReadClipEffects(packages, *set, {0, mountSkin, 0, {}});
                 } catch (const std::exception&) {
                     // Its clips then start no effects.
@@ -1168,8 +1170,8 @@ namespace MatchLedger::ChampionAssets {
                 }
                 call("package.close", {{"path", mesh->package}});
                 call("package.close", {{"path", set->package}});
-                call("package.close", {{"path", rider->package}});
-                call("package.close", {{"path", body.package}});
+                call("package.close", {{"path", riderSet->package}});
+                call("package.close", {{"path", rider.mesh.package}});
 
                 const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"m_fmountzoomoverride", "m_fmountscaleoverride"});
                 const auto number = [&defaults](const char* name) {
@@ -1192,8 +1194,9 @@ namespace MatchLedger::ChampionAssets {
                 mount.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, files.limits.textures, files.limits.materialQuality, files.limits.skyLight)); });
                 mount.clips = Shared(mountClips_, std::pair(files.set, files.mesh), generation, MountClipsKept(files.set, files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clips), *mount.body, nullptr, ChampionModel::Viewpoint::ThirdPerson, std::span(&files.seat, 1)); });
                 mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get()); });
-                mount.moves = ChampionMoves::FindRide(*mount.clips);
-                mount.riderMoves = ChampionMoves::FindRide(*mount.riderClips);
+                mount.moves = ChampionMoves::FindMountRide(*mount.clips, mount.kind == MountKind::Seat);
+                mount.riderMoves = ChampionMoves::FindRiderRide(*mount.riderClips, mount.moves);
+                mount.riderScales = ChampionMoves::FindScales(*mount.riderClips, files.riderScales);
                 if (!files.seat.empty()) mount.seat = mount.clips->FindJoint(files.seat);
                 if (mount.moves.stance.idle < 0 || mount.riderMoves.stance.idle < 0 || (mount.kind == MountKind::Seat && mount.seat < 0)) return nullptr;
                 for (auto& [name, effect] : files.clipEffects) {

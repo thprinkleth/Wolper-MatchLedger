@@ -3279,7 +3279,7 @@ namespace MatchLedger::Ui::Detail {
                 if (mayLoad) ChampionAssets::RequestMount(actor.look, player.mountSkin);
                 if (dead) actor.pose = FightPose::Dying(*loaded.model, track->second, shownAt, killed->second);
                 const auto mount = actor.pose.count ? nullptr : ChampionAssets::ReadMount(actor.look, player.mountSkin);
-                if (const auto riding = mount ? FightPose::Ride(*mount, track->second, id, shownAt, walker.yaw) : std::nullopt) {
+                if (const auto riding = mount ? FightPose::Ride(*mount, track->second, shownAt) : std::nullopt) {
                     actor.pose = riding->rider;
                     actor.yaw = riding->yaw;
                     actor.clips = mount->riderClips;
