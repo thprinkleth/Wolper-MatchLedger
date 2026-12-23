@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -26,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "Assets/MatchLedgerGameFiles.h"
 #include "Storage/MatchLedgerStorage.h"
 #include "Storage/MatchLedgerStreamFile.h"
 #include "Support/MatchLedgerAtomicShared.h"
@@ -39,8 +41,12 @@ namespace MatchLedger::Archive {
         // Where the player killed, died and walked comes from this many of the newest matches, whose summaries
         // stay in memory for it. Everything else covers every saved match.
         constexpr std::size_t SpotsMatches = 200;
-        // While a long history is read for the first time, what is read so far shows after every this many files.
-        constexpr std::size_t PublishEvery = 64;
+        // The newest matches, read ahead of the rest as History waits on them: enough to fill it even where most have no
+        // result and take no row.
+        constexpr std::size_t FirstMatches = 64;
+        // How many threads aside help read the rest, each only with this many matches to read.
+        constexpr std::size_t MostHelpers = 7;
+        constexpr std::size_t MatchesPerHelper = 16;
         constexpr auto CompactRetry = std::chrono::seconds(1);
         constexpr int MaximumCompactTries = 30;
 
@@ -266,6 +272,121 @@ namespace MatchLedger::Archive {
             return summary;
         }
 
+        void SetPriority([[maybe_unused]] int priority) {
+#ifdef _WIN32
+            SetThreadPriority(GetCurrentThread(), priority);
+#endif
+        }
+
+        // While it stands, its thread works behind everything else, disk included, so that a match starting meanwhile
+        // doesn't notice.
+        class BackgroundMode {
+        public:
+            BackgroundMode() {
+#ifdef _WIN32
+                SetPriority(THREAD_MODE_BACKGROUND_BEGIN);
+#endif
+            }
+
+            ~BackgroundMode() {
+#ifdef _WIN32
+                SetPriority(THREAD_MODE_BACKGROUND_END);
+#endif
+            }
+
+            BackgroundMode(const BackgroundMode&) = delete;
+            BackgroundMode& operator=(const BackgroundMode&) = delete;
+        };
+
+        // The saved matches being read, newest first, by the archive's worker and the threads that help it.
+        class Reading {
+        public:
+            // `cache` holds what earlier reads kept: a file is read again only after it is rewritten.
+            Reading(std::vector<fs::path> paths, std::map<fs::path, CachedMatch> cache) : paths_(std::move(paths)), cache_(std::move(cache)), slots_(paths_.size()) {}
+
+            const std::vector<fs::path>& Paths() const {
+                return paths_;
+            }
+
+            // Reads the newest match no thread has taken yet. False once all are taken.
+            bool ReadNext() {
+                std::size_t index = 0;
+                {
+                    std::scoped_lock lock(mutex_);
+                    if (next_ == paths_.size()) return false;
+                    index = next_++;
+                }
+                auto match = ReadMatch(paths_[index], index < SpotsMatches);
+                {
+                    std::scoped_lock lock(mutex_);
+                    slots_[index] = {true, std::move(match)};
+                }
+                read_.notify_one();
+                return true;
+            }
+
+            // The worker only, once for each match. Reads others while a helper is still at this one, so the history gets
+            // read with no thread free to help. Empty for a file that is gone.
+            std::optional<CachedMatch> Take(std::size_t index) {
+                bool left = true;
+                while (left && !IsRead(index))
+                    left = ReadNext();
+                std::unique_lock lock(mutex_);
+                read_.wait(lock, [this, index] { return slots_[index].read; });
+                return std::move(slots_[index].match);
+            }
+
+        private:
+            struct Slot {
+                bool read = false;
+                std::optional<CachedMatch> match;
+            };
+
+            bool IsRead(std::size_t index) {
+                std::scoped_lock lock(mutex_);
+                return slots_[index].read;
+            }
+
+            std::optional<CachedMatch> ReadMatch(const fs::path& path, bool keepsSnapshot) const {
+                std::error_code error;
+                const auto written = fs::last_write_time(path, error);
+                if (error) return std::nullopt;
+
+                CachedMatch entry;
+                const auto cached = cache_.find(path);
+                if (cached != cache_.end() && cached->second.written == written && (!cached->second.digest || !keepsSnapshot || cached->second.snapshot)) {
+                    entry = cached->second;
+                } else {
+                    // It takes seconds for a hundred matches while anything else uses the disk, so only in a match.
+                    std::optional<BackgroundMode> background;
+                    if (!keepsSnapshot && GameFiles::MatchIsPlayed()) background.emplace();
+                    entry.written = written;
+                    auto snapshot = std::make_shared<Snapshot>();
+                    if (Storage::Load(path, *snapshot, Storage::Contents::Summary)) {
+                        entry.digest = MakeDigest(path, *snapshot);
+                        entry.snapshot = std::move(snapshot);
+                    }
+                }
+                if (!keepsSnapshot) entry.snapshot.reset();
+                return entry;
+            }
+
+            const std::vector<fs::path> paths_;
+            const std::map<fs::path, CachedMatch> cache_;
+            std::mutex mutex_;
+            std::condition_variable read_;
+            std::size_t next_ = 0;
+            std::vector<Slot> slots_;
+        };
+
+        // Reads one match on a thread aside, then goes to the back of the line there, where the page's pictures wait too. In
+        // a match those threads are few and the killcam's.
+        void HelpRead(std::shared_ptr<Reading> reading) {
+            GameFiles::RunAside([reading = std::move(reading)] {
+                if (!GameFiles::MatchIsPlayed() && reading->ReadNext()) HelpRead(reading);
+            });
+        }
+
         // Saves and compactions go through atomic renames, so an abrupt process exit leaves whole files.
         class Service {
         public:
@@ -351,12 +472,9 @@ namespace MatchLedger::Archive {
                         if (!snapshot->streamsFile.empty()) QueueCompaction(Storage::Directory() / snapshot->streamsFile);
                     }
 
-                    if (!std::exchange(recovered_, true)) {
-                        RecoverLeftovers();
-                        refresh = true;
-                    }
-
                     if (refresh) RefreshSummary();
+                    // Opens every recording, so only once the saved matches are there to see.
+                    if (!std::exchange(recovered_, true) && RecoverLeftovers()) RefreshSummary();
                     CompactQueued();
                 }
             }
@@ -367,7 +485,9 @@ namespace MatchLedger::Archive {
 
             // Whatever a crash left: the temporary file of a compaction, and any file still in its
             // live form that nothing is writing. A file that can't show anything has nothing to keep.
-            void RecoverLeftovers() {
+            // True if that gave the history another match.
+            bool RecoverLeftovers() {
+                bool recovered = false;
                 for (const auto& path : Storage::ListStreamFiles(Storage::Directory())) {
                     std::error_code error;
                     if (path.extension() != L".wls") {
@@ -382,18 +502,17 @@ namespace MatchLedger::Archive {
                         const auto recovery = Storage::RecoverMatch(path);
                         if (recovery == Storage::Recovery::NothingToShow) fs::remove(path, error);
                         if (recovery != Storage::Recovery::Recovered) continue;
+                        recovered = true;
                         QueueCompaction(path);
                     }
                 }
+                return recovered;
             }
 
-            // Lowered further, disk included, so that a match starting meanwhile doesn't notice it.
             void CompactQueued() {
                 if (toCompact_.empty()) return;
 
-#ifdef _WIN32
-                SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-#endif
+                const BackgroundMode background;
                 std::erase_if(toCompact_, [](Compaction& queued) {
                     const auto state = StreamFile::Compact(queued.path);
                     // The recorder may still be closing the file, or still about to make it. Nothing is
@@ -401,59 +520,49 @@ namespace MatchLedger::Archive {
                     if (state == StreamFile::FileState::Busy || state == StreamFile::FileState::Missing) return ++queued.tries >= MaximumCompactTries;
                     return true;
                 });
-#ifdef _WIN32
-                SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
-#endif
             }
 
-            // Every saved match, newest first. A file is read once and again only after it is rewritten.
+            // Every saved match, newest first. While they are read for the first time, what is read so far shows from the
+            // first match on, and again each time the matches, or those with a result, have doubled.
             void RefreshSummary() {
                 std::vector<std::shared_ptr<const Digest>> matches;
                 std::vector<std::shared_ptr<const Snapshot>> newest;
                 std::map<fs::path, CachedMatch> kept;
                 std::size_t unreadable = 0;
-                std::size_t read = 0;
-                bool background = false;
+                std::size_t withResult = 0;
+                const bool firstRead = !Read()->complete;
 
-                const auto paths = Storage::List(Storage::Directory());
+                const std::size_t cached = cache_.size();
+                const auto reading = std::make_shared<Reading>(Storage::List(Storage::Directory()), std::move(cache_));
+                const auto& paths = reading->Paths();
+
+                // A page waits on the first rows, which a busy game would hold up at the worker's own priority.
+                if (firstRead) SetPriority(NormalPriority);
                 for (std::size_t index = 0; index < paths.size(); ++index) {
-                    const fs::path& path = paths[index];
-                    const bool keepsSnapshot = index < SpotsMatches;
-                    std::error_code error;
-                    const auto written = fs::last_write_time(path, error);
-                    if (error) continue;
-
-                    CachedMatch entry;
-                    const auto cached = cache_.find(path);
-                    if (cached != cache_.end() && cached->second.written == written && (!cached->second.digest || !keepsSnapshot || cached->second.snapshot)) {
-                        entry = cached->second;
-                    } else {
-                        // Older matches are read behind everything else, disk included, so a match starting meanwhile
-                        // doesn't notice a long history's first read.
-#ifdef _WIN32
-                        if (!keepsSnapshot && !std::exchange(background, true)) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-#endif
-                        entry.written = written;
-                        auto snapshot = std::make_shared<Snapshot>();
-                        if (Storage::Load(path, *snapshot, Storage::Contents::Summary)) {
-                            entry.digest = MakeDigest(path, *snapshot);
-                            entry.snapshot = std::move(snapshot);
-                        }
-                        if (++read % PublishEvery == 0) summary_.store(Summarize(matches, newest, unreadable, false), std::memory_order_release);
+                    if (index == FirstMatches) {
+                        SetPriority(LowestPriority);
+                        const std::size_t left = paths.size() - (std::min)(paths.size(), (std::max)(cached, FirstMatches));
+                        for (std::size_t helper = 0; helper < (std::min)(left / MatchesPerHelper, MostHelpers); ++helper)
+                            HelpRead(reading);
                     }
 
-                    if (!keepsSnapshot) entry.snapshot.reset();
-                    if (entry.digest)
-                        matches.push_back(entry.digest);
-                    else
+                    auto entry = reading->Take(index);
+                    if (!entry) continue;
+                    const auto digest = entry->digest;
+                    if (entry->snapshot) newest.push_back(entry->snapshot);
+                    kept.emplace(paths[index], std::move(*entry));
+                    if (!digest) {
                         ++unreadable;
-                    if (entry.snapshot) newest.push_back(entry.snapshot);
-                    kept.emplace(path, std::move(entry));
-                }
+                        continue;
+                    }
 
-#ifdef _WIN32
-                if (background) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
-#endif
+                    matches.push_back(digest);
+                    const bool hasResult = digest->row.result != Result::Unknown;
+                    withResult += hasResult;
+                    if (firstRead && (std::has_single_bit(matches.size()) || (hasResult && std::has_single_bit(withResult)))) summary_.store(Summarize(matches, newest, unreadable, false), std::memory_order_release);
+                }
+                SetPriority(LowestPriority);
+
                 cache_ = std::move(kept);
                 summary_.store(Summarize(matches, newest, unreadable, true), std::memory_order_release);
             }

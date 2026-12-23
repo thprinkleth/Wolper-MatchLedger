@@ -10,6 +10,7 @@ namespace MatchLedger {
 
 #ifdef _WIN32
     inline constexpr int LowestPriority = THREAD_PRIORITY_LOWEST;
+    inline constexpr int NormalPriority = THREAD_PRIORITY_NORMAL;
 
     // Spawns a background thread that pins the owning DLL via GetModuleHandleExW
     // and releases it with FreeLibraryAndExitThread on exit, avoiding loader-lock
@@ -55,6 +56,7 @@ namespace MatchLedger {
     }
 #else
     inline constexpr int LowestPriority = 0;
+    inline constexpr int NormalPriority = 0;
 
     // In the browser no module unloads and no game shares the threads: a plain detached thread.
     template<class Fn>

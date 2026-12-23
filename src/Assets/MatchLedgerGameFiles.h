@@ -45,6 +45,9 @@ namespace MatchLedger::GameFiles {
         Idle    // Only once nothing else waits: reading ahead of any need.
     };
 
+    // Any thread. Background work takes fewer threads while this holds, as the game shares the PC with it.
+    bool MatchIsPlayed();
+
     // Safe on any thread: the job runs on one of the tool's background threads, beside any other job, so what jobs
     // share goes under a lock. Whatever a job points at must never be destroyed.
     // Reading is what a loading bar says while it runs, as "Loading mounts". A waiting job with a key can be brought

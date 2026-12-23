@@ -737,11 +737,6 @@ namespace MatchLedger::GameFiles {
             return static_cast<bool>(out);
         }
 
-        bool MatchIsPlayed() {
-            const auto live = Runtime::Read();
-            return live && live->active;
-        }
-
 #ifdef _WIN32
         // What a load leaves free of the PC's memory: with less, it takes no more than it must.
         constexpr double MemoryLeftFreeGb = 2.0;
@@ -1113,6 +1108,11 @@ namespace MatchLedger::GameFiles {
             std::vector<const char*> reading_; // The running jobs' that named one, latest last.
         };
     } // namespace
+
+    bool MatchIsPlayed() {
+        const auto live = Runtime::Read();
+        return live && live->active;
+    }
 
     void Run(Job job, Priority priority, const char* reading, std::string key) {
         Worker::WithTool().Post(std::move(job), priority, reading, std::move(key));

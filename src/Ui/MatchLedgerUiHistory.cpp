@@ -1781,7 +1781,7 @@ namespace MatchLedger::Ui::Detail {
                 const float rowHeight = std::round(font * 3.4f), dayHeight = std::round(font * 2.1f);
                 BuildMatchList(rowHeight, dayHeight);
                 const auto& rows = archive->matches;
-                if (!archive->loaded) {
+                if (!archive->complete && !matchList.matches) {
                     UiWidgets::Caption("Loading matches...");
                 } else if (rows.empty()) {
                     UiWidgets::Notice(UiWidgets::Tone::Neutral, "No saved matches yet", "Finished matches show up here.");
