@@ -136,14 +136,6 @@ namespace MatchLedger::FightPose {
             return Eased(StillSpeed, RunningSpeed, speed);
         }
 
-        // How far through its cycle a run is. Units a second at which a run plays at its own pace, about what
-        // most champions run at. Time comes from the ground covered, so feet slow with a slowed player and
-        // hold on pause, and clock times speed would jump to another part of the cycle at every change of speed.
-        float RunPhase(const Clips& clips, const Stance& stance, float travelled) {
-            constexpr float Pace = 375;
-            return Looped(1, travelled / (Pace * (std::max)(SecondsOf(clips, stance.run[0]), 0.01f)));
-        }
-
         // As the tree's nodes tick it. The speed node goes over to the run while the player moves at all, however slowly,
         // and back as they stand, at a steady pace each way. The direction node eases each part toward where the player
         // goes from where they face, straight ahead while they stand. Both start settled as the stance comes into the
@@ -199,14 +191,12 @@ namespace MatchLedger::FightPose {
             return running;
         }
 
-        namespace {
-            // How far through its cycle a run is. The node keeps one time for all its clips and plays them at one rate, however
-            // fast the player goes.
-            float StrideAt(const Clips& clips, const std::array<int, ChampionMoves::RunDirections>& run, const ChampionMoves::Gait& gait, float time) {
-                if (run[0] < 0) return 0;
-                return Looped(1, time * gait.rate / (std::max)(SecondsOf(clips, run[0]), 0.01f));
-            }
+        float StrideAt(const Clips& clips, const std::array<int, ChampionMoves::RunDirections>& run, const ChampionMoves::Gait& gait, float time) {
+            if (run[0] < 0) return 0;
+            return Looped(1, time * gait.rate / (std::max)(SecondsOf(clips, run[0]), 0.01f));
+        }
 
+        namespace {
             float LeadInSeconds(const Clips& clips, const Stance& stance) {
                 return (std::max)(SecondsOf(clips, stance.leadIn.run[0]) / stance.gait.rate, 0.01f);
             }

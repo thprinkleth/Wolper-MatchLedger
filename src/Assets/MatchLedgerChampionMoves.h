@@ -634,29 +634,26 @@ namespace MatchLedger::ChampionMoves {
         std::vector<SlotNames> fireModes;
         ShotNames shots; // Empty for a weapon fired by holding or charging, whose clips the fire slot and fireByCharge name.
         std::vector<PostureNames> postures;
-        // First person only: the speeds between which the tree's run additive (add_run_*) takes over from standing, from
-        // the speed node above it (500 to 640 on Makoa's and Viktor's). None when the tree has no such node.
-        std::optional<std::pair<float, float>> runSpeeds;
-        // First person only: that additive's clips by direction as its direction node names them, which aren't always the
-        // ones named for the direction (Vora's runs forward right on add_run_r). Empty where it names none.
+        // First person only: the run additive's (add_run_*) clips by direction as its direction node names them, which aren't
+        // always the ones named for the direction (Vora's runs forward right on add_run_r). Empty where it names none.
         std::array<std::string, RunDirections> runAdditives;
         HandGates gates;                      // First person only.
         std::vector<JumpSwapNames> jumpSwaps; // First person only.
         // First person: the jump additive's fall node. Third person: the fall node of the idle slot's stance.
         FallBlends fallBlends;
-        HelplessBlend helplessBlend;          // First person only.
+        HelplessBlend helplessBlend; // First person only.
         // First person only: the clip the tree's slow-fall node (TgAnimNodeBlendBySlowFall) puts in the idle's place, as
         // Androxus glides, and the seconds it blends over. Empty without such a node.
         std::string glide;
         float glideBlend = 0;
         std::vector<DroneNames> drones; // First person only, the left first.
-        std::vector<SplitNames> splits;       // First person only.
+        std::vector<SplitNames> splits; // First person only.
         // Whether the tree could be read. Without it the plays keep the class's defaults and the rest stays empty.
         bool read = false;
         std::array<SlotPlay, static_cast<std::size_t>(TreeSlot::Count)> plays;
         StanceNames stance; // What the idle slot plays.
         CalmNames calm;     // Third person only.
-        // Third person only: by the clip a stance runs straight ahead on.
+        // By the clip a stance runs straight ahead on, in first person its additive.
         std::map<std::string, Gait> gaits;
         // Third person only: what the idle slot's speed node plays where its children are plain loops (AnimNodeBlendBySpeed),
         // each with the speed along the floor it plays whole at, as Imani's dragon flies slower and faster. And the clip
@@ -1017,7 +1014,6 @@ namespace MatchLedger::ChampionMoves {
 
         // As TreeSlots::abilityRuns.
         std::vector<AbilityRun> abilityRuns;
-        std::optional<std::pair<float, float>> runSpeeds; // As TreeSlots::runSpeeds.
         HandGates gates;
         std::vector<JumpSwap> jumpSwaps; // As TreeSlots::jumpSwaps.
         FallBlends fallBlends;           // As TreeSlots::fallBlends.

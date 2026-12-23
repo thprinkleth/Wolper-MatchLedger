@@ -1302,19 +1302,17 @@ namespace MatchLedger::ChampionAssets::Detail {
             CollectGaits(file, children[child].index, bySpeed && child > 0 ? SpeedChild{index, child} : speed, depth + 1, seen, gaits);
     }
 
-    // A first-person tree's speed node over its run additive: the node switches from standing to running at its
-    // second constraint and the view eases the run in up to the third. The additive's direction node names its clips.
-    void ReadRunAdditive(PackageFile& file, const Found& tree, TreeReader& reader, ChampionMoves::TreeSlots& slots) {
+    // A first-person tree's run additives: each one's direction node names its clips, the first counting, and the speed
+    // node above it says how the arms go over to it.
+    void ReadRunAdditives(PackageFile& file, const Found& tree, TreeReader& reader, ChampionMoves::TreeSlots& slots) {
+        std::set<int> seen;
         for (const int index : file.Inside(tree.index, "blendbyspeed")) {
             const int runs = reader.FindNode(index, "tganimnodeblendanimsbydirection");
             if (runs < 0) continue;
             const DirectionClips clips = DirectionClipsOf(file, *file.At(runs));
             if (!clips.run[0].starts_with("add_")) continue;
             if (slots.runAdditives[0].empty()) slots.runAdditives = clips.run;
-            const auto constraints = SpeedConstraints(file, index);
-            if (constraints.size() < 3 || constraints[2] <= constraints[1]) continue;
-            slots.runSpeeds = std::pair{constraints[1], constraints[2]};
-            return;
+            CollectGaits(file, index, {}, 0, seen, slots.gaits);
         }
     }
 
@@ -2638,7 +2636,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             slots.postures = ReadPostures(file, *found, reader, hands);
             if (hands) slots.helplessBlend = ReadHelplessBlend(file, *found);
             if (hands) ReadGlide(file, reader, found->index, slots);
-            if (hands) ReadRunAdditive(file, *found, reader, slots);
+            if (hands) ReadRunAdditives(file, *found, reader, slots);
             if (hands) slots.abilityRuns = ReadAbilityRuns(file, *found, reader);
         } catch (const std::exception&) {
         }

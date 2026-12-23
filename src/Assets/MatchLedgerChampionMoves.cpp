@@ -940,7 +940,12 @@ namespace MatchLedger::ChampionMoves {
             if (run.run[0] >= 0) moves.abilityRuns.push_back(run);
         }
 
-        moves.runSpeeds = slots.runSpeeds;
+        for (Stance* each : {&moves.stance, &moves.swapped, &moves.tree.toggled.stance}) {
+            if (each->run[0] < 0) continue;
+            const auto gait = slots.gaits.find("add_" + clips.all[static_cast<std::size_t>(each->run[0])].name);
+            each->gait = gait != slots.gaits.end() ? gait->second : moves.stance.gait;
+        }
+
         moves.gates = slots.gates;
         moves.fallBlends = slots.fallBlends;
         moves.helplessBlend = slots.helplessBlend;

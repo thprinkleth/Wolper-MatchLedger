@@ -399,7 +399,9 @@ namespace MatchLedger::FightPose::Detail {
     Motion MotionAt(std::span<const TrackRecord> points, int index, float clock, float yaw);
     float TravelledAt(const Track& track, int index, float clock);
     float RunShare(float speed);
-    float RunPhase(const Clips& clips, const Stance& stance, float travelled);
+    // How far through its cycle a run is. The node keeps one time for all its clips and plays them at one rate, however
+    // fast the player goes.
+    float StrideAt(const Clips& clips, const std::array<int, ChampionMoves::RunDirections>& run, const ChampionMoves::Gait& gait, float time);
     // Units a second that only going somewhere makes, read over a stretch and the ones beside it: the game puts other
     // players back where the server has them again and again, which cancels out.
     inline constexpr float SurelyGoing = 60;
