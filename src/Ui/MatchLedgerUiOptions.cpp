@@ -347,31 +347,23 @@ namespace MatchLedger::Ui {
 
             // Asks what viewers get as a stream starts; the answers are kept for the next one.
             void StartSheet() {
-                // Esc in the password field only leaves the field. A match that ends meanwhile takes the sheet with it.
-                if (startDraft.open && (!LiveUpload::Read().inMatch || (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)))) startDraft.open = false;
-                const float font = ImGui::GetFontSize();
-                if (!SetupSheet::Begin("startStream", startDraft.open, "Start streaming", std::round(font * 38.0f))) return;
+                // A match that ends meanwhile takes the sheet with it.
+                if (startDraft.open && !LiveUpload::Read().inMatch) startDraft.open = false;
+                if (!SetupSheet::Begin("startStream", startDraft.open, "Start streaming", std::round(ImGui::GetFontSize() * 38.0f))) return;
                 StartSheetSettings(startDraft);
-                ImGui::Dummy({0, std::round(font * 0.6f)});
-
-                const float spacing = std::round(font * 0.6f);
-                const float cancelWidth = (std::max)(std::round(font * 7.0f), UiWidgets::ButtonWidth("Cancel"));
-                const float startWidth = UiWidgets::ButtonWidth("Start streaming", UiWidgets::ButtonKind::Primary);
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - cancelWidth - spacing - startWidth);
-                const bool cancel = UiWidgets::Button("Cancel", {cancelWidth, ImGui::GetFrameHeight()});
-                ImGui::SameLine(0, spacing);
-                const bool start = UiWidgets::Button("Start streaming", {startWidth, ImGui::GetFrameHeight()}, UiWidgets::ButtonKind::Primary);
+                GroupGap();
+                const SheetAnswer answer = SheetButtons("Start streaming");
                 SetupSheet::End();
+                if (!startDraft.open || answer == SheetAnswer::None) return;
+                startDraft.open = false;
+                if (answer == SheetAnswer::Cancel) return;
 
-                if (startDraft.open && start) {
-                    auto settings = LiveUpload::Current();
-                    settings.password = startDraft.password;
-                    settings.delaySeconds = static_cast<int>(std::lround(startDraft.delay));
-                    settings.listed = startDraft.shownTo == 0;
-                    LiveUpload::Set(std::move(settings));
-                    LiveUpload::Start();
-                }
-                if (start || cancel) startDraft.open = false;
+                auto settings = LiveUpload::Current();
+                settings.password = startDraft.password;
+                settings.delaySeconds = static_cast<int>(std::lround(startDraft.delay));
+                settings.listed = startDraft.shownTo == 0;
+                LiveUpload::Set(std::move(settings));
+                LiveUpload::Start();
             }
 
             // A dot sending to both sides.

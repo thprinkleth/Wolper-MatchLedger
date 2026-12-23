@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -73,18 +72,6 @@ namespace MatchLedger::Ui::Detail {
     inline constexpr std::int64_t ReportStartWindowSeconds = 60;
 
     inline constexpr float IconGap = 8;
-
-    struct Stat {
-        const char* label;
-        std::string value;
-        std::string detail; // A smaller line under the value.
-        ImU32 color = Palette::Text;
-        const char* help = nullptr; // Shown while the stat is hovered.
-    };
-
-    struct Column {
-        float x = 0, width = 0;
-    };
 
     struct Category {
         const char* title;
@@ -222,6 +209,16 @@ namespace MatchLedger::Ui::Detail {
     bool ReportOffered(const Player& p);
     // Draws the sheet a report by hand opens, after the page.
     void ReportSheet();
+#ifdef _WIN32
+    enum class SheetAnswer {
+        None,
+        Cancel,
+        Confirm
+    };
+
+    // Cancel and the sheet's own button at the foot of a SetupSheet. `missing` says what it still waits for; Esc cancels.
+    SheetAnswer SheetButtons(const char* confirm, const char* missing = nullptr);
+#endif
     void TextAt(ImVec2 position, float width, const std::string& text, ImU32 color = Palette::Text, bool strong = false, float scale = 1.0f);
     void RightText(float right, float y, const std::string& text, ImU32 color, bool strong = false, float scale = 1.0f);
     void CenterText(float left, float width, float y, const std::string& text, ImU32 color, bool strong = false, float scale = 1.0f);
@@ -249,73 +246,25 @@ namespace MatchLedger::Ui::Detail {
     void WhoCell(const Player& p, ImVec2 at, float width, float height, float scale = 1.0f);
     // Kills strong, deaths and assists after them, ending at `right`.
     void KdaText(const Player& p, float right, float y);
-    // The match pages' panels: a card's ground and light rim (UiWidgets::BeginCard) under content laid out by hand.
-    // Without `rim` where rows are tinted out to the box's edge; PanelRim then goes over them.
-    void PanelBox(ImVec2 at, ImVec2 size, bool rim = true);
-    void PanelRim(ImVec2 at, ImVec2 size);
-    // A panel's heading, in the box's top-left corner.
+    // A part's heading.
     void PanelLabel(ImVec2 at, const std::string& text, ImU32 color = Palette::TextMuted);
-    float PanelPadding();
-
-    // A panel's heading and its body at `at`, as tall as the body, so the page scrolls rather than the panel. Returns
-    // its height; the caller draws the box under it with PanelBox on an earlier draw channel, once every panel beside
-    // it is measured. `body` gets the width inside the padding.
-    template<typename Body>
-    float PanelContent(ImVec2 at, float width, const char* title, const char* help, Body&& body) {
-        const float pad = PanelPadding();
-        ImGui::SetCursorScreenPos({at.x + pad, at.y + pad});
-        ImGui::BeginGroup();
-        const ImVec2 titleAt = ImGui::GetCursorScreenPos();
-        PanelLabel(titleAt, title);
-        if (help) HoverTooltip(titleAt, {TextWidth(title, true, 0.89f), ImGui::GetTextLineHeight()}, help);
-        ImGui::Dummy({0, ImGui::GetTextLineHeight() + Px(6)});
-        body(width - pad * 2);
-        ImGui::EndGroup();
-        return ImGui::GetItemRectMax().y + pad - at.y;
-    }
     void ChampionCell(const std::string& champion, const std::string& name, ImVec2 at, float width, float rowHeight, ImU32 color = Palette::Text);
     void PlayerTooltip(const Snapshot& s, const Player& p, bool inView = false);
-    void TextWithPlayer(const Snapshot& s, ImVec2 at, float width, const std::string& before, const Player& p, const std::string& after, ImU32 color, float scale = 1.0f);
     const char* SideName(const Snapshot& s, bool first);
     void Bar(ImVec2 at, float width, double value, double maximum, ImU32 color, float height = 4, bool fromRight = false);
-    void CardTitle(const std::string& title, const char* note = nullptr);
-    void Stats(const std::vector<Stat>& values, int preferredColumns, float width = 0);
-    float TitleWithControl(const std::string& title, float controlWidth);
     void SelectPlayer(const Player& p);
     float ScrollGutter();
-    // The width inside a scrolling child, less the bar's gutter while it overflows.
-    float ScrollInner();
-    float PageHeight();
-    // A page that scrolls as a whole: it runs on under the dock like the menu's own pages and fades out just above it,
-    // and scrolls only once its content is taller than PageHeight().
-    bool BeginPageScroll(const char* id);
-    void EndPageScroll();
-    // For a page of cards that run on under the dock: the height down to the window's foot. EndPageToFoot then counts
-    // the page only as tall as PageHeight(), so the menu itself doesn't scroll for the part under the dock.
-    float BeginPageToFoot();
-    // As BeginPageToFoot, for framed cards: they stop as far above the menu's foot as the page sits in from its side.
-    float BeginCardsToFoot();
-    void EndPageToFoot();
     // A column title that sorts the table by its column when clicked, with an arrow while it does. Returns true when
     // clicked.
     bool SortHeader(const char* id, ImVec2 at, ImVec2 size, const std::string& title, bool sorted, bool ascending, bool alignRight, const char* help = nullptr);
     // Its arrow: down while the largest comes first.
     void SortMark(ImVec2 center, bool ascending);
-    float ColumnGap();
-    std::vector<Column> Columns(float x, float width, std::initializer_list<float> shares);
-    bool BeginScrollCard(const char* id, ImVec2 size);
-    void EndScrollCard();
-    bool BeginScrollList(const char* id);
-    // `underDock` when the list runs on under the dock, so its last rows can scroll clear of it.
-    void EndScrollList(bool underDock);
     // Rows on the page that scroll in themselves, `height` tall. The caller keeps ScrollGutter() free where they overflow.
     bool BeginScrollList(const char* id, float height);
     void EndScrollList();
     // A ring switch on a line with other controls, `height` tall and only as wide as its name. Returns that width.
     float RingSwitchAt(ImVec2 at, float height, const char* label, bool* value, const char* help = nullptr);
-    float HeightLeft(float top, float pageHeight);
     std::pair<int, int> Sides(const Snapshot& s);
-    std::vector<const Player*> PlayersByTeam(const Snapshot& s);
     // Each side's players, yours first, with you at its head.
     std::array<std::vector<const Player*>, 2> TeamRows(const Snapshot& s);
     // What WhoCell needs for the longest name among them.
@@ -334,7 +283,6 @@ namespace MatchLedger::Ui::Detail {
     std::vector<const Player*> Ranked(const Snapshot& s, const Category& c, std::size_t limit, bool includeZero);
     std::string CategoryText(const Category& c, const Player& p, bool exact);
     double OverallScore(const Snapshot& s, const Player& p);
-    void MirrorRow(float width, const std::string& label, const std::string& left, const std::string& right, double leftValue, double rightValue, double maximum, ImU32 leftColor, ImU32 rightColor, bool leftStrong, bool rightStrong, float rankWidth = 0, const std::string& leftRank = {}, const std::string& rightRank = {}, float valueFonts = 6.5f, float rowHeight = 0);
     const Archive::MetPlayer* KnownPlayer(const Player& p);
     std::string FlaggedBefore(const Archive::MetPlayer& person);
     std::string KnownPlayerText(const Archive::MetPlayer& person);
@@ -366,7 +314,6 @@ namespace MatchLedger::Ui::Detail {
     std::string Score(const Snapshot& s);
     const char* ResultLabel(Result result);
     ImU32 ResultColor(Result result);
-    std::string ResultSummary(const Snapshot& s, ImU32* color);
     const Player* PlayerById(const Snapshot& s, int id);
     // For an id the page already holds. In a followed or opened match that id can be a stranger's, in no summary, and
     // a throw on the render thread ends the game: someone on no team stands in.
