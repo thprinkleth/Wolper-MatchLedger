@@ -635,6 +635,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             clip.watching = fightWatching;
             clip.camera = fightCamera;
             clip.camera.fieldOfView = FreeFieldOfView();
+            clip.camera.aspect = static_cast<float>(clip.width) / static_cast<float>(clip.height);
             clip.sheetOpen = true;
             fightPlaying = false;
             LeaveFullscreen();

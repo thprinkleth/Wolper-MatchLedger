@@ -442,6 +442,12 @@ namespace MatchLedger::ChampionAssets {
                 return sized->second;
             }
 
+            bool SeenThroughWalls(int group) {
+                std::scoped_lock lock(mutex_);
+                const auto look = statusLooks_.find(group);
+                return look != statusLooks_.end() && look->second.seenThroughWalls;
+            }
+
             void RequestOverlay(const std::string& material) {
                 std::scoped_lock lock(mutex_);
                 if (material.empty() || !overlays_.try_emplace(material).second) return;
@@ -1754,7 +1760,11 @@ namespace MatchLedger::ChampionAssets {
                 OpenTables(call);
                 StatusLook look;
                 const Json row = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", group);
-                const int fx = row.is_object() ? IntOf(row, "TARGET_FX_ID") : 0;
+                if (!row.is_object()) return look;
+                constexpr int VisibleThroughWalls = 1707;
+                for (const auto& effect : row.value("DATA_SET_EFFECTS", Json::array()))
+                    if (IntOf(effect, "PROP_ID") == VisibleThroughWalls && FloatOf(effect, "BASE_VALUE", 0) > 0) look.seenThroughWalls = true;
+                const int fx = IntOf(row, "TARGET_FX_ID");
                 if (!fx) return look;
                 const auto nameOf = [&call](int resource) {
                     const Json named = resource ? RowOf(call, "DATA_SET_RESOURCES", "RES_ID", resource) : Json();
@@ -2527,6 +2537,10 @@ namespace MatchLedger::ChampionAssets {
 
     StatusLook ReadStatusLook(int group, float characterSize) {
         return Instance().ReadStatusLook(group, characterSize);
+    }
+
+    bool SeenThroughWalls(int group) {
+        return Instance().SeenThroughWalls(group);
     }
 
     Look AssemblyLook(int assembly, int skin, int weaponSkin) {

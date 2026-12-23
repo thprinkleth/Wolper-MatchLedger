@@ -1271,8 +1271,11 @@ namespace MatchLedger::Ui::Detail {
             };
 
             std::erase_if(picture.actors, inTheWay);
-            for (auto& actor : picture.actors)
-                if (actor.player == player) actor.outlined = false;
+            for (auto& actor : picture.actors) {
+                if (actor.player != player) continue;
+                actor.outline.reset();
+                actor.ring = false;
+            }
             picture.walkers.clear();
             picture.numbers.clear();
             if (shot.flying) {
@@ -1451,9 +1454,14 @@ namespace MatchLedger::Ui::Detail {
             const auto tracks = FightTracks(s, fight);
             FightPicture picture = RunPicture(s, show, fight, RewindPlace(s, show, tracks, seconds), RewindClock(show, seconds), seconds, RewindSeconds);
             // The player's own outline goes as the camera comes down to them, as the play shows none.
-            const double landing = std::clamp(RewindSeconds - seconds, 0.0, 1.0);
-            for (auto& actor : picture.actors)
-                if (actor.player == show.play->player) actor.color = UiColor::ScaleAlpha(actor.color, static_cast<float>(landing * landing * (3 - 2 * landing)));
+            const float left = Math::Smoothstep(static_cast<float>(RewindSeconds - seconds));
+            for (auto& actor : picture.actors) {
+                if (actor.player != show.play->player) continue;
+                if (actor.outline)
+                    for (float& light : *actor.outline)
+                        light *= left;
+                actor.ring = actor.ring && left >= 1;
+            }
             return picture;
         }
 
@@ -1611,7 +1619,7 @@ namespace MatchLedger::Ui::Detail {
             const auto look = onStage.model ? stageLook : PotgLook(player);
             FightView::Actor actor{show.spot, show.facing, 0, ViewTeamColor(s, player), look};
             actor.player = player.id;
-            actor.outlined = false;
+            actor.ring = false;
             if (const auto loaded = onStage.model ? onStage : ChampionAssets::Read(look); loaded.model) {
                 // Decided once staged, so the champion doesn't start dancing halfway.
                 if (show.staged && show.danceModel != loaded.model) {
@@ -2070,6 +2078,9 @@ namespace MatchLedger::Ui::Detail {
         // Past the play of the round's last kill, on its way home.
         const double homeward = !intro && potg.goesHome && potg.flyAway ? played - *potg.flyAway : -1;
         const double clock = intro ? play.start : homeward > 0 ? HomeClock(potg, homeward, s.seconds) : played;
+        const bool inPlaceOfWorld = KillcamInPlaceOfWorld();
+        const ImRect area = inPlaceOfWorld ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : ImmersiveRect();
+        const ImVec2 size = area.GetSize(), pixels = inPlaceOfWorld ? KillcamLayer::TargetSize() : size;
         if (!potg.pictureTaken || FightView::NewPictureDue()) {
             potg.pictureTaken = true;
             if (homeward > 0) {
@@ -2082,16 +2093,13 @@ namespace MatchLedger::Ui::Detail {
                 potg.picture = DirectedPicture(s, fight, potg.barFades, *shot, clock, play.player, tracks, potg.pictureShows);
             } else {
                 const float hud = shot ? shot->hud : 1;
-                potg.picture = TakePicture(s, fight, FightEvents(s, fight), potg.barFades, {}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud));
+                potg.picture = TakePicture(s, fight, FightEvents(s, fight), potg.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud));
                 potg.picture.hudShown = hud;
             }
         }
 
         const FightPicture& picture = potg.picture;
-        const bool inPlaceOfWorld = KillcamInPlaceOfWorld();
-        const ImRect area = inPlaceOfWorld ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : ImmersiveRect();
-        const ImVec2 size = area.GetSize();
-        auto frame = DrawFightView(s, picture, inPlaceOfWorld ? KillcamLayer::TargetSize() : size);
+        auto frame = DrawFightView(s, picture, pixels);
         frame.loaded = EasedLoaded(frame.loaded);
         potg.pictureShows = frame.status == FightView::Status::Ready;
         const auto eased = [](double t) { return static_cast<float>(Math::Smoothstep(t)); };

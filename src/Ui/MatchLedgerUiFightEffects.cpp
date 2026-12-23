@@ -1,4 +1,5 @@
 #include "Ui/MatchLedgerUiFightScene.h"
+#include "Ui/MatchLedgerUiOutlines.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
 
 #include <algorithm>
@@ -1698,7 +1699,7 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
-    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, bool enemiesShow, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded) {
+    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded) {
         // A frame comes every half second, so frames further apart than this aren't one stretch of a moving deployable.
         constexpr float LongestStep = 0.75f, EndsBeforeFrame = 0.25f, BubbleRadius = 95, BubbleOverHead = 1.3f;
         constexpr double UnitsPerMetre = 100;
@@ -1713,7 +1714,6 @@ namespace MatchLedger::Ui::Detail {
         };
 
         const auto hidden = [&](int team) { return FightStillRunning(s, fight) && LocalTeam(s) >= 0 && team != LocalTeam(s); };
-        const auto showsThroughWalls = [&](int team) { return viewersTeam < 0 || team == viewersTeam || enemiesShow; };
         // As shots pick their emitters: the watched player's own, even while the game holds their camera behind them, else
         // by the team of whoever's view it is.
         const auto relationOf = [&](int team, std::uint8_t owner) {
@@ -1956,7 +1956,7 @@ namespace MatchLedger::Ui::Detail {
                     continue;
                 }
                 const float yaw = wall.yaw + (place.turned ? 180.0f : 0.0f);
-                if (pillar.mesh) picture.pieces.push_back({pillar.mesh, nullptr, where, yaw, 0, 0, pillar.scale, color, strength, showsThroughWalls(team), tall});
+                if (pillar.mesh) picture.pieces.push_back({pillar.mesh, nullptr, where, yaw, 0, 0, pillar.scale, color, strength, std::nullopt, tall});
                 AddEffects(pillar.standing, {EffectVector(where), PillarEffectsAhead}, clock - deployed, UntilItGoes, 1, seed ^ 0x3c6ef372u, relation, picture.effects);
                 if (clock - deployed < EffectsPlayOutWithin) AddEffects(pillar.rising, {EffectVector(where), PillarEffectsAhead}, clock - deployed, Effects::PlaysOut, 1, seed ^ 0xa54ff53au, relation, picture.effects);
             }
@@ -1987,15 +1987,16 @@ namespace MatchLedger::Ui::Detail {
             const auto look = ChampionAssets::ReadDeployable(entry.type);
             const ImU32 color = TeamColorOf(s, team, viewersTeam);
             const Player* owner = ownerOf(entry.owner);
+            if (look && look->wallMiddle) return addWall(entry, at, pose, *look, team, color);
+
+            const auto outline = outlines.OfDeployable(entry.id, team, {entry.x, entry.y, entry.z}, entry.maxHealth > 0, look.get());
             if (look && look->illusion && owner) {
-                FightView::Actor actor{{entry.x, entry.y, entry.z}, static_cast<float>(at.yaw), 0, color, LookOf(*owner)};
-                actor.throughWalls = showsThroughWalls(team);
+                FightView::Actor actor{{entry.x, entry.y, entry.z}, static_cast<float>(at.yaw), 0, color, LookOf(*owner), {}, outline};
                 actor.pose = IdlePose(actor.look, clock - (pose ? pose->bornAt : 0));
                 if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
                 picture.actors.push_back(std::move(actor));
                 return;
             }
-            if (look && look->wallMiddle) return addWall(entry, at, pose, *look, team, color);
 
             // A creature of an effect's material, as Mal'Damba's serpent: its own model playing its arrival and then its loop from
             // its birth, in the version of its material this viewer sees. Its effects show below as any deployable's do. One
@@ -2020,9 +2021,7 @@ namespace MatchLedger::Ui::Detail {
                     if (played.count) {
                         // Its mesh's origin is its feet. A model faces a quarter turn round from its mesh, as a pawn's does.
                         constexpr float MeshToModel = 90;
-                        FightView::Actor actor{{at.x, at.y, at.z + loaded.model->Feet()}, static_cast<float>(at.yaw) + MeshToModel, 0, color, model};
-                        actor.throughWalls = showsThroughWalls(team);
-                        actor.pose = played;
+                        FightView::Actor actor{{at.x, at.y, at.z + loaded.model->Feet()}, static_cast<float>(at.yaw) + MeshToModel, 0, color, model, played, outline, false};
                         if (const std::string& material = look->overlay.For(relationOf(team, entry.owner)); !material.empty()) {
                             if (mayLoad) ChampionAssets::RequestOverlay(material);
                             const auto overlay = ChampionAssets::ReadOverlay(material);
@@ -2043,7 +2042,7 @@ namespace MatchLedger::Ui::Detail {
             if (look && !look->body && !look->barrier && look->alive.empty() && (!look->deploying.empty() || !look->deployed.empty())) return;
             FightView::Piece piece{look ? look->body : nullptr, look ? look->barrier : nullptr, {at.x, at.y, at.z}, static_cast<float>(at.yaw), static_cast<float>(at.pitch), static_cast<float>(at.roll), at.scale, color};
             piece.strength = entry.maxHealth ? std::clamp(static_cast<float>(entry.health) / entry.maxHealth, 0.0f, 1.0f) : 1.0f;
-            piece.throughWalls = showsThroughWalls(team);
+            piece.outline = outline;
             // The game's own look of a shield is its effect; the flat collision shape stays only until that is read. An effect
             // alone stands for a deployable with no body, which shows a marker until then, and for one whose body it draws.
             if (look && !look->alive.empty()) {
@@ -2284,6 +2283,7 @@ namespace MatchLedger::Ui::Detail {
             // Destroyed, a pet whose tree has a clip for that plays it once where it stood and is gone, as Barik's turret
             // folds up; any other is gone at once.
             ChampionModel::Pose destroyed;
+            float deadFor = -1;
             if (pet.flags & PieceDead) {
                 constexpr int MostFramesBack = 16;
                 const auto model = look && look->champion ? ChampionAssets::Read({pet.bot, pet.skin, 0, {}}).model : nullptr;
@@ -2296,8 +2296,9 @@ namespace MatchLedger::Ui::Detail {
                     if (same == earlier.end() || !(same->flags & PieceDead)) break;
                     diedAt = same->at;
                 }
-                if (clock - diedAt >= model->clips->all[static_cast<std::size_t>(clip)].seconds) continue;
-                destroyed.Add({clip, clock - diedAt});
+                deadFor = clock - diedAt;
+                if (deadFor >= model->clips->all[static_cast<std::size_t>(clip)].seconds) continue;
+                destroyed.Add({clip, deadFor});
             }
             if (look && look->champion) {
                 // Between frames it walks on to where the next one has it, running as Io's Luna does when it moves.
@@ -2321,7 +2322,7 @@ namespace MatchLedger::Ui::Detail {
                 // its recorded mesh says where they really are.
                 if (const auto model = ChampionAssets::Read(petLook).model; model && !(model->halfHeight > 0) && hasMesh(&pet)) where.z += pet.mesh.z + model->Feet() - pet.z;
                 FightView::Actor actor{where, yaw, static_cast<float>(pet.pitch), color, petLook};
-                actor.throughWalls = showsThroughWalls(team);
+                actor.outline = outlines.OfPet(pet.id, team, where, look.get(), deadFor);
                 const auto petModel = destroyed.count ? nullptr : ChampionAssets::Read(petLook).model;
                 const ChampionModel::Pose shooting = petModel && petModel->clips ? firing(pet, *petModel) : ChampionModel::Pose{};
                 actor.pose = destroyed.count ? destroyed : shooting.count ? shooting : IdlePose(actor.look, clock - pet.bornAt, speed >= RunsFaster);
@@ -2333,7 +2334,7 @@ namespace MatchLedger::Ui::Detail {
             const auto after = std::find_if(piecesAfter.begin(), piecesAfter.end(), samePet(pet));
             if (hasMesh(&pet) && after != piecesAfter.end() && &*after != &pet && hasMesh(std::to_address(after)) && after->at - pet.at <= LongestStep) at = PlaceBetween(pet.mesh, after->mesh, std::clamp((clock - pet.at) / (std::max)(0.01f, after->at - pet.at), 0.0f, 1.0f));
             FightView::Piece piece{look ? look->body : nullptr, nullptr, {at.x, at.y, at.z}, static_cast<float>(at.yaw), static_cast<float>(at.pitch), static_cast<float>(at.roll), at.scale, color};
-            piece.throughWalls = showsThroughWalls(team);
+            piece.outline = outlines.OfPet(pet.id, team, piece.where, look.get());
             picture.pieces.push_back(std::move(piece));
         }
 
@@ -2365,10 +2366,14 @@ namespace MatchLedger::Ui::Detail {
                     // A body faces along its own Y, a quarter turn on from a piece's X, with its feet where a piece's origin goes.
                     FightView::Actor cart{{place.at[0], place.at[1], place.at[2] + model.model->Feet()}, yaw + meshYaw + 90, 0, TeamColorOf(s, payload->attackers, viewersTeam), resting};
                     cart.pose.Add({-1, 0});
+                    cart.outline = outlines.OfPayload(payload->attackers);
+                    cart.ring = false;
                     cart.skyLight = true;
                     picture.actors.push_back(std::move(cart));
                 } else {
-                    picture.pieces.push_back({body, nullptr, {place.at[0], place.at[1], place.at[2]}, yaw + meshYaw, 0, 0, look ? look->scale : 1.0f, TeamColorOf(s, payload->attackers, viewersTeam)});
+                    FightView::Piece cart{body, nullptr, {place.at[0], place.at[1], place.at[2]}, yaw + meshYaw, 0, 0, look ? look->scale : 1.0f, TeamColorOf(s, payload->attackers, viewersTeam)};
+                    cart.outline = outlines.OfPayload(payload->attackers);
+                    picture.pieces.push_back(std::move(cart));
                 }
                 if (look && !look->alive.empty()) {
                     if (mayLoad) Effects::Request(look->alive);
@@ -2460,7 +2465,7 @@ namespace MatchLedger::Ui::Detail {
             if (AddEffects(std::span(&ShieldEffect, 1), {EffectVector(walker.at)}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
             const auto model = ChampionAssets::Read(LookOf(player)).model;
             const float radius = (std::max)(BubbleRadius, model && model->halfHeight > 0 ? model->halfHeight * BubbleOverHead : 0.0f);
-            picture.bubbles.push_back({walker.at, radius, ViewTeamColor(s, player, viewersTeam), left, showsThroughWalls(player.team)});
+            picture.bubbles.push_back({walker.at, radius, ViewTeamColor(s, player, viewersTeam), left});
         }
 
         // What the game hangs on a champion while an ability is in use, as it starts and as it stops: Vatu's ultimate aura,

@@ -65,6 +65,7 @@ namespace MatchLedger::Ui::Detail {
         float yaw = 0, pitch = 0;
         // Their point, or the one after it, may be of a pawn they possess (FightPose::MayBePossessed).
         bool mayBeOnPawn = false;
+        bool inSight = false; // The map leaves them in view. Looked for with opponents only.
     };
 
     struct FightEyes {
@@ -303,11 +304,28 @@ namespace MatchLedger::Ui::Detail {
         float hudShown = 1;
     };
 
+    enum class Outlined : std::uint8_t {
+        Player,
+        BodyLeft,
+        Pet,
+        Deployable
+    };
+
+    // How opponents' bars and everyone's outlines come in and go out.
     struct BarFades {
+        struct OutlineFade {
+            float share = 0;
+            std::uint32_t picture = 0; // The one it was last asked for in.
+        };
+
         std::map<int, float> shown;
+        std::map<std::pair<Outlined, int>, OutlineFade> outlines;
+        std::uint32_t picture = 0; // Counts them.
         std::chrono::steady_clock::time_point at;
+        float step = 0; // Seconds from the picture before to this one.
         // Whose eyes the fades were for. A cut to other eyes starts them over, since what the old view saw says nothing about the new one.
         int watching = 0;
+        bool startOver = false; // This picture did.
         // Who can be seen is worked out against the map at once, for pictures drawn faster than the graphics card answers.
         bool atOnce = false;
     };
@@ -503,7 +521,8 @@ namespace MatchLedger::Ui::Detail {
     // statuses from each shot.
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans);
     const Effects::Placed& HeldShieldEffect();
-    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, bool enemiesShow, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
+    class Outlines;
+    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
     float RespawnIn(const Snapshot& s, const Player& player, double clock);
     SoundPlayer::Listener ListenerOf(const FightView::Camera& camera);
     SoundPlayer::Listener ListenerOf(const FightPicture& picture);

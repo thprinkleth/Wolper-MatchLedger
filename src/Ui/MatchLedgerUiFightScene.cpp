@@ -31,6 +31,8 @@
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerFightProbe.h"
 #include "Ui/MatchLedgerUiClipExport.h"
+#include "Ui/MatchLedgerUiOutlines.h"
+#include "Ui/MatchLedgerUiScreenEffects.h"
 #include "src/Game/ChampionNames.h"
 #include "src/Overlay/ChampionPortraits.h"
 #include "src/State/OverlayState.h"
@@ -2011,28 +2013,45 @@ namespace MatchLedger::Ui::Detail {
             return weapons;
         }
 
-        void TakeBars(const Snapshot& s, FightPicture& picture, BarFades& fades, bool enemiesShow, int viewersTeam, int sideOf) {
-            constexpr double AnchorHeight = 60, ChestShare = 0.45;
-            constexpr float FadeInSeconds = 0.15f, FadeOutSeconds = 0.5f, LongestStep = 0.25f;
+        // How far the fades go on in this picture, and which opponents the map leaves in view for them: asked of the graphics
+        // card, whose answers come a few pictures late, or with atOnce worked out here.
+        void TakeSights(const Snapshot& s, FightPicture& picture, BarFades& fades, int viewersTeam, int sideOf) {
+            constexpr double ChestShare = 0.45;
+            constexpr float LongestStep = 0.25f;
             const auto now = std::chrono::steady_clock::now();
-            const float step = (std::min)(std::chrono::duration<float>(now - fades.at).count(), LongestStep);
+            fades.step = (std::min)(std::chrono::duration<float>(now - fades.at).count(), LongestStep);
             fades.at = now;
-            if (const int seenFor = picture.watching ? picture.watching : sideOf; fades.watching != seenFor) {
+            std::erase_if(fades.outlines, [&fades](const auto& entry) { return entry.second.picture != fades.picture; });
+            ++fades.picture;
+            const int seenFor = picture.watching ? picture.watching : sideOf;
+            fades.startOver = fades.watching != seenFor;
+            if (fades.startOver) {
                 fades.watching = seenFor;
                 fades.shown.clear();
+                fades.outlines.clear();
                 FightView::ForgetSights();
             }
-            const auto clock = static_cast<float>(picture.clock);
+
             const Position eye = FightView::EyeOf(picture.camera);
             const auto world = fades.atOnce ? ShotFlight::WorldCollision() : nullptr;
-            for (const auto& [id, walker] : picture.walkers) {
+            for (auto& [id, walker] : picture.walkers) {
                 const Player& player = KnownPlayer(s, id);
-                const bool ally = viewersTeam >= 0 && player.team == viewersTeam;
+                if (id == picture.watching || (viewersTeam >= 0 && player.team == viewersTeam)) continue;
                 const double eyes = EyeHeight(player);
                 const Position head{walker.at.x, walker.at.y, walker.at.z + eyes};
                 const Position chest{walker.at.x, walker.at.y, walker.at.z + eyes * ChestShare};
-                // Asked with no health recorded too, since a click chooses an opponent only where seen.
-                if (!ally && !world) picture.sights.push_back({id, head, chest});
+                if (!world) picture.sights.push_back({id, head, chest});
+                walker.inSight = world ? !world->Trace(eye, head) || !world->Trace(eye, chest) : FightView::CanBeSeen(id);
+            }
+        }
+
+        void TakeBars(const Snapshot& s, FightPicture& picture, BarFades& fades, bool enemiesShow, int viewersTeam) {
+            constexpr double AnchorHeight = 60;
+            constexpr float FadeInSeconds = 0.15f, FadeOutSeconds = 0.5f;
+            const auto clock = static_cast<float>(picture.clock);
+            const Position eye = FightView::EyeOf(picture.camera);
+            for (const auto& [id, walker] : picture.walkers) {
+                const bool ally = viewersTeam >= 0 && KnownPlayer(s, id).team == viewersTeam;
                 const PlayerStreams* streams = s.StreamsOf(id);
                 const VitalsRecord* vitals = streams ? Playback::HealthAt(streams->vitals.View(), clock) : nullptr;
                 if (!vitals) continue;
@@ -2044,10 +2063,9 @@ namespace MatchLedger::Ui::Detail {
                 } else if (ally) {
                     shown = 1;
                 } else {
-                    const bool inSight = world ? !world->Trace(eye, head) || !world->Trace(eye, chest) : FightView::CanBeSeen(id);
-                    const bool seen = inSight && !Playback::StealthedAt(streams->state.View(), clock);
-                    if (world && first) shown = seen ? 1.0f : 0.0f;
-                    shown = seen ? (std::min)(1.0f, shown + step / FadeInSeconds) : (std::max)(0.0f, shown - step / FadeOutSeconds);
+                    const bool seen = walker.inSight && !Playback::StealthedAt(streams->state.View(), clock);
+                    if (fades.atOnce && first) shown = seen ? 1.0f : 0.0f;
+                    shown = seen ? (std::min)(1.0f, shown + fades.step / FadeInSeconds) : (std::max)(0.0f, shown - fades.step / FadeOutSeconds);
                 }
                 const auto distance = static_cast<float>(std::hypot(walker.at.x - eye.x, walker.at.y - eye.y));
                 const bool throughWalls = viewersTeam < 0 || ally || enemiesShow;
@@ -2679,6 +2697,7 @@ namespace MatchLedger::Ui::Detail {
             ChampionAssets::RequestDeviceViews(state.loadoutDevices, Ahead);
             ChampionAssets::RequestShotStyles(state.weapons, Ahead);
             ChampionAssets::RequestCameraShakes();
+            Effects::Request(VitalsScreenEffects(), Ahead);
             Effects::Request(ownViewEffects, Ahead);
         }
         for (const auto& [away, player] : players) {
@@ -2706,28 +2725,6 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        struct ViewAxes {
-            Effects::Vec3 ahead, right, up;
-        };
-
-        ViewAxes AxesOf(const FightView::Camera& camera) {
-            const float cy = std::cos(camera.yaw), sy = std::sin(camera.yaw), cp = std::cos(camera.pitch), sp = std::sin(camera.pitch);
-            return {{cp * cy, cp * sy, sp}, {-sy, cy, 0}, {-sp * cy, -sp * sy, cp}};
-        }
-
-        float LensDistance(const FightView::Camera& camera, float distFromCamera) {
-            constexpr float DegreesToRadians = 0.017453292f, Tan40 = 0.83909963f, Aspect = 1.77778f;
-            return distFromCamera * Tan40 * Aspect / std::tan(camera.fieldOfView * 0.5f * DegreesToRadians);
-        }
-
-        std::pair<Effects::Vec3, Effects::Vec3> LensPlace(const FightView::Camera& camera) {
-            constexpr float DistFromCamera = 225;
-            const Position eye = FightView::EyeOf(camera);
-            const Effects::Vec3 ahead = AxesOf(camera).ahead;
-            const float distance = LensDistance(camera, DistFromCamera);
-            return {{static_cast<float>(eye.x) + ahead.x * distance, static_cast<float>(eye.y) + ahead.y * distance, static_cast<float>(eye.z) + ahead.z * distance}, {-ahead.x, -ahead.y, -ahead.z}};
-        }
-
         bool LeavesRibbonInWorld(const Effects::System& system) {
             return std::any_of(system.emitters.begin(), system.emitters.end(), [](const Effects::Emitter& emitter) { return emitter.kind == Effects::Kind::Ribbon && !emitter.localSpace; });
         }
@@ -2885,146 +2882,6 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        void PlaceScreenEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
-            const PlayerStreams* own = s.StreamsOf(player.id);
-            if (!own) return;
-            const auto clock = static_cast<float>(picture.clock);
-            const auto track = tracks.find(player.id);
-            Carrier carrier{track == tracks.end() ? nullptr : &track->second, clock};
-            const auto [at, forward] = LensPlace(picture.camera);
-            auto spans = StatusesAround(own->effectIndex.View(), own->effects.View(), clock);
-            AddFiredStatuses(*own, clock, spans);
-            for (const StatusSpan& span : spans) {
-                if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                const auto status = ChampionAssets::ReadStatusLook(span.entry.group);
-                if (status.onScreen.empty()) continue;
-                const float since = clock - span.start;
-                if (mayLoad) Effects::Request(status.onScreen, GameFiles::Priority::Urgent);
-                const auto seed = static_cast<std::uint32_t>(player.id) * 2654435761u ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u;
-                for (const Effects::Placed& placed : status.onScreen) {
-                    const auto loaded = Effects::Read(placed.system);
-                    if (span.lasted < UntilItGoes && (!loaded.system || Effects::Over(*loaded.system, since, span.lasted))) continue;
-                    const std::size_t before = picture.effects.size();
-                    AddEffects(std::span(&placed, 1), {at, forward}, since, span.lasted, 1, seed, Effects::Relation::Owner, picture.effects, &carrier);
-                    if (picture.effects.size() > before) picture.effects.back().foreground = true;
-                }
-            }
-        }
-
-        float BloodHazeAt(std::span<const VitalsRecord> vitals, float clock) {
-            constexpr float LookBack = 3, Easing = 3, Low = 0.5f, Least = 0.2f;
-            const auto share = [](const VitalsRecord& record) { return record.maxHealth ? static_cast<float>(record.health) / static_cast<float>(record.maxHealth) : 1.0f; };
-            const auto aim = [&](const VitalsRecord& record) { return 1 - 2 * (std::max)(Least, share(record)); };
-            const VitalsRecord* now = LastAt(vitals, clock);
-            if (!now || share(*now) > Low) return 0;
-            // Settled three seconds back, it closes on each aim in turn as a steady ease does, kept within 0 and 1.
-            const VitalsRecord* first = LastAt(vitals, clock - LookBack);
-            float at = clock - LookBack, toward = first ? aim(*first) : 0, haze = std::clamp(toward, 0.0f, 1.0f);
-            const auto ease = [&](float until) {
-                haze = std::clamp(toward + (haze - toward) * std::exp(-Easing * (until - at)), 0.0f, 1.0f);
-                at = until;
-            };
-
-            for (const VitalsRecord& record : Window(vitals, clock - LookBack, clock)) {
-                ease(record.at);
-                toward = aim(record);
-            }
-            ease(clock);
-            return haze;
-        }
-
-        std::optional<int> HitSideOf(const FightPose::Track& own, const FightPose::Track* source, float at) {
-            constexpr float Sector = std::numbers::pi_v<float> / 4, Aspect = 1.77778f;
-            const TrackRecord* from = source ? FightPose::PointAt(*source, at) : nullptr;
-            const TrackRecord* eye = FightPose::PointAt(own, at);
-            if (!from || !eye) return std::nullopt;
-            const float yaw = static_cast<float>(eye->yaw) * std::numbers::pi_v<float> / 180;
-            const float dx = from->x - eye->x, dy = from->y - eye->y;
-            const float ahead = dx * std::cos(yaw) + dy * std::sin(yaw), right = dy * std::cos(yaw) - dx * std::sin(yaw);
-            const float turned = std::atan2(ahead * Aspect, right) / Sector;
-            const int below = static_cast<int>(std::floor(turned));
-            return ((turned - static_cast<float>(below) <= 0.5f ? below : below + 1) % 8 + 8) % 8;
-        }
-
-        void PlaceWoundEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
-            constexpr float DegreesToRadians = 0.017453292f, Aspect = 1.77778f;
-            constexpr float HitDistance = 500, HitLookBack = 10, HitLifeSpan = 10, PeakHalfLife = 1.5f, SumHalfLife = 0.6f, DecayStep = 0.07f, SumShare = 0.4f, PerPoint = 0.00125f, Unfelt = 0.15f;
-            constexpr float CritSumShare = 0.2f, CritAt = 1000;
-            const PlayerStreams* own = s.StreamsOf(player.id);
-            const auto track = tracks.find(player.id);
-            if (!own || track == tracks.end()) return;
-            const auto clock = static_cast<float>(picture.clock);
-            picture.camera.wash = BloodHazeAt(own->vitals.View(), clock);
-
-            const int slot = SlotOfPlayer(s, player.id);
-            if (!s.streams || slot < 0) return;
-            struct Side {
-                float peak = 0, sum = 0, decayedAt = -FLT_MAX, intensity = 0, hitAt = -FLT_MAX;
-                bool critical = false;
-                std::uint32_t seed = 0;
-            };
-
-            std::array<Side, 8> sides{};
-            const float peakRate = -std::numbers::ln2_v<float> / PeakHalfLife, sumRate = -std::numbers::ln2_v<float> / SumHalfLife;
-            const auto combat = s.streams->Combat().View();
-            for (const CombatRecord& record : Window(combat, clock - HitLookBack, clock)) {
-                if (!HitCode(record) || record.target != slot || record.source == record.target || record.amount <= 0) continue;
-                const auto source = tracks.find(PlayerOfSlot(s, record.source));
-                const auto at = HitSideOf(track->second, source == tracks.end() ? nullptr : &source->second, record.at);
-                if (!at) continue;
-                // UpdateDecay: a whole second or more decays at once, anything shorter in steps of 0.07 s.
-                Side& side = sides[static_cast<std::size_t>(*at)];
-                float since = record.at - side.decayedAt;
-                if (since >= 1) {
-                    side.peak *= std::exp(since * peakRate);
-                    side.sum *= std::exp(since * sumRate);
-                    since = 0;
-                }
-                for (; since >= DecayStep; since -= DecayStep) {
-                    side.peak *= std::exp(DecayStep * peakRate);
-                    side.sum *= std::exp(DecayStep * sumRate);
-                }
-                side.decayedAt = record.at - since;
-                side.sum += record.amount;
-                side.peak = (std::max)(side.peak, record.amount);
-                side.intensity = std::clamp((side.peak + (side.sum - side.peak) * SumShare) * PerPoint - Unfelt, 0.0f, 1.0f);
-                side.critical = side.peak + (side.sum - side.peak) * CritSumShare >= CritAt;
-                side.hitAt = record.at;
-                side.seed = static_cast<std::uint32_t>(&record - combat.data()) * 2654435761u ^ 0x5200u;
-            }
-
-            static constexpr const char *Sides = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_CAM_Sides", *Corner = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_Corner_CAM", *Top = "FX_Generic_Combat.Particles.FX_Gen_Cbt_Screen_Hit_Top_CAM";
-            static constexpr const char* Systems[8] = {Sides, Corner, Top, Corner, Sides, Corner, Sides, Corner};
-            const ViewAxes axes = AxesOf(picture.camera);
-            const auto inView = [&axes](float ahead, float right, float up) { return Effects::Vec3{axes.ahead.x * ahead + axes.right.x * right + axes.up.x * up, axes.ahead.y * ahead + axes.right.y * right + axes.up.y * up, axes.ahead.z * ahead + axes.right.z * right + axes.up.z * up}; };
-            const Effects::Vec3 eye = EffectVector(FightView::EyeOf(picture.camera));
-            const float distance = LensDistance(picture.camera, HitDistance);
-            const float halfWidth = distance * std::tan(picture.camera.fieldOfView * 0.5f * DegreesToRadians);
-            for (int each = 0; each < 8; ++each) {
-                const Side& side = sides[static_cast<std::size_t>(each)];
-                if (side.hitAt == -FLT_MAX) continue;
-                // Right of the view for sides 0, 1 and 7, left for 3 to 5; the top for 1 to 3 and the bottom for 5 to 7.
-                const float across = each <= 1 || each == 7 ? 1.0f : each >= 3 && each <= 5 ? -1.0f : 0.0f;
-                const float upward = each >= 1 && each <= 3 ? 1 / Aspect : each >= 5 ? -1 / Aspect : 0.0f;
-                const Effects::Vec3 offset = inView(distance, across * halfWidth, upward * halfWidth);
-                const Effects::Vec3 at{eye.x + offset.x, eye.y + offset.y, eye.z + offset.z};
-                // The game turns the system's x from the view's left round toward its bottom by an eighth for each side.
-                const float turn = static_cast<float>(each) * std::numbers::pi_v<float> / 4, c = std::cos(turn), sn = std::sin(turn);
-                const Effects::Vec3 forward = inView(0, -c, -sn), up = inView(0, sn, -c);
-                // In quarters, as each value is a system of its own.
-                const Effects::Parameter parameters[] = {{"Intensity", std::round(side.intensity * 4) / 4}, {"Crit", side.critical ? 1.0f : 0.0f}};
-                const Effects::Placed placed{Effects::Intern(Systems[each], parameters), 1};
-                if (mayLoad) Effects::Request(std::span(&placed, 1), GameFiles::Priority::Urgent);
-                const auto loaded = Effects::Read(placed.system);
-                const float age = clock - side.hitAt;
-                if (loaded.system && Effects::Over(*loaded.system, age, HitLifeSpan)) continue;
-                const std::size_t before = picture.effects.size();
-                AddEffects(std::span(&placed, 1), {at, forward, up}, age, HitLifeSpan, 1, side.seed, Effects::Relation::Owner, picture.effects);
-                for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added)
-                    added->foreground = true;
-            }
-        }
-
         void PlaceDeathEffects(const Snapshot& s, const std::map<int, double>& dying, int viewersTeam, FightPicture& picture, bool mayLoad) {
             for (const auto& [id, killedAt] : dying) {
                 const auto actor = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& each) { return each.player == id; });
@@ -3076,24 +2933,6 @@ namespace MatchLedger::Ui::Detail {
             const auto distance = static_cast<float>(std::hypot(at.x - eye.x, at.y - eye.y, at.z - eye.z));
             if (distance >= reveal) return {{}, true};
             return {{FightView::StealthLook::Enemy, now, pulsed, LeastVisible + (1 - LeastVisible) * (reveal - distance) / reveal}};
-        }
-
-        float HitPulseAt(const Snapshot& s, int player, int watching, std::optional<double> killedAt, double clock) {
-            constexpr float PulseSeconds = 0.25f;
-            const auto now = static_cast<float>(clock);
-            float latest = killedAt ? static_cast<float>(*killedAt) : -FLT_MAX;
-            const bool own = watching && watching == player;
-            const int source = watching && !own ? SlotOfPlayer(s, watching) : -1, target = SlotOfPlayer(s, player);
-            if (s.streams && target >= 0 && (own || source >= 0)) {
-                const auto recent = Window(s.streams->Combat().View(), now - PulseSeconds, now);
-                for (auto record = recent.rbegin(); record != recent.rend(); ++record)
-                    if (HitCode(*record) && record->target == target && (own || record->source == source)) {
-                        latest = (std::max)(latest, record->at);
-                        break;
-                    }
-            }
-            const float age = now - latest;
-            return age >= 0 && age < PulseSeconds ? 1 - age / PulseSeconds : 0;
         }
 
         FightPose::ViewShake ShakeOfEyes(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int watching, double clock, bool mayLoad) {
@@ -3347,8 +3186,7 @@ namespace MatchLedger::Ui::Detail {
         Position viewerEye{};
         // What the watched player's own camera hides by CheckPenetration: whether it runs, their body below half zoom.
         bool penetrates = false, ownHidden = false, mounted = false;
-        // Whose pawn the camera goes with, the one the game never outlines (ATgSilhouetteManager's visibility).
-        int viewTarget = 0;
+        int viewTarget = 0; // Whose pawn the camera goes with.
         ScopeView scope;
         if (watching) {
             const auto& player = KnownPlayer(s, watching);
@@ -3416,6 +3254,7 @@ namespace MatchLedger::Ui::Detail {
                     TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
                     picture.moonlight = MoonlightAt(s, player, acting, mayLoad);
                 }
+                picture.camera.aspect = camera.aspect;
             }
         }
 
@@ -3455,18 +3294,21 @@ namespace MatchLedger::Ui::Detail {
         const bool enemiesShow = enemiesThroughWalls.load(std::memory_order_relaxed);
         // A stealthed opponent the eyes can't see isn't there for them: no body, outline, bar or effect on it.
         if (viewer) std::erase_if(picture.walkers, [&](const auto& entry) { return StealthSeenBy(s, KnownPlayer(s, entry.first), viewer, viewersTeam, viewerEye, entry.second.at, bodyClock(entry.first)).hidden; });
+        TakeSights(s, picture, fades, viewersTeam, sideOf);
+        Outlines outlines(s, picture, viewTarget, viewersTeam, enemiesShow, fades);
         // What pawns players possess show, kept until the shots' effects are in the picture.
         std::vector<Effects::Placement> pawnEffects;
         for (const auto& [id, walker] : picture.walkers) {
             const Player& player = KnownPlayer(s, id);
             const double shownAt = bodyClock(id);
+            const auto killed = dying.find(id);
+            const auto killedAt = killed == dying.end() ? std::nullopt : std::optional<double>(killed->second);
             // On a pawn they possess the player is two bodies: the pawn where their points have it, and their own where it
             // stood when they left it, held in their ultimate.
             if (const auto track = walker.mayBeOnPawn ? tracks.find(id) : tracks.end(); track != tracks.end())
                 if (const auto possessed = PossessedAt(player, track->second, shownAt)) {
                     constexpr std::size_t Ultimate = 3;
-                    FightView::Actor shown{{}, 0, 0, ViewTeamColor(s, player, viewersTeam), possessed->pawn};
-                    shown.throughWalls = viewersTeam < 0 || player.team == viewersTeam || enemiesShow;
+                    const FightView::Actor shown{{}, 0, 0, ViewTeamColor(s, player, viewersTeam), possessed->pawn};
                     const auto pawn = PawnStandAt(s, player, track->second, *possessed, shownAt);
                     if (pawn && !hiddenByCamera(0, pawn->place, possessed->pawn, shownAt)) {
                         FightView::Actor actor = shown;
@@ -3474,9 +3316,8 @@ namespace MatchLedger::Ui::Detail {
                         actor.yaw = pawn->yaw;
                         actor.pitch = pawn->pitch;
                         actor.pose = pawn->pose;
-                        actor.outlined = id != viewTarget;
-                        const auto killed = dying.find(id);
-                        actor.hitPulse = HitPulseAt(s, id, picture.watching, killed == dying.end() ? std::nullopt : std::optional<double>(killed->second), clock);
+                        actor.outline = outlines.OfPlayer(player, actor.where, walker.inSight, shownAt, killedAt);
+                        actor.ring = id != viewTarget;
                         if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
                         const auto relation = id == picture.watching ? Effects::Relation::Owner : player.team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
                         if (const PlayerStreams* streams = s.StreamsOf(id)) PlaceBreath(streams->shots.View(), id, *possessed, *pawn, track->second.points[possessed->span.first].at, static_cast<float>(shownAt), relation, mayLoad, pawnEffects);
@@ -3488,6 +3329,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.yaw = static_cast<float>(stood->yaw);
                         actor.look = LookOf(player);
                         actor.player = id;
+                        actor.outline = outlines.OfBodyLeft(player, actor.where);
                         const auto doings = DoingsOf(s, id);
                         const auto use = FightPose::LatestUse(doings.abilities[Ultimate], stood->at);
                         actor.pose = FightPose::HeldIn(*possessed->own, Ultimate, static_cast<float>(shownAt) - (use ? use->start : stood->at));
@@ -3508,16 +3350,13 @@ namespace MatchLedger::Ui::Detail {
                     if (next != stream.end()) ChampionAssets::RequestDeviceViews({&next->device, 1});
                 }
             FightView::Actor actor{walker.at, walker.yaw, walker.pitch, ViewTeamColor(s, player, viewersTeam), {player.profile, player.skin, player.weaponSkin, player.champion}};
-            actor.throughWalls = viewersTeam < 0 || player.team == viewersTeam || enemiesShow;
+            actor.outline = outlines.OfPlayer(player, walker.at, walker.inSight, shownAt, killedAt);
             actor.riderHidden = hidden;
             actor.player = id;
             actor.stealth = StealthSeenBy(s, player, viewer, viewersTeam, viewerEye, walker.at, shownAt).look;
-            const auto killed = dying.find(id);
-            actor.hitPulse = HitPulseAt(s, id, picture.watching, killed == dying.end() ? std::nullopt : std::optional<double>(killed->second), clock);
             const auto loaded = ChampionAssets::Read(actor.look);
-            const bool dead = killed != dying.end() && killed->second <= shownAt;
-            // Dying turns the pawn's silhouettes off (TgPawn.PlayDying).
-            actor.outlined = id != viewTarget && !dead;
+            const bool dead = killedAt && *killedAt <= shownAt;
+            actor.ring = id != viewTarget && !dead;
             // Polymorphed, the game draws another body in their place, where their own stood on the floor, until they die:
             // TgPawn.PlayDying ends the polymorph's look before the death plays.
             if (const auto track = dead ? tracks.end() : tracks.find(id); track != tracks.end())
@@ -3544,7 +3383,7 @@ namespace MatchLedger::Ui::Detail {
                     for (const int item : equipped->items)
                         ChampionAssets::RequestEmote(actor.look, item);
                 if (mayLoad) ChampionAssets::RequestMount(actor.look, player.mountSkin);
-                if (dead) actor.pose = FightPose::Dying(*loaded.model, track->second, shownAt, killed->second);
+                if (dead) actor.pose = FightPose::Dying(*loaded.model, track->second, shownAt, *killedAt);
                 const auto mount = actor.pose.count ? nullptr : ChampionAssets::ReadMount(actor.look, player.mountSkin);
                 if (const auto riding = mount ? FightPose::Ride(*mount, track->second, id, shownAt, walker.yaw) : std::nullopt) {
                     actor.pose = riding->rider;
@@ -3567,7 +3406,7 @@ namespace MatchLedger::Ui::Detail {
                     if (const auto ride = stand.danced || stand.inUltimateForm ? std::nullopt : RideAt(*loaded.model, doings, stand.pose, walker.at, stand.yaw, shownAt)) {
                         picture.pieces.push_back(*ride);
                         picture.pieces.back().color = actor.color;
-                        picture.pieces.back().throughWalls = actor.throughWalls;
+                        picture.pieces.back().outline = actor.outline;
                     }
                 }
             } else if (loaded.status == ChampionAssets::Status::Loading) {
@@ -3596,10 +3435,11 @@ namespace MatchLedger::Ui::Detail {
             // Killed while on a pawn they possessed, it is their own body that falls, where it stood.
             if (const auto possessed = last ? PossessedAt(*player, track, last->at) : std::nullopt; possessed && possessed->span.body) last = possessed->span.body;
             if (!pose.count || !last || hiddenByCamera(id, {last->x, last->y, last->z}, look, killedAt)) continue;
-            picture.actors.push_back({{last->x, last->y, last->z}, static_cast<float>(last->yaw), static_cast<float>(last->pitch), ViewTeamColor(s, *player, viewersTeam), look, pose, viewersTeam < 0 || player->team == viewersTeam || enemiesShow});
-            picture.actors.back().outlined = false;
-            picture.actors.back().player = id;
-            picture.actors.back().hitPulse = HitPulseAt(s, id, picture.watching, killedAt, clock);
+            FightView::Actor actor{{last->x, last->y, last->z}, static_cast<float>(last->yaw), static_cast<float>(last->pitch), ViewTeamColor(s, *player, viewersTeam), look, pose};
+            actor.outline = outlines.OfPlayer(*player, actor.where, true, shownAt, killedAt);
+            actor.ring = false;
+            actor.player = id;
+            picture.actors.push_back(std::move(actor));
         }
 
         // Also behind a scope, which hides the weapon but not where its shots leave.
@@ -3613,10 +3453,9 @@ namespace MatchLedger::Ui::Detail {
         MapEffects::Place(s.map, picture.camera, clock, GateChangesOf(s), viewersTeam, mayLoad, picture.effects);
         PlaceDeathEffects(s, dying, viewersTeam, picture, mayLoad);
         if (picture.hands) PlaceHandEffects(s, *viewer, tracks, picture, mayLoad);
-        if (ownEyes) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
-        if (viewer && !picture.watchedDead) PlaceWoundEffects(s, *viewer, tracks, picture, mayLoad);
-        TakePieces(s, fight, tracks, picture, viewersTeam, enemiesShow, mayLoad, notLoaded);
-        TakeBars(s, picture, fades, enemiesShow, viewersTeam, sideOf);
+        if (viewer && !picture.watchedDead) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
+        TakePieces(s, fight, tracks, picture, viewersTeam, outlines, mayLoad, notLoaded);
+        TakeBars(s, picture, fades, enemiesShow, viewersTeam);
         TakeNumbers(s, fight, tracks, picture);
         TakeHud(s, fight, tracks, picture);
         picture.top = TakeTop(s, fight, clock);

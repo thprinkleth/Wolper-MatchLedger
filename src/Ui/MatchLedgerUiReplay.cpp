@@ -1032,6 +1032,7 @@ namespace MatchLedger::Ui {
                 const float floating = UpdateFloating();
                 const ImRect floatingArea = photoMode ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : FloatingRect(ImGui::GetCurrentWindow()->RootWindow->Rect());
                 const ImVec2 pixels = floating > 0 ? floatingArea.GetSize() : cardPixels;
+                fightCamera.aspect = pixels.x / (std::max)(pixels.y, 1.0f);
                 FightProbe::NoteFloating(floating > 0);
                 // Starting or stopping watching doesn't wait, so the view and the player's own capsule,
                 // icon and name change together in the frame of the click or key.
@@ -1049,8 +1050,13 @@ namespace MatchLedger::Ui {
                 if (fightPointedAt && PointerFree()) {
                     constexpr float Lighter = 0.55f;
                     litActors = fightPicture.actors;
-                    for (auto& actor : litActors)
-                        if (actor.player == fightPointedAt) actor.color = UiColor::Lerp(actor.color, IM_COL32_WHITE, Lighter);
+                    for (auto& actor : litActors) {
+                        if (actor.player != fightPointedAt) continue;
+                        actor.color = UiColor::Lerp(actor.color, IM_COL32_WHITE, Lighter);
+                        if (actor.outline)
+                            for (float& light : *actor.outline)
+                                light = std::lerp(light, 1.0f, Lighter);
+                    }
                     actors = litActors;
                 }
                 auto frame = DrawFightView(s, fightPicture, pixels, actors);
