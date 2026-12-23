@@ -49,6 +49,11 @@ namespace MatchLedger::ChampionAssets::Detail {
     inline constexpr const char* ThirdPersonModel = "THIRD_PERSON_ASM_ID";
     inline constexpr const char* FirstPersonModel = "FIRST_PERSON_ASM_ID";
     inline constexpr const char* ClassChainKey = "@chain";
+    // Property "Force 3P View (0/1)" of an effect group's effects.
+    inline constexpr int ForceThirdPerson = 1654;
+    // TgDevice's TGEGT_ groups applied to the user: buildup, while firing, pre-hit delay, active, while holding.
+    inline constexpr int BuildupGroup = 262;
+    inline constexpr std::array<int, 5> UsersGroups{BuildupGroup, 263, 10455, 11073, 15173};
 
     using ClassValues = std::map<std::string, Json>;
     using ClassCache = std::map<int, ClassValues>;
@@ -108,11 +113,27 @@ namespace MatchLedger::ChampionAssets::Detail {
         // Generic1, which some projectiles' classes play as they fly in place of AlwaysOn (TgProj_FuriaQ's Pyre Strike,
         // turned off in its HideProjectile).
         std::optional<Row> generic1;
+
+        struct MarkRow {
+            std::vector<Effects::Decal> decals;
+            bool slotted = false;
+        };
+
+        // The decals of the groups that show where a shot stops, each group's of its first row alone, as the game's FxGet
+        // gives it, by lowercase name.
+        std::map<std::string, MarkRow, std::less<>> marks;
     };
 
     // DATA_SET_BOT_DEVICES' slot value of a champion's weapon, and those of its abilities.
     inline constexpr int WeaponSlotValue = 221;
     constexpr std::array<int, 4> AbilitySlotValues = {996, 200, 199, 198};
+    // Those of its other devices, each with its equip slot.
+    constexpr std::array<std::pair<int, std::uint8_t>, 3> SupportSlots = {{{500, 12}, {502, 14}, {998, 18}}};
+    // The equip slots whose keys set off Bomb King's bombs: his detonator's for the sticky ones
+    // (TgDevice_BombKingInhand.ClientTriggerBombDetonation), and the poppy bomb's own (TgDevice_PoppyBomb.Use).
+    inline constexpr std::uint8_t StickyBombSetOffBySlot = 16;
+    inline constexpr std::uint8_t PoppyBombSetOffBySlot = 4;
+
     // A held model's rows for one device: the weapon's own are slot 221, the rest its owner's abilities' by their slot
     // value. Rows of no slot are everyone's. Each row shows the effect the shooter's skins swap it for.
 
@@ -333,6 +354,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     // ---- Defined in MatchLedgerChampionScripts.cpp ----
     std::optional<Found> FindMesh(const Call& call, int assembly);
     int WornAssembly(const Call& call, int assembly, int skin);
+    int WornAssembly(const Call& call, int assembly, const Look& look);
+    Json AssemblyWithEffects(const Call& call, int assembly);
     std::map<int, int> SkinEffectSwaps(const Call& call, const Look& look);
     std::optional<HeldWhen> HeldWhenOf(std::string_view group, std::string_view pawnClass, const std::set<std::string, std::less<>>& setUp);
     std::optional<float> AmmoShareOf(std::string_view group);
@@ -341,6 +364,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     Json HeldDevice(const Call& call, const Json& bot, const char* modelField);
     Json SupportDeviceOf(const Call& call, const Json& bot);
     std::uint8_t AbilityGunEquipOf(const Call& call, const Json& bot);
+    std::uint32_t HaltingDashesOf(const Call& call, const Json& bot);
     std::optional<ChampionModel::ShownOnDemand> AccursedArmSlotOf(const Call& call, const Json& bot, const Look& look);
     void AddFormedSlots(const Call& call, ChampionModel::ShownOnDemand& onDemand, const Found& held, std::span<const std::string> heldMaterials);
     std::string FormClassOf(const Call& call, const Json& device);
@@ -391,6 +415,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::string ResourceName(const Call& call, int resource);
     OverlayMaterials MaterialVersions(const Call& call, int group, const std::string& own);
     OverlayMaterials Lowered(OverlayMaterials materials);
+    std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special);
     std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special);
     PieceFiles ReadDeployableFiles(const Call& call, int type);
     Json SkeletonOf(const Call& call, const Json& bot);

@@ -56,6 +56,12 @@ namespace MatchLedger::FightPose {
         float toggleSeconds = 0;
         // Seconds the player's own game gives a reload over the server's time for it, the recording's. Only what the hands need.
         float reloadLonger = 0;
+        // How much later than in the recording, at most, a use that runs out ends in the player's own game, which gives it its
+        // whole time: the server's word of it is from its last tick within that time. Only what the hands need.
+        float stopsLater = 0;
+        // When the camera last came back into the player's eyes, which raises the weapon anew, FLT_MAX for not lately. Only
+        // what the hands need.
+        float drawn = FLT_MAX;
     };
 
     // One use of an ability: from its start until it was over, FLT_MAX while it goes on past what is recorded.

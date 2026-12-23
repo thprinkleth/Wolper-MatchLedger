@@ -16,7 +16,7 @@ namespace MatchLedger::FightView {
     namespace Detail {
         namespace {
             MapLook::Limits MapLimits(const Quality::Settings& quality) {
-                return {quality.Textures(quality.mapLayerTextureSize), quality.Textures(quality.mapLightMapSize), quality.Textures(quality.mapCubeFaceSize), quality.detailMode, quality.fog, quality.materialQuality};
+                return {quality.Textures(quality.mapLayerTextureSize), quality.Textures(quality.mapLightMapSize), quality.Textures(quality.mapCubeFaceSize), quality.detailMode, quality.fog, quality.materialQuality, quality.dynamicDecals};
             }
 
             ChampionAssets::Limits ChampionLimits(const Quality::Settings& quality) {
@@ -108,7 +108,7 @@ namespace MatchLedger::FightView {
             }
 
             // The same depth for the shadows' pass, which reads it as an image while the stencil still decides, and the stencil
-            // as an image for the halos. Null where that can't be done, and then no shadows or halos are drawn.
+            // as an image for the outlines. Null where that can't be done, and then no shadows or outlines are drawn.
             void MakeReadOnlyDepth(ID3D11Device* device, UINT samples, ID3D11Texture2D* depth, Targets& made) {
                 if (device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return;
                 D3D11_DEPTH_STENCIL_VIEW_DESC view{};
@@ -261,6 +261,14 @@ namespace MatchLedger::FightView {
                 return made;
             }
 
+            EffectsGpu::View EffectsView(const EyeFrame& eye, float aspect) {
+                EffectsGpu::View view{{eye.eye.x, eye.eye.y, eye.eye.z}, {eye.right.x, eye.right.y, eye.right.z}, {eye.up.x, eye.up.y, eye.up.z}};
+                std::memcpy(view.worldToClip, WorldToClip(eye, aspect).m, sizeof(view.worldToClip));
+                view.nearPlane = eye.nearPlane;
+                view.farPlane = eye.farPlane;
+                return view;
+            }
+
             // Targets a worker makes, for the size and map asked for.
 
         } // namespace
@@ -269,6 +277,7 @@ namespace MatchLedger::FightView {
                              std::span<const PointState> points, std::span<const MoverState> movers) {
             Frame frame;
             lastUsed_ = lastDrawn_ = Platform::TickMs();
+            screenHeight_ = ImGui::GetIO().DisplaySize.y;
             FightProbe::viewLoading = true;
             ReadSights();
             if (!EnsureDevice()) {
@@ -304,6 +313,7 @@ namespace MatchLedger::FightView {
             if (piecesChanged) UploadPieces(pieces);
             // An effect left out for want of its objects comes in once they are made.
             if (effects_ && effects_->MakeWaiting(UploadBudget(EffectUploadBudget))) dirty_ = true;
+            if (decals_.Arrived()) dirty_ = true;
 #ifndef _WIN32
             // In the browser a draw is left out until its pipeline is made; a still picture is drawn again once it can be.
             if (const std::uint64_t owed = D3D11Web::DrawsOwed(context_.Get()); owed != drawsOwed_) {
@@ -457,6 +467,7 @@ namespace MatchLedger::FightView {
             for (std::size_t i = 0; i < readied_.models.size(); ++i) {
                 actors[i].look = readied_.models[i];
                 actors[i].pose = firstClip;
+                actors[i].outline = Outline{1, 1, 1};
                 actors[i].where.x = Apart * static_cast<double>(i + 1);
             }
 
@@ -594,6 +605,7 @@ namespace MatchLedger::FightView {
                 lookReady_ = true;
                 ShotFlight::UseMap(map, read.scene);
                 MapEffects::UseMap(map, read.scene->emitters);
+                if (appliedQuality_.dynamicDecals) decals_.UseMap(read.scene);
                 MapLook::Release();
                 GameFiles::FreeInBackground(std::move(read.scene));
             } else if (look_->Failed()) {
@@ -722,6 +734,7 @@ namespace MatchLedger::FightView {
             lookStage_ = Starting;
             if (look_) look_->HandOverObjects(retiring_);
             look_.reset();
+            decals_.Forget();
             MapLook::Release();
             ForgetOwnBindings();
             dirty_ = true;
@@ -799,14 +812,14 @@ namespace MatchLedger::FightView {
             const auto code = [&compiled](ShaderId id) { return compiled.code[static_cast<std::size_t>(id)].Get(); };
             const auto createVertexShader = [&](ShaderId id, ComPtr<ID3D11VertexShader>& shader) { return device_->CreateVertexShader(code(id)->GetBufferPointer(), code(id)->GetBufferSize(), nullptr, &shader); };
             const auto createPixelShader = [&](ShaderId id, ComPtr<ID3D11PixelShader>& shader) { return device_->CreatePixelShader(code(id)->GetBufferPointer(), code(id)->GetBufferSize(), nullptr, &shader); };
-            if (FAILED(hr = createVertexShader(MapVs, mapVs_)) || FAILED(hr = createVertexShader(ActorVs, actorVs_)) || FAILED(hr = createVertexShader(SkinVs, skinVs_)) || FAILED(hr = createVertexShader(SkinFaintVs, skinFaintVs_)) || FAILED(hr = createVertexShader(RingVs, ringVs_)) || FAILED(hr = createVertexShader(SightVs, sightVs_)) || FAILED(hr = createVertexShader(PropVs, propVs_)) ||
+            if (FAILED(hr = createVertexShader(MapVs, mapVs_)) || FAILED(hr = createVertexShader(ActorVs, actorVs_)) || FAILED(hr = createVertexShader(SkinVs, skinVs_)) || FAILED(hr = createVertexShader(SkinMarkVs, skinMarkVs_)) || FAILED(hr = createVertexShader(RingVs, ringVs_)) || FAILED(hr = createVertexShader(SightVs, sightVs_)) || FAILED(hr = createVertexShader(PropVs, propVs_)) ||
                 FAILED(hr = createVertexShader(ShadowCastVs, shadowCastVs_)) || FAILED(hr = createVertexShader(ShadowBoxVs, shadowBoxVs_)) || FAILED(hr = createVertexShader(ScreenVs, screenVs_)))
                 return hr;
-            if (FAILED(hr = createPixelShader(LitPs, litPs_)) || FAILED(hr = createPixelShader(LitCutoutPs, litCutoutPs_)) || FAILED(hr = createPixelShader(ShadowPs, shadowPs_)) || FAILED(hr = createPixelShader(HaloPs, haloPs_)) || FAILED(hr = createPixelShader(StealthPs, stealthPs_)) || FAILED(hr = createPixelShader(OverlayPs, overlayPs_)) || FAILED(hr = createPixelShader(WashPs, washPs_)))
-                return hr;
+            if (FAILED(hr = createPixelShader(LitPs, litPs_)) || FAILED(hr = createPixelShader(LitCutoutPs, litCutoutPs_)) || FAILED(hr = createPixelShader(ShadowPs, shadowPs_)) || FAILED(hr = createPixelShader(OutlinePs, outlinePs_)) || FAILED(hr = createPixelShader(StealthPs, stealthPs_)) || FAILED(hr = createPixelShader(OverlayPs, overlayPs_))) return hr;
             if (feature >= D3D_FEATURE_LEVEL_11_0) {
                 (void)createPixelShader(ShadowMsPs, shadowMsPs_);
-                (void)createPixelShader(HaloMsPs, haloMsPs_);
+                (void)createPixelShader(OutlineGlowPs, outlineGlowPs_);
+                (void)createPixelShader(OutlineGlowMsPs, outlineGlowMsPs_);
                 (void)createPixelShader(FocusHalvePs, focusHalvePs_);
                 (void)createPixelShader(FocusHalveMsPs, focusHalveMsPs_);
                 (void)createPixelShader(FocusBokehPs, focusBokehPs_);
@@ -823,8 +836,8 @@ namespace MatchLedger::FightView {
                 finishModelsPs_.Reset();
                 finishModelsMsPs_.Reset();
             }
-            if (FAILED(hr = createPixelShader(MapPs, mapPs_)) || FAILED(hr = createPixelShader(CutoutPs, cutoutPs_)) || FAILED(hr = createPixelShader(GreyPs, greyPs_)) || FAILED(hr = createPixelShader(ActorPs, actorPs_)) || FAILED(hr = createPixelShader(HiddenActorPs, hiddenActorPs_)) || FAILED(hr = createPixelShader(PropImagePs, propImagePs_)) ||
-                FAILED(hr = createPixelShader(PropFlatPs, propFlatPs_)) || FAILED(hr = createPixelShader(PieceTintPs, pieceTintPs_)) || FAILED(hr = createPixelShader(PieceFaintPs, pieceFaintPs_)) || FAILED(hr = createPixelShader(DesaturatePs, desaturatePs_)))
+            if (FAILED(hr = createPixelShader(MapPs, mapPs_)) || FAILED(hr = createPixelShader(CutoutPs, cutoutPs_)) || FAILED(hr = createPixelShader(GreyPs, greyPs_)) || FAILED(hr = createPixelShader(ActorPs, actorPs_)) || FAILED(hr = createPixelShader(PropImagePs, propImagePs_)) || FAILED(hr = createPixelShader(PropFlatPs, propFlatPs_)) ||
+                FAILED(hr = createPixelShader(PieceTintPs, pieceTintPs_)) || FAILED(hr = createPixelShader(DesaturatePs, desaturatePs_)))
                 return hr;
             ID3DBlob* const mapCode = code(MapVs);
             ID3DBlob* const actorCode = code(ActorVs);
@@ -864,12 +877,10 @@ namespace MatchLedger::FightView {
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &modelConstants_))) return hr;
             constants.ByteWidth = sizeof(CasterConstants);
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &casterConstants_))) return hr;
-            constants.ByteWidth = sizeof(HaloTable);
-            if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &haloConstants_))) return hr;
+            constants.ByteWidth = sizeof(OutlineConstants);
+            if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &outlineConstants_))) return hr;
             constants.ByteWidth = sizeof(StealthConstants);
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &stealthConstants_))) return hr;
-            constants.ByteWidth = 4 * sizeof(float);
-            if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &washConstants_))) return hr;
             constants.ByteWidth = 8 * sizeof(float);
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &focusConstants_))) return hr;
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &gradeConstants_))) return hr;
@@ -906,22 +917,26 @@ namespace MatchLedger::FightView {
             if (FAILED(hr = device_->CreateDepthStencilState(&depth, &depthWrite_))) return hr;
             depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
             if (FAILED(hr = device_->CreateDepthStencilState(&depth, &depthInFront_))) return hr;
-            depth.DepthFunc = D3D11_COMPARISON_GREATER;
-            if (FAILED(hr = device_->CreateDepthStencilState(&depth, &depthBehind_))) return hr;
-            // A pixel takes each number once, so that a model's many layers still make one flat tint.
+            // See-through barriers and shields: a pixel is tinted once however many of their layers cover it.
             depth.StencilEnable = TRUE;
             depth.StencilReadMask = depth.StencilWriteMask = 0xff;
             depth.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_NOT_EQUAL};
             depth.BackFace = depth.FrontFace;
-            if (FAILED(hr = device_->CreateDepthStencilState(&depth, &depthBehindOnce_))) return hr;
-            // See-through barriers and shields: a pixel is tinted once however many of their layers cover it.
-            depth.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
             if (FAILED(hr = device_->CreateDepthStencilState(&depth, &tintOnce_))) return hr;
-            // Models mark where they are, for their shadows and halos.
+            // Models mark where they are, for their shadows.
             depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
             depth.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS};
             depth.BackFace = depth.FrontFace;
             if (FAILED(hr = device_->CreateDepthStencilState(&depth, &depthWriteMarked_))) return hr;
+            // Outlined things mark their whole shape, whatever stands before it, and the glow falls beside every such mark.
+            depth.DepthEnable = FALSE;
+            depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+            if (FAILED(hr = device_->CreateDepthStencilState(&depth, &markOutlined_))) return hr;
+            depth.StencilReadMask = StencilFirstOutline;
+            depth.StencilWriteMask = 0;
+            depth.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_NOT_EQUAL};
+            depth.BackFace = depth.FrontFace;
+            if (FAILED(hr = device_->CreateDepthStencilState(&depth, &besideOutlined_))) return hr;
             if (!D3D11Util::CreateColorBlendState(device_.Get(), D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, blend_) || !D3D11Util::CreateColorBlendState(device_.Get(), D3D11_BLEND_ONE, D3D11_BLEND_ONE, addBlend_) || !D3D11Util::CreateColorBlendState(device_.Get(), D3D11_BLEND_DEST_COLOR, D3D11_BLEND_ZERO, modulateBlend_)) return E_FAIL;
             const auto supportsSamples = [this](UINT count) {
                 UINT quality = 0, depthQuality = 0;
@@ -1000,6 +1015,11 @@ namespace MatchLedger::FightView {
                 known = sunsSeen_.emplace(key, light_->SunsSeenFrom(*lightWorld_, at)).first;
             }
             return litPlaces_.emplace(place, light_->At(at, receiver, known->second ? &*known->second : nullptr)).first->second;
+        }
+
+        MapLight::Light Renderer::PawnLight(const std::optional<LightFade>& lit, const Position& otherwise) {
+            if (!lit) return LightAt(otherwise, MapLight::Receiver::Character);
+            return MapLight::Between(LightAt(lit->from, MapLight::Receiver::Character), LightAt(lit->to, MapLight::Receiver::Character), lit->share);
         }
 
         void Renderer::WriteModelLight(const MapLight::Light& light, const Glow& glow, Float3 at, std::span<const PointLight> lights, Float3 origin) {
@@ -1240,7 +1260,7 @@ namespace MatchLedger::FightView {
             retire(shown_, multisampled_, behind_, shownView_, shownLinearView_, pictureView_, depthReadView_, stencilReadView_, modelLightView_, behindView_, behindLinearView_, floatCopyView_, frameDepthView_);
             retire(drawTarget_, linearTarget_, modelLightTarget_, floatCopyTarget_, frameDepthTarget_, depthView_, depthReadOnlyView_);
             retire(greyed_, greyedView_, greyedTarget_, models_, modelsView_, modelsTarget_);
-            for (Surface* surface : {&focused_, &focusHalves_[0], &focusHalves_[1], &focusHalves_[2], &graded_})
+            for (Surface* surface : {&focused_, &focusHalves_[0], &focusHalves_[1], &focusHalves_[2], &graded_, &outlineGlow_})
                 retire(surface->texture, surface->view, surface->target);
             greyedShown_ = focusedShown_ = gradedShown_ = modelsShown_ = false;
             width_ = height_ = 0;
@@ -1270,7 +1290,7 @@ namespace MatchLedger::FightView {
                 for (const MoverState& mover : movers)
                     moverStates_.push_back({mover.level, mover.exportIndex, mover.hidden, mover.moved});
                 look_->ShowMovers(moverStates_);
-                DrawLook(camera, aspect, width, height);
+                DrawLook(camera, effects, aspect, width, height);
             }
 
             context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
@@ -1310,14 +1330,14 @@ namespace MatchLedger::FightView {
             DrawShadows();
             StageProbe::Mark(context_.Get(), "rings");
             if (camera.rings) DrawRings();
-            StageProbe::Mark(context_.Get(), "halos");
-            DrawHalos(false);
             StageProbe::Mark(context_.Get(), "shots");
             DrawShots(shots);
             StageProbe::Mark(context_.Get(), "see-through");
             DrawSeeThrough();
             UnbindLitInputs();
-            DrawEffects(camera, effects, width, height, false);
+            DrawEffects(camera, effects, width, height, EffectPass::World);
+            StageProbe::Mark(context_.Get(), "outlines");
+            DrawOutlines();
             const bool foreground = std::any_of(effects.begin(), effects.end(), [](const Effects::Placement& placement) { return placement.foreground; });
             const bool drawsHands = hands && camera.firstPerson;
             const bool focuses = camera.focus > 0 && camera.aperture > 0;
@@ -1325,15 +1345,16 @@ namespace MatchLedger::FightView {
             if (focuses && depthReused) FocusBehind(camera, width, height);
             if (foreground) {
                 context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH, 1, 0);
-                DrawEffects(camera, effects, width, height, true);
+                DrawEffects(camera, effects, width, height, EffectPass::Lens);
             }
 
             StageProbe::Mark(context_.Get(), "hands");
             if (drawsHands) {
+                context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
                 DrawHands(camera, *hands, aspect, lights);
                 UnbindLitInputs();
+                DrawEffects(camera, effects, width, height, EffectPass::Hands);
             }
-            if (camera.wash > 0) DrawWash(camera.wash, width, height);
             StageProbe::Mark(context_.Get(), "resolve");
             ResolvePicture();
             gradedShown_ = false;
@@ -1558,7 +1579,7 @@ namespace MatchLedger::FightView {
             return true;
         }
 
-        void Renderer::DrawLook(const Camera& camera, float aspect, int width, int height) {
+        void Renderer::DrawLook(const Camera& camera, std::span<const Effects::Placement> effects, float aspect, int width, int height) {
             const EyeFrame frame = FrameOf(camera, LookFarPlane);
             const auto toArray = [](Float3 v) { return std::array<float, 3>{v.x, v.y, v.z}; };
             const auto scaled = [](Float3 v, float by) { return Float3{v.x * by, v.y * by, v.z * by}; };
@@ -1570,7 +1591,11 @@ namespace MatchLedger::FightView {
             view.rayUp = toArray(scaled(frame.up, 1 / (frame.scale * aspect)));
             view.nearPlane = frame.nearPlane;
             view.farPlane = frame.farPlane;
-            look_->Draw(view, {linearTarget_.Get(), drawTarget_.Get(), depthView_.Get(), depthReadView_.Get(), multisampled_.Get(), shown_.Get(), shownLinearView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height)}, static_cast<float>(clock_));
+            const auto seconds = static_cast<float>(clock_);
+            const Decals::Picture* decals = appliedQuality_.dynamicDecals ? &decals_.Lay(effects) : nullptr;
+            std::function<void()> drawDecals;
+            if (decals && !decals->marks.empty()) drawDecals = [&] { EffectsRenderer().DrawDecals(*decals, EffectsView(frame, aspect), EffectsTargets(width, height), seconds); };
+            look_->Draw(view, {linearTarget_.Get(), drawTarget_.Get(), depthView_.Get(), depthReadView_.Get(), multisampled_.Get(), shown_.Get(), shownLinearView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height)}, seconds, drawDecals);
         }
 
         void Renderer::AskSights(std::span<const Sight> sights) {
@@ -1713,22 +1738,21 @@ namespace MatchLedger::FightView {
             for (const auto& piece : pieces) {
                 const GpuPiece* body = GpuOf(piece.body);
                 const GpuPiece* barrier = GpuOf(piece.barrier);
-                const bool throughWalls = piece.throughWalls && outlines_;
                 if (body) {
-                    solidPieces_.push_back({body, static_cast<UINT>(pieceScratch_.size()), throughWalls, piece.where});
+                    solidPieces_.push_back({body, static_cast<UINT>(pieceScratch_.size()), piece.where, piece.outline});
                     pieceScratch_.push_back(PieceInstance(piece.where, piece.yaw, piece.pitch, piece.roll, piece.scale, piece.color, piece.tall));
                 } else if (outlines_ && !piece.body && !piece.barrier) {
                     // A faint marker keeps to its size, whatever the deployable's scale.
-                    seeThrough_.push_back({&marker_, static_cast<UINT>(pieceScratch_.size()), throughWalls});
+                    seeThrough_.push_back({&marker_, static_cast<UINT>(pieceScratch_.size())});
                     pieceScratch_.push_back(PieceInstance(piece.where, piece.yaw, 0, 0, 1, withAlpha(piece.color, MarkerAlpha)));
                 }
                 if (barrier) {
-                    seeThrough_.push_back({barrier, static_cast<UINT>(pieceScratch_.size()), throughWalls});
+                    seeThrough_.push_back({barrier, static_cast<UINT>(pieceScratch_.size())});
                     pieceScratch_.push_back(PieceInstance(piece.where, piece.yaw, piece.pitch, piece.roll, piece.scale, withAlpha(piece.color, SeeThroughLeast + (SeeThroughMost - SeeThroughLeast) * piece.strength)));
                 }
             }
             for (const auto& bubble : bubbles) {
-                seeThrough_.push_back({&sphere_, static_cast<UINT>(pieceScratch_.size()), bubble.throughWalls && outlines_});
+                seeThrough_.push_back({&sphere_, static_cast<UINT>(pieceScratch_.size())});
                 pieceScratch_.push_back(PieceInstance(bubble.center, 0, 0, 0, bubble.radius * MetresPerUnit, withAlpha(bubble.color, BubbleLeast + (BubbleMost - BubbleLeast) * bubble.strength)));
             }
             if (pieceScratch_.empty()) return;
@@ -1745,15 +1769,6 @@ namespace MatchLedger::FightView {
             if (solidPieces_.empty()) return;
             context_->IASetInputLayout(propLayout_.Get());
             context_->VSSetShader(propVs_.Get(), nullptr, 0);
-            // As the players: a faint tint behind walls for those that show there, then whole where seen, then their halos.
-            context_->OMSetBlendState(blend_.Get(), nullptr, 0xffffffff);
-            context_->PSSetShader(pieceFaintPs_.Get(), nullptr, 0);
-            for (const auto& placed : solidPieces_) {
-                if (!placed.throughWalls) continue;
-                context_->OMSetDepthStencilState(depthBehindOnce_.Get(), PieceStencilOf(placed.instance));
-                DrawPieceSections(*placed.gpu, placed.instance, false);
-            }
-
             context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
             for (const auto& placed : solidPieces_) {
                 context_->OMSetDepthStencilState(depthWriteMarked_.Get(), PieceStencilOf(placed.instance));
@@ -1773,15 +1788,7 @@ namespace MatchLedger::FightView {
                 DrawPieceSections(*placed.gpu, placed.instance, false);
             }
 
-            context_->PSSetShader(pieceFaintPs_.Get(), nullptr, 0);
-            for (const auto& placed : seeThrough_) {
-                if (!placed.throughWalls) continue;
-                context_->OMSetDepthStencilState(depthBehindOnce_.Get(), PieceStencilOf(placed.instance));
-                DrawPieceSections(*placed.gpu, placed.instance, false);
-            }
-
             context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-            DrawHalos(true);
         }
 
         const Renderer::GpuProp* Renderer::PropOf(const ShotShape& shot) const {
@@ -1852,15 +1859,29 @@ namespace MatchLedger::FightView {
             return static_cast<std::size_t>(loading) != effectsLoading_;
         }
 
-        void Renderer::DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, bool foreground) {
+        EffectsGpu::Renderer& Renderer::EffectsRenderer() {
+            if (!effects_) effects_ = std::make_unique<EffectsGpu::Renderer>(device_.Get(), context_.Get(), makeAside_, appliedQuality_.maxAnisotropy);
+            return *effects_;
+        }
+
+        EffectsGpu::Targets Renderer::EffectsTargets(int width, int height) const {
+            return {drawTarget_.Get(), linearTarget_.Get(), depthView_.Get(), depthReadView_.Get(), pictureView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height), floatCopyTarget_.Get(), floatCopyView_.Get(), frameDepthTarget_.Get(), frameDepthView_.Get()};
+        }
+
+        void Renderer::DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass) {
             StageProbe::Mark(context_.Get(), "effects-simulate");
             effectFrame_.Clear();
-            if (!foreground) {
+            if (pass == EffectPass::World) {
                 effectSystems_.clear();
                 effectsLoading_ = 0;
             }
 
-            const EyeFrame eye = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
+            EyeFrame eye = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
+            if (pass == EffectPass::Hands) {
+                eye.nearPlane = HandsNearPlane;
+                eye.farPlane = HandsFarPlane;
+            }
+
             // An emitter with near or far culling of its own shows its particles by their distance from the eye, as the
             // game does: the fire of Ash's rocket fades out from 300 units. The frame's eye is in the map's metres.
             const Effects::Vec3 eyeAt{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit};
@@ -1873,10 +1894,11 @@ namespace MatchLedger::FightView {
             };
 
             for (const auto& placement : effects) {
-                if (placement.foreground != foreground) continue;
+                if (pass != (placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World)) continue;
                 const auto loaded = Effects::Read(placement.system);
                 if (loaded.status == Effects::Status::Loading) ++effectsLoading_;
-                if (!loaded.system) continue;
+                // Decals went onto the map with it (DrawLook).
+                if (!loaded.system || loaded.system->decal) continue;
                 const std::size_t before = effectFrame_.batches.size();
                 // The game checks an effect's particles against the map only within a distance of the eye.
                 Effects::Placement measured;
@@ -1888,7 +1910,7 @@ namespace MatchLedger::FightView {
                 }
                 Effects::Simulate(*loaded.system, loaded.system->collides ? measured : placement, effectFrame_);
                 // A lens effect is made to be seen from close up.
-                for (std::size_t each = before; !foreground && each < effectFrame_.batches.size(); ++each) {
+                for (std::size_t each = before; pass != EffectPass::Lens && each < effectFrame_.batches.size(); ++each) {
                     const Effects::Batch& batch = effectFrame_.batches[each];
                     const Effects::Emitter& emitter = loaded.system->emitters[static_cast<std::size_t>(batch.emitter)];
                     for (std::uint32_t i = batch.first; i < batch.first + batch.count; ++i) {
@@ -1917,15 +1939,11 @@ namespace MatchLedger::FightView {
             }
             if (effectFrame_.batches.empty()) return;
             StageProbe::Mark(context_.Get(), "effects-draw");
-            if (!effects_) effects_ = std::make_unique<EffectsGpu::Renderer>(device_.Get(), context_.Get(), makeAside_, appliedQuality_.maxAnisotropy);
-            EffectsGpu::View view{{eye.eye.x, eye.eye.y, eye.eye.z}, {eye.right.x, eye.right.y, eye.right.z}, {eye.up.x, eye.up.y, eye.up.z}};
-            std::memcpy(view.worldToClip, WorldToClip(eye, static_cast<float>(width) / static_cast<float>(height)).m, sizeof(view.worldToClip));
-            view.nearPlane = eye.nearPlane;
-            view.farPlane = eye.farPlane;
-            const EffectsGpu::Targets targets{drawTarget_.Get(), linearTarget_.Get(), depthView_.Get(), depthReadView_.Get(), pictureView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height), floatCopyTarget_.Get(), floatCopyView_.Get(), frameDepthTarget_.Get(), frameDepthView_.Get()};
-            effects_->Draw(effectFrame_, effectSystems_, view, targets);
-            modelDraws_ += effects_->DrawsLastTime();
-            modelTriangles_ += effects_->QuadsLastTime() * 2;
+            const EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height));
+            EffectsGpu::Renderer& renderer = EffectsRenderer();
+            renderer.Draw(effectFrame_, effectSystems_, view, EffectsTargets(width, height));
+            modelDraws_ += renderer.DrawsLastTime();
+            modelTriangles_ += renderer.QuadsLastTime() * 2;
         }
 
         const Renderer::GpuBody* Renderer::WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const {

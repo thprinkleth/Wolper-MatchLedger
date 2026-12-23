@@ -319,8 +319,15 @@ namespace MatchLedger::ChampionAssets {
         // Its loop's systems take the particle parameter DistanceFade from the beam's length, 0 out to 800 engine units and
         // 0.7 by 3000, as TgWeaponMeshActor_OracleInhand.SetBeamTangent sets it on Seris's heal beam.
         bool loopFadesWithDistance = false;
-        // Its loop's beam images run out from the weapon (Effects::Placement::imageFromSource): Seris's heal beam.
-        bool loopImageFromSource = false;
+        // Its loop's systems take the particle parameters beamImpact and beamAlpha from whether the latest shot hit, as
+        // TgDeviceForm_GrohkInhand.SetBeamFXForHit sets them on Grohk's lightning.
+        bool loopTellsHits = false;
+        // Its loop's beam stays on whoever the latest shot hit for everyone but the shooter, as Grohk's and Ying's do
+        // (r_InhandTarget in their weapon actors' GetSimulatedBeamTarget).
+        bool loopStaysOnHit = false;
+        // Its loop shows only while it holds a player, and its beam ends on them through every pair of eyes: Seris's
+        // Restore Soul (r_RestoreSoulTarget in TgWeaponMeshActor_OracleInhand), Terminus's beams.
+        bool loopHoldsTarget = false;
         // Where the game starts a projectile of this weapon, from the shooter's eyes along their aim: ahead, right and up
         // in engine units (the device class's m_vProjectileSpawnOffset), and the other hand's for a weapon that throws
         // from each in turn (m_vProjectileSpawnOffset2 of a dual-wield class). None when the class can't be read.
@@ -329,6 +336,10 @@ namespace MatchLedger::ChampionAssets {
         std::string chainSocket;
         // Rounds a full magazine holds, before cards and items, 0 for a weapon with none.
         int clip = 0;
+        // Engine units out to which the mode does all its damage, and any (properties 153 and 5), 0 where it has none: what the
+        // game colours opponents' outlines by.
+        float fullDamageWithin = 0;
+        float reach = 0;
         // An instant mode's pellets a shot (its Shots Per Fire) and how they spread: its accuracy and its curves' spread
         // tendency. 1 for a single shot. Only shots flashed as a FireMulti are volleys.
         int pellets = 1;
@@ -422,6 +433,10 @@ namespace MatchLedger::ChampionAssets {
         // it has deployed: Viktor's Barrage marks where a shell will land, then its blast hits there (TgDeploy_Barrage.TriggerHitFX).
         std::vector<Effects::Placed> deploying, deployed;
         float deployedLead = 0;
+        // The radius it acts in, in table units, 0 for none, and by how much of it each level of a talent or card widens it for
+        // whoever took that device, as Totemic Ward does Grohk's totem.
+        float radius = 0;
+        std::map<int, float> widenedBy;
         // Its device's fire mode, as it fires once deployed: its first shot this many seconds after (Fire Pre-Hit Delay), then
         // one each refire. 0 for a deployable whose device has neither.
         float firstFire = 0, refire = 0;
@@ -436,7 +451,21 @@ namespace MatchLedger::ChampionAssets {
         // once it has deployed (its device's Custom Value 1). 0 for any other deployable.
         int wallMiddle = 0, wallEnd = 0;
         float wallRiseSeconds = 0;
+        // Its class asks for an outline (m_bUseSilhouettes, m_bUseSilhouettesOverride), which a deployable that can be hurt has
+        // anyway. An opponent sees one within so many engine units, as the sign the HUD puts over it, 0 for never
+        // (m_nInitHUDOverlayDisplayMask, m_InitHUDOverlayEnemyViewDist).
+        bool outlined = false;
+        float opponentsOutlineWithin = 0;
+        // A bomb that lies where it stuck until its owner presses the key of this slot (ShotFlight::SetOffAt), 0 for any other.
+        std::uint8_t setOffBySlot = 0;
     };
+
+    // The parameters by which a deployable's script hands its systems the radius it acts in (TgDeployable.ScaleFXList), which
+    // sizes the rings and columns that mark its area.
+    inline std::array<Effects::Parameter, 2> AreaParameters(float radius) {
+        constexpr float UnitsPerTableUnit = 16;
+        return {{{"damageradius", radius}, {"damageradiusuu", radius * UnitsPerTableUnit}}};
+    }
 
     // DATA_SET_DEPLOYABLES rows, behind any champion waiting.
     void RequestDeployables(std::span<const int> types, GameFiles::Priority priority = GameFiles::Priority::Normal);
@@ -640,10 +669,7 @@ namespace MatchLedger::ChampionAssets {
 
         Effects::Placed placed;
         Socket socket = Socket::Centre;
-        // The mesh socket's joint, empty when the mesh has none of that name, and the socket's place and facing along the
-        // joint's own axes, in engine units. The game attaches the effect there, turning with the joint.
-        std::string joint;
-        std::array<float, 3> offset{}, facing{1, 0, 0};
+        MeshSocket onMesh; // Where the game attaches it. No joint when the mesh has no socket of that name.
         When when = When::While;
         HeldWhen heldWhen = HeldWhen::Always; // In AbilityEffects::held.
         // A beam's: which of the players its ability's shot hit it reaches, in order (Grohk's Tempest2 the second), and
@@ -752,13 +778,25 @@ namespace MatchLedger::ChampionAssets {
             return overlay;
         }
 
-        bool known = false; // Read, whether or not it shows anything.
+        // What kind of status it is, as slowed, rooted or burning, and what it behaves as: Cassie's Disengage is listed as a
+        // freeze and only slows. The same for most.
+        int category = 0;
+        int behavior = 0;
+        bool dazes = false;
+        // Whoever it is on sees themselves from behind while it lasts, as one feared does. Not for what a player's own device
+        // does to them while in use: their game ends that with the device, before the server's list does (DeviceView::thirdPerson).
+        bool forcesThirdPerson = false;
+        bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.
+        bool known = false;            // Read, whether or not it shows anything.
     };
 
-    // Behind anything the tool is doing. Asking again does nothing.
-    void RequestStatusLooks(std::span<const int> groups);
+    // Behind anything the tool is doing. Asking again only brings one read ahead of need forward.
+    void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority = GameFiles::Priority::Normal);
     // At a champion's AbilityEffects::effectSize, which the systems' CharacterSize parameter takes.
     StatusLook ReadStatusLook(int group, float characterSize = 1);
+    // StatusLook::seenThroughWalls and StatusLook::forcesThirdPerson alone.
+    bool SeenThroughWalls(int group);
+    bool ForcesThirdPerson(int group);
 
     // A camera shake's oscillation (CameraShake): each axis a sine of its amplitude, in degrees, at its frequency in radians
     // a second from its starting phase, for `duration` seconds, blended in and out over straight lines.

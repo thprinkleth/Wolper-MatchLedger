@@ -635,6 +635,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             clip.watching = fightWatching;
             clip.camera = fightCamera;
             clip.camera.fieldOfView = FreeFieldOfView();
+            clip.camera.aspect = static_cast<float>(clip.width) / static_cast<float>(clip.height);
             clip.sheetOpen = true;
             fightPlaying = false;
             LeaveFullscreen();
@@ -734,87 +735,24 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return std::round(ImGui::GetFontSize() * 0.5f);
         }
 
-        constexpr float ControlText = 0.89f;
-        constexpr const char* SizeNames[] = {"720p", "1080p", "1440p", "4K"};
-        constexpr const char* RateNames[] = {"30 fps", "60 fps", "120 fps"};
-        constexpr const char* LimitName = "Under";
-        constexpr const char* LimitUnit = "MiB";
-
-        float FactWidth(const char* widest, bool strong = false) {
-            return TextWidth(widest, strong, ControlText) + 2;
-        }
-
-        // How wide the parts of the line of settings are.
-        struct SettingsLayout {
-            const char* interfaceName = "Game interface";
-            float gap = std::round(ImGui::GetFontSize() * 2.0f);
-            float sizes = UiWidgets::RingWordsWidth(SizeNames, 4);
-            float rates = UiWidgets::RingWordsWidth(RateNames, 3);
-            float hud = UiWidgets::RingIndent() + std::ceil(TextWidth(interfaceName)) + 1;
-            float limit = UiWidgets::RingIndent() + std::ceil(TextWidth(LimitName)) + 1 + std::round(ImGui::GetFontSize() * 0.45f);
-            float limitField = std::round(ImGui::GetFontSize() * 2.9f);
-            float limitUnit = std::round(ImGui::GetFontSize() * 0.45f) + TextWidth(LimitUnit) + 2;
-
-            float Width() const {
-                return sizes + rates + hud + limit + limitField + limitUnit + gap * 3;
-            }
-
-            void Tighten(float width) {
-                const float font = ImGui::GetFontSize();
-                const auto gapLeft = [&] { return std::floor((width - (Width() - gap * 3)) / 3); };
-                if (gapLeft() < font) {
-                    interfaceName = "Interface";
-                    hud = UiWidgets::RingIndent() + std::ceil(TextWidth(interfaceName)) + 1;
-                }
-                gap = std::clamp(gapLeft(), std::round(font * 0.6f), gap);
-            }
-        };
-
-        // What the clip is: where in the match, how long, how large its file can be and what it is seen through.
-        struct FactsLayout {
-            float gap = std::round(ImGui::GetFontSize() * 0.9f);
-            float ends = FactWidth("88:88.8 to 88:88.8");
-            float length = FactWidth("888.8 seconds", true);
-            float file = FactWidth("up to 888 MiB");
-            float view = (std::max)({FactWidth("Free camera view"), FactWidth("Saved at 1440p, 60 fps"), FactWidth("Too long for 9999 MiB")});
-
-            float Width() const {
-                return ends + length + file + view + gap * 3;
-            }
-        };
-
-        float ButtonsWidth() {
-            return UiWidgets::ButtonWidth("Cancel") + ImGui::GetStyle().ItemSpacing.x + UiWidgets::ButtonWidth("Export clip", UiWidgets::ButtonKind::Primary);
-        }
-
-        // Where all of it fits, the settings share their line with what the clip is and the buttons.
-        bool OneLine(float width) {
-            const SettingsLayout settings;
-            return settings.Width() + FactsLayout().Width() + ButtonsWidth() + settings.gap <= width;
-        }
-
         // The menu's rows: the range bar nearest the timeline, the times along it, then the settings.
         struct Rows {
             ImRect track;
             float rangeY = 0;
             float timesY = 0;
             float settingsY = 0;
-            float factsY = 0;
         };
 
         Rows RowsOf(ImVec2 at, float width, TimelineSide timeline) {
             const float font = ImGui::GetFontSize(), inset = std::round(font * 0.3f), half = std::round(font * 0.5f);
-            const float lineStep = OneLine(width) ? 0.0f : ImGui::GetFrameHeight() + RowGap();
             Rows rows;
             if (timeline == TimelineSide::Above) {
                 rows.rangeY = at.y;
                 rows.timesY = at.y + RangeHeight();
                 rows.settingsY = rows.timesY + TimesHeight() + RowGap();
-                rows.factsY = rows.settingsY + lineStep;
             } else {
                 rows.settingsY = at.y;
-                rows.factsY = at.y + lineStep;
-                rows.timesY = rows.factsY + ImGui::GetFrameHeight() + RowGap();
+                rows.timesY = at.y + ImGui::GetFrameHeight() + RowGap();
                 rows.rangeY = rows.timesY + TimesHeight();
             }
 
@@ -919,6 +857,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             fightClock = held;
         }
 
+        constexpr float ControlText = 0.89f;
+
         // The minutes and seconds along the bar, as far apart as their labels need.
         void Times(const Rows& rows, const Scale& scale) {
             constexpr double Steps[] = {1, 2, 5, 10, 15, 30, 60, 120, 300, 600};
@@ -1012,6 +952,20 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             draw->AddRectFilled({shown - 1, track.Min.y}, {shown + 1, track.Max.y}, UiColor::ScaleAlpha(Palette::Text, alpha));
         }
 
+        // A switch with its label before it, which flips it too.
+        bool LabelledSwitch(const char* id, const char* label, bool& value, ImVec2 at, float labelWidth, float height) {
+            ImGui::PushID(id);
+            ImGui::SetCursorScreenPos(at);
+            bool changed = ImGui::InvisibleButton("##label", {labelWidth, height});
+            if (changed) value = !value;
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            TextAt({at.x, std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f)}, labelWidth, label, Palette::TextMuted, false, ControlText);
+            ImGui::SetCursorScreenPos({at.x + labelWidth, at.y});
+            changed |= UiWidgets::ToggleSwitch("##switch", &value);
+            ImGui::PopID();
+            return changed;
+        }
+
         // A whole number typed into a field, or turned with the wheel over it.
         bool NumberField(const char* id, int& value, int least, int most, ImVec2 at, float width) {
             char text[8];
@@ -1048,54 +1002,101 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return pressed;
         }
 
+        // 16:9 and as wide as the column, up to a width that keeps the sheet inside the menu when its columns stack.
+        ImVec2 PictureSize() {
+            const float width = (std::min)(ImGui::GetContentRegionAvail().x, std::round(ImGui::GetFontSize() * 30));
+            return {width, std::round(width * 9 / 16)};
+        }
+
         std::string ViewText(const Snapshot& s) {
             const Player* watched = fightWatching ? PlayerById(s, fightWatching) : nullptr;
-            return watched ? ChampionName(*watched) + " POV" : std::string("Free camera view");
+            return watched ? ChampionName(*watched) + " POV" : std::string("Free Camera View");
+        }
+
+        // How wide the settings' parts are. Where the whole names don't fit beside the buttons, shorter ones stand in.
+        struct SettingsLayout {
+            const char* interfaceName = "Show Game Interface";
+            const char* limitName = "Compress to below";
+            float gap = 0;
+            float sizes = 0;
+            float rates = 0;
+            float ratesUnit = 0;
+            float interfaceLabel = 0;
+            float limitLabel = 0;
+            float limitField = 0;
+            float limitUnit = 0;
+            float toggle = 0;
+
+            float Width() const {
+                return sizes + rates + ratesUnit + interfaceLabel + limitLabel + limitField + limitUnit + toggle * 2 + gap * 3;
+            }
+        };
+
+        SettingsLayout LayOutSettings(bool shorter) {
+            const float font = ImGui::GetFontSize(), space = std::round(font * 0.45f);
+            const auto text = [](const char* name) { return TextWidth(name, false, ControlText) + 2; };
+            SettingsLayout layout;
+            if (shorter) {
+                layout.interfaceName = "Interface";
+                layout.limitName = "Below";
+            }
+
+            layout.gap = std::round(font * (shorter ? 0.7f : 1.1f));
+            layout.sizes = std::round(font * (shorter ? 11.6f : 13.4f));
+            layout.rates = std::round(font * (shorter ? 6.8f : 8.0f));
+            layout.ratesUnit = space + text("fps");
+            layout.interfaceLabel = text(layout.interfaceName) + space;
+            layout.limitLabel = text(layout.limitName) + space;
+            layout.limitField = std::round(font * 2.9f);
+            layout.limitUnit = space + text("MiB") + space;
+            // As UiWidgets::ToggleSwitch draws it.
+            layout.toggle = std::round(ImGui::GetFrameHeight() * 1.72f);
+            return layout;
         }
 
         bool SettingsControls(ClipSettings& settings, const SettingsLayout& layout, ImVec2 at) {
+            static constexpr UiWidgets::Segment SizeNames[] = {{"720p"}, {"1080p"}, {"1440p"}, {"4K"}};
             constexpr int LeastLimit = 1;
             constexpr int MostLimit = 9999;
-            const float height = ImGui::GetFrameHeight(), font = ImGui::GetFontSize(), space = std::round(font * 0.45f);
-            const float wordsY = at.y + std::round((height - std::round(font * 1.7f)) * 0.5f);
+            const float height = ImGui::GetFrameHeight(), space = std::round(ImGui::GetFontSize() * 0.45f);
+            const float textY = std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f);
+            const auto unit = [&](float x, const char* name) { TextAt({x + space, textY}, TextWidth(name, false, ControlText) + 2, name, Palette::TextMuted, false, ControlText); };
 
             float x = at.x;
-            const auto nextGroup = [&](float groupWidth) {
-                x += groupWidth + layout.gap;
-                const float lineX = std::round(x - layout.gap * 0.5f), inset = std::round(height * 0.2f);
-                ImGui::GetWindowDrawList()->AddRectFilled({lineX, at.y + inset}, {lineX + 1, at.y + height - inset}, UiColor::ScaleAlpha(Palette::Divider, ImGui::GetStyle().Alpha));
-            };
-            ImGui::SetCursorScreenPos({x, wordsY});
-            bool changed = UiWidgets::RingWords("clipSize", SizeNames, 4, &settings.size);
-            nextGroup(layout.sizes);
+            ImGui::SetCursorScreenPos(at);
+            bool changed = UiWidgets::Segmented("clipSize", SizeNames, 4, &settings.size, layout.sizes, height);
+            x += layout.sizes + layout.gap;
 
-            // The fastest leaves its place empty at the largest size, which has no use for it.
-            const int rates = RateOf({.size = settings.size, .rate = 2}) + 1;
+            const bool fastest = RateOf({.size = settings.size, .rate = 2}) == 2;
+            const UiWidgets::Segment rateNames[] = {{"30"}, {"60"}, {"120", nullptr, fastest}};
             int rate = RateOf(settings);
-            ImGui::SetCursorScreenPos({x, wordsY});
-            if (UiWidgets::RingWords("clipRate", RateNames, rates, &rate)) {
+            ImGui::SetCursorScreenPos({x, at.y});
+            if (UiWidgets::Segmented("clipRate", rateNames, 3, &rate, layout.rates, height)) {
                 settings.rate = rate;
                 changed = true;
             }
-            nextGroup(layout.rates);
+            x += layout.rates;
+            unit(x, "fps");
+            x += layout.ratesUnit + layout.gap;
 
-            const bool hud = settings.hud, underLimit = settings.underLimit;
-            RingSwitchAt({x, at.y}, height, layout.interfaceName, &settings.hud);
-            nextGroup(layout.hud);
-            RingSwitchAt({x, at.y}, height, LimitName, &settings.underLimit, "Makes the picture coarser, smaller or slower until the file fits.");
-            changed |= hud != settings.hud || underLimit != settings.underLimit;
-            x += layout.limit;
+            changed |= LabelledSwitch("clipHud", layout.interfaceName, settings.hud, {x, at.y}, layout.interfaceLabel, height);
+            x += layout.interfaceLabel + layout.toggle + layout.gap;
+
+            TextAt({x, textY}, layout.limitLabel, layout.limitName, Palette::TextMuted, false, ControlText);
+            x += layout.limitLabel;
             if (NumberField("##clipLimit", settings.limit, LeastLimit, MostLimit, {x, at.y}, layout.limitField)) settings.underLimit = changed = true;
-            x += layout.limitField + space;
-            TextAt({x, std::round(at.y + (height - ImGui::GetTextLineHeight()) * 0.5f)}, TextWidth(LimitUnit) + 2, LimitUnit, settings.underLimit ? Palette::Text : Palette::TextMuted);
+            x += layout.limitField;
+            unit(x, "MiB");
+            x += layout.limitUnit;
+            ImGui::SetCursorScreenPos({x, at.y});
+            changed |= UiWidgets::ToggleSwitch("clipUnder", &settings.underLimit);
             return changed;
         }
 
-        void SettingsRow(const Snapshot& s, const Rows& rows, float left, float width) {
+        void SettingsRow(const Snapshot& s, ImVec2 at, float width) {
             ClipSettings settings = ClipExportSettings();
             const double seconds = clip.to - clip.from;
             const Saved saved = SavedAs(settings, seconds);
-            const ImVec2 at(left, rows.factsY);
             const float height = ImGui::GetFrameHeight();
             const float textY = std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f);
 
@@ -1114,22 +1115,39 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             ImGui::SetCursorScreenPos({right, at.y});
             const bool cancelled = UiWidgets::Button("Cancel", {0, height});
 
-            SettingsLayout layout;
-            layout.Tighten(width);
-            const FactsLayout facts;
-            float x = at.x;
-            if (rows.factsY == rows.settingsY) x = right - facts.gap - facts.Width();
-            const auto fact = [&](const std::string& text, float factWidth, ImU32 color, bool strong) {
-                TextAt({x, textY}, factWidth, text, color, strong, ControlText);
-                x += factWidth + facts.gap;
-            };
-            fact(Moment(clip.from) + " to " + Moment(clip.to), facts.ends, Palette::Text, false);
-            fact(Tenths(seconds) + " seconds", facts.length, Palette::Text, true);
-            fact(saved.fits ? fileSize : std::string{}, facts.file, Palette::TextMuted, false);
-            // One made smaller than chosen says so in place of its view.
+            // What the clip is, in the room the settings leave: its length first, then its size, what it is seen through and
+            // where it is in the match. One made smaller than chosen says so in place of its view.
             const std::string note = !saved.fits ? tooLong : saved.reduced ? "Saved at " + picture : ViewText(s);
-            TextAt({x, textY}, right - facts.gap - x, note, saved.reduced || !saved.fits ? Palette::Warning : Palette::TextMuted, false, ControlText);
-            if (SettingsControls(settings, layout, {at.x, rows.settingsY})) SetClipExportSettings(settings);
+            const float secondsWidth = TextWidth("888.8 seconds", true, ControlText) + 2, fileWidth = TextWidth("up to 888 MiB", false, ControlText) + 2;
+            const float endsWidth = TextWidth("88:88.8 to 88:88.8", false, ControlText) + 2, noteWidth = TextWidth(note, false, ControlText) + 2;
+            SettingsLayout layout = LayOutSettings(false);
+            if (at.x + secondsWidth + fileWidth + layout.Width() + layout.gap * 3 > right) layout = LayOutSettings(true);
+            const float gap = layout.gap;
+            float room = right - at.x - layout.Width() - gap;
+            const auto fits = [&room, gap](float part) {
+                if (room < part + gap) return false;
+                room -= part + gap;
+                return true;
+            };
+
+            float x = at.x;
+            const bool showsSeconds = fits(secondsWidth), showsFile = showsSeconds && fits(fileWidth), showsNote = showsFile && fits(noteWidth), showsEnds = showsNote && fits(endsWidth);
+            const ImU32 noteColor = saved.reduced || !saved.fits ? Palette::Warning : Palette::TextMuted;
+            if (showsEnds) {
+                TextAt({x, textY}, endsWidth, Moment(clip.from) + " to " + Moment(clip.to), Palette::Text, false, ControlText);
+                x += endsWidth + gap;
+            }
+            if (showsSeconds) {
+                TextAt({x, textY}, secondsWidth, Tenths(seconds) + " seconds", Palette::Text, true, ControlText);
+                x += secondsWidth + gap;
+            }
+            if (showsFile) {
+                // With no room for the note its colour is all that says so.
+                if (saved.fits) TextAt({x, textY}, fileWidth, fileSize, showsNote ? Palette::TextMuted : noteColor, false, ControlText);
+                x += fileWidth + gap;
+            }
+            if (showsNote) RightText(right - gap, textY, note, noteColor, false, ControlText);
+            if (SettingsControls(settings, layout, {x, at.y})) SetClipExportSettings(settings);
 
             if (cancelled) StopChoosing();
             if (exported) Start();
@@ -1151,39 +1169,25 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         std::string PictureText() {
-            return std::to_string(clip.width) + " x " + std::to_string(clip.height) + ", " + std::to_string(clip.framesPerSecond) + " fps";
-        }
-
-        // The clip's picture with what there is to say about it beside it, or under it in a narrow sheet.
-        template<typename Facts>
-        void PictureAnd(Facts&& facts) {
-            const float font = ImGui::GetFontSize(), gap = std::round(font * 1.4f), width = ImGui::GetContentRegionAvail().x;
-            const float least = std::round(font * 17), largest = std::round(font * 30);
-            const bool beside = width >= least * 2 + gap;
-            const float pictureWidth = (std::min)(largest, beside ? width - gap - least : width);
-            const ImVec2 at = ImGui::GetCursorScreenPos(), picture(pictureWidth, std::round(pictureWidth * 9 / 16));
-            ClipPicture(at, picture);
-
-            const ImVec2 factsAt = beside ? ImVec2(at.x + picture.x + gap, at.y) : ImVec2(at.x, at.y + picture.y + gap);
-            UiWidgets::BeginRegion(factsAt, at.x + width - factsAt.x);
-            UiWidgets::BeginRings("");
-            facts();
-            UiWidgets::EndRings();
-            const float foot = UiWidgets::EndRegion();
-            ImGui::SetCursorScreenPos(at);
-            ImGui::Dummy({width, (std::max)(picture.y, foot - at.y)});
+            return std::to_string(clip.width) + " x " + std::to_string(clip.height) + ", " + std::to_string(clip.framesPerSecond) + " frames a second";
         }
 
         void WorkingContent() {
-            PictureAnd([] {
-                UiWidgets::StatusLine(clip.paused ? UiWidgets::Tone::Warning : UiWidgets::Tone::Accent, StatusText().c_str(), clip.paused ? "It goes on after the match." : nullptr, !clip.paused);
-                const float width = ImGui::GetContentRegionAvail().x, font = ImGui::GetFontSize();
-                const ImVec2 at = ImGui::GetCursorScreenPos();
-                ProgressBar({at.x, at.y + std::round(font * 0.5f)}, width);
-                ImGui::Dummy({width, std::round(font * 1.4f)});
-                UiWidgets::RingFact("Clip", (Moment(clip.from) + " to " + Moment(clip.to)).c_str());
-                UiWidgets::RingFact("Picture", PictureText().c_str());
-            });
+            const float font = ImGui::GetFontSize();
+            UiWidgets::BeginColumns("clip", 2, font * 19);
+            ClipPicture(ImGui::GetCursorScreenPos(), PictureSize());
+            UiWidgets::NextColumn();
+            UiWidgets::BeginSection();
+            UiWidgets::StatusLine(clip.paused ? UiWidgets::Tone::Warning : UiWidgets::Tone::Accent, StatusText().c_str(), clip.paused ? "It goes on after the match." : nullptr, !clip.paused);
+            UiWidgets::BeginBlock();
+            const float width = ImGui::GetContentRegionAvail().x;
+            ProgressBar(ImGui::GetCursorScreenPos(), width);
+            ImGui::Dummy({width, (std::max)(3.0f, std::round(font * 0.32f))});
+            UiWidgets::EndBlock();
+            UiWidgets::ValueRow("Clip", (Moment(clip.from) + " to " + Moment(clip.to)).c_str());
+            UiWidgets::ValueRow("Picture", PictureText().c_str());
+            UiWidgets::EndSection();
+            UiWidgets::EndColumns();
 
             const int pressed = Buttons({{"Cancel export", UiWidgets::ButtonKind::Danger}, {"Hide", UiWidgets::ButtonKind::Secondary}});
             if (clip.stage == Stage::Cancelled) return;
@@ -1201,14 +1205,19 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         void DoneContent() {
-            PictureAnd([] {
-                const std::u8string name = clip.file.filename().u8string();
-                UiWidgets::RingFact("File", std::string(name.begin(), name.end()).c_str());
-                UiWidgets::RingFact("Folder", "Videos\\Wolper");
-                UiWidgets::RingFact("Length", (Tenths(static_cast<double>(clip.frames) / (std::max)(1, clip.framesPerSecond)) + " seconds").c_str());
-                UiWidgets::RingFact("Picture", PictureText().c_str());
-                UiWidgets::RingFact("File size", SizeText(static_cast<double>(clip.bytes)).c_str());
-            });
+            const float font = ImGui::GetFontSize();
+            UiWidgets::BeginColumns("clip", 2, font * 19);
+            ClipPicture(ImGui::GetCursorScreenPos(), PictureSize());
+            UiWidgets::NextColumn();
+            UiWidgets::BeginSection();
+            const std::u8string name = clip.file.filename().u8string();
+            UiWidgets::Caption(std::string(name.begin(), name.end()).c_str());
+            UiWidgets::ValueRow("Folder", "Videos\\Wolper");
+            UiWidgets::ValueRow("Length", (Tenths(static_cast<double>(clip.frames) / (std::max)(1, clip.framesPerSecond)) + " seconds").c_str());
+            UiWidgets::ValueRow("Picture", PictureText().c_str());
+            UiWidgets::ValueRow("File size", SizeText(static_cast<double>(clip.bytes)).c_str());
+            UiWidgets::EndSection();
+            UiWidgets::EndColumns();
 
             const int pressed = Buttons({{"Show in folder", UiWidgets::ButtonKind::Secondary}, {"Done", UiWidgets::ButtonKind::Primary}});
             if (pressed == 0) ShowInFolder();
@@ -1216,7 +1225,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         void FailedContent() {
-            UiWidgets::StatusLine(UiWidgets::Tone::Warning, clip.error.c_str(), "Nothing was saved.");
+            UiWidgets::Notice(UiWidgets::Tone::Warning, clip.error.c_str(), "Nothing was saved.");
             if (Buttons({{"Close", UiWidgets::ButtonKind::Primary}}) == 0) clip.sheetOpen = false;
         }
 
@@ -1342,9 +1351,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         return Choosing(s) && !clipHud.load(std::memory_order_relaxed);
     }
 
-    float ControlsHeight(float width) {
-        const Rows rows = RowsOf({}, width, TimelineSide::Above);
-        return rows.factsY + ImGui::GetFrameHeight();
+    float ControlsHeight() {
+        return RangeHeight() + TimesHeight() + RowGap() + ImGui::GetFrameHeight();
     }
 
     void Controls(const Snapshot& s, ImVec2 at, float width, TimelineSide timeline) {
@@ -1352,7 +1360,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         clip.openedFullscreen &= Flying();
         ImGui::PushID("clipControls");
         RangeBar(s, rows);
-        SettingsRow(s, rows, at.x, width);
+        SettingsRow(s, {at.x, rows.settingsY}, width);
         ImGui::PopID();
     }
 
@@ -1390,8 +1398,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
     void Sheet() {
         if (clip.stage == Stage::Idle || clip.stage == Stage::Choosing) return;
-        const float width = clip.stage == Stage::Failed ? 34.0f : 58.0f;
-        if (!SetupSheet::Begin("clipExport", clip.sheetOpen, Title(), std::round(ImGui::GetFontSize() * width))) {
+        if (!SetupSheet::Begin("clipExport", clip.sheetOpen, Title(), std::round(ImGui::GetFontSize() * 58.0f))) {
             // Closed and faded out: nothing this frame draws the clip's picture any more.
             if (!clip.sheetOpen && !Working()) Reset();
             return;

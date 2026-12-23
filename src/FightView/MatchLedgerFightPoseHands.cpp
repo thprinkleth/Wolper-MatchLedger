@@ -5,6 +5,7 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 #include "FightView/MatchLedgerFightAim.h"
@@ -80,13 +81,39 @@ namespace MatchLedger::FightPose {
             if (running * toSecond >= FaintestLayer) pose.Add({stance.run[second], phase * SecondsOf(clips, stance.run[second]), running * toSecond, -1, standing});
         }
 
-        // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall.
-        float StilledByFall(const Falls& falls, float clock, float seconds) {
+        // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall or a dash.
+        float StilledByPhysics(std::span<const TrackRecord> points, int index, const Falls& falls, float clock, const ChampionMoves::HandGates& gates) {
             constexpr std::size_t Running = 0, Stilled = 1;
-            BlendList<2> node(Running);
-            for (const FallSpan& fall : falls.All()) {
-                node.Switch(Stilled, fall.start, seconds);
-                if (fall.end <= clock) node.Switch(Running, fall.end, seconds);
+            // The node blends for less.
+            constexpr float Shows = 2;
+            // The recording names every physics but walking and falling.
+            const auto stills = [&gates](const TrackRecord& point) {
+                if (Falling(point)) return gates.fallStillsRun;
+                const bool walks = ((point.flags >> TrackPhysicsShift) & TrackPhysicsMask) == 0;
+                return gates.dashStillsRun && !walks;
+            };
+            const auto joined = [points](int at) { return at > 0 && at < static_cast<int>(points.size()) && points[at].at - points[at - 1].at <= LongestTrackGap; };
+            // A change between two points, which the falls tell of where one of the two is in the air.
+            const auto changesTo = [&](int at) {
+                const float before = points[at - 1].at, after = points[at].at;
+                for (const FallSpan& fall : falls.All()) {
+                    const float moment = Falling(points[at]) ? fall.start : fall.end;
+                    if (Falling(points[at]) != Falling(points[at - 1]) && moment >= before && moment <= after) return moment;
+                }
+                return (before + after) / 2;
+            };
+
+            // The point ahead tells of a change since the one the player is at.
+            const int last = joined(index + 1) ? index + 1 : index;
+            int first = last;
+            while (joined(first) && clock - points[first].at < Shows)
+                --first;
+            BlendList<2> node(stills(points[first]) ? Stilled : Running);
+            for (int at = first + 1; at <= last; ++at) {
+                const bool still = stills(points[at]);
+                if (still == stills(points[at - 1])) continue;
+                const float moment = changesTo(at);
+                if (moment <= clock) node.Switch(still ? Stilled : Running, moment, gates.fallBlend);
             }
             node.AdvanceTo(clock);
             return node.Weight(Stilled);
@@ -151,6 +178,13 @@ namespace MatchLedger::FightPose {
             if (weight > 0) AddLooped(pose, clips, posture.idleAlternate, clock, weight);
         }
 
+        // The hands' device-slot node, or the one some joints have of their own.
+        SlotNode SlotNodeOf(const ChampionMoves::HandMoves& moves, const Stance& stance, const Doings& doings, const ChampionMoves::HandMoves::Split* split = nullptr) {
+            const bool shoots = stance.fires > 0 || stance.shotsByTree || moves.tree.toggled.fire >= 0;
+            const bool reloads = stance.reload >= 0 || !moves.tree.reloads.clips.empty();
+            if (split) return {split->tree, split->abilities, split->support, split->deviceSlots, shoots && split->shoots, reloads && split->reloads, doings};
+            return {moves.tree, moves.abilities, moves.support, moves.deviceSlots, shoots, reloads, doings};
+        }
     } // namespace
 
     Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time, double lead) {
@@ -210,56 +244,88 @@ namespace MatchLedger::FightPose {
         const bool stunShows = helpless.share >= FaintestLayer || (Helpless(*now) && stance.stunned >= 0);
         if (!stunShows) AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
         if (const int change = toggle.on ? toggled.intro : toggle.snapped ? -1 : toggled.outro; change >= 0 && toggle.since < SecondsOf(clips, change)) pose.Add({change, toggle.since});
-        Action shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, doingsIndex, doingsClock);
+        const SlotNode node = SlotNodeOf(moves, stance, doings);
+        SlotNode::Plays plays;
+        using ChampionMoves::TreeSlot;
+        const auto playOf = [&plays](TreeSlot slot) -> ChainClip& { return plays[static_cast<std::size_t>(slot)]; };
+        Action fire = LatestFire(clips, stance, moves.tree, toggle, doings, points, doingsIndex, doingsClock, &node);
         // Nor a scope's shots, where the tree has no stance of its own to shoot in. A tree with no toggle at all is not switched
         // by one: Torvald's gauntlet flashes a ToggleOn at every pull, and his hands still punch. Judged by the clip, as
         // Kinessa's scope goes off and on after each shot: her scoped shot's clip hides her arms after she leaves the scope.
         const bool treeToggles = toggled.intro >= 0 || toggled.outro >= 0 || toggled.fire >= 0;
-        const bool scopedShot = shown.burst && (toggled.fire >= 0 ? shown.clip == toggled.fire : toggle.OnAt(shown.burst->last));
-        if (scopedShot && treeToggles && toggled.stance.idle < 0) shown = {};
-        std::optional<ChainClip> byMode = shown.burst && shown.clip != toggled.fire ? FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, doingsClock) : std::nullopt;
-        ReloadShown reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, doingsIndex, doingsClock);
-        if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {
-            shown = {};
-            byMode = {};
-        } else {
-            reload = {};
-        }
+        const bool scopedShot = fire.burst && (toggled.fire >= 0 ? fire.toggled : toggle.OnAt(fire.burst->last));
+        if (scopedShot && treeToggles && toggled.stance.idle < 0) fire = {};
+        const auto byMode = fire.burst && !fire.toggled ? FireByMode(clips, moves.fireModes, moves.tree, doings, *fire.burst, doingsClock) : std::nullopt;
+        playOf(TreeSlot::Fire) = byMode ? *byMode : ClipOf(clips, fire, doingsClock);
+        if (const auto event = LatestReload(doings, points, doingsIndex, doingsClock)) playOf(TreeSlot::Reload) = ReloadShownAt(clips, moves.tree, stance.reload, *event, ReloadStateAt(moves.tree.reloads, toggle, motion, doings, *event, doingsClock), doingsClock);
+        playOf(TreeSlot::Support) = SupportShown(clips, moves.support, moves.tree, doings, doingsClock);
+        playOf(TreeSlot::Retrieve) = DrawShown(clips, moves.tree, toggle, motion, doings, doingsClock);
+        const SlotNode::Plays weaponPlays = moves.splits.empty() ? SlotNode::Plays{} : plays;
+        // The other slots' plays, by what the node `on` is made of, and then what it shows of them all.
+        const auto settle = [&](const SlotNode& on, const auto& part, SlotNode::Plays& each) {
+            const auto abilityPlay = [&](int ability, float from) { return AbilityClipAt(clips, part.abilities[ability], part.tree, doings, points, doingsIndex, doingsClock, ability, from); };
+            for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
+                each[static_cast<std::size_t>(TreeSlot::Alt) + ability] = abilityPlay(ability, -FLT_MAX);
+            for (const auto& slot : part.deviceSlots)
+                if (slot.child > 0 && slot.child < SlotNode::Children) each[slot.child] = DeviceSlotShown(clips, slot, doings, points, doingsIndex, doingsClock);
 
-        const ChainClip ability = AbilityShown(clips, moves.abilities, moves.support, moves.deviceSlots, moves.tree, doings, points, doingsIndex, doingsClock);
-        if (shown.burst && ability.TakesShot(shown.burst->last)) {
-            shown = {};
-            byMode = {};
-        }
+            // Of a use whose start was ignored, a later one may still get the node: Dredge's second broadside, where the
+            // first came while his harpoon's clip played.
+            auto order = on.Settle(each, doingsClock);
+            for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
+                ChainClip& play = each[static_cast<std::size_t>(TreeSlot::Alt) + ability];
+                if (play.clip >= 0 || play.left >= doingsClock) continue;
+                play = abilityPlay(ability, play.left);
+                if (play.clip >= 0) order = on.Settle(each, doingsClock);
+            }
+            return order;
+        };
 
-        const Falls falls = FallsUntil(points, index, clock);
+        const auto order = settle(node, moves, plays);
+        const Falls falls = FallsUntil(points, index, clock, 0, {doings.flash, doings.slot, moves.tree.haltingDashes});
         // A moment on the doings' clock as the falls have it.
         const auto shownFrom = [&](float moment) { return moment - static_cast<float>(lead); };
-        // The slot whose clip shows over standing, how much of it, and since when the slot plays.
-        using ChampionMoves::TreeSlot;
+        if (!climbing && moves.glide >= 0) {
+            // The end of the last play that covered the idle slot whole.
+            float shownSince = -FLT_MAX;
+            for (const ChainClip& play : plays)
+                if (play.clip >= 0 && play.took + play.blendIn <= play.left && play.left <= doingsClock) shownSince = (std::max)(shownSince, shownFrom(play.left));
+            const Glide glide = GlideAt(points, falls, clock, moves.glideBlend, shownSince);
+            if (glide.share >= FaintestLayer) AddLooped(pose, clips, moves.glide, clock - glide.began, glide.share);
+        }
+
+        const int standingLayers = pose.count;
+        // How much of each slot shows through those that came over it, and the newest that does.
+        std::array<float, SlotNode::Children> shares{};
         TreeSlot acting = TreeSlot::Idle;
-        float acted = 0, actingSince = shown.burst ? shown.burst->first : 0;
-        const bool weaponLater = reload.clip >= 0 ? reload.began > ability.began : shown.burst && shown.burst->last > ability.began;
-        if (ability.clip >= 0 && !weaponLater) {
-            ability.AddTo(pose);
-            actingSince = ability.use.start;
-            acting = ability.support ? TreeSlot::Support : static_cast<TreeSlot>(static_cast<int>(TreeSlot::Alt) + ability.ability), acted = ability.weight;
-            if (const int child = ability.deviceSlot >= 0 ? moves.deviceSlots[static_cast<std::size_t>(ability.deviceSlot)].child : -1; child >= 0 && child < ChampionMoves::HandGates::Children) acting = static_cast<TreeSlot>(child);
+        for (const int slot : order) {
+            const ChainClip& play = plays[slot];
+            if (play.weight <= 0) continue;
+            const auto* chain = play.ability >= 0 ? &moves.abilities[play.ability] : nullptr;
+            AddAbility(pose, play, chain, points, index, shownFrom(play.use.start), clock);
+            for (float& share : shares)
+                share *= 1 - play.weight;
+            shares[slot] = play.weight;
+            acting = static_cast<TreeSlot>(slot);
             // A hold with a fall node of its own plays that node's jump in the air, as Viktor's Hustle.
-            const auto* chain = !ability.support && ability.ability >= 0 ? &moves.abilities[static_cast<std::size_t>(ability.ability)] : nullptr;
-            if (chain && ability.clip == chain->hold && chain->jumpUp >= 0) AddAir(pose, clips, FallNode(*chain, shownFrom(ability.use.start)), falls, clock, ability.weight);
-        } else if (reload.clip >= 0) {
-            pose.Add({reload.clip, reload.time, reload.weight});
-            acting = TreeSlot::Reload, acted = reload.weight, actingSince = reload.began;
-        } else if (byMode) {
-            if (byMode->clip >= 0) {
-                pose.Add({byMode->clip, byMode->time, byMode->weight});
-                acting = TreeSlot::Fire, acted = byMode->weight;
+            if (chain && play.clip == chain->hold && chain->jumpUp >= 0) AddAir(pose, clips, FallNode(*chain, shownFrom(play.use.start)), falls, clock, play.weight);
+        }
+
+        // Joints with a node of their own stand and play apart from the rest where the two nodes show different things.
+        for (const auto& split : moves.splits) {
+            SlotNode::Plays own = weaponPlays;
+            const auto ownOrder = settle(SlotNodeOf(moves, stance, doings, &split), split, own);
+            const auto shown = [](const ChainClip& play) { return play.weight > 0 ? std::tuple(play.clip, play.time, play.weight) : std::tuple(-1, 0.0f, 0.0f); };
+            if (std::ranges::equal(own, plays, {}, shown, shown)) continue;
+            for (const int joint : split.joints) {
+                for (int layer = 0; layer < standingLayers; ++layer) {
+                    ChampionModel::PoseLayer standing = pose.layers[static_cast<std::size_t>(layer)];
+                    standing.startJoint = joint;
+                    pose.Add(standing);
+                }
+                for (const int slot : ownOrder)
+                    if (const ChainClip& play = own[slot]; play.weight > 0) AddAbility(pose, play, play.ability >= 0 ? &split.abilities[play.ability] : nullptr, points, index, shownFrom(play.use.start), clock, joint);
             }
-        } else {
-            const int before = pose.count;
-            AddAction(pose, clips, shown, doingsClock, -1);
-            if (pose.count > before) acting = TreeSlot::Fire, acted = pose.layers[static_cast<std::size_t>(before)].weight;
         }
 
         // The trees switch the run and jump additives to still ones (add_idle, or add_fire_jump's few centimetres) while the
@@ -269,15 +335,24 @@ namespace MatchLedger::FightPose {
         using ChampionMoves::HandGates;
         // A gate names the nodes of the toggle's branch the clip shown is of: Viktor's shot down the sights is none of his
         // jump gate's. A shot keeps the branch it was fired on, and an ability's clip is always the switched-off branch's.
-        const bool firedToggled = toggled.fire >= 0 ? shown.clip == toggled.fire : toggle.on;
-        const bool ofToggledBranch = acting == TreeSlot::Fire ? firedToggled : toggle.on && (acting == TreeSlot::Idle || acting == TreeSlot::Reload);
-        const unsigned actingBit = ofToggledBranch ? HandGates::Toggled(acting) : HandGates::Bit(acting);
+        const auto bitOf = [&](TreeSlot slot) {
+            if (static_cast<int>(slot) >= HandGates::Children) return 0u;
+            const bool firedToggled = toggled.fire >= 0 ? fire.toggled : toggle.on;
+            const bool ofToggledBranch = slot == TreeSlot::Fire ? firedToggled : toggle.on && (slot == TreeSlot::Idle || slot == TreeSlot::Reload);
+            return ofToggledBranch ? HandGates::Toggled(slot) : HandGates::Bit(slot);
+        };
         // Nodes of the idle slot's toggled branch hold them still while the toggle is on, as Imani's charged flame stills the jump.
-        const auto stilledBy = [&](unsigned slots) { return (std::max)(slots & actingBit ? acted : 0.0f, toggle.on && slots & HandGates::ToggledIdle ? 1.0f : 0.0f); };
+        const auto stilledBy = [&](unsigned slots) {
+            if (toggle.on && slots & HandGates::ToggledIdle) return 1.0f;
+            float still = 0;
+            for (int slot = 1; slot < SlotNode::Children; ++slot)
+                if (slots & bitOf(static_cast<TreeSlot>(slot))) still += shares[slot];
+            return (std::min)(still, 1.0f);
+        };
         const float runStill = gates.read ? stilledBy(gates.stillsRun) : stilledBy(HandGates::Bit(TreeSlot::Fire) | HandGates::Toggled(TreeSlot::Fire));
         const float jumpStill = gates.read ? stilledBy(gates.stillsJump) : runStill;
         float running = climbing ? 0 : 1 - runStill;
-        if (gates.fallStillsRun) running *= 1 - StilledByFall(falls, clock, gates.fallBlend);
+        if (gates.fallStillsRun || gates.dashStillsRun) running *= 1 - StilledByPhysics(points, index, falls, clock, gates);
         // The toggles over the run and jump additives mostly hold no clip in or out: the additives of the stance switched to
         // come in as the toggle switches, while the clip into that stance still plays. Each is the difference from its own
         // stance's idle, and a toggled stance with none of its own keeps the usual ones over it, as Seris's stream does.
@@ -317,12 +392,14 @@ namespace MatchLedger::FightPose {
         // What stills the jump may swap in a jump of its own, as Viktor's shot does: the outermost gate naming the slot decides.
         const ChampionMoves::JumpSwap* swap = nullptr;
         for (const auto& each : moves.jumpSwaps)
-            if (each.slots & actingBit) swap = &each;
-        if (!climbing && swap && swap->up >= 0 && swap->still >= 0) AddAir(pose, clips, FallNode(*swap, shownFrom(actingSince)), falls, clock, jumpStill, swap->still);
+            if (each.slots & bitOf(acting)) swap = &each;
+        if (!climbing && swap && swap->up >= 0 && swap->still >= 0) AddAir(pose, clips, FallNode(*swap, shownFrom(playOf(acting).took)), falls, clock, jumpStill, swap->still);
 
         // The aim offset that leads a turn wraps only some slots' clips: Lian's reload plays without it, and Koga's climb
         // node turns leading off (m_bDisableWeaponLeading).
-        const float leading = climbing ? 0 : !gates.read || gates.leads & HandGates::Bit(acting) ? 1 : 1 - acted;
+        float leading = climbing ? 0.0f : 1.0f;
+        for (int slot = 1; gates.read && slot < HandGates::Children; ++slot)
+            if (!(gates.leads & HandGates::Bit(static_cast<TreeSlot>(slot)))) leading -= shares[slot];
         if (leading > 0 && aim) AddHandLead(pose, stance, track, index, time, *aim, leading);
 
         if (stunShows) addStun();
@@ -340,23 +417,41 @@ namespace MatchLedger::FightPose {
     }
 
     namespace {
-        // Either viewpoint's plays, from its clips, the stance it holds now, its tree, fire modes and ability chains, facing as it does.
-        std::vector<ClipPlay> PlaysOf(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, std::span<const ChampionMoves::AbilityClips> fireModes, const ChampionMoves::AbilityChains& abilities, const Track& track, const Doings& doings, const TrackRecord& point, float clock, float facing) {
+        // Either viewpoint's plays, from its clips, the stance it holds now, its tree and ability chains, facing as it does. With
+        // its slot nodes, a play stops where another slot took the last one that shows it or its device's stop ended it.
+        std::vector<ClipPlay> PlaysOf(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& abilities, const Track& track, const Doings& doings, const TrackRecord& point, float clock, float facing, std::span<const SlotNode> nodes = {}) {
+            using ChampionMoves::TreeSlot;
             std::vector<ClipPlay> plays;
             const auto& points = track.points;
             const int index = static_cast<int>(&point - points.data());
+            const auto goesUntil = [&](TreeSlot slot, float started, float left) {
+                float until = -FLT_MAX;
+                for (const SlotNode& node : nodes)
+                    if (node.Has(static_cast<int>(slot))) until = (std::max)(until, node.GoesUntil(static_cast<int>(slot), started, left, clock));
+                return until > -FLT_MAX ? until : left;
+            };
+
             const ToggleState toggle = ToggledAt(clips, tree.toggled, doings, point, clock);
             std::vector<FirePlay> fires;
-            LatestFire(clips, stance, tree, fireModes, toggle, doings, points, index, clock, &fires);
-            for (const auto& fire : fires)
-                plays.push_back({fire.clip, fire.start, fire.rate, fire.ends, fire.seconds, fire.loops, fire.ends});
+            LatestFire(clips, stance, tree, toggle, doings, points, index, clock, nodes.empty() ? nullptr : &nodes.front(), &fires);
+            for (const auto& fire : fires) {
+                const float ends = goesUntil(TreeSlot::Fire, fire.start, fire.ends);
+                plays.push_back({fire.clip, fire.start, fire.rate, ends, fire.seconds, fire.loops, ends});
+            }
             if (const auto event = LatestReload(doings, points, index, clock)) {
                 const Motion motion = MotionAt(points, index, clock, facing);
                 const ReloadState state = ReloadStateAt(tree.reloads, toggle, motion, doings, *event, clock);
                 if (const auto chosen = ReloadClipAndRate(clips, tree, stance.reload, *event, state)) {
-                    const float seconds = SecondsOf(clips, chosen->first) / chosen->second;
-                    const float ends = (std::min)(event->at + seconds, ReloadCutAt(abilities, doings, points, index, *event, clock));
+                    const float seconds = SecondsOf(clips, chosen->first) / chosen->second, over = event->at + seconds;
+                    const float ends = nodes.empty() ? (std::min)(over, ReloadCutAt(abilities, doings, points, index, *event, clock)) : goesUntil(TreeSlot::Reload, event->at, over);
                     plays.push_back({chosen->first, event->at, chosen->second, ends, seconds, false, ends});
+                }
+            }
+            if (!nodes.empty() && doings.drawn <= clock) {
+                const ChainClip draw = DrawShown(clips, tree, toggle, MotionAt(points, index, clock, facing), doings, clock);
+                if (draw.clip >= 0) {
+                    const float seconds = draw.left - draw.began, ends = goesUntil(TreeSlot::Retrieve, draw.began, draw.left);
+                    plays.push_back({draw.clip, draw.began, SecondsOf(clips, draw.clip) / seconds, ends, seconds, false, ends});
                 }
             }
             for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
@@ -368,12 +463,20 @@ namespace MatchLedger::FightPose {
                 // The lead-in plays out after a use that was over at once, as a punch's, unless a way out takes over.
                 const float leadEnds = chain.end >= 0 ? (std::min)(use.start + lead, use.end) : use.start + lead;
                 const float lasts = (std::max)(use.end, leadEnds);
+                const std::size_t before = plays.size();
                 if (chain.start >= 0) plays.push_back({chain.start, use.start, 1, leadEnds, lead, false, lasts});
                 if (chain.hold >= 0 && use.end > use.start + lead) {
                     const float holdSeconds = SecondsOf(clips, chain.hold);
                     plays.push_back({chain.hold, use.start + lead, 1, chain.holdLoops ? use.end : (std::min)(use.end, use.start + lead + holdSeconds), holdSeconds, chain.holdLoops && holdSeconds > 0, lasts});
                 }
                 if (chain.end >= 0 && use.end < FLT_MAX) plays.push_back({chain.end, use.end, 1, use.end + SecondsOf(clips, chain.end), SecondsOf(clips, chain.end), false, use.end + SecondsOf(clips, chain.end)});
+                if (!nodes.empty()) {
+                    const auto& slot = tree.abilities[static_cast<std::size_t>(ability)];
+                    const float stops = slot.untilStopped && played->stopped > use.start ? played->stopped + slot.blendOut : FLT_MAX;
+                    const float until = goesUntil(static_cast<TreeSlot>(static_cast<int>(TreeSlot::Alt) + ability), played->started, stops);
+                    for (std::size_t each = before; each < plays.size(); ++each)
+                        plays[each].ends = (std::min)(plays[each].ends, until);
+                }
                 if (const ShotRecord* shot = chain.fire >= 0 ? LatestAbilityShot(doings, ability, use, clock, tree.abilityGunEquip) : nullptr) {
                     const float seconds = SecondsOf(clips, chain.fire);
                     plays.push_back({chain.fire, shot->at, 1, shot->at + seconds, seconds, false, shot->at + seconds});
@@ -388,13 +491,17 @@ namespace MatchLedger::FightPose {
         const TrackRecord* now = PointAt(track, time);
         if (!now) now = &points.front();
         const auto aim = FightAim::At(track, time);
-        return PlaysOf(*hands.clips, HandStanceAt(hands.moves, *now), hands.moves.tree, hands.moves.fireModes, hands.moves.abilities, track, doings, *now, static_cast<float>(time), aim ? aim->yaw : static_cast<float>(now->yaw));
+        const Stance& stance = HandStanceAt(hands.moves, *now);
+        std::vector<SlotNode> nodes{SlotNodeOf(hands.moves, stance, doings)};
+        for (const auto& split : hands.moves.splits)
+            nodes.push_back(SlotNodeOf(hands.moves, stance, doings, &split));
+        return PlaysOf(*hands.clips, stance, hands.moves.tree, hands.moves.abilities, track, doings, *now, static_cast<float>(time), aim ? aim->yaw : static_cast<float>(now->yaw), nodes);
     }
 
     std::vector<ClipPlay> ModelPlays(const ChampionAssets::Model& model, const Track& track, const Doings& doings, double time) {
         const TrackRecord* now = PointAt(track, time);
         if (!now || !model.clips) return {};
-        return PlaysOf(*model.clips, StanceAt(model.moves, *now), model.moves.tree, model.moves.fireModes, model.moves.abilities, track, doings, *now, static_cast<float>(time), static_cast<float>(now->yaw));
+        return PlaysOf(*model.clips, StanceAt(model.moves, *now), model.moves.tree, model.moves.abilities, track, doings, *now, static_cast<float>(time), static_cast<float>(now->yaw));
     }
 
     std::optional<float> PlayReached(const ClipPlay& play, float at, float clock) {
@@ -524,18 +631,11 @@ namespace MatchLedger::FightPose {
 
     void AddLandings(const ChampionAssets::CameraShake& land, const Track& track, double time, ViewShake& out) {
         constexpr float HardLandingSpeed = 2000, Weakest = 0.1f;
+        const TrackRecord* now = PointAt(track, time);
+        if (!now) return;
         const auto clock = static_cast<float>(time);
-        const auto points = track.points;
-        const auto end = std::upper_bound(points.begin(), points.end(), clock, [](float at, const TrackRecord& point) { return at < point.at; });
-        for (auto landed = end; landed - points.begin() > 2;) {
-            --landed;
-            if (clock - landed->at >= land.duration) break;
-            const TrackRecord& before = landed[-1];
-            if (!Falling(before) || Falling(*landed) || landed->at - before.at > LongestTrackGap || landed->at <= before.at) continue;
-            const float speed = (before.z - landed[-2].z) / (std::max)(before.at - landed[-2].at, 0.001f);
-            if (speed >= 0) continue;
-            const float scale = std::clamp(-speed / HardLandingSpeed, Weakest, 1.0f);
-            AddShake(land, clock - landed->at, scale, static_cast<std::uint32_t>(landed->at * 1000), out);
-        }
+        const Falls falls = FallsUntil(track.points, static_cast<int>(now - track.points.data()), clock);
+        for (const FallSpan& fall : falls.All())
+            if (fall.end <= clock && fall.landing > 0) AddShake(land, clock - fall.end, std::clamp(fall.landing / HardLandingSpeed, Weakest, 1.0f), static_cast<std::uint32_t>(fall.end * 1000), out);
     }
 } // namespace MatchLedger::FightPose

@@ -24,6 +24,7 @@
 #include "Assets/MatchLedgerChampionLook.h"
 #include "Assets/MatchLedgerGameFiles.h"
 #include "FightView/MatchLedgerD3D11Util.h"
+#include "FightView/MatchLedgerDecals.h"
 #include "FightView/MatchLedgerEffectsGpu.h"
 #include "FightView/MatchLedgerFightView.h"
 #include "FightView/MatchLedgerMapEffects.h"
@@ -51,8 +52,16 @@ namespace MatchLedger::FightView::Detail {
     inline constexpr float LookFarPlane = 9000;
     // Eyes get close to walls.
     inline constexpr float EyesNearPlane = 0.1f;
-    // Hands come right up to the eye, with nothing else in the depth buffer to share its range.
+    // Hands come right up to the eye, with nothing but what plays on them in the depth buffer to share its range.
     inline constexpr float HandsNearPlane = 0.02f, HandsFarPlane = 100;
+
+    // Which of a picture's effects are drawn at once, each against a depth buffer of its own.
+    enum class EffectPass {
+        World,
+        Lens,
+        Hands
+    };
+
     // The pawn's collision cylinder, in map metres.
     inline constexpr float CapsuleRadius = 0.35f, CapsuleHalfHeight = 0.68f;
     inline constexpr std::uint64_t IdleReleaseMs = 30000;
@@ -67,7 +76,7 @@ namespace MatchLedger::FightView::Detail {
     inline constexpr auto LookUploadBudget = std::chrono::microseconds(1500);
     inline constexpr auto RetireBudget = std::chrono::microseconds(500);
     inline constexpr float PitchLimit = 1.5f;
-    // Stencil for the faint models. With this depth range, 32-bit floats would be no finer.
+    // Stencil for the models' and pieces' marks. With this depth range, 32-bit floats would be no finer.
     inline constexpr DXGI_FORMAT DepthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
     // Up to sixteen casters' depths in a 4x4 atlas; atlas size comes from quality settings and shadowEnd.z carries its texel size.
     inline constexpr UINT ShadowTilesAcross = 4;
@@ -159,8 +168,17 @@ namespace MatchLedger::FightView::Detail {
         float end = 0, perFade = 0, texel = 0, unused = 0;
     };
 
-    // HaloPS's colours by stencil number.
-    using HaloTable = std::array<std::array<float, 4>, 256>;
+    // Stencil numbers: 0 for the map, then a range each for pieces, for the marks of outlined things and for models.
+    inline constexpr UINT StencilFirstPiece = 1, StencilFirstOutline = 0x40, StencilFirstModel = 0x80, StencilPastModels = 0xc0;
+    inline constexpr std::size_t MostOutlined = StencilFirstModel - StencilFirstOutline;
+
+    struct OutlineConstants {
+        std::array<std::array<float, 4>, MostOutlined> light{}; // By stencil number from StencilFirstOutline up.
+        float pixelsPerTexel = 1;                               // Of the picture, to each of the glow's.
+        float acrossGlow = 0, downGlow = 0;                     // One over the glow's size, in the picture's pixels.
+        float unused = 0;
+    };
+
     // A place LightAt has lit, by its coordinates' bits.
     struct LitPlace {
         std::array<std::uint32_t, 3> at{};
@@ -193,7 +211,7 @@ namespace MatchLedger::FightView::Detail {
         MapVs,
         ActorVs,
         SkinVs,
-        SkinFaintVs,
+        SkinMarkVs,
         RingVs,
         SightVs,
         PropVs,
@@ -204,24 +222,22 @@ namespace MatchLedger::FightView::Detail {
         CutoutPs,
         GreyPs,
         ActorPs,
-        HiddenActorPs,
         PropImagePs,
         PropFlatPs,
         PieceTintPs,
-        PieceFaintPs,
         LitPs,
         LitCutoutPs,
         ShadowPs,
-        HaloPs,
+        OutlinePs,
         StealthPs,
         OverlayPs,
         DesaturatePs,
-        WashPs,
         CopyPs,
         GradePs,
         // Shader model 5, for a graphics card that runs the game's shaders or multisampled depth/stencil reads.
         ShadowMsPs,
-        HaloMsPs,
+        OutlineGlowPs,
+        OutlineGlowMsPs,
         FinishModelsPs,
         FinishModelsMsPs,
         FocusHalvePs,
@@ -366,8 +382,8 @@ namespace MatchLedger::FightView::Detail {
         struct PlacedPiece {
             const GpuPiece* gpu = nullptr;
             UINT instance = 0;
-            bool throughWalls = false;
             Position where; // For its light.
+            std::optional<Outline> outline;
         };
 
         struct PosedActor {
@@ -386,13 +402,22 @@ namespace MatchLedger::FightView::Detail {
             std::size_t riderEntries = 0;
             std::array<float, 3> seat{};
             std::uint32_t firstRow = 0;
-            bool throughWalls = false, outlined = true, riderHidden = false;
+            std::optional<Outline> outline;
+            bool ring = true;
+            bool riderHidden = false;
             Stealth stealth;
             Overlay overlay;
-            float hitPulse = 0;
             bool Overlaid() const {
                 return overlay.Any() && stealth.look == StealthLook::None;
             }
+        };
+
+        // A model or a piece as its outline needs it.
+        struct OutlinedThing {
+            Outline light{};
+            UINT instance = 0;
+            const PosedActor* actor = nullptr; // Null for a piece.
+            const GpuPiece* piece = nullptr;
         };
 
         void MakeReadiedReady();
@@ -414,6 +439,7 @@ namespace MatchLedger::FightView::Detail {
         void UnbindLitInputs();
         void WriteScene(const EyeFrame& eye, float aspect);
         MapLight::Light LightAt(const Position& where, MapLight::Receiver receiver, bool ownSunlight = true);
+        MapLight::Light PawnLight(const std::optional<LightFade>& lit, const Position& otherwise);
         void WriteModelLight(const MapLight::Light& light, const Glow& glow, Float3 at, std::span<const PointLight> lights, Float3 origin = {});
         HRESULT CreateGameShadingObjects(const CompiledShaders& compiled);
         [[nodiscard]] bool GameShading() const;
@@ -440,7 +466,7 @@ namespace MatchLedger::FightView::Detail {
         ID3D11ShaderResourceView* FinishedView() const;
         bool SetModelsApart(int width, int height);
         bool Desaturate(float amount, int width, int height);
-        void DrawLook(const Camera& camera, float aspect, int width, int height);
+        void DrawLook(const Camera& camera, std::span<const Effects::Placement> effects, float aspect, int width, int height);
         void UploadModels(std::span<const Actor> actors, const Hands* hands);
         bool UploadBody(const std::shared_ptr<const ChampionModel::Body>& mesh, std::chrono::steady_clock::time_point started);
         void AdoptMadeBody(GpuBody& gpu);
@@ -454,14 +480,17 @@ namespace MatchLedger::FightView::Detail {
         bool PoseActors(std::span<const Actor> actors, std::uint32_t& rows);
         void PrepareModels(std::span<const Actor> actors);
         void BindModel(const GpuBody& gpu, ID3D11Buffer* instances);
-        void DrawCapsules(bool onlyThroughWalls);
+        void DrawCapsules();
         void DrawRings();
-        void DrawFaintModels();
         void DrawWhole(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance);
         void DrawWholeActor(const PosedActor& posed, UINT own);
-        void DrawHalos(bool seeThrough);
-        D3D11_RECT HaloRect(Float3 center, float radius) const;
-        void AddHaloRect(D3D11_RECT rect);
+        void DrawOutlines();
+        void GatherOutlined();
+        bool EnsureOutlineGlow();
+        void MarkOutlined();
+        // The part of the picture that the glow round a ball reaches.
+        D3D11_RECT GlowRect(Float3 center, float radius) const;
+        void AddGlowRect(D3D11_RECT rect);
         void DrawSections(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light* gameLight, std::span<const ChampionLook::Setting> settings = {}, ID3D11RasterizerState* solidRaster = nullptr);
         // A body's on-demand sections (ChampionModel::ShownOnDemand) in their game looks, over what is drawn; the back faces
         // only of a two-sided material, as the game culls them.
@@ -471,7 +500,6 @@ namespace MatchLedger::FightView::Detail {
         void BindGameSection(const GameSection& game, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);
         void RestoreLitInputs();
         static UINT StencilOf(UINT instance);
-        static UINT FaintStencilOf(UINT instance);
         static UINT PieceStencilOf(UINT instance);
         void DrawModels(std::span<const Actor> actors, std::span<const PointLight> lights);
         void DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights);
@@ -482,7 +510,6 @@ namespace MatchLedger::FightView::Detail {
         void BeginStealth();
         void WriteStealth(const Stealth& stealth);
         void EndStealth();
-        void DrawWash(float strength, int width, int height);
         void FinishModels();
         void DrawShadowTiles(std::span<const Actor> actors);
         void DrawShadows();
@@ -501,7 +528,9 @@ namespace MatchLedger::FightView::Detail {
         void DrawShots(std::span<const ShotShape> shots);
         void DrawProps();
         bool EffectsArrived(std::span<const Effects::Placement> effects) const;
-        void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, bool foreground);
+        EffectsGpu::Renderer& EffectsRenderer();
+        EffectsGpu::Targets EffectsTargets(int width, int height) const;
+        void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass);
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
         bool WriteHandInstances(const EyeFrame& eye, std::size_t armsEntries, float lowered);
@@ -522,8 +551,8 @@ namespace MatchLedger::FightView::Detail {
         std::size_t rehearsed_ = 0;
         bool rehearsalInTarget_ = false;
         std::uint64_t lastDrawn_ = 0;
-        ComPtr<ID3D11VertexShader> mapVs_, actorVs_, skinVs_, skinFaintVs_, ringVs_, sightVs_, propVs_;
-        ComPtr<ID3D11PixelShader> mapPs_, cutoutPs_, greyPs_, actorPs_, hiddenActorPs_, propImagePs_, propFlatPs_, pieceTintPs_, pieceFaintPs_;
+        ComPtr<ID3D11VertexShader> mapVs_, actorVs_, skinVs_, skinMarkVs_, ringVs_, sightVs_, propVs_;
+        ComPtr<ID3D11PixelShader> mapPs_, cutoutPs_, greyPs_, actorPs_, propImagePs_, propFlatPs_, pieceTintPs_;
         std::map<const ChampionAssets::PieceMesh*, GpuPiece> pieceMeshes_;
         GpuPiece sphere_, marker_;
         std::vector<PropInstance> pieceScratch_;
@@ -545,6 +574,7 @@ namespace MatchLedger::FightView::Detail {
         std::vector<PlacedProp> propScratch_;
         UINT propCapacity_ = 0;
         std::unique_ptr<EffectsGpu::Renderer> effects_;
+        Decals::Layer decals_;
         Effects::Frame effectFrame_;
         std::vector<std::shared_ptr<const Effects::System>> effectSystems_;
         std::vector<Effects::Placement> lastEffects_;
@@ -572,12 +602,10 @@ namespace MatchLedger::FightView::Detail {
         ComPtr<ID3D11ShaderResourceView> paletteView_, handRowsView_;
         ComPtr<ID3D11RasterizerState> raster_, handsRaster_;
         ComPtr<ID3D11SamplerState> sampler_;
-        ComPtr<ID3D11DepthStencilState> depthWrite_, depthInFront_, depthBehind_, depthBehindOnce_, depthWriteMarked_, tintOnce_;
-        // Models' stencil numbers from StencilFirstModel up and pieces' from StencilFirstPiece. Models' faint ones are below both.
-        static constexpr UINT StencilFirstModel = 0x80, StencilFirstPiece = 0xc0;
+        ComPtr<ID3D11DepthStencilState> depthWrite_, depthInFront_, depthWriteMarked_, tintOnce_, markOutlined_, besideOutlined_;
         ComPtr<ID3D11VertexShader> shadowCastVs_, shadowBoxVs_, screenVs_;
-        ComPtr<ID3D11PixelShader> litPs_, litCutoutPs_, shadowPs_, shadowMsPs_, haloPs_, haloMsPs_, stealthPs_, overlayPs_, washPs_, finishModelsPs_, finishModelsMsPs_;
-        ComPtr<ID3D11Buffer> haloConstants_, stealthConstants_, washConstants_;
+        ComPtr<ID3D11PixelShader> litPs_, litCutoutPs_, shadowPs_, shadowMsPs_, outlineGlowPs_, outlineGlowMsPs_, outlinePs_, stealthPs_, overlayPs_, finishModelsPs_, finishModelsMsPs_;
+        ComPtr<ID3D11Buffer> outlineConstants_, stealthConstants_;
         ComPtr<ID3D11BlendState> addBlend_, modulateBlend_; // Overlays': light added, and the picture multiplied.
         // Overlays' game objects, each in a holder of one section, by their looks, kept alive beside them.
         std::map<const ChampionLook::Look*, std::pair<std::shared_ptr<const ChampionLook::Look>, GpuBody>> overlays_;
@@ -615,8 +643,11 @@ namespace MatchLedger::FightView::Detail {
         ComPtr<ID3D11RenderTargetView> modelsTarget_;
         ComPtr<ID3D11PixelShader> modelsPs_, modelsMsPs_;
         bool modelsShown_ = false;
-        HaloTable haloTable_{};
-        std::vector<D3D11_RECT> haloRects_;
+        std::vector<OutlinedThing> outlined_; // The faintest first.
+        std::vector<D3D11_RECT> glowRects_;
+        // The outlines' light, smaller than the picture and spread. Made at its first use.
+        Surface outlineGlow_;
+        float glowTexel_ = 1; // The picture's pixels to each of the glow's.
         ComPtr<ID3D11RasterizerState> scissorRaster_;
         Matrix worldToClip_; // The picture's, as of this redraw.
         // The game's shaders for champions: what they bind beside their own, and where models draw their linear light.
@@ -652,7 +683,6 @@ namespace MatchLedger::FightView::Detail {
         std::vector<MoverState> lastMovers_;
         std::vector<MapLookGpu::MoverState> moverStates_;
         D3D11_VIEWPORT viewport_{};
-        std::size_t throughWallCapsuleVertices_ = 0;
         ComPtr<ID3D11BlendState> blend_;
         ComPtr<ID3D11Texture2D> shown_, multisampled_;
         ComPtr<ID3D11ShaderResourceView> shownView_, shownLinearView_, depthReadView_, pictureView_;
@@ -696,8 +726,9 @@ namespace MatchLedger::FightView::Detail {
         std::vector<PosedActor> posed_;
         std::vector<ModelInstance> modelInstances_, weaponInstances_;
         Camera lastCamera_;
-        bool outlines_ = true; // Camera::outlines of the picture being drawn.
-        double clock_ = 0;     // Seconds on the replay's clock of the picture drawn last, which moving materials show.
+        bool outlines_ = true;   // Camera::outlines of the picture being drawn.
+        float screenHeight_ = 0; // Of the whole overlay in pixels, as of the last picture asked for.
+        double clock_ = 0;       // Seconds on the replay's clock of the picture drawn last, which moving materials show.
         std::string requestedMap_, uploadedMap_;
         ImU32 lastBackground_ = 0;
         std::size_t mapVerticesDone_ = 0, mapIndicesDone_ = 0;

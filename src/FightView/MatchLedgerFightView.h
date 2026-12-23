@@ -42,11 +42,11 @@ namespace MatchLedger::FightView {
         bool firstPerson = false;
         // Degrees from the view's left edge to its right.
         float fieldOfView = GameFieldOfView;
+        // The view's width over its height. What the game's camera lays over the view is placed by it.
+        float aspect = 1.77778f;
         float roll = 0; // Radians about the view, as a camera shake tilts it. Through eyes only.
         // How far every pixel goes towards its own grey, 0 to 1, as TgPlayerController.SetDesaturation does while dead.
         float desaturation = 0;
-        // The red the game lays over a badly wounded player's view, 0 for none to 1 (TgPlayerCamera's blood haze).
-        float wash = 0;
         // Engine units from the eye to what stays sharp, as through a wide-open lens: nearer and farther blur. 0 keeps all of it sharp.
         float focus = 0;
         // How far open that lens is, 0 to 1: the blur grows with it, and 0 keeps all of it sharp.
@@ -58,10 +58,10 @@ namespace MatchLedger::FightView {
         Grade grade;
         // Also hands back the finished picture with only the models showing (Frame::models), to lay over what is drawn on it.
         bool modelsApart = false;
-        // What marks things out besides their own look: the outlines, whatever shows through walls and the plain marker of a
-        // deployable with nothing of its own to show.
+        // What marks things out besides their own look: the outlines and the plain marker of a deployable with nothing of its
+        // own to show.
         bool outlines = true;
-        bool rings = true; // At the feet of each outlined player.
+        bool rings = true; // At the feet of players.
         // The team that sees the map's team-coloured meshes in their friendly colours, 0 for the colours the map gives them.
         int viewersTeam = 0;
         bool operator==(const Camera&) const = default;
@@ -119,17 +119,29 @@ namespace MatchLedger::FightView {
         bool operator==(const PointLight&) const = default;
     };
 
+    // The light a thing's outline adds around its whole shape, in linear light, with nothing hiding any of it: a soft glow on the
+    // walls it stands behind and on what stands before it (the game's TgSilhouetteComponent). It never falls on an outlined
+    // thing, which one that gives no light is outlined for: the body of the player whose view it is.
+    using Outline = std::array<float, 3>;
+
+    // The light a pawn stands in: its light environment looks for it now and then, and until the next look fades from what it
+    // found the time before to what it found last.
+    struct LightFade {
+        Position from, to;
+        float share = 1; // Of the light at `to`.
+        bool operator==(const LightFade&) const = default;
+    };
+
     struct Actor {
         Position where;           // The middle of the player, as the game places them.
         float yaw = 0, pitch = 0; // Degrees.
-        ImU32 color = 0;          // Its alpha is how strongly the outline and the faint shape through walls show.
+        ImU32 color = 0;          // Its ring's, and the capsule's.
         // Who they are and how they stand. A capsule shows while the pose has no layers and
         // while the look's model isn't ready to draw.
         ChampionAssets::Look look;
         ChampionModel::Pose pose;
-        // Shows behind walls as a faint tint with its outline. Otherwise it is outlined only where it can be seen.
-        bool throughWalls = true;
-        bool outlined = true; // In its colour, with its ring. Without, nothing shows through walls either.
+        std::optional<Outline> outline; // Round the body and what they hold and ride.
+        bool ring = true;               // At their feet.
         // What the actor's body and pose's clips are when not the model's own: an ultimate form's body, or an emote's or mount's clips.
         std::shared_ptr<const ChampionModel::Body> body;
         std::shared_ptr<const ChampionModel::Clips> clips;
@@ -141,12 +153,13 @@ namespace MatchLedger::FightView {
         Glow glow;                // On the body, and on what they hold and ride.
         Stealth stealth;
         Overlay overlay; // Not with stealth, which takes its place.
-        // The game's hit flash on the outline (TgSilhouetteComponentPaladins): the share of its quarter second left, 1 as a
-        // hit lands. The outline turns towards a pale red and strengthens by it.
-        float hitPulse = 0;
         // Lit as a pawn whose light environment makes no harmonics light (bSynthesizeSHLight off, as the payload's): the
         // engine gives what is left of the light all round as a sky light, which changes only from up to down.
         bool skyLight = false;
+        std::optional<LightFade> lit; // Without, the light where it stands.
+        // Degrees its mesh is turned besides its yaw, as a bomb that lies against a wall. A player stands upright.
+        float meshPitch = 0;
+        float meshRoll = 0;
         // The material parameters the game's scripts set on their meshes as they go, as Vivian's gun shows the rounds left.
         // Only sections drawn with the game's own shaders show them.
         ChampionLook::MeshSettings settings;
@@ -167,16 +180,16 @@ namespace MatchLedger::FightView {
     };
 
     // A deployable or pet at this moment, in its mesh's place: a body solid in its own images, a barrier see-through in the
-    // team's colour as strong as its health, and with neither a plain marker. Outlined in the team's colour like a player.
+    // team's colour as strong as its health, and with neither a plain marker.
     struct Piece {
         std::shared_ptr<const ChampionAssets::PieceMesh> body, barrier;
         Position where;                     // The mesh's origin.
         float yaw = 0, pitch = 0, roll = 0; // Degrees, as the engine turns a mesh.
         float scale = 1;
         ImU32 color = 0;
-        float strength = 1; // 0 to 1.
-        bool throughWalls = true;
-        float tall = 1; // Its own height's share, as a wall rising out of the ground.
+        float strength = 1;             // 0 to 1.
+        std::optional<Outline> outline; // Round the body alone.
+        float tall = 1;                 // Its own height's share, as a wall rising out of the ground.
         bool operator==(const Piece&) const = default;
     };
 
@@ -186,7 +199,6 @@ namespace MatchLedger::FightView {
         float radius = 0; // Engine units.
         ImU32 color = 0;
         float strength = 1; // 0 to 1.
-        bool throughWalls = true;
         bool operator==(const Bubble&) const = default;
     };
 
@@ -201,9 +213,8 @@ namespace MatchLedger::FightView {
         float fieldOfView = 0;               // Their own lens, degrees across; 0 for the model's usual one.
         float lowered = 0;                   // Tipped down out of sight as they are put away, 0 to 1 for gone.
         bool showOnDemand = false;           // Their on-demand sections show (ChampionModel::ShownOnDemand).
-        // The middle of whoever holds them: the game lights the first-person meshes with their body's own light
-        // environment, so they take the light found there. The eye stands in without it.
-        std::optional<Position> body;
+        // The game lights the first-person meshes with the light environment of whoever holds them. Without, the light at the eye.
+        std::optional<LightFade> lit;
         bool operator==(const Hands&) const = default;
     };
 

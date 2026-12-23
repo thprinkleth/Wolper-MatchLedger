@@ -334,6 +334,8 @@ namespace MatchLedger::ChampionMoves {
             chain.invalidEnd = find(names.invalidEnd);
             chain.drags = names.drags;
             chain.endsOnGeneric1 = names.endsOnGeneric1;
+            chain.letGo = find(names.letGo);
+            chain.aims = names.aims;
             for (std::size_t state = 0; state < (std::min)(names.states.size(), MostAnimStates); ++state)
                 chain.states[state] = {find(names.states[state].start), find(names.states[state].hold)};
             chain.stateOnFire = names.stateOnFire;
@@ -353,6 +355,9 @@ namespace MatchLedger::ChampionMoves {
             chain.holdWhileUsed = find(names.holdWhileUsed);
             chain.endWhileUsed = find(names.endWhileUsed);
             chain.usedAbility = names.usedAbility;
+            std::ranges::transform(names.startToward, chain.startToward.begin(), find);
+            chain.startStanding = find(names.startStanding);
+            chain.startTurnRate = names.startTurnRate;
             if (names.startLoops) {
                 chain.hold = find(names.start);
                 chain.holdAlternate = chain.startAlternate;
@@ -464,8 +469,8 @@ namespace MatchLedger::ChampionMoves {
 
             const auto notShot = [&names](int clip) { return clip >= 0 && std::any_of(names[clip].begin(), names[clip].end(), [](const std::string& word) { return word != "fire" && IsOtherAction(word); }); };
             if (!firstPerson && !slot.channel && (notShot(chain.start) || notShot(chain.hold) || notShot(chain.end))) return;
-            // A chain of single shots is the stance's shots in turn (TakeFireChain), and holds nothing.
-            if (!slot.startLoops && chain.hold >= 0 && slot.chain.empty()) {
+            // A chain of single shots is the tree's shots in turn, and holds nothing.
+            if (!slot.startLoops && chain.hold >= 0 && slots.shots.clips.empty()) {
                 fireModes = {chain};
                 // Bursts are told apart by the stance's shots.
                 if (!stance.fires) stance.fire[stance.fires++] = chain.hold;
@@ -474,18 +479,19 @@ namespace MatchLedger::ChampionMoves {
             if (!stance.fires && chain.start >= 0 && !OnlyLeadsIn(names[chain.start])) TakeShotsLike(stance, clips, chain.start);
         }
 
-        // The fire slot's chain of single shots as the stance's shots, played in the tree's order: Tiberius's and Maeve's
-        // throws go first, second, third in either view.
-        void TakeFireChain(Stance& stance, TreePlays& tree, const ChampionModel::Clips& clips, const SlotNames& slot) {
-            if (slot.chain.size() < 2 || slot.chain.size() > MostFireClips) return;
-            std::array<int, MostFireClips> found{};
-            found.fill(-1);
-            for (std::size_t link = 0; link < slot.chain.size(); ++link)
-                if ((found[link] = clips.Find(slot.chain[link])) < 0) return;
-            stance.fire = found;
-            stance.fires = static_cast<int>(slot.chain.size());
-            tree.fireInTurn = true;
-            tree.fireChainResets = slot.chainResets;
+        Shots ReadShots(const ChampionModel::Clips& clips, const ShotNames& names) {
+            Shots shots;
+            shots.resetAfter = names.resetAfter;
+            shots.resetsOnceOut = names.resetsOnceOut;
+            shots.resetsOnReload = names.resetsOnReload;
+            for (const auto& [name, when] : names.clips)
+                if (const int clip = clips.Find(name); clip >= 0) shots.clips.push_back({clip, when});
+            return shots;
+        }
+
+        // The usual stance and what the toggles make of it shoot as the tree says. A stance swapped to has shots of its own.
+        void ShootByTree(Stance& stance, TreePlays& tree) {
+            stance.shotsByTree = tree.toggled.stance.shotsByTree = !tree.shots.clips.empty();
         }
 
         std::vector<PostureStance> ReadPostures(const ChampionModel::Clips& clips, const TreeSlots& slots) {
@@ -574,18 +580,27 @@ namespace MatchLedger::ChampionMoves {
 
         TreePlays ReadTreePlays(const ChampionModel::Clips& clips, const TreeSlots& slots, const Stance& usual) {
             const auto find = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
+            const auto branchOf = [&find](const ReloadNames& names) {
+                Reload branch;
+                for (const auto& each : names.clips)
+                    if (const int clip = find(each.name); clip >= 0) branch.clips.push_back({clip, each.when});
+                branch.fit = names.fit;
+                return branch;
+            };
+
             TreePlays plays;
             plays.read = slots.read;
             plays.fire = slots.PlayOf(TreeSlot::Fire);
             plays.reload = slots.PlayOf(TreeSlot::Reload);
+            plays.draw = slots.PlayOf(TreeSlot::Retrieve);
             plays.support = slots.PlayOf(TreeSlot::Support);
             for (std::size_t ability = 0; ability < AbilitySlots; ++ability)
                 plays.abilities[ability] = slots.plays[static_cast<std::size_t>(TreeSlot::Alt) + ability];
             plays.fireFit = slots[TreeSlot::Fire].fit;
             plays.fireLoops = slots[TreeSlot::Fire].startLoops;
-            for (const auto& each : slots.reload.clips)
-                if (const int clip = find(each.name); clip >= 0) plays.reloads.clips.push_back({clip, each.when});
-            plays.reloads.fit = slots.reload.fit;
+            plays.shots = ReadShots(clips, slots.shots);
+            plays.reloads = branchOf(slots.reload);
+            plays.draws = branchOf(slots.draw);
             plays.stance.idle = find(slots.stance.idle);
             for (int direction = 0; direction < RunDirections; ++direction)
                 plays.stance.run[direction] = find(slots.stance.run[direction]);
@@ -619,6 +634,7 @@ namespace MatchLedger::ChampionMoves {
             const std::string& toggledFire = toggled.fire.start.empty() ? toggled.fire.hold : toggled.fire.start;
             if (toggledFire != slots[TreeSlot::Fire].start) {
                 plays.toggled.fire = find(toggledFire);
+                plays.toggled.shots = ReadShots(clips, toggled.shots);
                 plays.toggled.fireFit = toggled.fire.fit;
                 plays.toggled.fireLoops = toggled.fire.channel && toggled.fire.start.empty();
             }
@@ -759,7 +775,10 @@ namespace MatchLedger::ChampionMoves {
         TakeTreeFire(moves.fireModes, moves.stance, clips, names, slots, false);
         moves.treePostures = ReadPostures(clips, slots);
         moves.tree = ReadTreePlays(clips, slots, moves.stance);
-        if (moves.fireModes.empty()) TakeFireChain(moves.stance, moves.tree, clips, slots[TreeSlot::Fire]);
+        // A plain slot's one clip is often a running one, which names beat.
+        auto& shots = moves.tree.shots.clips;
+        if (shots.size() == 1 && shots.front().when.mode < 0) shots.clear();
+        ShootByTree(moves.stance, moves.tree);
         moves.calm = ReadCalm(clips, slots.calm, moves.stance);
         TakeGaits(moves, clips, slots.gaits);
         moves.fallBlends = slots.fallBlends;
@@ -902,7 +921,7 @@ namespace MatchLedger::ChampionMoves {
         moves.fireModes = ReadFireModes(clips, slots, idle);
         TakeTreeFire(moves.fireModes, moves.stance, clips, names, slots, true);
         moves.tree = ReadTreePlays(clips, slots, moves.stance);
-        TakeFireChain(moves.stance, moves.tree, clips, slots[TreeSlot::Fire]);
+        ShootByTree(moves.stance, moves.tree);
         moves.treePostures = ReadPostures(clips, slots);
         for (const auto& names : slots.abilityRuns) {
             HandMoves::AbilityRun run{names.equip};
@@ -917,6 +936,8 @@ namespace MatchLedger::ChampionMoves {
         moves.fallBlends = slots.fallBlends;
         moves.helplessBlend = slots.helplessBlend;
         const auto clipNamed = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
+        moves.glide = clipNamed(slots.glide);
+        moves.glideBlend = slots.glideBlend;
         for (const auto& names : slots.jumpSwaps)
             moves.jumpSwaps.push_back({names.slots, clipNamed(names.up), clipNamed(names.upLoop), clipNamed(names.down), clipNamed(names.land), clipNamed(names.still), names.blends, names.jumpsOnly});
         for (const auto& names : slots.drones) {
@@ -942,5 +963,42 @@ namespace MatchLedger::ChampionMoves {
                 if (clips.parents[static_cast<std::size_t>(joint)] == drone.joint && !holdsOther(joint)) drone.own.push_back(joint);
         }
         return moves;
+    }
+
+    std::vector<HandMoves::Split> FindSplits(const ChampionModel::Clips& clips, const TreeSlots& slots, const HandMoves& moves) {
+        std::vector<HandMoves::Split> splits;
+        for (const SplitNames& names : slots.splits) {
+            HandMoves::Split split;
+            for (const std::string& name : names.joints)
+                if (const int joint = clips.FindJoint(name); joint >= 0) split.joints.push_back(joint);
+            if (split.joints.empty()) continue;
+
+            const auto has = [&names](int child) { return ((names.slots >> child) & 1u) != 0; };
+            const auto hasSlot = [&has](TreeSlot slot) { return has(static_cast<int>(slot)); };
+            const auto playOf = [&names](TreeSlot slot) { return names.plays[static_cast<std::size_t>(slot)]; };
+            split.shoots = hasSlot(TreeSlot::Fire);
+            split.reloads = hasSlot(TreeSlot::Reload);
+            split.tree = moves.tree;
+            split.tree.fire = playOf(TreeSlot::Fire);
+            split.tree.reload = playOf(TreeSlot::Reload);
+            split.tree.draw = playOf(TreeSlot::Retrieve);
+            split.tree.support = playOf(TreeSlot::Support);
+            if (!hasSlot(TreeSlot::Retrieve)) split.tree.draws.clips.clear();
+            if (hasSlot(TreeSlot::Support)) split.support = moves.support;
+            for (std::size_t ability = 0; ability < AbilitySlots; ++ability) {
+                const int child = static_cast<int>(TreeSlot::Alt) + static_cast<int>(ability);
+                if (!has(child)) continue;
+                split.tree.abilities[ability] = names.plays[static_cast<std::size_t>(child)];
+                const AbilityClips own = ChainOf(clips, names.abilities[ability], moves.stance.idle);
+                split.abilities[ability] = own.Any() ? own : moves.abilities[ability];
+            }
+            for (DeviceSlot slot : moves.deviceSlots) {
+                if (!has(slot.child)) continue;
+                slot.play = names.plays[static_cast<std::size_t>(slot.child)];
+                split.deviceSlots.push_back(slot);
+            }
+            splits.push_back(std::move(split));
+        }
+        return splits;
     }
 } // namespace MatchLedger::ChampionMoves

@@ -301,12 +301,11 @@ namespace MatchLedger::FightView::Detail {
                 posed.firstRow = rows;
                 palettesChanged = true;
             }
-            posed.outlined = actor.outlined && outlines_;
-            posed.throughWalls = actor.throughWalls && posed.outlined;
+            posed.outline = actor.outline;
+            posed.ring = actor.ring;
             posed.riderHidden = actor.riderHidden;
             posed.stealth = actor.stealth;
             posed.overlay = actor.overlay;
-            posed.hitPulse = actor.hitPulse;
             rows += static_cast<std::uint32_t>(posed.palette.size()) * 3;
             modelInstances_.push_back(InstanceOf(actor, *model, posed.firstRow, ridden ? ridden->riderScale : 0));
             posed.mountGpu = ridden ? &mount->second : nullptr;
@@ -353,14 +352,14 @@ namespace MatchLedger::FightView::Detail {
         context_->IASetIndexBuffer(gpu.indices.Get(), DXGI_FORMAT_R32_UINT, 0);
     }
 
-    void Renderer::DrawCapsules(bool onlyThroughWalls) {
-        const auto count = static_cast<UINT>(onlyThroughWalls ? throughWallCapsuleVertices_ : actorScratch_.size());
-        if (!count) return;
+    void Renderer::DrawCapsules() {
+        if (actorScratch_.empty()) return;
         const UINT stride = sizeof(ActorVertex), offset = 0;
         context_->IASetInputLayout(actorLayout_.Get());
         context_->IASetVertexBuffers(0, 1, actorVertices_.GetAddressOf(), &stride, &offset);
         context_->VSSetShader(actorVs_.Get(), nullptr, 0);
-        context_->Draw(count, 0);
+        context_->PSSetShader(actorPs_.Get(), nullptr, 0);
+        context_->Draw(static_cast<UINT>(actorScratch_.size()), 0);
     }
 
     void Renderer::DrawRings() {
@@ -372,7 +371,7 @@ namespace MatchLedger::FightView::Detail {
         context_->IASetInputLayout(ringLayout_.Get());
         context_->IASetVertexBuffers(0, 2, buffers, strides, offsets);
         context_->VSSetShader(ringVs_.Get(), nullptr, 0);
-        // Each run of outlined models in one go.
+        // Each run of models with a ring in one go.
         UINT instance = 0, first = 0, count = 0;
         const auto drawRun = [&] {
             if (!count) return;
@@ -385,8 +384,7 @@ namespace MatchLedger::FightView::Detail {
         for (const auto& posed : posed_) {
             if (!posed.gpu) continue;
             const UINT own = instance++;
-            // A ring can't fade as its outline does, so it shows only while the outline is whole.
-            if (!posed.outlined || modelInstances_[own].color >> 24 < 0xff) {
+            if (!posed.ring) {
                 drawRun();
                 continue;
             }
@@ -395,21 +393,6 @@ namespace MatchLedger::FightView::Detail {
         }
 
         drawRun();
-    }
-
-    void Renderer::DrawFaintModels() {
-        if (modelInstances_.empty()) return;
-        context_->IASetInputLayout(skinLayout_.Get());
-        context_->VSSetShader(skinFaintVs_.Get(), nullptr, 0);
-        UINT instance = 0;
-        for (const auto& posed : posed_) {
-            if (!posed.gpu) continue;
-            const UINT own = instance++;
-            if (!posed.throughWalls) continue;
-            // The same number for the weapon and mount, which makes them one silhouette with the body.
-            context_->OMSetDepthStencilState(depthBehindOnce_.Get(), FaintStencilOf(own));
-            DrawWholeActor(posed, own);
-        }
     }
 
     void Renderer::DrawWhole(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance) {
@@ -427,82 +410,136 @@ namespace MatchLedger::FightView::Detail {
         if (posed.mountGpu) DrawWhole(*posed.mountGpu, instances_.Get(), firstWeapon + posed.mountInstance);
     }
 
-    void Renderer::DrawHalos(bool seeThrough) {
-        if (!outlines_ || !stencilReadView_) return;
-        haloTable_ = {};
-        bool any = false;
-        const auto outline = [this, &any](UINT stencil, ImU32 color, bool throughWalls, float hitPulse = 0, float strength = 1) {
-            if (strength <= 0) return;
-            // The hit flash takes the silhouette's linear colour towards (2, 0.7, 0.7) and adds to its alpha.
-            constexpr float Flash[3] = {2, 0.7f, 0.7f};
-            std::array<float, 4> halo{};
-            for (int channel = 0; channel < 3; ++channel) {
-                halo[channel] = static_cast<float>((color >> (8 * channel)) & 0xff) / 255;
-                if (hitPulse <= 0) continue;
-                const float linear = std::pow(halo[channel], 2.2f);
-                halo[channel] = std::pow((std::min)(linear + (Flash[channel] - linear) * hitPulse, 1.0f), 1 / 2.2f);
-            }
-            halo[3] = (throughWalls ? -1.0f : 1.0f) * (1 + hitPulse) * strength;
-            haloTable_[stencil] = halo;
-            any = true;
-        };
-
-        haloRects_.clear();
+    void Renderer::GatherOutlined() {
+        outlined_.clear();
+        glowRects_.clear();
         const auto around = [this](const float root[3][4], float radius) {
             const float scale = std::sqrt(root[0][0] * root[0][0] + root[1][0] * root[1][0] + root[2][0] * root[2][0]);
-            AddHaloRect(HaloRect({root[0][3], root[1][3], root[2][3]}, radius * scale));
+            AddGlowRect(GlowRect({root[0][3], root[1][3], root[2][3]}, radius * scale));
         };
 
-        if (!seeThrough) {
-            UINT instance = 0;
-            for (const auto& posed : posed_) {
-                if (!posed.gpu) continue;
-                const UINT own = instance++;
-                if (!posed.outlined) continue;
-                const ImU32 color = modelInstances_[own].color;
-                const float strength = static_cast<float>(color >> 24) / 255;
-                outline(StencilOf(own), color, posed.throughWalls, posed.hitPulse, strength);
-                if (posed.throughWalls) outline(FaintStencilOf(own), color, true, posed.hitPulse, strength);
-                // Bodies stand on their origin, so twice their radius at rest from it covers them, posed or not.
-                around(modelInstances_[own].root, 2 * (std::max)(posed.gpu->radius, posed.weaponGpu ? posed.weaponGpu->radius : 0));
-                if (posed.mountGpu) around(weaponInstances_[posed.mountInstance].root, 2 * posed.mountGpu->radius);
-            }
+        UINT instance = 0;
+        for (const PosedActor& posed : posed_) {
+            if (!posed.gpu) continue;
+            const UINT own = instance++;
+            if (!posed.outline) continue;
+            outlined_.push_back({*posed.outline, own, &posed, nullptr});
+            if (*posed.outline == Outline{}) continue;
+            // Bodies stand on their origin, so twice their radius at rest from it covers them, posed or not.
+            around(modelInstances_[own].root, 2 * (std::max)(posed.gpu->radius, posed.weaponGpu ? posed.weaponGpu->radius : 0));
+            if (posed.mountGpu) around(weaponInstances_[posed.mountInstance].root, 2 * posed.mountGpu->radius);
         }
-        for (const auto& piece : seeThrough ? seeThrough_ : solidPieces_) {
-            outline(PieceStencilOf(piece.instance), pieceScratch_[piece.instance].color, piece.throughWalls);
+        for (const PlacedPiece& piece : solidPieces_) {
+            if (!piece.outline) continue;
+            outlined_.push_back({*piece.outline, piece.instance, nullptr, piece.gpu});
             around(pieceScratch_[piece.instance].root, piece.gpu->reach);
         }
 
-        ID3D11PixelShader* const haloShader = samples_ > 1 ? haloMsPs_.Get() : haloPs_.Get();
-        if (!any || haloRects_.empty() || !haloShader) return;
-        context_->UpdateSubresource(haloConstants_.Get(), 0, nullptr, haloTable_.data(), 0, 0);
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), nullptr);
-        context_->PSSetShaderResources(6, 1, depthReadView_.GetAddressOf());
-        context_->PSSetShaderResources(8, 1, stencilReadView_.GetAddressOf());
-        context_->PSSetConstantBuffers(4, 1, haloConstants_.GetAddressOf());
-        context_->OMSetBlendState(blend_.Get(), nullptr, 0xffffffff);
-        context_->RSSetState(scissorRaster_.Get());
+        // Where the shapes of two cover each other, the brighter one's light counts.
+        std::sort(outlined_.begin(), outlined_.end(), [](const OutlinedThing& a, const OutlinedThing& b) {
+            const auto brightness = [](const Outline& light) { return light[0] + light[1] + light[2]; };
+            return brightness(a.light) < brightness(b.light);
+        });
+        if (outlined_.size() > MostOutlined) outlined_.erase(outlined_.begin(), outlined_.end() - MostOutlined);
+    }
+
+    bool Renderer::EnsureOutlineGlow() {
+        // The game's is half as wide and high as the screen. On a smaller picture its glow is as much smaller.
+        constexpr float GameTexel = 2;
+        const float wanted = screenHeight_ > 0 ? GameTexel * static_cast<float>(height_) / screenHeight_ : GameTexel;
+        const float texel = (std::max)(wanted, 1.0f);
+        if (outlineGlow_.texture && texel == glowTexel_) return true;
+        retiring_.emplace_back(std::move(outlineGlow_.texture));
+        retiring_.emplace_back(std::move(outlineGlow_.view));
+        retiring_.emplace_back(std::move(outlineGlow_.target));
+        glowTexel_ = texel;
+        const auto texels = [texel](int pixels) { return static_cast<int>(std::ceil(static_cast<float>(pixels) / texel)); };
+        return MakeSurface(outlineGlow_, texels(width_), texels(height_), DXGI_FORMAT_R16G16B16A16_FLOAT);
+    }
+
+    void Renderer::MarkOutlined() {
+        context_->OMSetRenderTargets(0, nullptr, depthView_.Get());
+        context_->VSSetConstantBuffers(0, 1, constants_.GetAddressOf());
+        context_->VSSetShaderResources(1, 1, paletteView_.GetAddressOf());
+        context_->PSSetShader(nullptr, nullptr, 0);
+        UINT mark = StencilFirstOutline;
+        for (const OutlinedThing& thing : outlined_) {
+            context_->OMSetDepthStencilState(markOutlined_.Get(), mark++);
+            context_->IASetInputLayout(thing.actor ? skinLayout_.Get() : propLayout_.Get());
+            context_->VSSetShader(thing.actor ? skinMarkVs_.Get() : propVs_.Get(), nullptr, 0);
+            if (thing.actor) {
+                DrawWholeActor(*thing.actor, thing.instance);
+            } else {
+                DrawPieceSections(*thing.piece, thing.instance, false);
+            }
+        }
+    }
+
+    void Renderer::DrawOutlines() {
+        ID3D11PixelShader* const glowShader = samples_ > 1 ? outlineGlowMsPs_.Get() : outlineGlowPs_.Get();
+        if (!outlines_ || !stencilReadView_ || !glowShader || !EnsureOutlineGlow()) return;
+        GatherOutlined();
+        if (glowRects_.empty()) return;
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        MarkOutlined();
+
+        D3D11_TEXTURE2D_DESC glow{};
+        outlineGlow_.texture->GetDesc(&glow);
+        const float acrossGlow = static_cast<float>(glow.Width), downGlow = static_cast<float>(glow.Height);
+        OutlineConstants constants;
+        for (std::size_t at = 0; at < outlined_.size(); ++at)
+            std::copy(outlined_[at].light.begin(), outlined_[at].light.end(), constants.light[at].begin());
+        constants.pixelsPerTexel = glowTexel_;
+        constants.acrossGlow = 1 / (acrossGlow * glowTexel_);
+        constants.downGlow = 1 / (downGlow * glowTexel_);
+        context_->UpdateSubresource(outlineConstants_.Get(), 0, nullptr, &constants, 0, 0);
+        context_->PSSetConstantBuffers(4, 1, outlineConstants_.GetAddressOf());
         context_->IASetInputLayout(nullptr);
         context_->VSSetShader(screenVs_.Get(), nullptr, 0);
-        context_->PSSetShader(haloShader, nullptr, 0);
-        for (const D3D11_RECT& rect : haloRects_) {
+        context_->RSSetState(scissorRaster_.Get());
+
+        constexpr float Dark[4] = {};
+        context_->ClearRenderTargetView(outlineGlow_.target.Get(), Dark);
+        context_->OMSetRenderTargets(1, outlineGlow_.target.GetAddressOf(), nullptr);
+        const D3D11_VIEWPORT glowViewport{0, 0, acrossGlow, downGlow, 0, 1};
+        context_->RSSetViewports(1, &glowViewport);
+        context_->PSSetShader(glowShader, nullptr, 0);
+        context_->PSSetShaderResources(8, 1, stencilReadView_.GetAddressOf());
+        for (const D3D11_RECT& rect : glowRects_) {
+            const auto texel = [this](LONG pixel) { return static_cast<LONG>(static_cast<float>(pixel) / glowTexel_); };
+            const D3D11_RECT texels{texel(rect.left), texel(rect.top), texel(rect.right) + 1, texel(rect.bottom) + 1};
+            context_->RSSetScissorRects(1, &texels);
+            context_->Draw(3, 0);
+        }
+
+        ID3D11ShaderResourceView* const none = nullptr;
+        context_->PSSetShaderResources(8, 1, &none);
+        context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
+        context_->OMSetDepthStencilState(besideOutlined_.Get(), StencilFirstOutline);
+        context_->OMSetBlendState(addBlend_.Get(), nullptr, 0xffffffff);
+        context_->RSSetViewports(1, &viewport_);
+        context_->PSSetShader(outlinePs_.Get(), nullptr, 0);
+        context_->PSSetShaderResources(0, 1, outlineGlow_.view.GetAddressOf());
+        context_->PSSetSamplers(3, 1, clampSampler_.GetAddressOf());
+        for (const D3D11_RECT& rect : glowRects_) {
             context_->RSSetScissorRects(1, &rect);
             context_->Draw(3, 0);
         }
 
-        context_->RSSetState(raster_.Get());
-        ID3D11ShaderResourceView* const none = nullptr;
-        context_->PSSetShaderResources(6, 1, &none);
-        context_->PSSetShaderResources(8, 1, &none);
+        modelDraws_ += 2 * glowRects_.size();
+        context_->PSSetShaderResources(0, 1, &none);
+        ID3D11SamplerState* const noSampler = nullptr;
+        context_->PSSetSamplers(3, 1, &noSampler);
         ID3D11Buffer* const noBlock = nullptr;
         context_->PSSetConstantBuffers(4, 1, &noBlock);
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
+        context_->RSSetState(raster_.Get());
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        modelDraws_ += haloRects_.size();
+        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
     }
 
-    D3D11_RECT Renderer::HaloRect(Float3 center, float radius) const {
-        constexpr float Reach = 4; // HaloPS's farthest tap, in pixels, and one for rounding.
+    D3D11_RECT Renderer::GlowRect(Float3 center, float radius) const {
+        // OutlineSpread reaches two texels past a shape and the filter as it is laid over the picture one more.
+        const auto pixels = static_cast<LONG>(std::ceil(3 * glowTexel_));
         float low[2] = {1, 1}, high[2] = {-1, -1};
         for (int corner = 0; corner < 8; ++corner) {
             const float at[4] = {center.x + (corner & 1 ? radius : -radius), center.y + (corner & 2 ? radius : -radius), center.z + (corner & 4 ? radius : -radius), 1};
@@ -520,24 +557,23 @@ namespace MatchLedger::FightView::Detail {
 
         const auto across = [this](float x) { return std::clamp(static_cast<LONG>(std::floor((x * 0.5f + 0.5f) * static_cast<float>(width_))), LONG{0}, static_cast<LONG>(width_)); };
         const auto down = [this](float y) { return std::clamp(static_cast<LONG>(std::floor((0.5f - y * 0.5f) * static_cast<float>(height_))), LONG{0}, static_cast<LONG>(height_)); };
-        const auto pixels = static_cast<LONG>(Reach);
         return {(std::max)(across(low[0]) - pixels, LONG{0}), (std::max)(down(high[1]) - pixels, LONG{0}), (std::min)(across(high[0]) + pixels, static_cast<LONG>(width_)), (std::min)(down(low[1]) + pixels, static_cast<LONG>(height_))};
     }
 
-    void Renderer::AddHaloRect(D3D11_RECT rect) {
+    void Renderer::AddGlowRect(D3D11_RECT rect) {
         if (rect.left >= rect.right || rect.top >= rect.bottom) return;
-        for (std::size_t i = 0; i < haloRects_.size();) {
-            const D3D11_RECT& other = haloRects_[i];
+        for (std::size_t i = 0; i < glowRects_.size();) {
+            const D3D11_RECT& other = glowRects_[i];
             if (rect.left < other.right && other.left < rect.right && rect.top < other.bottom && other.top < rect.bottom) {
                 rect = {(std::min)(rect.left, other.left), (std::min)(rect.top, other.top), (std::max)(rect.right, other.right), (std::max)(rect.bottom, other.bottom)};
-                haloRects_.erase(haloRects_.begin() + static_cast<std::ptrdiff_t>(i));
+                glowRects_.erase(glowRects_.begin() + static_cast<std::ptrdiff_t>(i));
                 i = 0;
             } else {
                 ++i;
             }
         }
 
-        haloRects_.push_back(rect);
+        glowRects_.push_back(rect);
     }
 
     void Renderer::DrawSections(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light* gameLight, std::span<const ChampionLook::Setting> settings, ID3D11RasterizerState* solidRaster) {
@@ -612,15 +648,11 @@ namespace MatchLedger::FightView::Detail {
     }
 
     UINT Renderer::StencilOf(UINT instance) {
-        return StencilFirstModel + instance % (StencilFirstPiece - StencilFirstModel);
-    }
-
-    UINT Renderer::FaintStencilOf(UINT instance) {
-        return 1 + instance % (StencilFirstModel - 1);
+        return StencilFirstModel + instance % (StencilPastModels - StencilFirstModel);
     }
 
     UINT Renderer::PieceStencilOf(UINT instance) {
-        return StencilFirstPiece + instance % (0x100 - StencilFirstPiece);
+        return StencilFirstPiece + instance % (StencilFirstOutline - StencilFirstPiece);
     }
 
     void Renderer::DrawModels(std::span<const Actor> actors, std::span<const PointLight> lights) {
@@ -787,25 +819,6 @@ namespace MatchLedger::FightView::Detail {
         context_->PSSetSamplers(3, 1, &noSampler);
     }
 
-    void Renderer::DrawWash(float strength, int width, int height) {
-        const float constants[4] = {strength, 0, static_cast<float>(width), static_cast<float>(height)};
-        context_->UpdateSubresource(washConstants_.Get(), 0, nullptr, constants, 0, 0);
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), nullptr);
-        context_->OMSetBlendState(blend_.Get(), nullptr, 0xffffffff);
-        context_->RSSetState(raster_.Get());
-        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        context_->IASetInputLayout(nullptr);
-        context_->VSSetShader(screenVs_.Get(), nullptr, 0);
-        context_->PSSetShader(washPs_.Get(), nullptr, 0);
-        context_->PSSetConstantBuffers(6, 1, washConstants_.GetAddressOf());
-        context_->Draw(3, 0);
-        ID3D11Buffer* const noBlock = nullptr;
-        context_->PSSetConstantBuffers(6, 1, &noBlock);
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
-        context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        modelDraws_ += 1;
-    }
-
     void Renderer::FinishModels() {
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
         ID3D11PixelShader* const finishShader = samples_ > 1 ? finishModelsMsPs_.Get() : finishModelsPs_.Get();
@@ -917,36 +930,22 @@ namespace MatchLedger::FightView::Detail {
         actorLights_.resize(actors.size());
         for (std::size_t i = 0; i < actors.size(); ++i) {
             if (!posed_[i].gpu) continue;
-            actorLights_[i] = LightAt(actors[i].where, MapLight::Receiver::Character);
+            actorLights_[i] = PawnLight(actors[i].lit, actors[i].where);
             if (actors[i].skyLight) KeepSkyLight(actorLights_[i]);
         }
 
         StageProbe::Mark(context_.Get(), "capsules");
         actorScratch_.clear();
-        for (const bool throughWalls : {true, false}) {
-            for (std::size_t i = 0; i < actors.size(); ++i)
-                if (!posed_[i].gpu && actors[i].throughWalls == throughWalls) AddCapsule(actorScratch_, actors[i]);
-            if (throughWalls) throughWallCapsuleVertices_ = actorScratch_.size();
-        }
-        if (!actorScratch_.empty() && !WriteActorVertices()) {
-            actorScratch_.clear();
-            throughWallCapsuleVertices_ = 0;
-        }
+        for (std::size_t i = 0; i < actors.size(); ++i)
+            if (!posed_[i].gpu) AddCapsule(actorScratch_, actors[i]);
+        if (!actorScratch_.empty() && !WriteActorVertices()) actorScratch_.clear();
         if (!modelInstances_.empty()) context_->VSSetShaderResources(1, 1, paletteView_.GetAddressOf());
         StageProbe::Mark(context_.Get(), "shadow-tiles");
         DrawShadowTiles(actors);
-        StageProbe::Mark(context_.Get(), "faint");
-        // Whoever shows through walls stands behind them in a faint flat tint.
-        context_->OMSetDepthStencilState(depthBehind_.Get(), 0);
-        context_->OMSetBlendState(blend_.Get(), nullptr, 0xffffffff);
-        context_->PSSetShader(hiddenActorPs_.Get(), nullptr, 0);
-        if (outlines_) DrawCapsules(true);
-        DrawFaintModels();
         StageProbe::Mark(context_.Get(), "models");
         context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        context_->PSSetShader(actorPs_.Get(), nullptr, 0);
-        DrawCapsules(false);
+        DrawCapsules();
         DrawModels(actors, lights);
     }
 
@@ -996,11 +995,10 @@ namespace MatchLedger::FightView::Detail {
         lens.scale = AcrossScale(hands.fieldOfView > 0 ? hands.fieldOfView : seen->fieldOfView);
         WriteScene(lens, aspect);
         BindLitInputs();
-        const MapLight::Light light = LightAt(hands.body.value_or(camera.target), MapLight::Receiver::Character);
+        const MapLight::Light light = PawnLight(hands.lit, camera.target);
         WriteModelLight(light, hands.glow, eye, lights, eye);
         const MapLight::Light gameLight = WithPointLights(light, eye, lights);
         const MapLight::Light* const game = modelLightTarget_ && hands.glow == Glow{} ? &gameLight : nullptr;
-        context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
         if (modelLightTarget_) context_->OMSetRenderTargets(1, modelLightTarget_.GetAddressOf(), depthView_.Get());
         context_->OMSetDepthStencilState(depthWriteMarked_.Get(), StencilFirstModel);
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);

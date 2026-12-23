@@ -108,18 +108,21 @@ namespace MatchLedger::FightPose {
                 }
                 return SpotOf(points[index]);
             }
+
+            Motion MotionFrom(const Spot& from, const Spot& to, float yaw) {
+                const float seconds = to.at - from.at;
+                if (seconds <= 0) return {};
+                const float dx = to.x - from.x, dy = to.y - from.y;
+                const float heading = std::atan2(dy, dx) * 180 / std::numbers::pi_v<float>;
+                return {std::sqrt(dx * dx + dy * dy) / seconds, std::remainder(heading - yaw, 360.0f), (to.z - from.z) / seconds, std::remainder(to.yaw - from.yaw, 360.0f) / seconds};
+            }
         } // namespace
 
         // Read over a stretch of time either side of the moment: from one point to the next, a
         // player's direction changes far too often to show, and a blend can follow this without jumps.
         Motion MotionAt(std::span<const TrackRecord> points, int index, float clock, float yaw) {
             constexpr float Window = 0.25f;
-            const Spot from = SpotAt(points, index, clock - Window), to = SpotAt(points, index, clock + Window);
-            const float seconds = to.at - from.at;
-            if (seconds <= 0) return {};
-            const float dx = to.x - from.x, dy = to.y - from.y;
-            const float heading = std::atan2(dy, dx) * 180 / std::numbers::pi_v<float>;
-            return {std::sqrt(dx * dx + dy * dy) / seconds, std::remainder(heading - yaw, 360.0f), (to.z - from.z) / seconds, std::remainder(to.yaw - from.yaw, 360.0f) / seconds};
+            return MotionFrom(SpotAt(points, index, clock - Window), SpotAt(points, index, clock + Window), yaw);
         }
 
         float TravelledAt(const Track& track, int index, float clock) {
@@ -290,6 +293,66 @@ namespace MatchLedger::FightPose {
         } // namespace
 
         namespace {
+            // Which way the pawn itself faces, as its points have it. It doesn't turn with the player's view while it charges
+            // (CHARGE_NoTurn, as Vatu's dash), and faces them again once that is over.
+            float PawnYaw(std::span<const TrackRecord> points, int index, float time) {
+                const int last = static_cast<int>(points.size()) - 1;
+                while (index > 0 && points[index].at > time)
+                    --index;
+                while (index < last && points[index + 1].at <= time)
+                    ++index;
+                const bool chargeEnds = Charging(points[index]) && index < last && !Charging(points[index + 1]);
+                return chargeEnds ? static_cast<float>(points[index].yaw) : SpotAt(points, index, time).yaw;
+            }
+
+            // Each direction's part in what a direction node shows, that of standing still last. Settled as the node comes into
+            // the tree at `from`, they ease toward where the pawn goes from where it faces.
+            using DirectionParts = std::array<float, ChampionMoves::RunDirections + 1>;
+
+            DirectionParts DirectionPartsAt(std::span<const TrackRecord> points, int index, float from, float clock, float turnRate) {
+                constexpr float Step = 0.03f;
+                // By then nothing is left of where they went before.
+                constexpr float LookBack = 1;
+                from = (std::max)(from, clock - LookBack);
+                DirectionParts parts{};
+                for (float at = from; at == from || at < clock; at += Step) {
+                    const float seconds = std::clamp(clock - at, 0.0f, Step), middle = at + seconds / 2;
+                    const float kept = at == from ? 0 : std::exp(-turnRate * seconds);
+                    for (float& part : parts)
+                        part *= kept;
+
+                    const Motion motion = MotionFrom(SpotAt(points, index, middle - Step), SpotAt(points, index, middle + Step), PawnYaw(points, index, middle));
+                    if (motion.speed < StillSpeed) {
+                        parts.back() += 1 - kept;
+                        continue;
+                    }
+                    const auto [one, other, toOther] = RunsToward(motion.direction);
+                    parts[static_cast<std::size_t>(one)] += (1 - kept) * (1 - toOther);
+                    parts[static_cast<std::size_t>(other)] += (1 - kept) * toOther;
+                }
+                return parts;
+            }
+
+            // Calls add with a layer for each clip of a chain's play that its slot picks by which way the player goes, blended
+            // by these parts.
+            template<typename Add>
+            void EachToward(const ChampionMoves::AbilityClips& chain, const ChainClip& play, DirectionParts parts, const Add& add) {
+                const auto clipOf = [&](std::size_t place) {
+                    const int clip = place < chain.startToward.size() ? chain.startToward[place] : chain.startStanding;
+                    return clip >= 0 ? clip : play.clip;
+                };
+                // Whole poses go over one another, each by its share of what it and those under it have together.
+                float under = 1 - play.weight;
+                for (std::size_t place = 0; place < parts.size(); ++place) {
+                    for (std::size_t other = place + 1; other < parts.size(); ++other)
+                        if (clipOf(other) == clipOf(place)) parts[place] += std::exchange(parts[other], 0.0f);
+                    const float part = play.weight * parts[place];
+                    if (part < FaintestLayer) continue;
+                    under += part;
+                    add(PoseLayer{clipOf(place), play.time, part / under});
+                }
+            }
+
             // How far the tree's booster node has blended to its flying child. The node has that child up while the booster
             // was on for at least half of the stretch it looks back over (m_fBoosterTriggerPercent, 0.5 in the class's
             // defaults), on being from its device's start to its stop (TgDeviceForm_Booster tells the node of both), and it
@@ -350,6 +413,21 @@ namespace MatchLedger::FightPose {
                 return (std::max)(0.0f, (away + std::sqrt((std::max)(away * away + 2 * Gravity * height, 0.0f))) / Gravity);
             }
 
+            // When a dash ended between its last point and the next: how much of the way there was at its pace, the rest being at
+            // the pace after it.
+            float DashEnd(std::span<const TrackRecord> points, int next) {
+                const auto secondsTo = [&](int at) { return points[at].at - points[at - 1].at; };
+                float gone = 0, whole = 0;
+                for (const auto axis : {&TrackRecord::x, &TrackRecord::y, &TrackRecord::z}) {
+                    const auto paceTo = [&](int at) { return (points[at].*axis - points[at - 1].*axis) / secondsTo(at); };
+                    const float after = paceTo(next + 1), lost = paceTo(next - 1) - after;
+                    gone += (paceTo(next) - after) * lost;
+                    whole += lost * lost;
+                }
+                const float share = whole > 0 ? std::clamp(gone / whole, 0.0f, 1.0f) : 1.0f;
+                return points[next].at - (1 - share) * secondsTo(next);
+            }
+
             // The fall a point is in. Its points only tell between which two of them it began and ended: when follows from how
             // they fly there.
             FallSpan FallAround(std::span<const TrackRecord> points, int index, float sinksBelow) {
@@ -357,6 +435,10 @@ namespace MatchLedger::FightPose {
                 constexpr float LeastLaunch = 100;
                 // A climb this much over what gravity leaves of the one before is a jump in the air or a push.
                 constexpr float LeastPush = 300;
+                // Jumps off steps and slopes seem that much faster or slower. Maeve's in the air has 600.
+                constexpr float JumpSpread = 100;
+                // How long players mostly stand between two jumps, of the times no point caught them at it.
+                constexpr float BetweenJumps = 0.05f;
                 const int count = static_cast<int>(points.size());
                 const auto secondsTo = [&](int at) { return points[at].at - points[at - 1].at; };
                 const auto climbTo = [&](int at) { return (points[at].z - points[at - 1].z) / secondsTo(at); };
@@ -370,7 +452,11 @@ namespace MatchLedger::FightPose {
 
                 FallSpan fall{points[first].at};
                 float climb = last > first ? climbTo(first + 1) + Gravity * secondsTo(first + 1) / 2 : 0;
-                if (joined(first)) {
+                const bool dashed = joined(first) && Charging(points[first - 1]);
+                if (dashed) {
+                    if (joined(first - 1) && Charging(points[first - 2]) && joined(first + 1)) fall.start = DashEnd(points, first);
+                    if (last == first) climb = 0;
+                } else if (joined(first)) {
                     const float slope = slopeTo(first - 1);
                     const float height = points[first].z - points[first - 1].z - slope * secondsTo(first);
                     // One point alone tells no speed: over the ground it is a jump's, under it a drop's.
@@ -382,30 +468,47 @@ namespace MatchLedger::FightPose {
                 float from = fall.start;
                 float climbed = climb + Gravity * (points[first].at - fall.start);
                 bool rising = climbed > LeastLaunch;
+                if (dashed) {
+                    // A device leaves anything from all to nothing of its dash's speed (m_fPostChargeVelocityMult), and some
+                    // float down after it, so only one who is seen climbing on still rises.
+                    climbed = last > first ? climbTo(first + 1) : 0;
+                    if (last > first) from = points[first + 1].at - secondsTo(first + 1) / 2;
+                    rising = climbed > (std::max)(sinksBelow, 0.0f);
+                }
                 if (rising) fall.rises[fall.riseCount++] = {fall.start};
                 for (int to = first + 1; to <= last; ++to) {
                     const float middle = points[to].at - secondsTo(to) / 2, climbing = climbTo(to);
                     const float left = climbed - Gravity * (middle - from);
-                    float whole = climbing;
-                    if (climbing > sinksBelow && climbing - left > LeastPush && fall.riseCount < FallSpan::MostRises) {
-                        // The more of it this stretch shows, the earlier in it the push came. The rest of it, which the next
-                        // stretch shows, is no push of its own.
-                        if (to < last) whole = (std::max)(climbing, climbTo(to + 1) + Gravity * (secondsTo(to + 1) + secondsTo(to)) / 2);
-                        const float share = (climbing - left) / (whole - left);
-                        fall.rises[fall.riseCount++] = {points[to].at - share * secondsTo(to)};
+                    float leaves = climbing;
+                    // As it goes on from here. One who only brushes a step or a ledge while falling sinks on after it.
+                    const float whole = to < last ? climbTo(to + 1) + Gravity * (secondsTo(to + 1) + secondsTo(to)) / 2 : climbing;
+                    if ((std::min)(climbing, whole) > sinksBelow && climbing - left > LeastPush && fall.riseCount < FallSpan::MostRises) {
+                        // The more of it this stretch shows, the earlier in it the push came.
+                        const float share = whole > climbing ? (climbing - left) / (whole - left) : 1.0f;
+                        FallSpan::Rise rise{points[to].at - share * secondsTo(to)};
+                        // One who sinks and then climbs as after a jump came down in between and jumped again.
+                        const float gained = Gravity * (middle - rise.from);
+                        if (to < last && left + gained < 0 && std::abs(whole + gained - JumpSpeed) < JumpSpread) {
+                            rise.landed = rise.from - BetweenJumps / 2;
+                            rise.from += BetweenJumps / 2;
+                        }
+                        fall.rises[fall.riseCount++] = rise;
                         rising = true;
+                        // Not its own climb, a part of which was before the push: the next stretch would seem another one.
+                        leaves = whole;
                     } else if (rising && climbing <= sinksBelow) {
                         fall.rises[fall.riseCount - 1].until = from + (climbed - sinksBelow) / (climbed - climbing) * (middle - from);
                         rising = false;
                     }
                     from = middle;
-                    climbed = whole;
+                    climbed = leaves;
                 }
 
                 if (joined(last + 1)) {
                     const float slope = slopeTo(last + 2);
                     if (last > first) climb = climbTo(last) - Gravity * secondsTo(last) / 2;
                     fall.end = points[last].at + (std::min)(UntilGround(points[last].z - points[last + 1].z + slope * secondsTo(last + 1), climb - slope), secondsTo(last + 1));
+                    fall.landing = Gravity * (fall.end - points[last].at) - climb;
                     const int on = joined(last + 2) ? last + 2 : last + 1;
                     fall.movesOn = std::hypot(points[on].x - points[on - 1].x, points[on].y - points[on - 1].y) > StillSpeed * secondsTo(on);
                 } else if (last + 1 < count) {
@@ -414,16 +517,31 @@ namespace MatchLedger::FightPose {
                 if (const float sinks = from + (climbed - sinksBelow) / Gravity; rising && sinks < fall.end) fall.rises[fall.riseCount - 1].until = sinks;
                 return fall;
             }
+
+            // When the dash up to the point before this one ended, for one that halted the player on the ground.
+            std::optional<float> HaltedAt(std::span<const TrackRecord> points, int at, const HaltingDashes& dashes) {
+                // The device's events come up to about this much before or after what the points say of it.
+                constexpr float Around = 0.3f;
+                const auto joined = [&](int each) { return each > 0 && each < static_cast<int>(points.size()) && points[each].at > points[each - 1].at && points[each].at - points[each - 1].at <= LongestTrackGap; };
+                if (!dashes.equips || !joined(at) || !Charging(points[at - 1]) || Charging(points[at]) || Falling(points[at])) return std::nullopt;
+                const bool halts = std::ranges::any_of(Window(dashes.flash, points[at - 1].at - Around, points[at].at + Around), [&](const FlashRecord& event) { return event.player == dashes.player && event.slot < 32 && (dashes.equips >> event.slot & 1) != 0; });
+                if (!halts) return std::nullopt;
+                if (!joined(at - 1) || !Charging(points[at - 2]) || !joined(at + 1)) return (points[at - 1].at + points[at].at) / 2;
+                return DashEnd(points, at);
+            }
         } // namespace
 
-        Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow) {
+        Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow, const HaltingDashes& dashes) {
             // The landing's clip has played and given way to standing by then.
             constexpr float Shows = 2;
+            // Until the arms come down after a nether step on the ground in gameplay videos.
+            constexpr float HaltedFall = 0.03f;
             Falls falls;
             // The point ahead tells of a jump that began since the one the player is at.
             int at = index + 1 < static_cast<int>(points.size()) && points[index + 1].at - points[index].at <= LongestTrackGap ? index + 1 : index;
             while (at >= 0 && falls.count < Falls::Most && clock - points[at].at < Shows) {
                 if (!Falling(points[at])) {
+                    if (const auto halted = HaltedAt(points, at, dashes); halted && *halted <= clock) falls.spans[falls.count++] = {*halted, *halted + HaltedFall};
                     --at;
                     continue;
                 }
@@ -435,6 +553,62 @@ namespace MatchLedger::FightPose {
             }
             std::reverse(falls.spans.begin(), falls.spans.begin() + static_cast<std::ptrdiff_t>(falls.count));
             return falls;
+        }
+
+        Glide GlideAt(std::span<const TrackRecord> points, const Falls& falls, float clock, float blend, float shownSince) {
+            // The glide's share of gravity and its fastest fall (TgPawn_Androxus's m_fAirHangGravityModifier and
+            // m_fJumpHoldMaxFallSpeed).
+            constexpr float GlideGravity = 0.2f * Gravity, FastestGlide = 185;
+            // Between the nether steps of a chain he hangs in the air this long either way.
+            constexpr float StepHangs = 0.3f;
+            // About what the points leave open.
+            constexpr float Unsure = 0.06f;
+            constexpr std::size_t Standing = 0, Gliding = 1;
+            BlendList<2> node(Standing);
+            Glide glide;
+            const auto turnTo = [&](std::size_t child, float at) {
+                if (at <= clock) node.Switch(child, at, at < shownSince ? 0 : blend);
+            };
+            const auto add = [&](float began, float ended) {
+                if (began <= clock) glide.began = began;
+                turnTo(Gliding, began);
+                turnTo(Standing, ended);
+            };
+
+            for (const FallSpan& fall : falls.All()) {
+                const auto first = static_cast<std::size_t>(std::ranges::lower_bound(points, fall.start, {}, &TrackRecord::at) - points.begin());
+                const bool stepped = first > 0 && first < points.size() && Charging(points[first - 1]) && Falling(points[first]);
+                std::optional<float> began;
+                bool told = false;
+                float from = fall.start;
+                // Two stretches between points tell how much of the time between their middles he glided.
+                for (std::size_t at = first + 1; at + 1 < points.size() && Falling(points[at + 1]) && points[at + 1].at < fall.end; ++at) {
+                    const float before = points[at].at - points[at - 1].at, after = points[at + 1].at - points[at].at;
+                    const float climb = (points[at + 1].z - points[at].z) / after;
+                    const float lost = (points[at].z - points[at - 1].z) / before - climb;
+                    const float until = points[at].at + after / 2;
+                    // Some heights are whole units.
+                    const bool slow = climb <= 0 && climb >= -FastestGlide - 1 / after;
+                    const float glided = slow ? std::clamp((Gravity - lost / ((before + after) / 2)) / (Gravity - GlideGravity), 0.0f, 1.0f) : 0.0f;
+                    if (glided >= 0.5f && !began) {
+                        began = until - glided * (until - from);
+                    } else if (glided < 0.5f && began) {
+                        const float ended = from + glided * (until - from);
+                        const bool hung = stepped && *began - fall.start < Unsure && std::abs(ended - fall.start - StepHangs) < Unsure;
+                        if (!hung) add(*began, ended);
+                        began.reset();
+                    }
+                    told = true;
+                    from = until;
+                }
+
+                // Of the players whose points tell, nine in ten glide after a step.
+                if (stepped && !told) began = fall.start;
+                if (began) add(*began, fall.end);
+            }
+            node.AdvanceTo(clock);
+            glide.share = node.Weight(Gliding);
+            return glide;
         }
 
         float ClimbStart(std::span<const TrackRecord> points, int index) {
@@ -488,7 +662,7 @@ namespace MatchLedger::FightPose {
                     const float ends = shown.at + SecondsOf(clips, ClipOf(node, shown.state)) / shown.rate;
                     if (ends < before) enter(next, ends);
                 };
-
+                const auto comeDown = [&](float at, bool moving) { enter(shown.state == FallState::Fall && node.land >= 0 ? FallState::Land : FallState::Standing, at, false, moving); };
                 const auto standUp = [&](float before) {
                     if (shown.state == FallState::Land && !node.staysLanded) follow(FallState::Standing, before);
                 };
@@ -500,16 +674,17 @@ namespace MatchLedger::FightPose {
                     const std::size_t rises = node.rise >= 0 || node.takeOff >= 0 ? fall.riseCount : 0;
                     if (within || rises == 0) enter(FallState::Fall, (std::max)(fall.start, node.shownSince), within);
                     for (std::size_t rise = 0; rise < rises; ++rise) {
-                        const auto [from, until] = fall.rises[rise];
+                        const auto [from, until, landed] = fall.rises[rise];
                         const bool entered = from < node.shownSince;
                         if (entered && !(node.risesOnEntry && node.shownSince < until)) continue;
-                        const float next = rise + 1 < rises ? fall.rises[rise + 1].from : fall.end;
+                        if (landed < from && landed > node.shownSince) comeDown(landed, fall.movesOn);
+                        const float next = rise + 1 < rises ? (std::min)(fall.rises[rise + 1].from, fall.rises[rise + 1].landed) : fall.end;
                         enter(node.takeOff >= 0 ? FallState::TakeOff : FallState::Rise, (std::max)(from, node.shownSince), entered);
                         if (shown.state == FallState::TakeOff) follow(FallState::Rise, (std::min)(until, next));
                         enter(node.apex >= 0 ? FallState::Apex : FallState::Fall, until);
                         if (shown.state == FallState::Apex) follow(FallState::Fall, next);
                     }
-                    enter(shown.state == FallState::Fall && node.land >= 0 ? FallState::Land : FallState::Standing, fall.end, false, fall.movesOn);
+                    comeDown(fall.end, fall.movesOn);
                 }
                 standUp(FLT_MAX);
             }
@@ -615,6 +790,18 @@ namespace MatchLedger::FightPose {
                 return {into - SettlingSeconds(clips, stance), into - LeadInSeconds(clips, stance)};
             }
         } // namespace
+
+        void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock, int startJoint) {
+            if (!chain || !chain->GoesByDirection(play.clip)) {
+                play.AddTo(pose, startJoint);
+                return;
+            }
+
+            EachToward(*chain, play, DirectionPartsAt(points, index, from, clock, chain->startTurnRate), [&](PoseLayer layer) {
+                layer.startJoint = startJoint;
+                pose.Add(layer);
+            });
+        }
 
         float AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight, int standing) {
             if (weight < FaintestLayer || falls.count == 0) return 0;
@@ -832,6 +1019,13 @@ namespace MatchLedger::FightPose {
                     Add(static_cast<int>(slot), layer);
                 }
 
+                // A clip of a direction node that was picked already, on all that the node's clips take together.
+                void AddToward(int child, PoseLayer layer) {
+                    const BodyPlay* play = PlayWith(child, layer.clip);
+                    layer.part = play ? play->whole : moves_.usualPart;
+                    pose_.Add(layer);
+                }
+
             private:
                 // Null for none. Legs may run the cycle of a clip the rest of the body plays from its start.
                 static const BodyPlay::Shown* ShownIn(const BodyPlay& play, int clip) {
@@ -891,12 +1085,13 @@ namespace MatchLedger::FightPose {
             // `acting` is the moment in what they do, `moving` the one in how they go.
             void AddDevicePlays(Pose& pose, BodyPlays& plays, const Clips& clips, const Moves& moves, const Stance& stance, const ToggleState& toggle, const ChainClip& ability, const Doings& doings, std::span<const TrackRecord> points, const Moment& acting, const Moment& moving, const Motion& motion) {
                 const auto [clock, index] = acting;
-                Action shown = LatestFire(clips, stance, moves.tree, moves.fireModes, toggle, doings, points, index, clock);
+                Action shown = LatestFire(clips, stance, moves.tree, toggle, doings, points, index, clock);
                 std::optional<ChainClip> byMode;
-                if (shown.burst && shown.clip != moves.tree.toggled.fire) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
-                ReloadShown reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, index, clock);
+                if (shown.burst && !shown.toggled) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
+                ChainClip reload;
+                if (const auto event = LatestReload(doings, points, index, clock)) reload = ReloadShownAt(clips, moves.tree, stance.reload, *event, ReloadStateAt(moves.tree.reloads, toggle, motion, doings, *event, clock), clock, ReloadCutAt(moves.abilities, doings, points, index, *event, clock));
                 // The weapon does one or the other, whichever began later.
-                if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {
+                if (reload.weight > 0 && (!shown.burst || reload.began >= shown.burst->last)) {
                     shown = {};
                     byMode = {};
                 } else {
@@ -908,21 +1103,21 @@ namespace MatchLedger::FightPose {
                 }
 
                 const auto addChain = [&plays](int child, const ChainClip& chain) {
+                    if (chain.clip < 0) return;
                     plays.Add(child, {chain.clip, chain.time, chain.weight});
-                    if (chain.shot >= 0) plays.Add(child, {chain.shot, chain.shotTime, chain.shotWeight});
+                    plays.Add(child, {chain.shot, chain.shotTime, chain.weight * chain.shotWeight});
                 };
                 const auto addAbility = [&] {
                     if (ability.clip < 0) return;
                     const auto* chain = ChainOf(moves, ability);
+                    // Since when it shows, as the player's movement has it. A leap may begin with a clip of its own, after which
+                    // its fall node comes into the tree.
+                    const bool follows = chain && chain->airOnly && chain->start != chain->takeOff;
+                    const float shownSince = (follows ? ability.began : ability.use.start) - (acting.clock - moving.clock);
                     // A slot with a fall node of its own rises, falls and lands as the player does: over what it holds on the
                     // ground, or all through where that is a leap, as Terminus's Shatterfall.
                     const bool falls = chain && chain->jumpDown >= 0 && (ability.clip == chain->hold || ability.clip == chain->takeOff);
-                    const auto addFalls = [&] {
-                        // A leap may begin with a clip of its own, after which its fall node comes into the tree.
-                        const bool follows = chain->airOnly && chain->start != chain->takeOff;
-                        const float shownSince = (follows ? ability.began : ability.use.start) - (acting.clock - moving.clock);
-                        AddAir(pose, clips, FallNode(*chain, shownSince), FallsUntil(points, moving.index, moving.clock, chain->apex.velocity), moving.clock, ability.weight);
-                    };
+                    const auto addFalls = [&] { AddAir(pose, clips, FallNode(*chain, shownSince), FallsUntil(points, moving.index, moving.clock, chain->apex.velocity), moving.clock, ability.weight); };
                     const bool leaps = falls && (chain->airOnly || chain->takeOff == chain->start);
                     if (leaps) {
                         const int before = pose.count;
@@ -932,19 +1127,19 @@ namespace MatchLedger::FightPose {
 
                     const int child = ChildOf(moves, ability);
                     if (ability.under >= 0) plays.Add(child, {ability.under, ability.underTime, ability.underWeight});
-                    addChain(child, ability);
+                    if (chain && chain->GoesByDirection(ability.clip))
+                        EachToward(*chain, ability, DirectionPartsAt(points, moving.index, shownSince, moving.clock, chain->startTurnRate), [&](const PoseLayer& layer) { plays.AddToward(child, layer); });
+                    else
+                        addChain(child, ability);
                     if (falls && !leaps) addFalls();
                 };
 
                 const bool abilityFirst = reload.clip >= 0 ? reload.began > ability.began : shown.burst && shown.burst->last > ability.began;
                 if (abilityFirst) addAbility();
-                if (reload.clip >= 0) {
-                    plays.Add(TreeSlot::Reload, {reload.clip, reload.time, reload.weight});
-                } else if (byMode) {
-                    addChain(static_cast<int>(TreeSlot::Fire), *byMode);
-                } else if (const auto layer = ActionLayer(clips, shown, clock)) {
-                    plays.Add(TreeSlot::Fire, *layer);
-                }
+                if (reload.clip >= 0)
+                    addChain(static_cast<int>(TreeSlot::Reload), reload);
+                else
+                    addChain(static_cast<int>(TreeSlot::Fire), byMode ? *byMode : ClipOf(clips, shown, clock));
                 if (!abilityFirst) addAbility();
             }
 
@@ -1292,7 +1487,7 @@ namespace MatchLedger::FightPose {
                 // The booster's clips stand in for the usual stance's alone, under the same fall node.
                 const float boosting = &moving == &stance ? BoosterShare(moves.tree, doings, acting.clock) : 0;
                 const Running running = RunningAt(points, index, clock, moving.gait);
-                const Falls falls = FallsUntil(points, index, clock);
+                const Falls falls = FallsUntil(points, index, clock, 0, {doings.flash, doings.slot, moves.tree.haltingDashes});
                 float airborne = 0;
                 if (moving.idle < 0 && moving.run[0] < 0 && moves.tree.stanceBySpeed.size() > 1)
                     AddBySpeed(pose, clips, moves.tree.stanceBySpeed, motion, clock);

@@ -39,7 +39,6 @@ namespace MatchLedger::Archive {
         // Where the player killed, died and walked comes from this many of the newest matches, whose summaries
         // stay in memory for it. Everything else covers every saved match.
         constexpr std::size_t SpotsMatches = 200;
-        constexpr std::size_t TrendMatches = 25;
         // While a long history is read for the first time, what is read so far shows after every this many files.
         constexpr std::size_t PublishEvery = 64;
         constexpr auto CompactRetry = std::chrono::seconds(1);
@@ -208,7 +207,7 @@ namespace MatchLedger::Archive {
 
             std::map<std::string, ChampionRecord> champions;
             std::map<std::string, WinRecord> maps;
-            std::array<WinRecord, 3> after{WinRecord{"After a win"}, WinRecord{"After one loss"}, WinRecord{"After two or more losses"}};
+            std::array<WinRecord, 3> after{WinRecord{"After a win"}, WinRecord{"After one loss"}, WinRecord{"After 2+ losses"}};
             std::map<std::string, std::set<WalkedCell>> walked;
             int lossStreak = -1; // Unknown until the first result, oldest match first.
 
@@ -234,12 +233,14 @@ namespace MatchLedger::Archive {
 
                 summary->wins += row.result == Result::Win;
                 summary->losses += row.result == Result::Loss;
-                if (lossStreak >= 0) AddResult(after[(std::min)(lossStreak, 2)], row.result);
+                const int followed = lossStreak < 0 ? -1 : (std::min)(lossStreak, 2);
+                if (followed >= 0) AddResult(after[followed], row.result);
                 lossStreak = row.result == Result::Win ? 0 : (std::max)(lossStreak, 0) + 1;
+                summary->run = row.result == Result::Win ? (std::max)(summary->run, 0) + 1 : (std::min)(summary->run, 0) - 1;
 
                 if (!digest.hasLocal) continue;
 
-                if (row.seconds > 0) summary->trend.push_back({row.damage * 60.0 / row.seconds, row.result == Result::Win});
+                if (row.seconds > 0) summary->trend.push_back({row.damage * 60.0 / row.seconds, static_cast<std::size_t>(matches.rend() - match) - 1, followed});
                 maps[row.map].name = row.map;
                 AddResult(maps[row.map], row.result);
                 RecordChampion(champions, digest);
