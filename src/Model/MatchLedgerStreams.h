@@ -142,10 +142,15 @@ namespace MatchLedger {
     };
 
     template<class T>
+    std::span<const T> EntriesOf(const ListIndexRecord& list, std::span<const T> entries) {
+        if (list.offset > entries.size() || list.count > entries.size() - list.offset) return {};
+        return entries.subspan(list.offset, list.count);
+    }
+
+    template<class T>
     std::span<const T> ListAt(std::span<const ListIndexRecord> index, std::span<const T> entries, float clock) {
         const auto* list = LastAt(index, clock);
-        if (!list || list->offset > entries.size() || list->count > entries.size() - list->offset) return {};
-        return entries.subspan(list->offset, list->count);
+        return list ? EntriesOf(*list, entries) : std::span<const T>{};
     }
 
     // When the list first had such an entry, of the time it has had one without a break up to the clock.
@@ -156,7 +161,7 @@ namespace MatchLedger {
         float since = clock;
         for (int walked = 0; walked < LongestWalk && list != index.begin(); ++walked) {
             --list;
-            if (std::ranges::none_of(ListAt(index, entries, list->at), such)) break;
+            if (std::ranges::none_of(EntriesOf(*list, entries), such)) break;
             since = list->at;
         }
         return since;
