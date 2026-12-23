@@ -281,6 +281,8 @@ namespace MatchLedger::ChampionMoves {
         // A bit for each slot that such a node inside this one's own branch holds, which plays over it there where this one's
         // node ignores it, as Zhin's riposte from his counter. The weapon's is the chain's own (AbilityClips::fire).
         unsigned holds = 0;
+        // Only joints with a node of their own have it (TreeSlots::splits).
+        bool splitOnly = false;
     };
 
     // What must hold for one of a reload's clips, as the nodes above it pick their children, -1 where none of them asks.
@@ -433,6 +435,19 @@ namespace MatchLedger::ChampionMoves {
         std::vector<int> own;
     };
 
+    constexpr std::size_t AbilitySlots = 4;
+
+    // Joints, each with its branch, that a first-person tree gives a device-slot node of their own over the hands'
+    // (TgAnimBlendPerBone). It plays the same clips by its own rules: Kinessa's left arm goes on throwing her mine as the
+    // right one shoots.
+    struct SplitNames {
+        std::vector<std::string> joints;
+        unsigned slots = 0; // A bit for each child the node has.
+        std::array<SlotPlay, SlotPlay::Children> plays{};
+        // The clips of an ability only it has where they aren't those of TreeSlots::slots, as Ruckus's shield stays up.
+        std::array<SlotNames, AbilitySlots> abilities;
+    };
+
     // A joint one of the tree's skeletal controls rolls as the pawn travels (TgSkelCon_YagorathSpinner, the wheel of
     // Yagorath's travel form): by the engine's rotator about the control's axis in the joint's own frame, while one of the
     // clips plays, at degreesPerSecond times the pawn's speed's share of its fastest. An empty joint for none.
@@ -525,6 +540,7 @@ namespace MatchLedger::ChampionMoves {
         FallBlends fallBlends;
         HelplessBlend helplessBlend;          // First person only.
         std::vector<DroneNames> drones;       // First person only, the left first.
+        std::vector<SplitNames> splits;       // First person only.
         // Whether the tree could be read. Without it the plays keep the class's defaults and the rest stays empty.
         bool read = false;
         std::array<SlotPlay, static_cast<std::size_t>(TreeSlot::Count)> plays;
@@ -672,7 +688,6 @@ namespace MatchLedger::ChampionMoves {
         int child = -1;
     };
 
-    constexpr std::size_t AbilitySlots = 4;
     // Alternate fire, Q, F and ultimate, in the tree's order.
     using AbilityChains = std::array<AbilityClips, AbilitySlots>;
     constexpr std::array<unsigned, AbilitySlots> AbilityEquipSlotOf = {16, 3, 4, 2};
@@ -847,7 +862,21 @@ namespace MatchLedger::ChampionMoves {
         FallBlends fallBlends;           // As TreeSlots::fallBlends.
         HelplessBlend helplessBlend;     // As TreeSlots::helplessBlend.
         std::vector<Drone> drones;       // As TreeSlots::drones.
+        // As TreeSlots::splits, with what the node plays as this struct has it for the hands'.
+        struct Split {
+            std::vector<int> joints;
+            AbilityChains abilities;
+            AbilityClips support;
+            std::vector<DeviceSlot> deviceSlots;
+            TreePlays tree;
+            bool shoots = false;
+            bool reloads = false;
+        };
+
+        std::vector<Split> splits;
     };
 
     HandMoves FindHands(const ChampionModel::Clips& clips, const TreeSlots& slots);
+    // Once the hands' own moves are complete.
+    std::vector<HandMoves::Split> FindSplits(const ChampionModel::Clips& clips, const TreeSlots& slots, const HandMoves& moves);
 } // namespace MatchLedger::ChampionMoves

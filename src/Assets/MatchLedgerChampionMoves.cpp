@@ -862,4 +862,41 @@ namespace MatchLedger::ChampionMoves {
         }
         return moves;
     }
+
+    std::vector<HandMoves::Split> FindSplits(const ChampionModel::Clips& clips, const TreeSlots& slots, const HandMoves& moves) {
+        std::vector<HandMoves::Split> splits;
+        for (const SplitNames& names : slots.splits) {
+            HandMoves::Split split;
+            for (const std::string& name : names.joints)
+                if (const int joint = clips.FindJoint(name); joint >= 0) split.joints.push_back(joint);
+            if (split.joints.empty()) continue;
+
+            const auto has = [&names](int child) { return ((names.slots >> child) & 1u) != 0; };
+            const auto hasSlot = [&has](TreeSlot slot) { return has(static_cast<int>(slot)); };
+            const auto playOf = [&names](TreeSlot slot) { return names.plays[static_cast<std::size_t>(slot)]; };
+            split.shoots = hasSlot(TreeSlot::Fire);
+            split.reloads = hasSlot(TreeSlot::Reload);
+            split.tree = moves.tree;
+            split.tree.fire = playOf(TreeSlot::Fire);
+            split.tree.reload = playOf(TreeSlot::Reload);
+            split.tree.draw = playOf(TreeSlot::Retrieve);
+            split.tree.support = playOf(TreeSlot::Support);
+            if (!hasSlot(TreeSlot::Retrieve)) split.tree.draws.clips.clear();
+            if (hasSlot(TreeSlot::Support)) split.support = moves.support;
+            for (std::size_t ability = 0; ability < AbilitySlots; ++ability) {
+                const int child = static_cast<int>(TreeSlot::Alt) + static_cast<int>(ability);
+                if (!has(child)) continue;
+                split.tree.abilities[ability] = names.plays[static_cast<std::size_t>(child)];
+                const AbilityClips own = ChainOf(clips, names.abilities[ability], moves.stance.idle);
+                split.abilities[ability] = own.Any() ? own : moves.abilities[ability];
+            }
+            for (DeviceSlot slot : moves.deviceSlots) {
+                if (!has(slot.child)) continue;
+                slot.play = names.plays[static_cast<std::size_t>(slot.child)];
+                split.deviceSlots.push_back(slot);
+            }
+            splits.push_back(std::move(split));
+        }
+        return splits;
+    }
 } // namespace MatchLedger::ChampionMoves

@@ -2333,6 +2333,7 @@ namespace MatchLedger::ChampionAssets {
                 hands.moves.tree.supportChargeSeconds = files.supportChargeSeconds;
                 hands.moves.tree.abilityGunEquip = files.abilityGunEquip;
                 hands.moves.scales = ChampionMoves::FindScales(*hands.clips, files.tree.scales, hands.moves.abilities, {}, hands.moves.treePostures);
+                hands.moves.splits = ChampionMoves::FindSplits(*hands.clips, files.tree.slots, hands.moves);
                 for (auto& [name, kick] : files.kicks) {
                     kick.clip = hands.clips->Find(name);
                     if (kick.clip >= 0) hands.kicks.push_back(std::move(kick));

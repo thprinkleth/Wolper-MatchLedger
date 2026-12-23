@@ -328,6 +328,10 @@ namespace MatchLedger::FightPose::Detail {
         };
 
         SlotNode(const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, bool shoots, bool reloads, const Doings& doings);
+        bool Has(int child) const {
+            return slots_[child].play != nullptr;
+        }
+
         // The first start of another slot by a moment that takes the node from a slot's play, which leaves by itself at `left`.
         Takeover TakenFrom(int child, float started, float left, float until) const;
         // When a play's clip stops: as its slot leaves by itself, or as the one that took the node from it has blended in.

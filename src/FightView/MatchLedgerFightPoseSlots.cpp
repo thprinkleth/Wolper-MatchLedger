@@ -22,7 +22,7 @@ namespace MatchLedger::FightPose::Detail {
 
     SlotNode::SlotNode(const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, bool shoots, bool reloads, const Doings& doings) : doings_(doings) {
         const auto hold = [this](int child, const SlotPlay& play, std::uint8_t equip) {
-            if (child > 0 && child < Children) slots_[child] = {&play, equip};
+            if (child > 0 && child < Children && !play.splitOnly) slots_[child] = {&play, equip};
         };
         if (shoots) hold(static_cast<int>(TreeSlot::Fire), tree.fire, WeaponSlot);
         if (reloads) hold(static_cast<int>(TreeSlot::Reload), tree.reload, WeaponSlot);
