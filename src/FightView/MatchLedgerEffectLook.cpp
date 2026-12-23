@@ -295,7 +295,7 @@ Out main(In input) {
                     }
                     for (std::size_t f = 0; f < FactoryCount; ++f) {
                         if (!(wanted[i].factories & (1u << f))) continue;
-                        if (const auto* shader = ShaderFor(*resolved->shaders, static_cast<Factory>(f))) {
+                        if (const auto* shader = ShaderFor(*resolved->shaders, wanted[i].ofMesh ? Factory::Mesh : static_cast<Factory>(f))) {
                             pending.push_back({i, static_cast<Factory>(f), shader, resolved});
                         }
                     }
@@ -384,6 +384,7 @@ Out main(In input) {
             // In a file of its own, or in the system's where none is given.
             ObjectRef MaterialIn(const std::string& file, const std::string& name) {
                 Opened* opened = file.empty() ? home_ : Open(fs::path(std::u8string(file.begin(), file.end())));
+                if (!opened) opened = Startup();
                 return opened && !name.empty() ? MaterialNamed(*opened, Lower(name)) : ObjectRef{};
             }
 

@@ -24,16 +24,10 @@ namespace MatchLedger::Decals {
         std::shared_ptr<const Effects::System> system;
         int material = 0; // In its look's.
         float age = 0;
-        std::optional<float> opacity; // Set while it fades because its effect stopped.
-        std::uint32_t firstVertex = 0;
-        std::uint32_t vertexCount = 0; // Three to a triangle.
-        Effects::Vec3 low, high;       // The box around them, in engine units.
-    };
-
-    struct Picture {
-        std::vector<Mark> marks; // The later ones over the earlier.
-        std::vector<EffectLook::ParticleVertex> vertices;
-        std::uint64_t version = 0; // Another one whenever the vertices are.
+        std::optional<float> opacity;                         // Set while it fades because its effect stopped.
+        std::span<const EffectLook::ParticleVertex> vertices; // Three to a triangle.
+        std::uint64_t cut = 0;                                // The vertices' own number: others have another.
+        Effects::Vec3 low, high;                              // The box around them, in engine units.
     };
 
     // What a decal covers: its middle, and the axes of its picture (to the right, up, and into the surface), each with half
@@ -93,8 +87,8 @@ namespace MatchLedger::Decals {
         void Forget();
         // True once, when the surfaces a picture was without have been read.
         [[nodiscard]] bool Arrived();
-        // The decals among a picture's effects. It stays as it is until the next call.
-        const Picture& Lay(std::span<const Effects::Placement> effects);
+        // The decals among a picture's effects, the later ones over the earlier. They stay as they are until the next call.
+        std::span<const Mark> Lay(std::span<const Effects::Placement> effects);
 
     private:
         struct Reading;
@@ -103,9 +97,9 @@ namespace MatchLedger::Decals {
         // Its triangles, kept from picture to picture while it lies where it was.
         struct Kept {
             std::vector<EffectLook::ParticleVertex> vertices;
-            Effects::Vec3 low, high;  // The box around them.
-            std::uint64_t number = 0; // Its own.
-            bool shown = false;       // In the picture laid now.
+            Effects::Vec3 low, high; // The box around them.
+            std::uint64_t cut = 0;
+            bool shown = false; // In the picture laid now.
         };
 
         std::shared_ptr<Reading> reading_;
@@ -113,8 +107,6 @@ namespace MatchLedger::Decals {
         bool owed_ = false;
         std::map<Key, Kept> kept_;
         std::uint64_t cutsMade_ = 0;
-        std::vector<const Kept*> laid_;                    // This picture's, in its order.
-        std::vector<std::uint64_t> numbers_, lastNumbers_; // Theirs, and those its vertices were put together of.
-        Picture picture_;
+        std::vector<Mark> marks_;
     };
 } // namespace MatchLedger::Decals

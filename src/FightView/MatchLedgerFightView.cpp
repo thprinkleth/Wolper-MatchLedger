@@ -24,7 +24,7 @@ namespace MatchLedger::FightView {
             }
 
             Effects::Limits EffectLimits(const Quality::Settings& quality) {
-                return {quality.Textures(quality.effectTextureSize), quality.particleLodBias, quality.dynamicDecals, quality.materialQuality};
+                return {quality.Textures(quality.effectTextureSize), quality.particleLodBias, quality.dynamicDecals || quality.dropShadows, quality.materialQuality};
             }
 
             struct StageCost {
@@ -1592,9 +1592,9 @@ namespace MatchLedger::FightView {
             view.nearPlane = frame.nearPlane;
             view.farPlane = frame.farPlane;
             const auto seconds = static_cast<float>(clock_);
-            const Decals::Picture* decals = appliedQuality_.dynamicDecals ? &decals_.Lay(effects) : nullptr;
+            const auto marks = appliedQuality_.dynamicDecals || appliedQuality_.dropShadows ? decals_.Lay(effects) : std::span<const Decals::Mark>();
             std::function<void()> drawDecals;
-            if (decals && !decals->marks.empty()) drawDecals = [&] { EffectsRenderer().DrawDecals(*decals, EffectsView(frame, aspect), EffectsTargets(width, height), seconds); };
+            if (!marks.empty()) drawDecals = [&] { EffectsRenderer().DrawDecals(marks, EffectsView(frame, aspect), EffectsTargets(width, height), seconds); };
             look_->Draw(view, {linearTarget_.Get(), drawTarget_.Get(), depthView_.Get(), depthReadView_.Get(), multisampled_.Get(), shown_.Get(), shownLinearView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height)}, seconds, drawDecals);
         }
 

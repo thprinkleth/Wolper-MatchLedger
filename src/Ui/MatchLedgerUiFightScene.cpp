@@ -28,6 +28,7 @@
 #include "FightView/MatchLedgerMapEffects.h"
 #include "FightView/MatchLedgerShotFlight.h"
 #include "Model/MatchLedgerPlayOfTheGame.h"
+#include "Product/MatchLedgerQuality.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerFightProbe.h"
 #include "Support/MatchLedgerMath.h"
@@ -1627,9 +1628,10 @@ namespace MatchLedger::Ui::Detail {
             return (std::max)(flight.ends, (std::min)(ShotFlight::LongestFlight, range));
         }
 
-        // The way it goes at a moment of its flight, as a unit vector: lying still, the way from its launch.
-        Position WayInFlight(const ShotFlight::Flight& flight, float since, const Position& launch) {
-            const auto velocity = ShotFlight::StateAt(flight, since).velocity;
+        // The way it goes at a moment of its flight, as a unit vector: lying still, or stuck to something that moves, the way
+        // from its launch.
+        Position WayInFlight(const ShotFlight::Flight& flight, float since, const Position& launch, bool stuck = false) {
+            const auto velocity = stuck ? std::array<double, 3>{} : ShotFlight::StateAt(flight, since).velocity;
             Position way{velocity[0], velocity[1], velocity[2]};
             if (way.x == 0 && way.y == 0 && way.z == 0) way = {flight.stop.x - launch.x, flight.stop.y - launch.y, flight.stop.z - launch.z};
             const double length = (std::max)(std::hypot(way.x, way.y, way.z), 1e-6);
@@ -1858,18 +1860,22 @@ namespace MatchLedger::Ui::Detail {
                             const auto mesh = ChampionAssets::ReadProjectile(flown.projectile, flown.projectileAssembly);
                             if (!mesh || !mesh->ownMesh) continue;
                             const auto head = ShotFlight::StateAt(*flight, since);
-                            const bool moving = head.velocity[0] != 0 || head.velocity[1] != 0 || head.velocity[2] != 0;
-                            // Lying still, it keeps facing the way it came in.
-                            const float tail = moving ? since - static_cast<float>(TrailSeconds) : flight->legs.back().start - static_cast<float>(TrailSeconds);
-                            result.shapes.push_back({ShotFlight::StateAt(*flight, (std::max)(0.0f, tail)).at, head.at, color, flown.projectile, 0, moving ? since : flight->legs.back().start, flown.projectileAssembly});
+                            const bool stuck = (flown.ballistics.becomes || flown.ballistics.sticksFor > 0) && flight->landed >= 0 && since >= flight->landed;
+                            const bool still = head.velocity == std::array<double, 3>{};
+                            // Lying still or stuck to someone, it keeps facing the way it came in.
+                            const float flew = stuck ? flight->landed : still ? flight->legs.back().start : since;
+                            const auto tail = ShotFlight::StateAt(*flight, (std::max)(0.0f, flew - static_cast<float>(TrailSeconds)));
+                            const auto nose = ShotFlight::StateAt(*flight, flew);
+                            result.shapes.push_back({{head.at.x + tail.at.x - nose.at.x, head.at.y + tail.at.y - nose.at.y, head.at.z + tail.at.z - nose.at.z}, head.at, color, flown.projectile, 0, flew, flown.projectileAssembly});
                             continue;
                         }
                         if (flight->end == ShotFlight::End::Placed) continue; // TakePieces shows it from there on.
                         // As the game's projectile: a player hit shows its hit effect alone, facing along the flight; a surface its
                         // wall effect and a run-out its fizzle, facing back; one that goes off at its range its in-air burst,
-                        // facing the world's X.
+                        // facing the world's X. One that stuck there faces along the flight whatever it hit.
                         const bool goesOff = flight->end != ShotFlight::End::Range || flown.ballistics.explodesAtRange;
-                        const Effects::Vec3 ahead = EffectVector(WayInFlight(*flight, ends, launch));
+                        const bool sticks = flown.ballistics.sticksFor > 0;
+                        const Effects::Vec3 ahead = EffectVector(WayInFlight(*flight, ends, launch, sticks));
                         Effects::Placement stopped;
                         stopped.relation = relation;
                         stopped.seed = placed.seed ^ 0x51ed270bu;
@@ -1891,6 +1897,7 @@ namespace MatchLedger::Ui::Detail {
                             role = goesOff ? Effects::Role::InAir : Effects::Role::Fizzle;
                             if (goesOff) stopped.forward = flown.ballistics.burstAlongFlight ? ahead : Effects::Vec3{1, 0, 0};
                         }
+                        if (sticks) stopped.forward = ahead;
                         if (role != Effects::Role::Fizzle && flownEffects && !flownEffects->Of(Effects::Role::TalentBurst).empty() && TookTalent(s, *player, shooter, &ChampionAssets::AbilityEffects::burstTalent)) role = Effects::Role::TalentBurst;
                         PlaceEffects(flownEffects, role, stopped, result.effects);
                         if (role == Effects::Role::Hit || role == Effects::Role::Impact) {
@@ -3573,8 +3580,9 @@ namespace MatchLedger::Ui::Detail {
         if (viewer) std::erase_if(picture.walkers, [&](const auto& entry) { return StealthSeenBy(s, KnownPlayer(s, entry.first), viewer, viewersTeam, viewerEye, entry.second.at, bodyClock(entry.first)).hidden; });
         TakeSights(s, picture, fades, viewersTeam, sideOf);
         Outlines outlines(s, picture, viewTarget, viewersTeam, enemiesShow, fades);
-        // What pawns players possess show, kept until the shots' effects are in the picture.
+        // What pawns players possess show and the shadows under everyone, kept until the shots' effects are in the picture.
         std::vector<Effects::Placement> pawnEffects;
+        const bool dropShadows = Quality::Effective().dropShadows;
         for (const auto& [id, walker] : picture.walkers) {
             const Player& player = KnownPlayer(s, id);
             // How they go and what is done to them at shownAt, what they do at acting.
@@ -3612,6 +3620,7 @@ namespace MatchLedger::Ui::Detail {
                         const auto use = FightPose::LatestUse(doings.abilities[Ultimate], stood->at);
                         actor.pose = FightPose::HeldIn(*possessed->own, Ultimate, static_cast<float>(acting) - (use ? use->start : stood->at));
                         actor.settings = FightPose::ScriptedSettings(player.champion, doings, acting, false, [&] { return ClipAt(s, player, acting); });
+                        if (dropShadows) PlaceDropShadow(actor, track->second, stood->at, mayLoad, pawnEffects);
                         picture.actors.push_back(std::move(actor));
                     }
                     continue;
@@ -3651,6 +3660,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.yaw = stand.yaw;
                         actor.pitch = 0;
                         actor.where.z += shaped.model->Feet() - loaded.model->Feet();
+                        if (dropShadows && !hidden) PlaceDropShadow(actor, track->second, shownAt, mayLoad, pawnEffects);
                         picture.actors.push_back(std::move(actor));
                         continue;
                     }
@@ -3689,6 +3699,7 @@ namespace MatchLedger::Ui::Detail {
                         picture.pieces.back().outline = actor.outline;
                     }
                 }
+                if (dropShadows && !hidden) PlaceDropShadow(actor, track->second, shownAt, mayLoad, pawnEffects);
             } else if (loaded.status == ChampionAssets::Status::Loading) {
                 notLoaded.push_back(actor.look);
             }
@@ -3720,6 +3731,7 @@ namespace MatchLedger::Ui::Detail {
             actor.ring = false;
             actor.player = id;
             actor.lit = LightFadeOf(track, id, shownAt, last->at);
+            if (dropShadows) PlaceDropShadow(actor, track, last->at, mayLoad, pawnEffects);
             picture.actors.push_back(std::move(actor));
         }
 

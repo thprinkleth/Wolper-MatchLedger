@@ -444,6 +444,9 @@ namespace MatchLedger::ChampionAssets {
         // card widens it for whoever took that device, as Totemic Ward does Grohk's totem.
         float radius = 0;
         std::map<int, float> widenedBy;
+        // How large its deployed effects are when it is set down and when its time is up, of their size in the table: Omen's
+        // pool spreads all the while (TgDeploy_OmenAltfire.ScaleAbilityFX).
+        float firstSpread = 1, lastSpread = 1;
         // Its device's fire mode, as it fires once deployed: its first shot this many seconds after (Fire Pre-Hit Delay), then
         // one each refire. 0 for a deployable whose device has neither.
         float firstFire = 0, refire = 0;

@@ -633,6 +633,17 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (const float share = WidensArea(call, device); share > 0) look.widenedBy[IntOf(device, "DEVICE_ID")] = share;
     }
 
+    // Omen's pool grows from one radius of the fire mode that sets it down to another.
+    void ReadSpread(const Call& call, int type, PieceLook& look) {
+        constexpr int EffectiveRadius = 343, CustomValue1 = 1049;
+        constexpr float RadiusInTable = 20;
+        if (look.name != "TgDeploy_OmenAltfire") return;
+        const std::vector<Json> modes = RowsWith(call, "DATA_SET_DEVICE_MODES", "DEPLOYABLE_ID", type);
+        if (modes.empty()) return;
+        look.firstSpread = ModeValue(modes.front(), EffectiveRadius) / RadiusInTable;
+        look.lastSpread = ModeValue(modes.front(), CustomValue1) / RadiusInTable;
+    }
+
     // Inara's Impasse: the pillar assemblies its class lines up, and the seconds it rises over. False for any other.
     bool ReadWall(const Call& call, const Json& deployable, PieceLook& look) {
         constexpr int CustomValue1 = 1049;
@@ -738,6 +749,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         look.effectOnShape = shield && AddNativeGroup(call, assembly, groups);
         if (look.name == "TgDeploy_Barrage") look.blastLead = 0.2f;
         ReadArea(call, deployable.id, row, look);
+        ReadSpread(call, deployable.id, look);
         // Octavia's field is drawn wider than it acts; Nyx's claw scales only its decals so.
         if (look.name == "TgDeploy_DistortionField") look.radius *= radiusScale;
         Look owner;

@@ -58,21 +58,22 @@ namespace MatchLedger::Decals {
             void Add(const Corner& corner) {
                 if (count < corners.size()) corners[count++] = corner;
             }
-        };
 
-        // Keeps the part of it below `most` along an axis, or above -most.
-        Polygon Below(const Polygon& polygon, std::size_t axis, float sign, float most) {
-            Polygon kept;
-            for (std::size_t i = 0; i < polygon.count; ++i) {
-                const Corner& a = polygon.corners[i];
-                const Corner& b = polygon.corners[(i + 1) % polygon.count];
-                const float beyondA = a.in[axis] * sign - most;
-                const float beyondB = b.in[axis] * sign - most;
-                if (beyondA <= 0) kept.Add(a);
-                if ((beyondA <= 0) != (beyondB <= 0)) kept.Add(Between(a, b, beyondA / (beyondA - beyondB)));
+            // Leaves the part of it below `most` along an axis, or above -most.
+            void CutOff(std::size_t axis, float sign, float most) {
+                const auto beyond = [&](const Corner& corner) { return corner.in[axis] * sign - most; };
+                if (std::none_of(corners.begin(), corners.begin() + count, [&](const Corner& corner) { return beyond(corner) > 0; })) return;
+                const Polygon whole = *this;
+                count = 0;
+                for (std::size_t i = 0; i < whole.count; ++i) {
+                    const Corner& a = whole.corners[i];
+                    const Corner& b = whole.corners[(i + 1) % whole.count];
+                    const float beyondA = beyond(a), beyondB = beyond(b);
+                    if (beyondA <= 0) Add(a);
+                    if ((beyondA <= 0) != (beyondB <= 0)) Add(Between(a, b, beyondA / (beyondA - beyondB)));
+                }
             }
-            return kept;
-        }
+        };
 
         // Whether a decal shows at this age, fading once its effect has stopped (UTgSpecialFx::InitDecalFadeOut).
         bool Shows(const Effects::Decal& decal, const Effects::Placement& placement, std::optional<float>& opacity) {
@@ -83,6 +84,18 @@ namespace MatchLedger::Decals {
             if (stopped >= decal.fadeOut) return false;
             opacity = 1 - stopped / decal.fadeOut;
             return true;
+        }
+
+        // The box's middle plane, for one that isn't cut out of the map.
+        std::vector<EffectLook::ParticleVertex> Square(const Box& box) {
+            constexpr std::array<std::array<float, 2>, 6> Corners{{{-1, -1}, {-1, 1}, {1, 1}, {-1, -1}, {1, 1}, {1, -1}}};
+            const Point at = PointOf(box.at), right = PointOf(box.axes[0]), up = PointOf(box.axes[1]);
+            std::vector<EffectLook::ParticleVertex> out;
+            for (const auto& [across, along] : Corners) {
+                const Point place = at + right * (across * box.half[0]) + up * (along * box.half[1]);
+                out.push_back({{place.x, place.y, place.z}, {0.5f + across / 2, 0.5f - along / 2, 1, 0}, {1, 1, 1, 1}, {1, 1, 1, 1}, {right.x, right.y, right.z}, {-up.x, -up.y, -up.z}, 0});
+            }
+            return out;
         }
     } // namespace
 
@@ -239,7 +252,7 @@ namespace MatchLedger::Decals {
             }
             for (std::size_t axis = 0; axis < 3 && polygon.count; ++axis)
                 for (const float sign : {1.0f, -1.0f})
-                    polygon = Below(polygon, axis, sign, box.half[axis]);
+                    polygon.CutOff(axis, sign, box.half[axis]);
             for (std::size_t c = 2; c < polygon.count; ++c) {
                 add(polygon.corners[0]);
                 add(polygon.corners[c - 1]);
@@ -285,10 +298,8 @@ namespace MatchLedger::Decals {
         return std::exchange(owed_, false);
     }
 
-    const Picture& Layer::Lay(std::span<const Effects::Placement> effects) {
-        picture_.marks.clear();
-        laid_.clear();
-        numbers_.clear();
+    std::span<const Mark> Layer::Lay(std::span<const Effects::Placement> effects) {
+        marks_.clear();
         for (auto& [key, kept] : kept_)
             kept.shown = false;
 
@@ -300,7 +311,7 @@ namespace MatchLedger::Decals {
             if (!Shows(decal, placement, mark.opacity)) continue;
             mark.material = static_cast<int>(placement.relation);
             if (loaded.system->look->materials[static_cast<std::size_t>(mark.material)].shadings[static_cast<std::size_t>(EffectLook::Factory::Decal)] < 0) continue;
-            if (!surfaces_) {
+            if (!decal.flat && !surfaces_) {
                 owed_ = true;
                 continue;
             }
@@ -312,8 +323,9 @@ namespace MatchLedger::Decals {
             Kept& kept = found->second;
             if (added) {
                 const Point right = Cross(PointOf(up), PointOf(forward));
-                kept.vertices = surfaces_->Cut({placement.at, {Vec3{right.x, right.y, right.z}, up, forward}, half}, decal);
-                kept.number = ++cutsMade_;
+                const Box box{placement.at, {Vec3{right.x, right.y, right.z}, up, forward}, half};
+                kept.vertices = decal.flat ? Square(box) : surfaces_->Cut(box, decal);
+                kept.cut = ++cutsMade_;
                 if (!kept.vertices.empty()) {
                     const Point start = PointOf(kept.vertices.front().position);
                     kept.low = kept.high = {start.x, start.y, start.z};
@@ -325,23 +337,13 @@ namespace MatchLedger::Decals {
             if (kept.vertices.empty()) continue;
             mark.system = loaded.system;
             mark.age = placement.age;
+            mark.vertices = kept.vertices;
+            mark.cut = kept.cut;
             mark.low = kept.low;
             mark.high = kept.high;
-            mark.vertexCount = static_cast<std::uint32_t>(kept.vertices.size());
-            if (!picture_.marks.empty()) mark.firstVertex = picture_.marks.back().firstVertex + picture_.marks.back().vertexCount;
-            picture_.marks.push_back(std::move(mark));
-            laid_.push_back(&kept);
-            numbers_.push_back(kept.number);
-        }
-
-        if (numbers_ != lastNumbers_) {
-            picture_.vertices.clear();
-            for (const Kept* kept : laid_)
-                picture_.vertices.insert(picture_.vertices.end(), kept->vertices.begin(), kept->vertices.end());
-            ++picture_.version;
-            std::swap(numbers_, lastNumbers_);
+            marks_.push_back(std::move(mark));
         }
         std::erase_if(kept_, [](const auto& each) { return !each.second.shown; });
-        return picture_;
+        return marks_;
     }
 } // namespace MatchLedger::Decals

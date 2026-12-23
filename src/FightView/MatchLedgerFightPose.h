@@ -231,4 +231,6 @@ namespace MatchLedger::FightPose {
     float StrafeTilt(const Track& track, double time);
     // The last point at or before a moment, or nullptr.
     const TrackRecord* PointAt(const Track& track, double time);
+    // When they last had ground under them up to a moment: that moment itself unless they jump, fall, fly, climb or dash.
+    double LastOnGround(const Track& track, double time);
 } // namespace MatchLedger::FightPose

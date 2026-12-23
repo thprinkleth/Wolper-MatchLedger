@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -242,6 +243,14 @@ namespace MatchLedger::Ui::Detail {
             return normal;
         }
 
+        // The height of the floor no more than a step below a body's feet.
+        std::optional<double> FloorUnder(const Position& body, double feet) {
+            constexpr double Step = 35;
+            const auto world = ShotFlight::WorldCollision();
+            const auto hit = world ? world->Trace(body, {body.x, body.y, body.z - feet - Step}) : std::nullopt;
+            return hit ? std::optional(body.z - (feet + Step) * hit->fraction) : std::nullopt;
+        }
+
     } // namespace
 
     SetOffBombs BombsSetOff(const Snapshot& s, float from, float to) {
@@ -330,6 +339,41 @@ namespace MatchLedger::Ui::Detail {
             placed.relation = shooters[mark->shooter].relation;
             PlaceSystems(std::span(&mark->decal, 1), placed, out);
         }
+    }
+
+    void PlaceDropShadow(const FightView::Actor& actor, const FightPose::Track& track, double moment, bool mayLoad, std::vector<Effects::Placement>& out) {
+        static const Effects::Placed Shadow = [] {
+            Effects::Decal decal;
+            decal.width = decal.height = 150;
+            decal.flat = true;
+            decal.material = decal.friendly = "god_commonassets.materials.fx_player_meshshadow";
+            return Effects::Placed{Effects::InternDecal(decal), 1};
+        }();
+        if (mayLoad) Effects::Request(std::span(&Shadow, 1));
+        const auto model = ChampionAssets::Read(actor.look).model;
+        if (!model) return;
+
+        // As UTgDropShadowDecalComponent::UpdatePosition has it.
+        constexpr double OverFloor = 4;
+        const double feet = model->Feet();
+        double floor = actor.where.z - feet;
+        if (const double stood = FightPose::LastOnGround(track, moment); stood < moment) {
+            // Some dashes keep to the ground, which only the floor right there tells.
+            const bool falls = (FightPose::PointAt(track, moment)->flags & TrackFalling) != 0;
+            if (const auto under = falls ? std::nullopt : FloorUnder(actor.where, feet)) {
+                floor = *under;
+            } else if (const auto then = BodyAt(track, static_cast<float>(stood))) {
+                floor = FloorUnder(then->at, feet).value_or(then->at.z - feet);
+                // Fallen past it, they have it as far under them as it would be over them.
+                floor = (std::min)(floor, 2 * actor.where.z - floor);
+            }
+        }
+
+        Effects::Placement placed;
+        placed.at = EffectVector({actor.where.x, actor.where.y, floor + OverFloor});
+        placed.forward = {0, 0, -1};
+        placed.up = {1, 0, 0};
+        PlaceSystems(std::span(&Shadow, 1), placed, out);
     }
 
 } // namespace MatchLedger::Ui::Detail

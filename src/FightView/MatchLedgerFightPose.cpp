@@ -1641,4 +1641,26 @@ namespace MatchLedger::FightPose {
         return pose;
     }
 
+    double LastOnGround(const Track& track, double time) {
+        const TrackRecord* now = PointAt(track, time);
+        if (!now) return time;
+        const auto& points = track.points;
+        const int index = static_cast<int>(now - points.data()), count = static_cast<int>(points.size());
+        const auto stands = [&](int at) { return !Falling(points[at]) && ((points[at].flags >> TrackPhysicsShift) & TrackPhysicsMask) == 0; };
+        const auto joined = [&](int at) { return at < count && points[at].at - points[at - 1].at <= LongestTrackGap; };
+        if (Falling(*now) && joined(index + 1) && stands(index + 1) && time >= FallAround(points, index, 0, {}).end) return time;
+
+        int stood = index;
+        while (stood >= 0 && !stands(stood))
+            --stood;
+        if (stood < 0) return time;
+        const double left = stood == index ? time : points[stood].at;
+        if (!joined(stood + 1) || !Falling(points[stood + 1])) return left;
+        const FallSpan fall = FallAround(points, stood + 1, 0, {});
+        double began = fall.start;
+        for (std::size_t i = 0; i < fall.riseCount; ++i)
+            if (fall.rises[i].landed <= time) began = fall.rises[i].from;
+        return (std::min)(time, began);
+    }
+
 } // namespace MatchLedger::FightPose
