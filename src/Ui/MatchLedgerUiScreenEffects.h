@@ -20,7 +20,7 @@ namespace MatchLedger::Ui::Detail {
     // What the game's camera (TgPlayerCamera) lays over the view of whoever it goes with: the red of low health, where hits
     // come from and, through their eyes, healing and the effects of statuses.
     void PlaceScreenEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad);
-    // The systems of low health and healing, which play in every match.
-    std::span<const Effects::Placed> VitalsScreenEffects();
+    // The systems of low health, healing and the statuses, which any match can show.
+    std::span<const Effects::Placed> CommonScreenEffects();
 
 } // namespace MatchLedger::Ui::Detail
