@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -473,6 +474,30 @@ namespace MatchLedger::Ui::Detail {
 
     // Socket is the one of the carrier's that `stand` is of, if it is one.
     bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr, const ChampionAssets::MeshSocket* socket = nullptr);
+    // A deployable's effects over the area that the talent and cards its owner took give it.
+    std::vector<Effects::Placed> OverItsArea(std::span<const Effects::Placed> systems, const ChampionAssets::PieceLook& look, const PlayerStreams& owner);
+    // Where a shot stopped on the map.
+    struct MapHit {
+        double at = 0; // By the clock that is showing.
+        Position where;
+        Effects::Vec3 normal;                       // The surface's.
+        Effects::Vec3 way;                          // The shot's there, a unit vector.
+        float distance = 0;                         // From the shooter's eyes.
+        std::uint32_t seed = 0;                     // Its own.
+        Effects::Role role = Effects::Role::Impact; // What it shows there: that or TalentBurst.
+        // Null for none, as what the shooter sees of it.
+        std::shared_ptr<const Effects::ShotEffects> effects, ownEffects;
+    };
+
+    struct MapHits {
+        std::vector<MapHit> hits;
+        bool known = true; // Whether everything they depend on was read and worked out.
+    };
+
+    // The hits on the map of the shots a player fired between two moments. Only of shots that leave marks.
+    MapHits MapHitsOf(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, double from, double to);
+    // The decals that shots left on the map. With `atOnce` all that this moment needs are worked out before it returns.
+    void PlaceMarks(const Snapshot& s, const Fight& fight, double clock, int watching, int viewersTeam, bool atOnce, bool mayLoad, std::vector<Effects::Placement>& out);
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
     // The looks of what the player's ability and support shots put on them for no time (DeviceView::firedGroups), as
     // statuses from each shot.

@@ -10,6 +10,7 @@
 #include <vector>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Assets/MatchLedgerGameShaders.h"
+#include "Assets/MatchLedgerMaterialCurves.h"
 #include "Product/MatchLedgerQuality.h"
 #include "Support/MatchLedgerImage.h"
 
@@ -28,10 +29,11 @@ namespace MatchLedger::EffectLook {
         SubUvDynamic,
         Trail,
         TrailDynamic,
-        Mesh
+        Mesh,
+        Decal // Laid on the map's surfaces.
     };
 
-    inline constexpr std::size_t FactoryCount = 7;
+    inline constexpr std::size_t FactoryCount = 8;
     constexpr std::uint8_t Bit(Factory factory) {
         return static_cast<std::uint8_t>(1u << static_cast<unsigned>(factory));
     }
@@ -47,7 +49,9 @@ namespace MatchLedger::EffectLook {
     // What every particle factory's vertex shader here reads, in engine units and the game's axes.
     struct ParticleVertex {
         float position[3];
-        float uv[4]; // The frame's corner, and the next frame's for a blended sub-image.
+        // The frame's corner, and the next frame's for a blended sub-image. A decal's place in its picture, how squarely it
+        // meets the surface here (0 to 1), and how far into the surface from its middle this is.
+        float uv[4];
         float color[4];
         float dynamic[4];
         float right[3], up[3]; // The quad's own axes, for the material's tangent space.
@@ -70,7 +74,8 @@ namespace MatchLedger::EffectLook {
         int texture = -1; // In Look::textures; -1 binds mid grey.
     };
 
-    // A constant that changes between draws: with the effect's age, or with a mesh particle's own colour or values.
+    // A constant that changes between draws: with the effect's age, with a mesh particle's own colour or values, or as a
+    // decal fades.
     struct Moving {
         std::uint16_t reg = 0;
         std::int8_t lane = -1; // -1 for a whole vector, else the scalar's place in its register.
@@ -89,14 +94,15 @@ namespace MatchLedger::EffectLook {
     };
 
     struct Material {
-        std::array<int, FactoryCount> shadings{-1, -1, -1, -1, -1, -1, -1}; // In Look::shadings.
+        std::array<int, FactoryCount> shadings{-1, -1, -1, -1, -1, -1, -1, -1}; // In Look::shadings.
         Blend blend = Blend::Translucent;
         bool twoSided = false;
         // Read, and no cache the game takes it from holds shaders of its base material, so the game draws nothing of it either.
         bool uncompiled = false;
         std::shared_ptr<const GameShaders::UniformTable> table;
         GameShaders::ParameterValues values;
-        std::string meshColor, meshDynamic; // The table's names for a mesh particle's colour and values, empty when unread.
+        std::string meshColor, meshDynamic;                                // The table's names for a mesh particle's colour and values, empty when unread.
+        std::vector<MaterialCurves::Parameter> agingScalars, agingVectors; // A decal's, which change as it ages.
     };
 
     struct Look {
@@ -110,14 +116,19 @@ namespace MatchLedger::EffectLook {
     struct Wanted {
         std::string material; // As the particle system names it.
         std::uint8_t factories = 0;
-        std::string blend; // The blend mode the tool read for it, which wins over the packages' when given.
+        std::string blend;   // The blend mode the tool read for it, which wins over the packages' when given.
+        std::string package; // The file it lies in where that is another than the system's.
+        // A decal's: the material its row names, of which `material` is a team's version, the file that lies in, and how far
+        // before and behind itself it is drawn, in engine units.
+        std::string rowMaterial, rowPackage;
+        float reach = 0;
     };
 
     // What some materials need of Startup.upk, the package every map loads and generic effects take their materials
     // from. It is obscured in a way only Tempest's tool reads, so this runs on the tool's thread; its tables and
-    // shader caches are read the first time. Null when Startup can't be read.
+    // shader caches are read the first time. Null when Startup can't be read. What `before` holds is in the answer too.
     struct Fetched;
-    std::shared_ptr<const Fetched> Prefetch(const GameFiles::Call& call, const std::string& homePackage, const std::vector<std::string>& materials, int materialQuality);
+    std::shared_ptr<const Fetched> Prefetch(const GameFiles::Call& call, const std::string& homePackage, const std::vector<std::string>& materials, int materialQuality, const std::shared_ptr<const Fetched>& before = nullptr);
     // Reads on this thread, any but the tool's, its images as textures gives and its shaders at the material quality
     // (PackageObjects::ReadMaterial's). Null when the package can't be read at all.
     std::shared_ptr<const Look> Read(const std::string& package, const std::vector<Wanted>& wanted, std::shared_ptr<const Fetched> startup, const Quality::TextureSizing& textures, int materialQuality);
@@ -127,4 +138,7 @@ namespace MatchLedger::EffectLook {
     // Buffer 0 for a draw at the effect's age. meshColor and meshDynamic are a mesh particle's own, or null.
     // scratch keeps its allocations between calls.
     void Constants(const Material& material, const Shading& shading, float age, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out);
+    // Buffer 0 for a decal laid `age` seconds ago, as the game's clock stands at `seconds`. `opacity` is what fades it when
+    // its effect stops (the material's Alpha), null for what the material has it at.
+    void DecalConstants(const Material& material, const Shading& shading, float seconds, float age, const float* opacity, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out);
 } // namespace MatchLedger::EffectLook

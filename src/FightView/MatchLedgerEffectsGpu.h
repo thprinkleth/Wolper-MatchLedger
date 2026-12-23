@@ -15,6 +15,11 @@
 #include <vector>
 #include "FightView/MatchLedgerEffects.h"
 
+namespace MatchLedger::Decals {
+    struct Mark;
+    struct Picture;
+} // namespace MatchLedger::Decals
+
 // Draws a moment of the game's particle effects into the fight view's target. A material whose compiled shader was read
 // (EffectLook) draws with the game's own pixel shader into the linear view, blended as the game blends it. Any other is
 // drawn the plain way: its image taken as a mask (see Effects' loader) coloured by the particle's and the material's
@@ -54,6 +59,9 @@ namespace MatchLedger::EffectsGpu {
         // for as long as their images, meshes and shaders stay on the GPU. A system's are made the first time a draw has it,
         // and until they are whole the draw leaves it out, as one still being read. Leaves the encoded target and depth bound.
         void Draw(const Effects::Frame& frame, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets);
+        // Draws the decals of a picture onto the map in the linear target, as the game's clock stands at `seconds`. One whose
+        // system isn't whole yet is left out, as Draw does. Leaves the linear target and depth bound.
+        void DrawDecals(const Decals::Picture& picture, const View& view, const Targets& targets, float seconds);
         // Before each draw. Without a worker, makes what the draws wait for here, a few objects at a time within the budget.
         // True when a system left out of a draw is whole now, or the shaders a draw waited for are ready.
         bool MakeWaiting(std::chrono::steady_clock::duration budget);
@@ -138,6 +146,11 @@ namespace MatchLedger::EffectsGpu {
         // The material's shading for this factory, when the game's shaders draw it here.
         int GameShading(const Effects::System& system, int material, EffectLook::Factory factory) const;
         bool BindGame(const Effects::System& system, int material, int shading, float age, const std::array<float, 3>& ambient, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic);
+        // Everything of a shading but its constants (buffer 0).
+        bool BindShading(const Effects::System& system, const EffectLook::Material& lookMaterial, int shading, float seconds);
+        bool BindConstants(const std::vector<std::array<float, 4>>& constants);
+        // What the game's shaders read of the view, with everything `nearer` toward the eye in depth.
+        void SetCamera(const View& view, float nearer);
         void DrawGameQuads(const Step& step, const std::array<float, 3>& ambient);
         void DrawGameMeshes(const Effects::Frame& frame, const Effects::Batch& batch, const std::shared_ptr<const Effects::System>& system, const View& view, bool solid);
         // The pixels this draw's quads and meshes can cover; empty when there are none.
@@ -147,6 +160,8 @@ namespace MatchLedger::EffectsGpu {
         bool CopyIntoFloat(const Targets& targets, const D3D11_RECT& within);
         void CopyBack(const Targets& targets, const D3D11_RECT& within);
         void CopyPicture(ID3D11ShaderResourceView* from, ID3D11RenderTargetView* to, const D3D11_RECT& within);
+        // The same where the decals seen lie and nowhere else: marks strewn over the screen would otherwise cost all of it.
+        void CopyUnderDecals(ID3D11ShaderResourceView* from, ID3D11RenderTargetView* to, ID3D11DepthStencilView* depth);
         void UseTarget(bool linear);
         ID3D11SamplerState* SamplerFor(const StoredImage* image) const;
 
@@ -180,6 +195,14 @@ namespace MatchLedger::EffectsGpu {
         std::vector<std::size_t> order_;
         std::vector<std::array<float, 4>> constantScratch_;
         GameShaders::ParameterValues parameterScratch_;
+        Microsoft::WRL::ComPtr<ID3D11VertexShader> decalVs_;
+        Microsoft::WRL::ComPtr<ID3D11InputLayout> decalLayout_;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> decalVertices_;
+        UINT decalCapacity_ = 0;
+        std::uint64_t decalsUploaded_ = 0; // The version of the picture whose vertices these are.
+        std::vector<const Decals::Mark*> decalsSeen_;
+        std::vector<std::array<float, 4>> decalConstants_;
+        GameShaders::ParameterValues decalParameters_;
         const Targets* targets_ = nullptr;
         ID3D11ShaderResourceView* depthForFrame_ = nullptr;
         int boundTarget_ = -1;

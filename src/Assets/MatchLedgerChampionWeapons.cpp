@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -195,6 +196,13 @@ namespace MatchLedger::ChampionAssets::Detail {
         return flight;
     }
 
+    // The display groups whose decals a shot can leave on the map.
+    constexpr std::string_view WallGroup = "projectileexplosionhitwall";
+    constexpr std::string_view PlainWallGroup = "projectileexplosionhitwall_b";
+    constexpr std::string_view FireSpitGroup = "loogie_impact";
+    constexpr std::string_view PyromaniaGroup = "imanipyromaniaexplosion";
+    constexpr std::string_view GenericGroup = "generic1";
+
     // The particle systems an assembly shows, by role, from its effect rows' display groups. Of several rows for one
     // role, the first with a system, as the game's FxGet takes one for a tracer or an impact. The groups it turns on
     // whole (FxActivateGroup: Fire, FireLoop, WhileFiring, AlwaysOn) show every row of the fire mode at once.
@@ -222,6 +230,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                                                                                 {"whilefiring", Effects::Role::Loop}};
         static const std::map<std::string, Effects::Role, std::less<>> PlainImpactRoles = {{"projectileexplosionhitwall_b", Effects::Role::Impact}, {"projectileexplosionhittarget_b", Effects::Role::Hit}};
         constexpr std::string_view Lettered = "tracerbeam", Numbered = "firemode";
+        constexpr std::array MarkGroups = {WallGroup, PlainWallGroup, FireSpitGroup, PyromaniaGroup, GenericGroup};
         AssemblyEffects found;
         const Json row = assembly ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly) : Json();
         if (!row.is_object()) return found;
@@ -257,6 +266,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                                (ultimateNumbered && found.ultimateFlashes.contains(number)) || (generic && found.generic1);
             if (!known || taken || !IntOf(effect, "FX_ID")) continue;
             const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")));
+            const bool slotted = scripted || IntOf(effect, "SLOT_VALUE_ID") == slotValue;
+            if (std::ranges::find(MarkGroups, name) != MarkGroups.end() && !found.marks.contains(name)) found.marks[name] = {DecalRowsOf(call, special), slotted};
             AssemblyEffects::Row read;
             const bool loops = role != Roles.end() && role->second == Effects::Role::Loop;
             for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
@@ -269,7 +280,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (read.systems.empty() && read.screen.empty()) continue;
             read.socket = nameOf(IntOf(effect, "SOCKET_RES_ID"));
             if (const auto mode = effect.find("DISPLAY_MODE"); mode != effect.end() && mode->is_number()) read.mode = mode->get<int>();
-            read.slotted = scripted || IntOf(effect, "SLOT_VALUE_ID") == slotValue;
+            read.slotted = slotted;
             read.flies = !scripted && name == "tracer";
             if (whole) {
                 found.whole[role->second].push_back(read);
@@ -310,14 +321,22 @@ namespace MatchLedger::ChampionAssets::Detail {
     };
 
     // What a projectile's class changes about the rows it shows: its _B hit and wall rows in place of the others, and
-    // Generic1 as it flies.
+    // Generic1 as it flies. A class with extra colliders lays Generic1's decal beside its wall row's
+    // (TgProj_ExtraColliders.PlayHitWallExplosionFX).
     struct ProjectileRows {
         bool plainImpacts = false, genericFlies = false;
+        bool genericMarks = false;
+    };
+
+    // How a shot's decal is laid (Effects::ShotMark).
+    struct Laying {
+        float turnedBy = 180;
+        float sizedAt = 0;
     };
 
     // With `ultimate`, as Kinessa's form picks while her ultimate is in use: the tracer two letters on (C, D), the numbered
     // flash's _B and the _B impacts.
-    ModeLook LookOfMode(const AssemblyEffects& weapon, const AssemblyEffects& projectile, bool flies, std::size_t modeIndex, bool firstPerson, ProjectileRows classRows = {}, bool ultimate = false) {
+    ModeLook LookOfMode(const AssemblyEffects& weapon, const AssemblyEffects& projectile, bool flies, std::size_t modeIndex, bool firstPerson, ProjectileRows classRows, Laying weaponMarks, bool ultimate = false) {
         ModeLook look;
         auto effects = std::make_shared<Effects::ShotEffects>();
         const auto take = [&](const AssemblyEffects& from, Effects::Role role) -> const AssemblyEffects::Row* {
@@ -387,11 +406,26 @@ namespace MatchLedger::ChampionAssets::Detail {
         // A weapon with only one of the two rows starts both at that one's socket.
         if (look.sockets.tracer.empty()) look.sockets.tracer = look.sockets.muzzle;
         if (look.sockets.muzzle.empty()) look.sockets.muzzle = look.sockets.tracer;
-        for (const auto& role : effects->roles)
-            if (!role.empty()) {
-                look.effects = std::move(effects);
-                break;
-            }
+
+        const auto takeMarks = [&](const AssemblyEffects& from, std::string_view group, Effects::Role role, Laying laid) {
+            const auto row = from.marks.find(group);
+            if (row == from.marks.end()) return;
+            for (const Effects::Decal& decal : row->second.decals)
+                if (decal.lifetime > 0) effects->marks.push_back({role, {Effects::InternDecal(decal), 1}, decal.lifetime, laid.turnedBy, laid.sizedAt});
+        };
+        if (flies) {
+            constexpr Laying AnyWay{};
+            constexpr Laying AlongTheWay{5};
+            takeMarks(projectile, classRows.plainImpacts ? PlainWallGroup : WallGroup, Effects::Role::Impact, AnyWay);
+            takeMarks(projectile, FireSpitGroup, Effects::Role::Extra, AnyWay);
+            takeMarks(projectile, PyromaniaGroup, Effects::Role::TalentBurst, AnyWay);
+            if (classRows.genericMarks) takeMarks(projectile, GenericGroup, Effects::Role::Impact, AlongTheWay);
+        } else {
+            takeMarks(weapon, ultimate ? PlainWallGroup : WallGroup, Effects::Role::Impact, weaponMarks);
+        }
+
+        const bool shows = !effects->marks.empty() || std::ranges::any_of(effects->roles, [](const auto& systems) { return !systems.empty(); });
+        if (shows) look.effects = std::move(effects);
         return look;
     }
 
@@ -438,10 +472,13 @@ namespace MatchLedger::ChampionAssets::Detail {
     // What a device's own class says of where its shots start: TgDevice.m_vProjectileSpawnOffset, the second hand's
     // for a class that fires each in turn (TgDevice_DualWield.FireAmmunition), and whether its weapon actor draws a
     // tracer from every socket at once (m_nNumTracersPerShot, Koga's two guns) and keeps its loop's beam on whoever was hit.
+    // And how that actor lays the decal of an instant shot: the gashes of Terminus's axe lie the way it swung, and Ash's
+    // burst scars a wall that way too, the wider the further off it is (their weapon actors' PlayInstantHitImpactEffects).
     struct DeviceStart {
         std::optional<std::array<float, 3>> launch, otherLaunch;
         bool bothAtOnce = false;
         bool loopStaysOnHit = false;
+        Laying marks;
     };
 
     DeviceStart ReadDeviceStart(const Call& call, int deviceClass) {
@@ -458,8 +495,13 @@ namespace MatchLedger::ChampionAssets::Detail {
         const std::string actorClass = path.substr(path.rfind('.') + 1);
         start.loopStaysOnHit = Lower(actorClass) == "tgweaponmeshactor_orb" || Lower(actorClass) == "tgweaponmeshactor_yinginhand";
         try {
-            const ClassValues ofActor = ReadDefaultsOfClass(call, actorClass, {"m_nnumtracerspershot"});
+            std::vector<std::string> actorChain;
+            const ClassValues ofActor = ReadDefaultsOfClass(call, actorClass, {"m_nnumtracerspershot"}, &actorChain);
             start.bothAtOnce = NumberIn(ofActor, "m_nnumtracerspershot", 1) > 1;
+            const auto actorIs = [&actorChain](std::string_view name) { return std::ranges::find(actorChain, name) != actorChain.end(); };
+            constexpr float BurstReach = 40 * 16;
+            if (actorIs("tgweaponmeshactor_flakinhand")) start.marks = {0, BurstReach};
+            if (actorIs("tgweaponmeshactor_lazarusinhand")) start.marks = {0};
         } catch (const std::exception&) {
             // One tracer a shot, as every other weapon.
         }
@@ -531,6 +573,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (const auto row = effects.roles.find(role); row != effects.roles.end() && !row->second.slotted) effects.roles.erase(row);
             std::erase_if(effects.modeTracers, [](const auto& each) { return !each.second.slotted; });
             std::erase_if(effects.plainImpacts, [](const auto& each) { return !each.second.slotted; });
+            std::erase_if(effects.marks, [](const auto& each) { return !each.second.slotted; });
             return effects;
         };
 
@@ -563,7 +606,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             return *tracerProjectileSpeed;
         };
 
-        const auto lookOf = [&](ShotStyle& style, bool flies, const Json& projectile, std::size_t modeIndex, ProjectileRows classRows = {}) {
+        const auto lookOf = [&](ShotStyle& style, bool flies, const Json& projectile, std::size_t modeIndex, ProjectileRows classRows, Laying weaponMarks) {
             try {
                 if (!weaponEffects) weaponEffects = EffectsOfAssembly(call, IntOf(shownOn, ThirdPersonModel), 1, groupNames, swaps, slotValue, scriptTracer);
                 if (!ownWeaponEffects) ownWeaponEffects = EffectsOfAssembly(call, IntOf(shownOn, FirstPersonModel), 1, groupNames, swaps, slotValue, scriptTracer);
@@ -572,12 +615,13 @@ namespace MatchLedger::ChampionAssets::Detail {
                 const AssemblyEffects& ofProjectile = assembly ? projectileEffects[assembly] : AssemblyEffects{};
                 const bool slotted = slottedHitsOnly && !flies;
                 const AssemblyEffects weaponShown = slotted ? withSlottedHits(*weaponEffects) : *weaponEffects;
-                ModeLook look = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows);
+                ModeLook look = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks);
                 style.effects = std::move(look.effects);
                 style.sockets = std::move(look.sockets);
                 style.moreRows = std::move(look.moreRows);
                 style.tracerSpeed = look.tracerFlies ? tracerSpeed() : 0;
-                // What the first-person model lacks, the shooter sees as everyone does.
+                // What the first-person model lacks, the shooter sees as everyone does, but for the marks: the game asks that
+                // model alone for them (TgWeaponMeshActor.GetMeshFx).
                 AssemblyEffects own = slotted ? withSlottedHits(*ownWeaponEffects) : *ownWeaponEffects;
                 const bool hasOwn = !own.roles.empty() || !own.modeTracers.empty() || !own.modeFlashes.empty();
                 for (const auto& [role, row] : weaponShown.roles)
@@ -586,14 +630,14 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!own.roles.contains(Effects::Role::Tracer))
                     for (const auto& [letter, row] : weaponShown.modeTracers)
                         own.modeTracers.try_emplace(letter, row);
-                look = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows);
+                look = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks);
                 if (hasOwn) style.ownEffects = std::move(look.effects);
                 style.ownTracerSpeed = look.tracerFlies ? tracerSpeed() : 0;
                 style.ownSockets = std::move(look.sockets);
                 style.ownMoreRows = std::move(look.moreRows);
                 if (ultimateSwaps) {
-                    style.ultimateEffects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, true).effects;
-                    if (hasOwn) style.ownUltimateEffects = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, true).effects;
+                    style.ultimateEffects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks, true).effects;
+                    if (hasOwn) style.ownUltimateEffects = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks, true).effects;
                 }
                 if (healingArrows && !flies) {
                     style.tracerFromHealed = true;
@@ -666,6 +710,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 classRows.plainImpacts = (OfClass(projectileClass, "tgproj_flakrocket") || OfClass(projectileClass, "tgproj_willoinhand")) && !(style.ballistics.radius > 0);
                 if (classRows.plainImpacts) style.ballistics.explodesAtRange = false;
                 classRows.genericFlies = OfClass(projectileClass, "tgproj_furiaq");
+                classRows.genericMarks = OfClass(projectileClass, "tgproj_extracolliders");
                 // Pyre Strike starts on the ground where the shot is recorded and runs level the way Furia faces
                 // (TgDevice_FuriaQ's native targeting aim); flown from her eyes it went straight down and lay flat.
                 if (classRows.genericFlies) style.ballistics.hugsGround = true;
@@ -673,7 +718,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.bounceEffectSpeed = NumberIn(projectileClass, "m_fspeedtoactivatebouncefx", style.bounceEffectSpeed);
                 style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb");
                 style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
-                lookOf(style, true, projectile, styles.size(), classRows);
+                lookOf(style, true, projectile, styles.size(), classRows, {});
                 style.chain = static_cast<int>(NumberIn(form, "m_nchainmeshid", 0));
                 if (style.chain) style.chainSocket = NameIn(form, "m_chainsocket");
                 style.burst = burst;
@@ -682,7 +727,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (range > LongestMelee) style.kind = ShotKind::Line;
                 style.ballistics.range = range * UnitsPerTableUnit;
                 style.ballistics.speed = speed;
-                lookOf(style, false, Json(), styles.size());
+                lookOf(style, false, Json(), styles.size(), {}, start.marks);
                 if (const auto shots = properties.find(ShotsPerFire); shots != properties.end() && shots->second > 1) {
                     style.pellets = std::clamp(static_cast<int>(std::lround(shots->second)), 1, static_cast<int>(MostPellets));
                     if (const auto accuracy = properties.find(AccuracyProperty); accuracy != properties.end()) style.spread.accuracy = accuracy->second;

@@ -144,6 +144,8 @@ namespace MatchLedger::GameShaders {
         // the w of its ambient colour.
         std::uint16_t upperSkyBase = 0, lowerSkyBase = 0;
         bool lit = true; // False for a skinned shader with no light, which has neither.
+        // Where a decal's shader reads how far before and behind the decal it still draws, in game units.
+        std::optional<std::uint16_t> decalPlanesBase;
     };
 
     struct MaterialMap {
@@ -158,6 +160,8 @@ namespace MatchLedger::GameShaders {
         std::optional<PixelShader> skinnedSkyShader;
         // For the skinned mesh vertex factory with no light, as an unlit effect material laid over a model is compiled.
         std::optional<PixelShader> unlitSkinnedShader;
+        // Unlit, for the vertex factory that projects a decal onto a static mesh.
+        std::optional<PixelShader> decalShader;
     };
 
     // What the engine finds a material's compiled shaders by: its base material's id and the values of its static

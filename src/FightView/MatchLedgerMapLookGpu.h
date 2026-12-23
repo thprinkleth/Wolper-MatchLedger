@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -73,7 +74,8 @@ namespace MatchLedger::MapLookGpu {
         // Draws the map and its after-effects into cleared targets, and leaves the encoded view bound
         // with the depth. Binds whatever it needs, so the caller's own bindings have to be set again.
         // Materials that move with the time show these seconds on the replay's clock.
-        void Draw(const View& view, const Targets& targets, float seconds);
+        // onSolid draws what lies on the solid map, under its fog and what of it is see-through, into the targets bound then.
+        void Draw(const View& view, const Targets& targets, float seconds, const std::function<void()>& onSolid = {});
         // How the next Draw recolours the meshes of each point given, and those of any other as nobody's.
         void ShowCaptures(std::span<const CaptureState> states);
         // The team the next Draw's team-coloured meshes are seen by, 0 for the colours the map gives them.
