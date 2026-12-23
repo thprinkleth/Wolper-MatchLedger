@@ -742,7 +742,8 @@ namespace MatchLedger::Effects::Detail {
                 const Json& lod = lods->at(0);
                 const Json& own = Properties(Child(source, "props"));
                 const Json& required = Properties(Child(lod, "required"));
-                if (!Flag(Field(required, "benabled"), true)) return;
+                // The engine asks the level alone whether it is on (UParticleSystemComponent::Tick), whatever its modules' own switches say.
+                if (!Flag(Field(Properties(Child(lod, "props")), "benabled"), true)) return;
                 Emitter emitter;
                 const std::string name = TextValue(Field(own, "emittername"));
                 if (Has(name, "behind")) return;
@@ -809,10 +810,7 @@ namespace MatchLedger::Effects::Detail {
                 emitter.facing = Has(alignment, "velocity") ? Facing::Velocity : Has(alignment, "rectangle") ? Facing::Rectangle : Facing::Camera;
                 emitter.rectangle = emitter.facing != Facing::Camera;
                 emitter.meshFacesVelocity = emitter.facing == Facing::Velocity;
-                // A spawn module switched off spawns nothing, and one told not to process its bursts makes none.
-                static const Json noSpawn = Json::array();
-                const Json& spawnModule = Properties(Child(lod, "spawn"));
-                const Json& spawn = Flag(Field(spawnModule, "benabled"), true) ? spawnModule : noSpawn;
+                const Json& spawn = Properties(Child(lod, "spawn"));
                 emitter.rate = CurveIn(spawn, "rate");
                 if (!emitter.rate.Present()) emitter.rate = CurveIn(required, "spawnrate");
                 emitter.rateScale = CurveIn(spawn, "ratescale");
@@ -824,7 +822,8 @@ namespace MatchLedger::Effects::Detail {
                     for (float& value : emitter.rate.values)
                         value *= detailScale;
                 }
-                for (const auto& burst : Flag(Field(spawn, "bprocessburstlist"), true) ? Members(Field(spawn, "burstlist")) : noSpawn) {
+                static const Json none = Json::array();
+                for (const auto& burst : Flag(Field(spawn, "bprocessburstlist"), true) ? Members(Field(spawn, "burstlist")) : none) {
                     const Json& members = Members(&burst);
                     emitter.bursts.push_back({static_cast<int>(Number(Field(members, "count"), 0)), static_cast<int>(Number(Field(members, "countlow"), -1)), Number(Field(members, "time"), 0)});
                 }
