@@ -152,6 +152,11 @@ namespace MatchLedger::ChampionAssets::Detail {
             flight.elements = std::clamp(static_cast<int>(std::lround(property(ShotsPerFire))), 1, MostElements);
             flight.fanDegrees = NumberIn(values, "m_fprojectileelementfanangle", 0);
         }
+        // The poppy bomb that a talent throws (Jolt) turns into nothing and goes off as it lands.
+        if (const int deployable = IntOf(projectile, "SPAWN_DEPLOYABLE_ID")) {
+            flight.setOffBySlot = OfClass(values, "tgproj_bombkingstickybomb") ? StickyBombSetOffBySlot : OfClass(values, "tgproj_poppybomb") ? PoppyBombSetOffBySlot : std::uint8_t{0};
+            if (flight.setOffBySlot) flight.becomes = deployable;
+        }
 
         const auto physics = values.find("physics");
         const bool falling = physics != values.end() && physics->second.is_string() && Lower(physics->second.get<std::string>()).find("falling") != std::string::npos;
@@ -322,10 +327,12 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // What a projectile's class changes about the rows it shows: its _B hit and wall rows in place of the others, and
     // Generic1 as it flies. A class with extra colliders lays Generic1's decal beside its wall row's
-    // (TgProj_ExtraColliders.PlayHitWallExplosionFX).
+    // (TgProj_ExtraColliders.PlayHitWallExplosionFX). A bomb its owner sets off (Ballistics::setOffBySlot) shows nothing where
+    // it lands, and Generic1, or without one its wall row, as it goes off.
     struct ProjectileRows {
         bool plainImpacts = false, genericFlies = false;
         bool genericMarks = false;
+        bool setOff = false;
     };
 
     // How a shot's decal is laid (Effects::ShotMark).
@@ -393,7 +400,14 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (role == Effects::Role::Tracer) tracer = taken;
             if (role == Effects::Role::Flight && !taken && classRows.genericFlies && projectile.generic1) effects->roles[static_cast<std::size_t>(role)] = projectile.generic1->systems;
         }
-        if (flies && !classRows.genericFlies && projectile.generic1) effects->roles[static_cast<std::size_t>(Effects::Role::Blast)] = projectile.generic1->systems;
+        if (classRows.setOff) {
+            auto& landing = effects->roles[static_cast<std::size_t>(Effects::Role::Impact)];
+            effects->roles[static_cast<std::size_t>(Effects::Role::Detonated)] = projectile.generic1 ? projectile.generic1->systems : landing;
+            effects->roles[static_cast<std::size_t>(Effects::Role::Hit)].clear();
+            landing.clear();
+        } else if (flies && !classRows.genericFlies && projectile.generic1) {
+            effects->roles[static_cast<std::size_t>(Effects::Role::Blast)] = projectile.generic1->systems;
+        }
         if (!flies && !tracer && !weapon.modeTracers.empty()) {
             const auto letter = weapon.modeTracers.find(static_cast<char>((ultimate ? 'c' : 'a') + (std::min)(modeIndex, std::size_t{23})));
             tracer = letter != weapon.modeTracers.end() ? &letter->second : &weapon.modeTracers.begin()->second;
@@ -416,10 +430,11 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (flies) {
             constexpr Laying AnyWay{};
             constexpr Laying AlongTheWay{5};
-            takeMarks(projectile, classRows.plainImpacts ? PlainWallGroup : WallGroup, Effects::Role::Impact, AnyWay);
+            takeMarks(projectile, classRows.plainImpacts ? PlainWallGroup : WallGroup, classRows.setOff ? Effects::Role::Detonated : Effects::Role::Impact, AnyWay);
             takeMarks(projectile, FireSpitGroup, Effects::Role::Extra, AnyWay);
             takeMarks(projectile, PyromaniaGroup, Effects::Role::TalentBurst, AnyWay);
             if (classRows.genericMarks) takeMarks(projectile, GenericGroup, Effects::Role::Impact, AlongTheWay);
+            if (classRows.setOff) takeMarks(projectile, GenericGroup, Effects::Role::Detonated, AnyWay);
         } else {
             takeMarks(weapon, ultimate ? PlainWallGroup : WallGroup, Effects::Role::Impact, weaponMarks);
         }
@@ -704,12 +719,13 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (classRows.plainImpacts) style.ballistics.explodesAtRange = false;
                 classRows.genericFlies = OfClass(projectileClass, "tgproj_furiaq");
                 classRows.genericMarks = OfClass(projectileClass, "tgproj_extracolliders");
+                classRows.setOff = style.ballistics.becomes != 0;
                 // Pyre Strike starts on the ground where the shot is recorded and runs level the way Furia faces
                 // (TgDevice_FuriaQ's native targeting aim); flown from her eyes it went straight down and lay flat.
                 if (classRows.genericFlies) style.ballistics.hugsGround = true;
                 style.grenade = OfClass(projectileClass, "tgproj_freegrenade");
                 style.bounceEffectSpeed = NumberIn(projectileClass, "m_fspeedtoactivatebouncefx", style.bounceEffectSpeed);
-                style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb");
+                style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb") || classRows.setOff;
                 style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
                 lookOf(style, true, projectile, styles.size(), classRows, {});
                 style.chain = static_cast<int>(NumberIn(form, "m_nchainmeshid", 0));

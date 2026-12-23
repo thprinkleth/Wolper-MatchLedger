@@ -67,6 +67,10 @@ namespace MatchLedger::ShotFlight {
         // class's m_fProjectileElementFanAngle): Raum's stomp is five crescents.
         int elements = 1;
         float fanDegrees = 0;
+        // A bomb goes off when its owner presses the key of this slot, in the air or as the deployable it became where it stuck
+        // (the row's SPAWN_DEPLOYABLE_ID): Bomb King's. Both 0 for any other.
+        std::uint8_t setOffBySlot = 0;
+        int becomes = 0;
         bool operator==(const Ballistics&) const = default;
     };
 
@@ -94,7 +98,8 @@ namespace MatchLedger::ShotFlight {
         Range,  // Gone at its range or the longest flight, with nothing hit. Its normal faces back along the flight.
         World,  // On a surface of the map.
         Player, // On a player.
-        Rest    // Came to rest and went off after lying there.
+        Rest,   // Came to rest and went off after lying there.
+        Placed  // Turned into what it becomes where it stuck (Ballistics::becomes), which the recording's lists hold from there on.
     };
 
     struct Flight {
@@ -104,8 +109,9 @@ namespace MatchLedger::ShotFlight {
         Position stop;
         std::array<float, 3> normal{0, 0, 1}; // Of what it hit, facing back toward where it came from.
         bool recorded = false;                // The stop came from the recording, not a trace.
-        float landed = -1;                    // When a land timer started on the floor, -1 for none.
-        // Something else set it off where it was: the server's special explosion, as Drogoz's rocket sets off Fire Spit.
+        float landed = -1;                    // When a land timer started on the floor or a bomb stuck, -1 for none.
+        // Something else set it off where it was: the server's special explosion, as Drogoz's rocket sets off Fire Spit, or its
+        // owner (Ballistics::setOffBySlot).
         bool detonated = false;
         // The projectile row the server spawned, from the ring, 0 where it holds no spawn of the shot. A device's script may
         // throw another than its mode's, as Sha Lin's bow throws Crippling Arrow's while it is loaded.
@@ -215,6 +221,13 @@ namespace MatchLedger::ShotFlight {
     // The flight once worked out, else null and asks for it. A flight found before the map was ready is
     // worked out again once it is. Presentation thread.
     std::shared_ptr<const Flight> Find(const Shot& shot);
+
+    // A deployable's actor as the recording has it at a moment, or first after that: a list can name one before its actor
+    // reaches the recording player's game. Null where that never came.
+    const PieceRecord* ActorOf(const Streams& streams, std::int32_t id, float at);
+    // When the owner of a bomb that one of the recording's lists names set it off, if by a moment: their first press of
+    // that slot's key (Ballistics::setOffBySlot) since it stuck.
+    std::optional<float> SetOffAt(const Streams& streams, const ListIndexRecord& list, const DeployableRecord& bomb, std::uint8_t slot, float until);
     // Forgets every flight and the map.
     void Release();
 } // namespace MatchLedger::ShotFlight

@@ -440,6 +440,8 @@ namespace MatchLedger::ChampionAssets {
         // once it has deployed (its device's Custom Value 1). 0 for any other deployable.
         int wallMiddle = 0, wallEnd = 0;
         float wallRiseSeconds = 0;
+        // A bomb that lies where it stuck until its owner presses the key of this slot (ShotFlight::SetOffAt), 0 for any other.
+        std::uint8_t setOffBySlot = 0;
     };
 
     // The parameters by which a deployable's script hands its systems the radius it acts in (TgDeployable.ScaleFXList), which

@@ -169,6 +169,15 @@ namespace MatchLedger::Ui::Detail {
                         if (!alike) AddMarks(hit, own, shooter, Mark::SeenBy::Shooter, marks);
                     }
                 }
+
+                const SetOffBombs setOff = BombsSetOff(s, static_cast<float>(static_cast<double>(number) * Seconds), static_cast<float>(static_cast<double>(number + 1) * Seconds));
+                known &= setOff.known;
+                for (const SetOffBomb& bomb : setOff.bombs) {
+                    MapHit hit{bomb.at, bomb.where, bomb.normal, {-bomb.normal.x, -bomb.normal.y, -bomb.normal.z}};
+                    hit.seed = static_cast<std::uint32_t>(bomb.id);
+                    hit.role = Effects::Role::Detonated;
+                    AddMarks(hit, MarksIn(bomb.effects), bomb.owner, Mark::SeenBy::Everyone, marks);
+                }
                 return marks;
             }
 
@@ -201,7 +210,68 @@ namespace MatchLedger::Ui::Detail {
             return kept.marks;
         }
 
+        // The effects of the shot that a bomb came from: its owner's newest before a moment that turns into one of its kind.
+        // Null for none of theirs that is read.
+        std::shared_ptr<const Effects::ShotEffects> EffectsOfThrown(const Snapshot& s, std::uint8_t owner, int bomb, float before, bool& known) {
+            const Player* player = PlayerById(s, PlayerOfSlot(s, owner));
+            if (!player) return nullptr;
+            const ChampionAssets::Look look = LookOf(*player);
+            const auto shots = Window(s.streams->Of(owner).shots.View(), 0.0f, before);
+            for (auto shot = shots.rbegin(); shot != shots.rend(); ++shot) {
+                const auto style = ChampionAssets::ReadShotStyle(shot->device, shot->mode, look);
+                known &= style->kind != ChampionAssets::ShotKind::Unknown;
+                if (style->ballistics.becomes == bomb) return style->effects;
+            }
+            return nullptr;
+        }
+
+        // Which way the map's surface faces that something lies against, up where there is none.
+        Effects::Vec3 SurfaceBehind(const Position& at) {
+            constexpr double Reach = 40;
+            constexpr std::array<Position, 6> Ways{{{0, 0, -1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}}};
+            Effects::Vec3 normal{0, 0, 1};
+            const auto world = ShotFlight::WorldCollision();
+            if (!world) return normal;
+            float nearest = 1;
+            for (const Position& way : Ways) {
+                const auto hit = world->Trace(at, {at.x + way.x * Reach, at.y + way.y * Reach, at.z + way.z * Reach});
+                if (!hit || hit->fraction >= nearest) continue;
+                nearest = hit->fraction;
+                normal = {hit->normal[0], hit->normal[1], hit->normal[2]};
+            }
+            return normal;
+        }
+
     } // namespace
+
+    SetOffBombs BombsSetOff(const Snapshot& s, float from, float to) {
+        constexpr float ListsLag = 1; // Behind what they list.
+        SetOffBombs found;
+        const Streams& streams = *s.streams;
+        const auto index = streams.DeployableIndex().View();
+        for (const FlashRecord& press : Window(streams.Flash().View(), from, to)) {
+            if (press.at >= to || press.code != static_cast<std::uint8_t>(EventCode::Start) || !IsAbilityEquipSlot(press.slot)) continue;
+            const ListIndexRecord* last = LastAt(index, press.at);
+            for (const ListIndexRecord& list : Window(index, last ? last->at : press.at, press.at + ListsLag))
+                for (const DeployableRecord& entry : ListAt(index, streams.Deployables().View(), list.at)) {
+                    if (entry.owner != press.player || entry.flags & DeployableDestroyed || std::ranges::any_of(found.bombs, [&entry](const SetOffBomb& bomb) { return bomb.id == entry.id; })) continue;
+                    const auto look = ChampionAssets::ReadDeployable(entry.type);
+                    found.known &= look != nullptr;
+                    if (!look || look->setOffBySlot != press.slot || ShotFlight::SetOffAt(streams, list, entry, press.slot, press.at) != press.at) continue;
+
+                    SetOffBomb bomb{press.at, entry.id, entry.owner, {entry.x, entry.y, entry.z}};
+                    if (const PieceRecord* actor = ShotFlight::ActorOf(streams, entry.id, press.at)) {
+                        bomb.where = {actor->x, actor->y, actor->z};
+                        bomb.normal = Facing(actor->yaw, actor->pitch);
+                    } else {
+                        bomb.normal = SurfaceBehind(bomb.where);
+                    }
+                    bomb.effects = EffectsOfThrown(s, entry.owner, entry.type, press.at, found.known);
+                    if (bomb.effects) found.bombs.push_back(std::move(bomb));
+                }
+        }
+        return found;
+    }
 
     std::vector<Effects::Placed> OverItsArea(std::span<const Effects::Placed> systems, const ChampionAssets::PieceLook& look, const PlayerStreams& owner) {
         std::vector<Effects::Placed> over(systems.begin(), systems.end());

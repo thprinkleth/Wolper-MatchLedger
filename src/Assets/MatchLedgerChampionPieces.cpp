@@ -643,6 +643,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const auto className = classRow.is_object() ? TextOf(classRow, "NAME") : std::string();
         look.name = className.substr(className.rfind('.') + 1);
         look.illusion = look.name.find("Illusion") != std::string::npos;
+        look.setOffBySlot = look.name == "TgDeploy_BombKingStickyBomb" ? StickyBombSetOffBySlot : look.name == "TgDeploy_PoppyBomb" ? PoppyBombSetOffBySlot : std::uint8_t{0};
         if (look.illusion || ReadWall(call, row, look)) return files;
         look.carried = CarriedByOwner(call, type, IntOf(row, "CLASS_RES_ID"));
         ReadDeployableFireTimes(call, row, look);
