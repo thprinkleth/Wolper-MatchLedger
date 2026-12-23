@@ -157,7 +157,7 @@ wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
 wolper_add_product(
     TARGET WolperMatchLedger OUTPUT WolperMatchLedger
     SETTINGS_FILE "match-ledger.json" MENU_ID "WolperMatchLedgerMenu"
-    VERSION 5.5.0
+    VERSION 5.6.0
     PRODUCT_BIT 14 TAB 15
     PACKAGE WOLPER-MATCH-LEDGER.tempest ALL_IN_ONE PUBLIC
     COMPOSITION_SOURCE "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerProductComposition.cpp"
