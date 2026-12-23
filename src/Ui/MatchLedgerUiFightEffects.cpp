@@ -590,6 +590,12 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
+        // Whether the use of an ability that began at start has hit someone by the clock.
+        bool HasHit(const FightPose::Doings& doings, std::size_t ability, float start, float clock) {
+            const std::uint8_t equip = ChampionMoves::AbilityEquipSlotOf[ability];
+            return std::ranges::any_of(Window(doings.flash, start, clock), [&](const FlashRecord& record) { return record.player == doings.slot && record.slot == equip && record.code == static_cast<std::uint8_t>(EventCode::Hit); });
+        }
+
         Outside OutsideEyesAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const std::pair<float, float>> heldOut) {
             const auto clock = static_cast<float>(moment);
             if (FightPose::EmoteAt(doings, clock)) return Outside::Other;
@@ -607,6 +613,7 @@ namespace MatchLedger::Ui::Detail {
                     if (use && clock < use->end) {
                         const auto view = ChampionAssets::ReadDeviceView(last->device);
                         if (view.thirdPerson || view.thirdPersonWhileAiming) return Outside::Other;
+                        if (view.thirdPersonUntilHit && !HasHit(doings, ability, use->start, clock)) return Outside::UntilHit;
                     }
                 }
                 const auto next = std::upper_bound(stream.begin(), stream.end(), clock, [](float at, const AbilityRecord& record) { return at < record.at; });
@@ -620,7 +627,7 @@ namespace MatchLedger::Ui::Detail {
         }
 
         float InSeconds(Outside from) {
-            return from == Outside::Mount ? 0.1f : 0.2f;
+            return from == Outside::Mount ? 0.1f : from == Outside::UntilHit ? 0.01f : 0.2f;
         }
 
         // When the camera last came back into a player's eyes by a moment, FLT_MAX for not within the time a weapon takes to

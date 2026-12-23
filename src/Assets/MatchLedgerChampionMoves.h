@@ -130,15 +130,22 @@ namespace MatchLedger::ChampionMoves {
         Count
     };
 
-    // The seconds a fall node blends from one of its children to another. The values nearly every first-person tree keeps,
-    // for a tree whose node could not be found.
+    // The seconds a fall node blends from one of its children to another, and how fast the clip of each plays. The values
+    // nearly every first-person tree keeps, for a tree whose node could not be found.
     struct FallBlends {
         static constexpr std::size_t States = static_cast<std::size_t>(FallState::Count);
         using Table = std::array<std::array<float, States>, States>;
         Table seconds = Usual();
+        std::array<float, States> rates{1, 1, 1, 1, 1, 1};
+        // How many times faster than that the landing plays for a player who moves (m_fLandingMovementPlayRate).
+        float landsMoving = 1;
 
         constexpr float Between(FallState from, FallState to) const {
             return seconds[static_cast<std::size_t>(from)][static_cast<std::size_t>(to)];
+        }
+
+        constexpr float RateOf(FallState state, bool moving) const {
+            return rates[static_cast<std::size_t>(state)] * (moving && state == FallState::Land ? landsMoving : 1);
         }
 
         static constexpr void Set(Table& table, FallState from, FallState to, float value) {
@@ -186,11 +193,12 @@ namespace MatchLedger::ChampionMoves {
         std::string startStanding;
         float startTurnRate = 0;
         // What the slot's own fall node plays in its place while the player is in the air and as they land, as Viktor's
-        // Hustle under him. airOnly where it holds nothing on the ground (Ash's leap). A leap's take-off is its start too.
+        // Hustle under him. airOnly where it holds nothing on the ground (Ash's leap). A leap's take-off is its start too,
+        // but for one that begins with a clip of its own (Tiberius's crouch).
         std::string takeOff, jumpUp, jumpDown, land;
         bool airOnly = false;
         // Where the slot begins in the middle of a rise the node plays the rise (m_bForceDownOnRelevantWhileFalling off), and
-        // doesn't fall at once as others do.
+        // doesn't fall at once as others do unless the player jumped.
         bool risesOnEntry = false;
         // A fall node's pre-down (TgAnimBlendByFallTransition): as Terminus's Shatterfall raises the hammer at the top of
         // its leap. See FallApex.
@@ -336,6 +344,25 @@ namespace MatchLedger::ChampionMoves {
         std::vector<ReloadClipName> clips;
         DurationFit fit;
     };
+
+    // Which of an ability's uses a draw of its own follows.
+    enum class DrawnAfter : std::uint8_t {
+        Use,
+        Hit,
+        Kill, // By the last hit.
+    };
+
+    // What draws the weapon in place of the retrieve slot as the view comes back from an ability, by the rule of the
+    // champion's device-slot node: a child for nothing else, or the ability's own clip over again.
+    template<typename Branch>
+    struct OwnDrawOf {
+        int ability = -1; // As AbilityChains.
+        DrawnAfter after = DrawnAfter::Use;
+        SlotPlay play;
+        Branch clips;
+    };
+
+    using OwnDrawNames = OwnDrawOf<ReloadNames>;
 
     // First person: what the tree's nodes above its additives switch on, as bits of TreeSlot, or of a champion's own child of
     // the device-slot node (DeviceSlot::child) taken as one. While a slot in stillsRun plays, the run additive (add_run_*)
@@ -607,29 +634,26 @@ namespace MatchLedger::ChampionMoves {
         std::vector<SlotNames> fireModes;
         ShotNames shots; // Empty for a weapon fired by holding or charging, whose clips the fire slot and fireByCharge name.
         std::vector<PostureNames> postures;
-        // First person only: the speeds between which the tree's run additive (add_run_*) takes over from standing, from
-        // the speed node above it (500 to 640 on Makoa's and Viktor's). None when the tree has no such node.
-        std::optional<std::pair<float, float>> runSpeeds;
-        // First person only: that additive's clips by direction as its direction node names them, which aren't always the
-        // ones named for the direction (Vora's runs forward right on add_run_r). Empty where it names none.
+        // First person only: the run additive's (add_run_*) clips by direction as its direction node names them, which aren't
+        // always the ones named for the direction (Vora's runs forward right on add_run_r). Empty where it names none.
         std::array<std::string, RunDirections> runAdditives;
         HandGates gates;                      // First person only.
         std::vector<JumpSwapNames> jumpSwaps; // First person only.
         // First person: the jump additive's fall node. Third person: the fall node of the idle slot's stance.
         FallBlends fallBlends;
-        HelplessBlend helplessBlend;          // First person only.
+        HelplessBlend helplessBlend; // First person only.
         // First person only: the clip the tree's slow-fall node (TgAnimNodeBlendBySlowFall) puts in the idle's place, as
         // Androxus glides, and the seconds it blends over. Empty without such a node.
         std::string glide;
         float glideBlend = 0;
         std::vector<DroneNames> drones; // First person only, the left first.
-        std::vector<SplitNames> splits;       // First person only.
+        std::vector<SplitNames> splits; // First person only.
         // Whether the tree could be read. Without it the plays keep the class's defaults and the rest stays empty.
         bool read = false;
         std::array<SlotPlay, static_cast<std::size_t>(TreeSlot::Count)> plays;
         StanceNames stance; // What the idle slot plays.
         CalmNames calm;     // Third person only.
-        // Third person only: by the clip a stance runs straight ahead on.
+        // By the clip a stance runs straight ahead on, in first person its additive.
         std::map<std::string, Gait> gaits;
         // Third person only: what the idle slot's speed node plays where its children are plain loops (AnimNodeBlendBySpeed),
         // each with the speed along the floor it plays whole at, as Imani's dragon flies slower and faster. And the clip
@@ -653,7 +677,8 @@ namespace MatchLedger::ChampionMoves {
         float flyingWindow = 0;
         float flyingBlend = 0;
         ReloadNames reload;
-        ReloadNames draw; // First person only.
+        ReloadNames draw;                   // First person only.
+        std::vector<OwnDrawNames> ownDraws; // First person only.
         ToggleNames toggled;
         // What the shot of a weapon charged by holding plays by how far the charge got (TgAnimBlendByPercent): each clip
         // with its share of a full charge, in the node's order. The same for the support device, as Imani's fire stance.
@@ -820,6 +845,8 @@ namespace MatchLedger::ChampionMoves {
         DurationFit fit;
     };
 
+    using OwnDraw = OwnDrawOf<Reload>;
+
     // The tree's toggles while on. The stance's idle is -1 when the tree has no such stance, and its other clips are the
     // usual stance's where it has none of its own.
     struct Toggled {
@@ -852,6 +879,7 @@ namespace MatchLedger::ChampionMoves {
         // First person: what raises the weapon as the hands come back into view.
         SlotPlay draw;
         Reload draws;
+        std::vector<OwnDraw> ownDraws;
         Toggled toggled;
         SlotPlay support;
         std::vector<std::pair<float, int>> fireByCharge, supportByCharge; // As TreeSlots's.
@@ -866,6 +894,11 @@ namespace MatchLedger::ChampionMoves {
         // The equip slots, as bits, of the devices whose dash moves as in flight and ends with all of its speed gone, which
         // leaves the player falling for a moment on the ground as well. The model's loader fills them in.
         std::uint32_t haltingDashes = 0;
+        // The ability whose button throws Bomb King's Poppy Bomb and sets off one that lies there, -1 in any other's trees, and
+        // the one whose slot a press that sets it off plays. Only his own game knows such a press and shows the detonator's in
+        // his hands, others see him throw.
+        int throwsBomb = -1;
+        int setsOffBomb = -1;
         // What the tree's idle slot plays standing, running and in a jump, -1 where it names no clip of the set.
         Stance stance;
         std::vector<std::pair<float, int>> stanceBySpeed; // As TreeSlots's.
@@ -981,7 +1014,6 @@ namespace MatchLedger::ChampionMoves {
 
         // As TreeSlots::abilityRuns.
         std::vector<AbilityRun> abilityRuns;
-        std::optional<std::pair<float, float>> runSpeeds; // As TreeSlots::runSpeeds.
         HandGates gates;
         std::vector<JumpSwap> jumpSwaps; // As TreeSlots::jumpSwaps.
         FallBlends fallBlends;           // As TreeSlots::fallBlends.

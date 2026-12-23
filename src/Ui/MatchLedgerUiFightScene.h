@@ -356,6 +356,7 @@ namespace MatchLedger::Ui::Detail {
     enum class Outside : std::uint8_t {
         No,
         Mount,
+        UntilHit, // ChampionAssets::DeviceView::thirdPersonUntilHit.
         Other
     };
 

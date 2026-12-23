@@ -65,20 +65,19 @@ namespace MatchLedger::FightPose {
         }
 
         // The tree adds these over whatever the hands are doing, as a difference from `standing`, the idle of the stance the
-        // runs are of (the set's add_run_f is run_f less that idle's first frame), and only from the speeds its own speed
-        // node says: on Makoa's and Viktor's from 500, above anyone's normal run, so the arms stay still.
-        void AddHandRun(Pose& pose, const Clips& clips, const Stance& stance, int standing, const std::optional<std::pair<float, float>>& speeds, const Motion& motion, float travelled, float weight) {
+        // runs are of (the set's add_run_f is run_f less that idle's first frame).
+        void AddHandRun(Pose& pose, const Clips& clips, const Stance& stance, int standing, const Running& running, float clock, float weight) {
             if (stance.run[0] < 0) return;
-            const float running = weight * (speeds ? Eased(speeds->first, speeds->second, motion.speed) : RunShare(motion.speed));
-            if (running < FaintestLayer) return;
-            const float phase = RunPhase(clips, stance, travelled);
-            const auto [first, second, toSecond] = RunsToward(motion.direction);
-            if (stance.run[first] == stance.run[second]) {
-                pose.Add({stance.run[first], phase * SecondsOf(clips, stance.run[first]), running, -1, standing});
-                return;
+            const float stride = StrideAt(clips, stance.run, stance.gait, clock);
+            for (auto run = stance.run.begin(); run != stance.run.end(); ++run) {
+                // Directions without a clip of their own go by another's.
+                if (std::find(stance.run.begin(), run, *run) != run) continue;
+                float share = 0;
+                for (std::size_t direction = 0; direction < stance.run.size(); ++direction)
+                    if (stance.run[direction] == *run) share += running.toward[direction];
+                share *= running.share * weight;
+                if (share >= FaintestLayer) pose.Add({*run, stride * SecondsOf(clips, *run), share, -1, standing});
             }
-            if (running * (1 - toSecond) >= FaintestLayer) pose.Add({stance.run[first], phase * SecondsOf(clips, stance.run[first]), running * (1 - toSecond), -1, standing});
-            if (running * toSecond >= FaintestLayer) pose.Add({stance.run[second], phase * SecondsOf(clips, stance.run[second]), running * toSecond, -1, standing});
         }
 
         // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall or a dash.
@@ -267,7 +266,7 @@ namespace MatchLedger::FightPose {
             for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
                 each[static_cast<std::size_t>(TreeSlot::Alt) + ability] = abilityPlay(ability, -FLT_MAX);
             for (const auto& slot : part.deviceSlots)
-                if (slot.child > 0 && slot.child < SlotNode::Children) each[slot.child] = DeviceSlotShown(clips, slot, doings, doingsClock);
+                if (slot.child > 0 && slot.child < SlotNode::Children) each[slot.child] = DeviceSlotShown(clips, slot, doings, points, doingsIndex, doingsClock);
 
             // Of a use whose start was ignored, a later one may still get the node: Dredge's second broadside, where the
             // first came while his harpoon's clip played.
@@ -370,14 +369,14 @@ namespace MatchLedger::FightPose {
             for (const auto& swap : moves.abilityRuns) {
                 const auto ability = std::find(ChampionMoves::AbilityEquipSlotOf.begin(), ChampionMoves::AbilityEquipSlotOf.end(), swap.equip);
                 if (ability == ChampionMoves::AbilityEquipSlotOf.end()) continue;
-                const auto use = AbilityUse(doings, points, doingsIndex, doingsClock, static_cast<int>(ability - ChampionMoves::AbilityEquipSlotOf.begin()));
+                const auto use = AbilityUse(moves.tree, doings, points, doingsIndex, doingsClock, static_cast<int>(ability - ChampionMoves::AbilityEquipSlotOf.begin()));
                 if (use && doingsClock >= use->start && doingsClock < use->end) runs.run = swap.run;
             }
-            const float travelled = TravelledAt(track, index, clock);
+            const auto going = [&](const Stance& stance) { return RunningAt(points, index, clock, stance.gait, !gates.fallStillsRun); };
             const bool ownRuns = hasToggled && toggled.stance.run[0] >= 0 && toggled.stance.run != moves.stance.run;
             const float usualShare = ownRuns || toggled.stillsRun ? 1 - toggledShare : 1;
-            AddHandRun(pose, clips, runs, usual.idle, moves.runSpeeds, motion, travelled, running * usualShare);
-            if (ownRuns) AddHandRun(pose, clips, toggled.stance, toggled.stance.idle, moves.runSpeeds, motion, travelled, running * toggledShare);
+            AddHandRun(pose, clips, runs, usual.idle, going(runs), clock, running * usualShare);
+            if (ownRuns) AddHandRun(pose, clips, toggled.stance, toggled.stance.idle, going(toggled.stance), clock, running * toggledShare);
         }
         if (!climbing) {
             const bool ownAir = hasToggled && toggled.stance.jumpUp >= 0 && toggled.stance.jumpUp != moves.stance.jumpUp;
@@ -443,7 +442,7 @@ namespace MatchLedger::FightPose {
                 const ReloadState state = ReloadStateAt(tree.reloads, toggle, motion, doings, *event, clock);
                 if (const auto chosen = ReloadClipAndRate(clips, tree, stance.reload, *event, state)) {
                     const float seconds = SecondsOf(clips, chosen->first) / chosen->second, over = event->at + seconds;
-                    const float ends = nodes.empty() ? (std::min)(over, ReloadCutAt(abilities, doings, points, index, *event, clock)) : goesUntil(TreeSlot::Reload, event->at, over);
+                    const float ends = nodes.empty() ? (std::min)(over, ReloadCutAt(abilities, tree, doings, points, index, *event, clock)) : goesUntil(TreeSlot::Reload, event->at, over);
                     plays.push_back({chosen->first, event->at, chosen->second, ends, seconds, false, ends});
                 }
             }
@@ -455,7 +454,7 @@ namespace MatchLedger::FightPose {
                 }
             }
             for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
-                const auto played = abilities[static_cast<std::size_t>(ability)].Any() ? AbilityPlayAt(abilities[static_cast<std::size_t>(ability)], doings, points, index, clock, ability) : std::nullopt;
+                const auto played = abilities[static_cast<std::size_t>(ability)].Any() ? AbilityPlayAt(abilities[static_cast<std::size_t>(ability)], tree, doings, points, index, clock, ability) : std::nullopt;
                 if (!played) continue;
                 const auto& chain = played->chain;
                 const Use& use = played->use;

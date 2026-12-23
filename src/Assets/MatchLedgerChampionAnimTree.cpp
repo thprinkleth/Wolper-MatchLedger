@@ -99,8 +99,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         return clips;
     }
 
-    // The blend times of a fall node, whose children are told apart by name.
-    ChampionMoves::FallBlends FallBlendsOf(const PackageFile& file, const PackageFile::Object& node) {
+    // The blend times of a fall node, whose children are told apart by name, and the rates of the clips under it.
+    ChampionMoves::FallBlends FallBlendsOf(PackageFile& file, const PackageFile::Object& node) {
         using ChampionMoves::FallState;
         constexpr std::array<std::pair<std::string_view, FallState>, 6> Named = {{{"up", FallState::TakeOff}, {"uploop", FallState::Rise}, {"pre-down", FallState::Apex}, {"down", FallState::Fall}, {"land", FallState::Land}, {"none", FallState::Standing}}};
         const auto children = ChildrenOf(file, &node);
@@ -118,6 +118,18 @@ namespace MatchLedger::ChampionAssets::Detail {
             const auto from = stateAt(IntegerIn(Field(entry, "fromchild"), 0)), to = stateAt(IntegerIn(Field(entry, "tochild"), 0));
             if (from && to) blends.seconds[*from][*to] = NumberIn(Field(entry, "blendtime"), 0);
         });
+
+        // While a landing shows, the node sets the rate of this group of the tree's clips (m_nmNameLandingSynchGroup), which
+        // few landings are in: 1 for a player who stands.
+        constexpr std::string_view LandingGroup = "landingsynch";
+        constexpr float UsualMovingRate = 2;
+        for (std::size_t child = 0; child < children.size(); ++child) {
+            const auto state = stateAt(static_cast<int>(child));
+            const auto* clip = state ? file.At(children[child].index) : nullptr;
+            if (!clip) continue;
+            if (const float rate = NumberIn(Field(clip->properties, "rate"), 1); rate > 0) blends.rates[*state] = rate;
+            if (file.NameIn(Field(clip->properties, "synchgroupname")) == LandingGroup) blends.landsMoving = NumberIn(Field(node.properties, "m_flandingmovementplayrate"), UsualMovingRate);
+        }
         return blends;
     }
 
@@ -997,19 +1009,26 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!slot.start.empty() || !slot.hold.empty()) return slot;
             }
             // One with nothing on the ground plays only in the air, as Ash's leap: it takes off, then rises, falls and lands
-            // as the player does, as Terminus's Shatterfall.
-            if (node && node->className == "tganimblendbyfall" && named({"none"}) < 0)
-                if (const std::string up = loopOf("uploop"); !up.empty()) {
+            // as the player does, as Terminus's Shatterfall. A rise only follows a take-off's clip: without one, as in the
+            // slam of Tiberius's ultimate, they fall from the first.
+            if (node && node->className == "tganimblendbyfall" && named({"none"}) < 0) {
+                const std::string rise = named({"up"}) >= 0 ? loopOf("uploop") : std::string();
+                if (const std::string held = rise.empty() ? loopOf("down") : rise; !held.empty()) {
                     slot.start = clipOf("up");
-                    slot.hold = up;
+                    slot.hold = held;
                     slot.holdLoops = true;
-                    takeFall(up);
                     slot.airOnly = true;
+                    takeFall(rise);
                     return slot;
                 }
+            }
             const auto branches = Branches(node);
             if (node && node->className.ends_with("sequencechain") && branches.size() >= 2) {
                 slot.start = FirstClip(branches[0]).first;
+                if (ChampionMoves::SlotNames leap = Slot(branches[1], depth + 1); leap.airOnly) {
+                    leap.start = slot.start;
+                    return leap;
+                }
                 std::tie(slot.hold, slot.holdLoops) = FirstClip(branches[1]);
                 return slot;
             }
@@ -1283,19 +1302,17 @@ namespace MatchLedger::ChampionAssets::Detail {
             CollectGaits(file, children[child].index, bySpeed && child > 0 ? SpeedChild{index, child} : speed, depth + 1, seen, gaits);
     }
 
-    // A first-person tree's speed node over its run additive: the node switches from standing to running at its
-    // second constraint and the view eases the run in up to the third. The additive's direction node names its clips.
-    void ReadRunAdditive(PackageFile& file, const Found& tree, TreeReader& reader, ChampionMoves::TreeSlots& slots) {
+    // A first-person tree's run additives: each one's direction node names its clips, the first counting, and the speed
+    // node above it says how the arms go over to it.
+    void ReadRunAdditives(PackageFile& file, const Found& tree, TreeReader& reader, ChampionMoves::TreeSlots& slots) {
+        std::set<int> seen;
         for (const int index : file.Inside(tree.index, "blendbyspeed")) {
             const int runs = reader.FindNode(index, "tganimnodeblendanimsbydirection");
             if (runs < 0) continue;
             const DirectionClips clips = DirectionClipsOf(file, *file.At(runs));
             if (!clips.run[0].starts_with("add_")) continue;
             if (slots.runAdditives[0].empty()) slots.runAdditives = clips.run;
-            const auto constraints = SpeedConstraints(file, index);
-            if (constraints.size() < 3 || constraints[2] <= constraints[1]) continue;
-            slots.runSpeeds = std::pair{constraints[1], constraints[2]};
-            return;
+            CollectGaits(file, index, {}, 0, seen, slots.gaits);
         }
     }
 
@@ -2373,6 +2390,23 @@ namespace MatchLedger::ChampionAssets::Detail {
         return spinners;
     }
 
+    // What a champion's own device-slot node draws the weapon with after an ability (its OnRetrieve).
+    struct OwnDrawRule {
+        std::string_view nodeClass;
+        ChampionMoves::TreeSlot child;
+        int ability; // As AbilityChains.
+        ChampionMoves::DrawnAfter after = ChampionMoves::DrawnAfter::Use;
+    };
+
+    constexpr std::array OwnDrawRules = {
+        OwnDrawRule{"tganimblendbypaladinscharacter_azaan", static_cast<ChampionMoves::TreeSlot>(11), 2},
+        OwnDrawRule{"tganimblendbypaladinscharacter_azaan", static_cast<ChampionMoves::TreeSlot>(12), 3},
+        OwnDrawRule{"tganimblendbypaladinscharacter_flak", static_cast<ChampionMoves::TreeSlot>(11), 2, ChampionMoves::DrawnAfter::Hit},
+        OwnDrawRule{"tganimblendbypaladinscharacter_darklord", static_cast<ChampionMoves::TreeSlot>(14), 3, ChampionMoves::DrawnAfter::Kill},
+        OwnDrawRule{"tganimblendbypaladinscharacter_drogoz", ChampionMoves::TreeSlot::Ultimate, 3},
+        OwnDrawRule{"tganimblendbypaladinscharacter_barriertank", ChampionMoves::TreeSlot::Ultimate, 3},
+    };
+
     // A tree that can't be read leaves every slot empty, which only leaves the abilities without clips.
     ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands) {
         ChampionMoves::TreeSlots slots;
@@ -2433,7 +2467,16 @@ namespace MatchLedger::ChampionAssets::Detail {
                     CollectGaits(file, speeds, {}, 0, seen, slots.gaits);
             }
             if (reload >= 0) reader.Reload(reload, slots.reload);
-            if (hands) reader.Reload(holderOf(ChampionMoves::TreeSlot::Retrieve).second, slots.draw);
+            if (hands && !nodes.empty()) {
+                reader.Reload(holderOf(ChampionMoves::TreeSlot::Retrieve).second, slots.draw);
+                for (const OwnDrawRule& rule : OwnDrawRules) {
+                    if (file.At(nodes.front())->className != rule.nodeClass) continue;
+                    const auto [holder, child] = holderOf(rule.child);
+                    if (child < 0) continue;
+                    slots.ownDraws.push_back({rule.ability, rule.after, playOf(holder, static_cast<std::size_t>(rule.child)), {}});
+                    reader.Reload(child, slots.ownDraws.back().clips);
+                }
+            }
             if (fire >= 0) {
                 slots.shots = reader.Shots(fire);
                 slots.shots.resetsOnReload = reader.GoesToFirstStance(reload);
@@ -2598,7 +2641,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             slots.postures = ReadPostures(file, *found, reader, hands);
             if (hands) slots.helplessBlend = ReadHelplessBlend(file, *found);
             if (hands) ReadGlide(file, reader, found->index, slots);
-            if (hands) ReadRunAdditive(file, *found, reader, slots);
+            if (hands) ReadRunAdditives(file, *found, reader, slots);
             if (hands) slots.abilityRuns = ReadAbilityRuns(file, *found, reader);
         } catch (const std::exception&) {
         }

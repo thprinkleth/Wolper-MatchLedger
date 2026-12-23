@@ -747,7 +747,8 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // TgDevice.m_bForce3PViewWhileFiring and m_bForce3PViewInBuildup, or property 1654 "Force 3P View (0/1)" in an
     // effect group the device puts on its user while in use, as Evie's Ice Block does. Eight classes, such as Vora's spin
-    // and Talus's teleport, decide in native code instead, which isn't read: they count by these alone.
+    // and Talus's teleport, decide in native code instead, which isn't read: they count by these alone. Drogoz's pawn
+    // class keeps the view outside while his ultimate flies and hasn't hit (m_bDragonSlamIsBlocking, m_bDragonSlamHasHit).
     // Scopes follow the scripts that set them: TgDevice_SniperMode zooms Kinessa, whose pawn class then shows the
     // sniper overlay; TgDeviceForm_Scope's EnableZoom narrows Strix's view and shows the owl overlay; a
     // TgDevice_ToggleADS form narrows the view to its m_fDesiredScopeWorld1pFOV with no overlay. Two ultimates put
@@ -810,6 +811,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
 
         const auto inChain = [&chain](std::string_view name) { return std::find(chain.begin(), chain.end(), name) != chain.end(); };
+        view.thirdPersonUntilHit = inChain("tgdevice_dragonslam");
         view.moonlight = inChain("tgdevice_druidrmb");
         // Vatu's Ambush, Evie's Blink, Ying's Dimensional Link, Talus's teleport punch and the rest that set their user's place.
         constexpr std::string_view Teleports[] = {"tgdevice_shadowteleport", "tgdevice_blink", "tgdevice_dimensionallink", "tgdevice_telepunch", "tgdevice_demonteleport", "tgdevice_markandrecall", "tgdevice_kasumimovement", "tgdevice_kasumiq"};

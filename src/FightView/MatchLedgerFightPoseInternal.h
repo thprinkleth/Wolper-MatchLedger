@@ -170,6 +170,8 @@ namespace MatchLedger::FightPose::Detail {
             float from = 0, until = FLT_MAX;
             // When the player came down before it, for a jump off ground that no point saw them on.
             float landed = FLT_MAX;
+            // A jump of their own, which the tree's nodes tell from a push or a device's leap (r_bIsJumping).
+            bool jumped = false;
         };
 
         static constexpr std::size_t MostRises = 4;
@@ -177,6 +179,7 @@ namespace MatchLedger::FightPose::Detail {
         float landing = 0; // Units a second downward as they touch the ground.
         std::array<Rise, MostRises> rises{};
         std::size_t riseCount = 0;
+        bool movesOn = false; // They go on moving where they land.
     };
 
     // The newest falls that had begun by a moment, oldest first: as many as can still show in a pose.
@@ -190,12 +193,12 @@ namespace MatchLedger::FightPose::Detail {
         }
     };
 
-    // What tells which of a player's dashes take all of their speed away as they end: their events and the equip slots of the
-    // devices that do (TreePlays::haltingDashes).
-    struct HaltingDashes {
+    // What tells of a player's falls besides the points: their events, which have the jumps of their own, and the equip slots
+    // of the devices whose dashes take all of their speed away as they end (TreePlays::haltingDashes).
+    struct FallEvents {
         std::span<const FlashRecord> flash;
         std::uint8_t player = NoStreamPlayer;
-        std::uint32_t equips = 0;
+        std::uint32_t haltingDashes = 0;
     };
 
     // How far a tree has blended to its glide clip, and since when that plays.
@@ -212,9 +215,10 @@ namespace MatchLedger::FightPose::Detail {
         float shownSince = -FLT_MAX;
         bool jumpsOnly = false;    // As JumpSwapNames::jumpsOnly.
         bool risesOnEntry = false; // As SlotNames::risesOnEntry.
+        bool staysLanded = false;  // With nothing for the ground it holds the end of its landing.
 
         FallNode(const Stance& stance, const ChampionMoves::FallBlends& times, float since = -FLT_MAX) : takeOff(stance.takeOff), rise(stance.jumpUp), fall(stance.jumpDown), land(stance.land), blends(times), shownSince(since) {}
-        FallNode(const ChampionMoves::AbilityClips& chain, float since) : takeOff(chain.takeOff), rise(chain.jumpUp), apex(chain.apex.clip), fall(chain.jumpDown), land(chain.land), blends(chain.fallBlends), shownSince(since), risesOnEntry(chain.risesOnEntry) {}
+        FallNode(const ChampionMoves::AbilityClips& chain, float since) : takeOff(chain.takeOff), rise(chain.jumpUp), apex(chain.apex.clip), fall(chain.jumpDown), land(chain.land), blends(chain.fallBlends), shownSince(since), risesOnEntry(chain.risesOnEntry), staysLanded(chain.airOnly) {}
         FallNode(const ChampionMoves::JumpSwap& swap, float since) : takeOff(swap.up), rise(swap.upLoop), fall(swap.down), land(swap.land), blends(swap.blends), shownSince(since), jumpsOnly(swap.jumpsOnly) {}
     };
 
@@ -376,6 +380,7 @@ namespace MatchLedger::FightPose::Detail {
         bool SameNode(int child, int other) const;
         bool LeavesAlone(int child, int other) const;
 
+        const ChampionMoves::TreePlays& tree_;
         const Doings& doings_;
         std::array<Slot, Children> slots_{};
     };
@@ -394,7 +399,9 @@ namespace MatchLedger::FightPose::Detail {
     Motion MotionAt(std::span<const TrackRecord> points, int index, float clock, float yaw);
     float TravelledAt(const Track& track, int index, float clock);
     float RunShare(float speed);
-    float RunPhase(const Clips& clips, const Stance& stance, float travelled);
+    // How far through its cycle a run is. The node keeps one time for all its clips and plays them at one rate, however
+    // fast the player goes.
+    float StrideAt(const Clips& clips, const std::array<int, ChampionMoves::RunDirections>& run, const ChampionMoves::Gait& gait, float time);
     // Units a second that only going somewhere makes, read over a stretch and the ones beside it: the game puts other
     // players back where the server has them again and again, which cancels out.
     inline constexpr float SurelyGoing = 60;
@@ -406,7 +413,7 @@ namespace MatchLedger::FightPose::Detail {
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity. A dash that moves as in
     // flight leaves the player falling, on the ground as well (TgPawn.EndPhysCharge). There a halting one is a fall for a
     // moment; one that goes on at a part of its speed comes down before the tree looks again.
-    Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0, const HaltingDashes& dashes = {});
+    Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0, const FallEvents& events = {});
     // Androxus glides while he sinks with the jump key held. The key isn't recorded, but how fast he falls tells. A node that
     // comes back into the tree, as this one did at shownSince, has its child in use whole at once
     // (bForceChildFullWeightWhenBecomingRelevant).
@@ -445,25 +452,35 @@ namespace MatchLedger::FightPose::Detail {
     ShotRun ShotsInRow(const Doings& doings, std::uint8_t equip, float clock, float reset);
     std::optional<ChainClip> FireByMode(const Clips& clips, const std::vector<ChampionMoves::AbilityClips>& modes, const ChampionMoves::TreePlays& tree, const Doings& doings, const Burst& burst, float clock);
     std::optional<Use> RecordedUse(const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
-    std::optional<Use> AbilityUse(const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
+    // The equip slot whose play of the tree an event is of: its device's own, but for a press that sets off a bomb
+    // (TreePlays::setsOffBomb), after which the device fires nothing.
+    std::uint8_t EquipPlayed(const ChampionMoves::TreePlays& tree, const Doings& doings, const FlashRecord& event);
+    std::optional<Use> AbilityUse(const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     AimedUse AimedUseAt(const Doings& doings, std::uint8_t equip, float clock);
-    std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
+    std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     // Whether an ability's device is in use at a moment, and the bits of those that are, by their place among the abilities.
     bool InUseAt(const Doings& doings, int ability, float moment);
     unsigned AbilitiesInUse(const Doings& doings, float moment);
     // What a slot of the node has come to at the clock in its newest play: the support device's, one of the champion's own
     // and an ability's, whose use plays from its first start from a moment on.
     ChainClip SupportShown(const Clips& clips, const ChampionMoves::AbilityClips& support, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock);
-    ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, float clock);
+    ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock);
     ChainClip AbilityClipAt(const Clips& clips, const ChampionMoves::AbilityClips& own, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability, float from = -FLT_MAX);
     // The newest of those, for a view whose slot node isn't followed. Skipped holds a bit for each ability, by its place in
     // the chains, that shows some other way.
     ChainClip AbilityShown(const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped = 0);
-    float ReloadCutAt(const ChampionMoves::AbilityChains& chains, const Doings& doings, std::span<const TrackRecord> points, int index, const ReloadEvent& reload, float clock);
+    float ReloadCutAt(const ChampionMoves::AbilityChains& chains, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, const ReloadEvent& reload, float clock);
     ReloadState ReloadStateAt(const ChampionMoves::Reload& reload, const ToggleState& toggle, const Motion& motion, const Doings& doings, const ReloadEvent& event, float clock);
     // A reload's clip from its start, which gives way early at `cutAt`, where something else took its slot over.
     ChainClip ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float clock, float cutAt = FLT_MAX);
-    // What raises the weapon as the camera comes back into the player's eyes (Doings::drawn).
+    // What raises the weapon as the camera comes back into the player's eyes (Doings::drawn): the retrieve slot's branch, or
+    // after some abilities one of their own (TreePlays::ownDraws).
+    struct DrawBranch {
+        const ChampionMoves::SlotPlay& play;
+        const ChampionMoves::Reload& draws;
+    };
+
+    DrawBranch DrawFor(const ChampionMoves::TreePlays& tree, const Doings& doings);
     ChainClip DrawShown(const Clips& clips, const ChampionMoves::TreePlays& tree, const ToggleState& toggle, const Motion& motion, const Doings& doings, float clock);
     std::array<std::optional<DroneLife>, 2> DroneLives(const Doings& doings, float clock);
     void AddDrones(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::Drone>& drones, const Doings& doings, float clock);
