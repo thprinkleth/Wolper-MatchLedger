@@ -81,13 +81,39 @@ namespace MatchLedger::FightPose {
             if (running * toSecond >= FaintestLayer) pose.Add({stance.run[second], phase * SecondsOf(clips, stance.run[second]), running * toSecond, -1, standing});
         }
 
-        // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall.
-        float StilledByFall(const Falls& falls, float clock, float seconds) {
+        // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall or a dash.
+        float StilledByPhysics(std::span<const TrackRecord> points, int index, const Falls& falls, float clock, const ChampionMoves::HandGates& gates) {
             constexpr std::size_t Running = 0, Stilled = 1;
-            BlendList<2> node(Running);
-            for (const FallSpan& fall : falls.All()) {
-                node.Switch(Stilled, fall.start, seconds);
-                if (fall.end <= clock) node.Switch(Running, fall.end, seconds);
+            // The node blends for less.
+            constexpr float Shows = 2;
+            // The recording names every physics but walking and falling.
+            const auto stills = [&gates](const TrackRecord& point) {
+                if (Falling(point)) return gates.fallStillsRun;
+                const bool walks = ((point.flags >> TrackPhysicsShift) & TrackPhysicsMask) == 0;
+                return gates.dashStillsRun && !walks;
+            };
+            const auto joined = [points](int at) { return at > 0 && at < static_cast<int>(points.size()) && points[at].at - points[at - 1].at <= LongestTrackGap; };
+            // A change between two points, which the falls tell of where one of the two is in the air.
+            const auto changesTo = [&](int at) {
+                const float before = points[at - 1].at, after = points[at].at;
+                for (const FallSpan& fall : falls.All()) {
+                    const float moment = Falling(points[at]) ? fall.start : fall.end;
+                    if (Falling(points[at]) != Falling(points[at - 1]) && moment >= before && moment <= after) return moment;
+                }
+                return (before + after) / 2;
+            };
+
+            // The point ahead tells of a change since the one the player is at.
+            const int last = joined(index + 1) ? index + 1 : index;
+            int first = last;
+            while (joined(first) && clock - points[first].at < Shows)
+                --first;
+            BlendList<2> node(stills(points[first]) ? Stilled : Running);
+            for (int at = first + 1; at <= last; ++at) {
+                const bool still = stills(points[at]);
+                if (still == stills(points[at - 1])) continue;
+                const float moment = changesTo(at);
+                if (moment <= clock) node.Switch(still ? Stilled : Running, moment, gates.fallBlend);
             }
             node.AdvanceTo(clock);
             return node.Weight(Stilled);
@@ -326,7 +352,7 @@ namespace MatchLedger::FightPose {
         const float runStill = gates.read ? stilledBy(gates.stillsRun) : stilledBy(HandGates::Bit(TreeSlot::Fire) | HandGates::Toggled(TreeSlot::Fire));
         const float jumpStill = gates.read ? stilledBy(gates.stillsJump) : runStill;
         float running = climbing ? 0 : 1 - runStill;
-        if (gates.fallStillsRun) running *= 1 - StilledByFall(falls, clock, gates.fallBlend);
+        if (gates.fallStillsRun || gates.dashStillsRun) running *= 1 - StilledByPhysics(points, index, falls, clock, gates);
         // The toggles over the run and jump additives mostly hold no clip in or out: the additives of the stance switched to
         // come in as the toggle switches, while the clip into that stance still plays. Each is the difference from its own
         // stance's idle, and a toggled stance with none of its own keeps the usual ones over it, as Seris's stream does.

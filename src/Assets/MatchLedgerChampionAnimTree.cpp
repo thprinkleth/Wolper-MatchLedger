@@ -1917,11 +1917,18 @@ namespace MatchLedger::ChampionAssets::Detail {
                     stills |= bits;
                     if (switchesTo) switchesTo->emplace_back(bits, childOf(1));
                 } else if (fallStills && node->className.find("blendbyphysics") != std::string::npos) {
-                    // The children's EPhysics, which the file keeps by name.
+                    // The children's EPhysics, which the file keeps by name. Any without a child of its own takes the first.
                     auto kinds = file.NamesIn(Field(node->properties, "m_physicschildren"));
                     for (auto& kind : kinds)
                         kind = Lower(kind);
-                    if (static_cast<std::size_t>(slot) < kinds.size() && kinds[static_cast<std::size_t>(slot)] == "phys_walking") *fallStills = std::find(kinds.begin(), kinds.end(), "phys_falling") != kinds.end();
+                    const auto childFor = [&kinds](std::string_view kind) {
+                        const auto found = std::find(kinds.begin(), kinds.end(), kind);
+                        return found == kinds.end() ? 0 : static_cast<int>(found - kinds.begin());
+                    };
+                    if (static_cast<std::size_t>(slot) < kinds.size() && kinds[static_cast<std::size_t>(slot)] == "phys_walking") {
+                        *fallStills = childFor("phys_falling") != slot;
+                        gates.dashStillsRun = childFor("phys_charging") != slot;
+                    }
                     // Its class's DefaultBlendTime where the node keeps none: TgAnimNodeBlendByPhysics's own 0.2, or
                     // TgAnimNodeBlendList's 0.25 for a TgAnimBlendByPhysics.
                     const float classDefault = node->className == "tganimnodeblendbyphysics" ? 0.2f : BlendListDefaultTime;

@@ -309,13 +309,14 @@ namespace MatchLedger::ChampionMoves {
 
     // First person: what the tree's nodes above its additives switch on, as bits of TreeSlot, or of a champion's own child of
     // the device-slot node (DeviceSlot::child) taken as one. While a slot in stillsRun plays, the run additive (add_run_*)
-    // gives way to a still one, and the same for the jump additive (add_jump*, or add_fire_jump's few centimetres); a fall
-    // stills the run where the physics node above it says so. The weapon leads a turn only in the slots the tree wraps in
+    // gives way to a still one, and the same for the jump additive (add_jump*, or add_fire_jump's few centimetres); a fall or a
+    // dash stills the run where the physics node above it says so. The weapon leads a turn only in the slots the tree wraps in
     // its aim offset.
     struct HandGates {
         bool read = false;
         unsigned stillsRun = 0, stillsJump = 0, leads = 0;
         bool fallStillsRun = false;
+        bool dashStillsRun = false;
         float fallBlend = 0.35f; // The seconds that physics node blends over: most trees' 0.35, 0.1 on Ying's, 0.5 on Grover's.
         // The device-slot node's children each half of the bits holds.
         static constexpr int Children = 16;
