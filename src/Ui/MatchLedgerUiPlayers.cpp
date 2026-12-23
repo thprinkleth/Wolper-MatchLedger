@@ -382,9 +382,8 @@ namespace MatchLedger::Ui::Detail {
             const float rounding = Px(4);
             if (const HudArt::Picture icon = HudArt::DeviceIcon(device)) {
                 // The HUD draws an icon 80 across and shows 3 to 75 of it.
-                const ImVec2 uv0(icon.uv1.x * 3 / 80, icon.uv1.y * 3 / 80);
-                const ImVec2 uv1(icon.uv1.x * 75 / 80, icon.uv1.y * 75 / 80);
-                draw->AddImageRounded(icon.texture, at, end, uv0, uv1, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), rounding);
+                constexpr float From = 3.0f / 80, To = 75.0f / 80;
+                draw->AddImageRounded(icon.texture, at, end, {From, From}, {To, To}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), rounding);
             } else {
                 draw->AddRectFilled(at, end, UiColor::ScaleAlpha(color, alpha * 0.35f), rounding);
             }

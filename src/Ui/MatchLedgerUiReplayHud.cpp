@@ -234,7 +234,7 @@ namespace MatchLedger::Ui::Detail {
             const auto picture = HudArt::Get(piece);
             if (!picture || alpha <= 0) return;
             const ImVec2 from(middle.x + left * scale, middle.y + top * scale), to(middle.x + right * scale, middle.y + bottom * scale);
-            ImGui::GetWindowDrawList()->AddImage(picture.texture, from, to, {mirrored ? picture.uv1.x : 0, 0}, {mirrored ? 0 : picture.uv1.x, picture.uv1.y}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
+            ImGui::GetWindowDrawList()->AddImage(picture.texture, from, to, {mirrored ? 1.0f : 0.0f, 0}, {mirrored ? 0.0f : 1.0f, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
         }
 
         // OverlayTargeterHealing: the green diamond, a copy of it that swells to 1.8 and fades over the first half of each
@@ -501,7 +501,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& mark : *marks) {
                     if (mark.index != style.markFrame) continue;
                     const ImVec2 from(middle.x + mark.left * unit, middle.y + mark.top * unit);
-                    draw->AddImage(mark.picture.texture, from, {from.x + mark.picture.width * unit, from.y + mark.picture.height * unit}, {0, 0}, mark.picture.uv1, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * styleAlpha));
+                    draw->AddImage(mark.picture.texture, from, {from.x + mark.picture.width * unit, from.y + mark.picture.height * unit}, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * styleAlpha));
                 }
             }
             if (!style.hasText) continue;
@@ -538,7 +538,7 @@ namespace MatchLedger::Ui::Detail {
         const SceneStage stage = FitTall(at, size);
         for (const auto& layer : layers) {
             if (layer.index >= 0 && ammo >= 0 && layer.index >= ammo) continue;
-            draw->AddImage(layer.picture.texture, stage.At(layer.left, layer.top), stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height), {0, 0}, layer.picture.uv1, tint);
+            draw->AddImage(layer.picture.texture, stage.At(layer.left, layer.top), stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height), {0, 0}, {1, 1}, tint);
         }
     }
 
@@ -556,10 +556,10 @@ namespace MatchLedger::Ui::Detail {
             if (shown.Min.x >= shown.Max.x || shown.Min.y >= shown.Max.y) return;
             const auto u = [&](float x) {
                 const float share = (x - from.x) / (to.x - from.x);
-                return (mirrored ? 1 - share : share) * picture.uv1.x;
+                return mirrored ? 1 - share : share;
             };
 
-            const auto v = [&](float y) { return (y - from.y) / (to.y - from.y) * picture.uv1.y; };
+            const auto v = [&](float y) { return (y - from.y) / (to.y - from.y); };
             ImGui::GetWindowDrawList()->AddImage(picture.texture, shown.Min, shown.Max, {u(shown.Min.x), v(shown.Min.y)}, {u(shown.Max.x), v(shown.Max.y)}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * ImGui::GetStyle().Alpha));
         }
 
@@ -586,7 +586,7 @@ namespace MatchLedger::Ui::Detail {
             draw->PrimReserve((count - 2) * 3, count);
             const auto first = static_cast<ImDrawIdx>(draw->_VtxCurrentIdx);
             for (const ImVec2& point : outline)
-                draw->PrimWriteVtx(point, {(point.x - from.x) / (to.x - from.x) * picture.uv1.x, (point.y - from.y) / (to.y - from.y) * picture.uv1.y}, color);
+                draw->PrimWriteVtx(point, {(point.x - from.x) / (to.x - from.x), (point.y - from.y) / (to.y - from.y)}, color);
             for (int index = 1; index + 1 < count; ++index) {
                 draw->PrimWriteIdx(first);
                 draw->PrimWriteIdx(static_cast<ImDrawIdx>(first + index));
@@ -696,7 +696,7 @@ namespace MatchLedger::Ui::Detail {
                 const ImU32 color = UiColor::ScaleAlpha(IM_COL32_WHITE, 0.5f * ImGui::GetStyle().Alpha);
                 for (std::size_t row = 0; row < 3; ++row)
                     for (std::size_t column = 0; column < 3; ++column)
-                        ImGui::GetWindowDrawList()->AddImage(glow.texture, {stage.Left(xs[column]), stage.Bottom(ys[row])}, {stage.Left(xs[column + 1]), stage.Bottom(ys[row + 1])}, {us[column] * glow.uv1.x, vs[row] * glow.uv1.y}, {us[column + 1] * glow.uv1.x, vs[row + 1] * glow.uv1.y}, color);
+                        ImGui::GetWindowDrawList()->AddImage(glow.texture, {stage.Left(xs[column]), stage.Bottom(ys[row])}, {stage.Left(xs[column + 1]), stage.Bottom(ys[row + 1])}, {us[column], vs[row]}, {us[column + 1], vs[row + 1]}, color);
             }
             const auto line = [&](float left, float lineTop, float em, const std::string& text, ImU32 color) { HudTextOn(stage.Left(left), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * stage.scale, text, color); };
             line(22.95f, 837.2f, 18, blueTeam ? "Blue Team" : "Red Team", blueTeam ? IM_COL32(0x80, 0xbf, 0xff, 0xff) : IM_COL32(0xfa, 0x5f, 0x5f, 0xff));
@@ -978,7 +978,7 @@ namespace MatchLedger::Ui::Detail {
                 };
 
                 const float reach = IconRadius * k;
-                if (const auto icon = HudArt::Get(sign.icon)) draw->AddImageRounded(icon.texture, {middle.x - reach, middle.y - reach}, {middle.x + reach, middle.y + reach}, {0, 0}, icon.uv1, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), reach);
+                if (const auto icon = HudArt::Get(sign.icon)) draw->AddImageRounded(icon.texture, {middle.x - reach, middle.y - reach}, {middle.x + reach, middle.y + reach}, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), reach);
                 draw->AddCircle(middle, reach, UiColor::ScaleAlpha(Rim, alpha), 0, (std::max)(1.0f, k));
                 arc(ArcTo, 8, Rim);
                 arc(ArcTo, 6, Track);
@@ -1149,7 +1149,7 @@ namespace MatchLedger::Ui::Detail {
                     const float halfWidth = HalfWidth * copy.across * wide, reach = Height * copy.tall * tall;
                     const bool flipped = reach < 0;
                     const ImVec2 from = at(copy.x - halfWidth, copy.y + (flipped ? 0 : -reach)), to = at(copy.x + halfWidth, copy.y + (flipped ? -reach : 0));
-                    ImGui::GetWindowDrawList()->AddImage(glow.texture, from, to, {0, flipped ? glow.uv1.y : 0}, {glow.uv1.x, flipped ? 0 : glow.uv1.y}, color);
+                    ImGui::GetWindowDrawList()->AddImage(glow.texture, from, to, {0, flipped ? 1.0f : 0.0f}, {1, flipped ? 0.0f : 1.0f}, color);
                 }
             }
         }

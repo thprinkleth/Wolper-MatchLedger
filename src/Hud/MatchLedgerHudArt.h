@@ -13,12 +13,11 @@
 // Runtime HUD textures and movie layers read from the player's game files and uploaded for ImGui on D3D11.
 namespace MatchLedger::HudArt {
 
-    // UV1 excludes any block-compression padding beyond the logical image size.
+    // Width and height are the size it is drawn at, whatever the texture's own.
     struct Picture {
         ImTextureID texture = ImTextureID_Invalid;
         float width = 0;
         float height = 0;
-        ImVec2 uv1{1, 1};
 
         explicit operator bool() const {
             return texture != ImTextureID_Invalid;
