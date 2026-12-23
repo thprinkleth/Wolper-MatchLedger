@@ -817,9 +817,8 @@ namespace MatchLedger::Effects::Detail {
                     emitter.kind = Kind::Ribbon;
                     emitter.tileDistance = Number(Field(data, "tilingdistance"), 0);
                     emitter.trailLimit = static_cast<int>(Number(Field(data, "maxparticleintrailcount"), 0));
-                    // A trail that dies with its projectile, as most shots' do, would otherwise hang along the whole flight for its particles' life.
-                    // The engine's default is true, which cooked data leaves out.
-                    emitter.trailDiesWithSource = Flag(Field(data, "bdeadtrailsondeactivate"), true);
+                    // bDeadTrailsOnDeactivate only keeps a stopped trail from growing: what hangs there stays for its particles' life
+                    // (FDynamicRibbonEmitterData::FillVertexData draws dead trails too).
                     emitter.startsWithOne = Flag(Field(data, "bspawninitialparticle"), false);
                 } else if (type == "particlemoduletypedatabeam2") {
                     emitter.kind = Kind::Beam;

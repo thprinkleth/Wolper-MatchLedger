@@ -353,7 +353,6 @@ namespace MatchLedger::Effects {
         } noise;
         float tileDistance = 0; // Ribbons and beams: units per repeat of the image along them, 0 for once.
         int trailLimit = 0;     // A ribbon's most particles, 0 for no limit of its own.
-        bool trailDiesWithSource = false;
         bool meshFacesVelocity = false;
         // Its colour curves go well below zero: the material reads them as numbers of its own, not as a colour, so it draws in white.
         bool colorIsData = false;

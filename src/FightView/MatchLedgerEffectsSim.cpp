@@ -994,7 +994,7 @@ namespace MatchLedger::Effects {
         const float now = age + ahead;
         for (const auto& emitter : system.emitters) {
             // What Simulate draws none of, or no more once the effect stops.
-            if (emitter.unseen || (stops && age >= activeFor && (emitter.killOnDeactivate || emitter.trailDiesWithSource))) continue;
+            if (emitter.unseen || (stops && age >= activeFor && emitter.killOnDeactivate)) continue;
             if (emitter.endless && stops && age < activeFor) return false;
             // An effect that stops spawns until then, as Simulate does: Bewitching Evie's AlwaysOn bubbles all match long.
             const float spawning = stops ? (std::min)(LastSpawn(system, emitter, system.delay), activeFor + ahead) : OneOffSpawning(system, emitter, system.delay);
@@ -1049,7 +1049,7 @@ namespace MatchLedger::Effects {
             const Emitter& emitter = system.emitters[e];
             if (emitter.unseen || !Shows(emitter, relation) || EndsNowhere(emitter, placement)) continue;
             if (emitter.farCulled && placement.fromEye > emitter.farCull) continue;
-            if ((emitter.killOnDeactivate || emitter.trailDiesWithSource) && now >= placement.activeFor) continue;
+            if (emitter.killOnDeactivate && now >= placement.activeFor) continue;
             const auto emitterIndex = static_cast<std::uint32_t>(e);
             const Basis here = BasisAt(placement, now);
             Batch batch{&system, static_cast<int>(e), here.at};
