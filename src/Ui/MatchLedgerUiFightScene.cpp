@@ -541,6 +541,7 @@ namespace MatchLedger::Ui::Detail {
         const bool steer = !fightWatching;
         if (ImGui::IsItemActivated()) previewDrag.travel = 0.0f;
         if (hovered || active) {
+            ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
             previewCapturingKeys.store(true, std::memory_order_relaxed);
             previewCapturingSeen.store(Platform::TickMs(), std::memory_order_relaxed);
         } else {

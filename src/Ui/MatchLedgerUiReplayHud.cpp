@@ -89,12 +89,14 @@ namespace MatchLedger::Ui::Detail {
             for (const auto& [id, spot] : standing)
                 taken.push_back({{spot.x - half, spot.y - half}, {spot.x + half, spot.y + half}});
             const ImRect mapArea(at, {at.x + size.x, at.y + size.y});
+            // Players outside the picture have a spot beside it.
+            const bool hovered = tooltips && ImGui::IsWindowHovered() && mapArea.Contains(ImGui::GetMousePos());
             for (auto entry = order.rbegin(); entry != order.rend(); ++entry) {
                 const auto& p = KnownPlayer(s, entry->second);
                 const auto spot = standing.at(entry->second);
                 if (throughEyes && BarOfPlayer(bars, p.id)) continue;
                 TeamPortrait(s, p, {spot.x - half, spot.y - half}, icon, inView);
-                if (tooltips && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect({spot.x - half, spot.y - half}, {spot.x + half, spot.y + half})) PlayerTooltip(s, p, inView);
+                if (hovered && ImGui::IsMouseHoveringRect({spot.x - half, spot.y - half}, {spot.x + half, spot.y + half})) PlayerTooltip(s, p, inView);
                 if (marks) marks->push_back({{{spot.x - half, spot.y - half}, {spot.x + half, spot.y + half}}, p.id});
             }
 

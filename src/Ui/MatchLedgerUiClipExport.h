@@ -63,8 +63,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     void MoveSectionEnd(bool start, double time);
     // The menu is open on a clip without the game's interface, so the replay shows none either.
     bool PictureAlone(const Snapshot& s);
-    // The menu itself, this tall at any width: the stretch on a range bar, and what the clip is saved as.
-    float ControlsHeight();
+    // The menu itself, this tall in `width`: the stretch on a range bar, and what the clip is saved as.
+    float ControlsHeight(float width);
     void Controls(const Snapshot& s, ImVec2 at, float width, TimelineSide timeline);
     // The section fanning out from the timeline to the range bar of the menu at `at`.
     void JoinTimeline(ImDrawList* draw, const Section& section, ImVec2 at, float width, TimelineSide timeline);
@@ -116,7 +116,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         return false;
     }
 
-    inline float ControlsHeight() {
+    inline float ControlsHeight(float) {
         return 0;
     }
 
