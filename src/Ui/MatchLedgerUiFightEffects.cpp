@@ -1077,24 +1077,25 @@ namespace MatchLedger::Ui::Detail {
             return way;
         }
 
-        // The way a body went over its last `reach` seconds and more: as far back as the body was there, so from where it came
-        // back to life on. None while it stood still: the effect stays where it is placed.
-        std::shared_ptr<const Effects::Way> WayOf(const FightPose::Track& track, float clock, float reach) {
-            constexpr float StoodStill = 1, KeptFacing = 1;
-            constexpr float Step = 1.0f / 30;
-            constexpr int CountedEvery = 60;
-            const auto now = BodyAt(track, clock);
-            if (!now) return nullptr;
-            const auto stood = [&now](const TrackRecord& point) { return std::hypot(now->at.x - point.x, now->at.y - point.y, now->at.z - point.z) < StoodStill && std::abs(std::remainder(static_cast<float>(point.yaw) - now->yaw, 360.0f)) < KeptFacing; };
-            const auto points = Window(track.points, Step * static_cast<float>(WayBegins(clock, reach, Step, CountedEvery)), clock);
-            if (std::all_of(points.begin(), points.end(), stood)) return nullptr;
-            const auto standOf = [](const FightWalker& body) { return Effects::Stand{EffectVector(body.at), Facing(body.yaw, 0)}; };
-            return WayThrough(clock, reach, Step, CountedEvery, standOf(*now), [&](long long step) {
-                const auto body = BodyAt(track, Step * static_cast<float>(step));
-                return body ? std::optional(standOf(*body)) : std::nullopt;
-            });
-        }
+    } // namespace
 
+    std::shared_ptr<const Effects::Way> WayOf(const FightPose::Track& track, float clock, float reach) {
+        constexpr float StoodStill = 1, KeptFacing = 1;
+        constexpr float Step = 1.0f / 30;
+        constexpr int CountedEvery = 60;
+        const auto now = BodyAt(track, clock);
+        if (!now) return nullptr;
+        const auto stood = [&now](const TrackRecord& point) { return std::hypot(now->at.x - point.x, now->at.y - point.y, now->at.z - point.z) < StoodStill && std::abs(std::remainder(static_cast<float>(point.yaw) - now->yaw, 360.0f)) < KeptFacing; };
+        const auto points = Window(track.points, Step * static_cast<float>(WayBegins(clock, reach, Step, CountedEvery)), clock);
+        if (std::all_of(points.begin(), points.end(), stood)) return nullptr;
+        const auto standOf = [](const FightWalker& body) { return Effects::Stand{EffectVector(body.at), Facing(body.yaw, 0)}; };
+        return WayThrough(clock, reach, Step, CountedEvery, standOf(*now), [&](long long step) {
+            const auto body = BodyAt(track, Step * static_cast<float>(step));
+            return body ? std::optional(standOf(*body)) : std::nullopt;
+        });
+    }
+
+    namespace {
         // The way a socket that now stands at `now` went, in steps short enough for a swing. Each step is posed once and kept:
         // that takes microseconds, and every picture asks for all of them.
         std::shared_ptr<const Effects::Way> SocketWayOf(const Carrier& carrier, const ChampionAssets::MeshSocket& socket, const Effects::Stand& now, float reach) {
@@ -2529,7 +2530,7 @@ namespace MatchLedger::Ui::Detail {
                 if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
                 if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
                 const auto [stand, socket] = hangs(effect.onMesh, effect.socket);
-                if (!beamEnd && loaded.system && std::any_of(loaded.system->emitters.begin(), loaded.system->emitters.end(), [](const Effects::Emitter& emitter) { return emitter.kind == Effects::Kind::Beam; })) {
+                if (!beamEnd && loaded.system && Effects::ReachesTarget(*loaded.system)) {
                     beamEnd = endOf(stand.at);
                     if (!beamEnd) return;
                 }

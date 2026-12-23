@@ -456,6 +456,9 @@ namespace MatchLedger::Ui::Detail {
     std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare = 0);
     float NotifiedFor(const FightPose::ClipPlay& play, float started);
     Effects::Vec3 Facing(double yawDegrees, double pitchDegrees);
+    // The way a body went over its last `reach` seconds and more: as far back as the body was there, so from where it came
+    // back to life on. None while it stood still.
+    std::shared_ptr<const Effects::Way> WayOf(const FightPose::Track& track, float clock, float reach);
     // The body that wears effects, for what they leave in the world behind it and what they spawn by the distance it went
     // (Placement::carriedBy): its way is worked out for the first effect that needs it, and again for one that needs more of it.
     struct Carrier {

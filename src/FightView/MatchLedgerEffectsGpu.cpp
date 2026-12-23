@@ -642,13 +642,15 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     void Renderer::AddSheet(std::span<const Effects::StripPoint> points, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, float turn, bool game) {
         const Point eye{view.eye[0], view.eye[1], view.eye[2]};
         const float turnCos = std::cos(turn), turnSin = std::sin(turn);
+        const bool beam = emitter.kind == Effects::Kind::Beam;
         // A beam in one piece faces the eye as its source does, as the engine's does: a flat strip, not one twisting
         // between its ends, which close to the eye fanned out into a curve.
-        const bool onePiece = emitter.kind == Effects::Kind::Beam && points.size() == 2;
+        const bool onePiece = beam && points.size() == 2;
         const auto sideAt = [&](std::size_t i) {
             const Point at = ToMap(points[onePiece ? 0 : i].at);
             const Point before = ToMap(points[i == 0 ? 0 : i - 1].at), after = ToMap(points[(std::min)(i + 1, points.size() - 1)].at);
-            const Point facing = Normal(Cross(after - before, eye - at), {0, 1, 0});
+            // The top of a beam's image is on the other side of its way than that of a trail's.
+            const Point facing = Normal(Cross(after - before, beam ? at - eye : eye - at), {0, 1, 0});
             const Point turned = facing * turnCos + Cross(Normal(after - before, {1, 0, 0}), facing) * turnSin;
             return turned * (points[i].width * MetresPerUnit * 0.5f);
         };

@@ -319,8 +319,15 @@ namespace MatchLedger::ChampionAssets {
         // Its loop's systems take the particle parameter DistanceFade from the beam's length, 0 out to 800 engine units and
         // 0.7 by 3000, as TgWeaponMeshActor_OracleInhand.SetBeamTangent sets it on Seris's heal beam.
         bool loopFadesWithDistance = false;
-        // Its loop's beam images run out from the weapon (Effects::Placement::imageFromSource): Seris's heal beam.
-        bool loopImageFromSource = false;
+        // Its loop's systems take the particle parameters beamImpact and beamAlpha from whether the latest shot hit, as
+        // TgDeviceForm_GrohkInhand.SetBeamFXForHit sets them on Grohk's lightning.
+        bool loopTellsHits = false;
+        // Its loop's beam stays on whoever the latest shot hit for everyone but the shooter, as Grohk's and Ying's do
+        // (r_InhandTarget in their weapon actors' GetSimulatedBeamTarget).
+        bool loopStaysOnHit = false;
+        // Its loop shows only while it holds a player, and its beam ends on them through every pair of eyes: Seris's
+        // Restore Soul (r_RestoreSoulTarget in TgWeaponMeshActor_OracleInhand), Terminus's beams.
+        bool loopHoldsTarget = false;
         // Where the game starts a projectile of this weapon, from the shooter's eyes along their aim: ahead, right and up
         // in engine units (the device class's m_vProjectileSpawnOffset), and the other hand's for a weapon that throws
         // from each in turn (m_vProjectileSpawnOffset2 of a dual-wield class). None when the class can't be read.

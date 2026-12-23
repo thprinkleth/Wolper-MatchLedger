@@ -665,14 +665,29 @@ namespace MatchLedger::Effects::Detail {
                     emitter.meshRotationRate = CurveIn(p, "startrotationrate");
                 } else if (kind == "particlemodulemeshrotationratemultiplylife") {
                     emitter.meshRotationRateLife = CurveIn(p, "lifemultiplier");
+                } else if (kind == "particlemodulebeamsource") {
+                    emitter.beamSource.at = CurveIn(p, "source");
+                    emitter.beamSource.stays = Flag(Field(p, "blocksource"), false);
+                } else if (kind == "particlemodulebeamtarget") {
+                    emitter.beamTarget.at = CurveIn(p, "target");
+                    emitter.beamTarget.stays = Flag(Field(p, "blocktarget"), false);
+                    // A point in the world only makes sense as one the game sets for each effect, by the parameter that feeds it
+                    // or the actor it names.
+                    emitter.reaches = Flag(Field(p, "btargetabsolute"), false) ? Emitter::Reaches::Given : Emitter::Reaches::Own;
+                } else if (kind == "particlemodulebeammodifier") {
+                    const bool target = Has(TextValue(Field(p, "modifiertype")), "target");
+                    if (Flag(Field(Members(Field(p, "positionoptions")), "bmodify"), false)) (target ? emitter.beamTarget : emitter.beamSource).added = CurveIn(p, "position");
                 } else if (kind == "particlemodulebeamnoise") {
+                    if (!Flag(Field(p, "blowfreq_enabled"), false)) return;
                     auto& noise = emitter.noise;
-                    noise.points = std::clamp(static_cast<int>(Number(Field(p, "frequency"), 0)), 0, MostBeamPieces / 2);
-                    noise.fewest = Flag(Field(p, "blowfreq_enabled"), false) ? std::clamp(static_cast<int>(Number(Field(p, "frequency_lowrange"), 0)), 0, noise.points) : noise.points;
+                    noise.points = std::clamp(static_cast<int>(Number(Field(p, "frequency"), 0)), 0, MostBeamPieces);
+                    const int fewest = static_cast<int>(Number(Field(p, "frequency_lowrange"), 0));
+                    noise.fewest = fewest > 0 ? (std::min)(fewest, noise.points) : noise.points;
                     noise.range = CurveIn(p, "noiserange");
-                    noise.rangeScale = FloatAt(CurveIn(p, "noiserangescale"), 0, 0.5f, 1);
-                    noise.speed = Length(VectorAt(CurveIn(p, "noisespeed"), 0, 0.5f, {}));
-                    if (!noise.range.Present()) noise.points = 0;
+                    noise.rangeScale = CurveIn(p, "noiserangescale");
+                    noise.lasts = (std::max)(Number(Field(p, "noiselocktime"), 0), 0.0f);
+                    noise.each = Number(Field(p, "frequencydistance"), 0);
+                    if (Flag(Field(p, "bapplynoisescale"), false)) noise.shortScale = CurveIn(p, "noisescale");
                 } else if (kind == "particlemodulesubuv") {
                     emitter.subImage = CurveIn(p, "subimageindex");
                 } else if (kind == "particlemodulesubuvmovie") {
@@ -808,19 +823,17 @@ namespace MatchLedger::Effects::Detail {
                     emitter.kind = Kind::Beam;
                     emitter.beamCount = std::clamp(static_cast<int>(Number(Field(data, "maxbeamcount"), 1)), 1, MostBeams);
                     emitter.alwaysOn = Flag(Field(data, "balwayson"), false);
-                    emitter.beamDistance = CurveIn(data, "distance");
+                    emitter.beamAhead = FloatAt(CurveIn(data, "distance"), 0, 0.5f, 25);
+                    emitter.beamSpeed = Number(Field(data, "speed"), 10);
                     // The engine's default is no taper, which cooked data leaves out.
                     const std::string taperMethod = TextValue(Field(data, "tapermethod"));
                     emitter.tapers = !taperMethod.empty() && !Has(taperMethod, "none");
                     emitter.taper = CurveIn(data, "taperfactor");
-                    // Without interpolation points the engine draws one straight piece, tapered at its two ends only.
-                    emitter.beamPieces = std::clamp(static_cast<int>(Number(Field(data, "interpolationpoints"), 0)), 1, MostBeamPieces);
-                    emitter.sheets = std::clamp(static_cast<int>(Number(Field(data, "sheets"), 1)), 1, 4);
+                    emitter.taperScale = CurveIn(data, "taperscale");
+                    emitter.beamPieces = std::clamp(static_cast<int>(Number(Field(data, "interpolationpoints"), 0)), 0, MostBeamPieces);
+                    constexpr int MostSheets = 8;
+                    emitter.sheets = std::clamp(static_cast<int>(Number(Field(data, "sheets"), 1)), 1, MostSheets);
                     emitter.tileDistance = Number(Field(data, "texturetiledistance"), 0);
-                    // A tile count of 0, as Kinessa's tracers have, draws the image once: taken as is, the whole beam showed
-                    // only the image's first edge, which their materials fade out.
-                    const float tiles = Number(Field(data, "texturetile"), 1);
-                    emitter.tiles = tiles > 0 ? tiles : 1;
                 } else if (!type.empty()) {
                     return;
                 }
@@ -872,6 +885,8 @@ namespace MatchLedger::Effects::Detail {
                 meshMaterials.clear();
                 for (const auto& module : Child(lod, "modules"))
                     if (module.is_object()) Module(emitter, module);
+                // A beam of a set length takes no target.
+                if (Has(TextValue(Field(data, "beammethod")), "distance")) emitter.reaches = Emitter::Reaches::Ahead;
                 const std::string material = TextValue(Field(required, "material"));
                 bool drawn = false;
                 if (emitter.kind == Kind::Mesh) {
@@ -880,8 +895,9 @@ namespace MatchLedger::Effects::Detail {
                     emitter.material = MaterialOf(material);
                     drawn = emitter.material >= 0;
                 }
-                // One with nothing to draw goes, unless its particles raise events others answer: it is kept unseen.
-                if (!drawn && emitter.raises.empty()) return;
+                // One with nothing to draw goes, unless its particles raise events others answer or it is a beam others may
+                // sit at the end of: it is kept unseen.
+                if (!drawn && emitter.raises.empty() && emitter.kind != Kind::Beam) return;
                 emitter.unseen = !drawn;
                 const std::string interpolation = TextValue(Field(required, "interpolationmethod"));
                 const bool subImages = emitter.framesX * emitter.framesY > 1 && !interpolation.empty() && !Has(interpolation, "none");
@@ -922,6 +938,15 @@ namespace MatchLedger::Effects::Detail {
                         if (found == byName.end() || found->second == index) continue;
                         const Emitter& from = system.emitters[found->second];
                         Emitter& to = system.emitters[index];
+                        if (from.kind == Kind::Beam) {
+                            // Whose particle the engine keeps at its target (UParticleModuleTypeDataBeam2::Update).
+                            to.onBeamsEnd = true;
+                            to.reaches = from.reaches;
+                            to.beamSource = from.beamSource;
+                            to.beamTarget = from.beamTarget;
+                            to.beamAhead = from.beamAhead;
+                            continue;
+                        }
                         to.startLocations = from.startLocations;
                         to.spheres = from.spheres;
                         to.cylinders = from.cylinders;
@@ -961,8 +986,9 @@ namespace MatchLedger::Effects::Detail {
             };
 
             for (Emitter& emitter : system.emitters)
-                if (!emitter.raises.empty() && !drawn(emitter)) emitter.unseen = true;
-            std::erase_if(system.emitters, [&](const Emitter& emitter) { return !emitter.unseen && !drawn(emitter); });
+                if (!drawn(emitter)) emitter.unseen = true;
+            // What sits at a beam's end has all it needs of that beam by now.
+            std::erase_if(system.emitters, [](const Emitter& emitter) { return emitter.unseen && emitter.raises.empty(); });
         }
 
         // The game's ring packs hold a quarter of a ring in each colour channel, its middle at the image's far corner: a thin

@@ -437,10 +437,11 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // What a device's own class says of where its shots start: TgDevice.m_vProjectileSpawnOffset, the second hand's
     // for a class that fires each in turn (TgDevice_DualWield.FireAmmunition), and whether its weapon actor draws a
-    // tracer from every socket at once (m_nNumTracersPerShot, Koga's two guns).
+    // tracer from every socket at once (m_nNumTracersPerShot, Koga's two guns) and keeps its loop's beam on whoever was hit.
     struct DeviceStart {
         std::optional<std::array<float, 3>> launch, otherLaunch;
         bool bothAtOnce = false;
+        bool loopStaysOnHit = false;
     };
 
     DeviceStart ReadDeviceStart(const Call& call, int deviceClass) {
@@ -454,8 +455,10 @@ namespace MatchLedger::ChampionAssets::Detail {
         const auto actor = values.find("m_weaponmeshactorclass");
         const std::string path = actor != values.end() && actor->second.is_object() ? actor->second.value("path", std::string()) : std::string();
         if (path.empty() || Lower(path) == "none") return start;
+        const std::string actorClass = path.substr(path.rfind('.') + 1);
+        start.loopStaysOnHit = Lower(actorClass) == "tgweaponmeshactor_orb" || Lower(actorClass) == "tgweaponmeshactor_yinginhand";
         try {
-            const ClassValues ofActor = ReadDefaultsOfClass(call, path.substr(path.rfind('.') + 1), {"m_nnumtracerspershot"});
+            const ClassValues ofActor = ReadDefaultsOfClass(call, actorClass, {"m_nnumtracerspershot"});
             start.bothAtOnce = NumberIn(ofActor, "m_nnumtracerspershot", 1) > 1;
         } catch (const std::exception&) {
             // One tracer a shot, as every other weapon.
@@ -544,6 +547,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         const bool healingArrows = formName.ends_with("tgdeviceform_druidrmb");
         const std::string_view scriptTracer = healingArrows ? "druid healing arrows" : "";
         const bool restoreSoul = formName.ends_with("tgdeviceform_restoresoul");
+        const bool holdsTarget = restoreSoul || formName.ends_with("tgdeviceform_silencebeam") || formName.ends_with("tgdeviceform_recharge");
+        const bool lightningStaff = formName.ends_with("tgdeviceform_grohkinhand");
         constexpr std::string_view FiringSocket = "wso_emit_01";
         // The speed of the projectile a flying tracer rides (TgProj_Tracer's own), read the first time one is met.
         std::optional<float> tracerProjectileSpeed;
@@ -594,7 +599,9 @@ namespace MatchLedger::ChampionAssets::Detail {
                     style.tracerFromHealed = true;
                     style.sockets.tracer = style.ownSockets.tracer = FiringSocket;
                 }
-                style.loopFadesWithDistance = style.loopImageFromSource = restoreSoul;
+                style.loopFadesWithDistance = restoreSoul;
+                style.loopHoldsTarget = holdsTarget;
+                style.loopTellsHits = lightningStaff;
             } catch (const std::exception&) {
                 // The mode shows no effects.
             }
@@ -688,6 +695,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.otherLaunch = start.otherLaunch;
                 style.turnSockets = turnSockets;
                 style.bothAtOnce = start.bothAtOnce && !turnSockets.empty();
+                style.loopStaysOnHit = start.loopStaysOnHit;
             }
             if (const auto clip = properties.find(ClipProperty); clip != properties.end()) style.clip = static_cast<int>(std::lround(clip->second));
             styles.push_back(style);

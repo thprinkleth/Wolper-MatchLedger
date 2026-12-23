@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -852,10 +853,8 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        // Io's healing arrows (TgDeviceForm_DruidRMB.Fire), only for a shot at an ally: a beam from where the shot left her
-        // bow to the ally, following them, which ends once the arrows reach them at the mode's speed. The script hangs the
-        // beam's source on the ally, but its material slides the arrows away from the end this draws as the source, and in
-        // game they fly from the bow.
+        // Io's healing arrows (TgDeviceForm_DruidRMB.Fire), only for a shot at an ally: a beam from the ally, whom it
+        // follows, back to where the shot left her bow, which ends once the arrows reach them at the mode's speed.
         void PlaceHealingArrows(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& healer, const FightPose::Track& own, const ShotRecord& shot, const ChampionAssets::ShotStyle& style, const Effects::ShotEffects* effects, const std::optional<Position>& socket, Effects::Placement placed, std::vector<Effects::Placement>& out) {
             // The shot ends on the ally it was aimed at; m_vFireLocationOffset puts the bow's end this much lower. The arrows
             // reach the mode's range within half a second, and the beam's particles live 0.3 s after.
@@ -884,9 +883,9 @@ namespace MatchLedger::Ui::Detail {
             Position bow = socket.value_or(FromEyes(*aim, GuessedStart));
             bow.z -= Lowered;
             placed.activeFor = static_cast<float>(std::hypot(allyWhenFired->x - bow.x, allyWhenFired->y - bow.y, allyWhenFired->z - bow.z)) / style.ballistics.speed;
-            placed.at = EffectVector(bow);
-            placed.forward = {static_cast<float>(allyNow->x - bow.x), static_cast<float>(allyNow->y - bow.y), static_cast<float>(allyNow->z - bow.z)};
-            placed.target = EffectVector(*allyNow);
+            placed.at = EffectVector(*allyNow);
+            placed.forward = {static_cast<float>(bow.x - allyNow->x), static_cast<float>(bow.y - allyNow->y), static_cast<float>(bow.z - allyNow->z)};
+            placed.target = EffectVector(bow);
             PlaceEffects(effects, Effects::Role::Tracer, placed, out);
         }
 
@@ -1297,11 +1296,110 @@ namespace MatchLedger::Ui::Detail {
             return volley;
         }
 
+        struct LoopSpan {
+            float from = 0;
+            float until = 0;
+        };
+
+        // How long the firing loop around a shot plays: every shot turns it on (TgWeaponMeshActor.PlayFireFx) and only the
+        // device's stop turns it off (StopFireEffects). Without a recorded stop it ends once the next shot is overdue.
+        LoopSpan LoopAround(const Streams& streams, std::uint8_t shooter, const ShotRecord& shot) {
+            constexpr float Overdue = 0.15f;
+            const unsigned slot = shot.slot ? shot.slot : 1;
+            const auto events = streams.OwnFlash(shooter);
+            const auto ofDevice = [&](const FlashRecord& event) { return event.player == shooter && event.slot == slot; };
+            const auto stops = [](const FlashRecord& event) { return event.code == static_cast<std::uint8_t>(EventCode::Stop); };
+            const auto fires = [&shot](const FlashRecord& event) {
+                const auto code = static_cast<EventCode>(event.code);
+                return event.mode == shot.mode && (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti);
+            };
+
+            LoopSpan span{shot.at, shot.at + Overdue};
+            const auto first = std::lower_bound(events.begin(), events.end(), shot.at, [](const FlashRecord& event, float at) { return event.at < at; });
+            const auto fired = std::find_if(first, events.end(), [&](const FlashRecord& event) { return event.at > shot.at || (ofDevice(event) && fires(event)); });
+            if (fired == events.end() || fired->at > shot.at) return span;
+            for (auto event = fired; event != events.begin();) {
+                --event;
+                if (!ofDevice(*event)) continue;
+                if (stops(*event)) break;
+                if (!fires(*event)) continue;
+                if (span.from - event->at > event->value + Overdue) break;
+                span.from = event->at;
+            }
+
+            for (auto event = fired; event != events.end(); ++event) {
+                if (!ofDevice(*event)) continue;
+                if (event->at > span.until) break;
+                if (stops(*event)) return {span.from, event->at};
+                if (fires(*event)) span.until = event->at + event->value + Overdue;
+            }
+            return span;
+        }
+
+        // What a shot hit, by the damage recorded with it.
+        std::optional<CombatRecord> HitOfShot(const Streams& streams, std::uint8_t shooter, const ShotRecord& shot) {
+            constexpr float SameMoment = 0.05f;
+            std::optional<CombatRecord> nearest;
+            for (const auto& record : Window(streams.Combat().View(), shot.at - SameMoment, shot.at + SameMoment))
+                if (HitCode(record) && record.source == shooter && record.device == shot.device && (!nearest || std::abs(record.at - shot.at) < std::abs(nearest->at - shot.at))) nearest = record;
+            return nearest;
+        }
+
+        // The player a beam holds: the one it healed or hit last, or is about to for the first time. Null without one.
+        const FightPose::Track* HeldBy(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, std::uint8_t shooter, const ShotRecord& shot, float until, double acting) {
+            constexpr float HitBefore = 0.05f;
+            std::uint8_t on = NoStreamPlayer;
+            for (const auto& record : Window(s.streams->Combat().View(), shot.at - HitBefore, until)) {
+                if (record.at > acting && on != NoStreamPlayer) break;
+                // Heals are recorded without their device.
+                const bool healed = record.code == static_cast<std::uint8_t>(EventCode::Healed);
+                if ((healed || (HitCode(record) && record.device == shot.device)) && record.source == shooter && record.target != NoStreamPlayer && record.target != shooter) on = record.target;
+            }
+            const auto track = on != NoStreamPlayer ? tracks.find(PlayerOfSlot(s, on)) : tracks.end();
+            return track != tracks.end() ? &track->second : nullptr;
+        }
+
+        // Where the beam of a firing loop ends, moved every frame as TgWeaponMeshActor.UpdateBeamEffects does. The watched
+        // player's ends where their aim meets an opponent or the map (GetAccurateBeamTarget); anyone else's goes from the
+        // weapon the way they are seen to face, through whoever is there, and a little raised (GetSimulatedBeamTarget).
+        Position LoopEnd(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, const ChampionAssets::ShotStyle& style, const std::optional<CombatRecord>& hit, const ShotAim& aim, const Position& start, bool watched, float clock) {
+            constexpr double AimedAt = 1000, EndRaised = 25;
+            const Position& along = aim.along;
+            const double range = style.ballistics.range > 0 ? style.ballistics.range : AimedAt;
+            const auto after = [&along](const Position& from, double reach) { return Position{from.x + along.x * reach, from.y + along.y * reach, from.z + along.z * reach}; };
+            const auto clear = [&](const Position& from) {
+                const auto world = ShotFlight::WorldCollision();
+                const auto surface = world ? world->Trace(from, after(from, range)) : std::nullopt;
+                return surface ? range * surface->fraction : range;
+            };
+            const bool hitPlaced = hit && (hit->x != 0 || hit->y != 0 || hit->z != 0);
+
+            if (watched) {
+                double reach = clear(aim.eyes);
+                for (const auto& [id, track] : tracks) {
+                    const Player* other = PlayerById(s, id);
+                    if (!other || other->team == player.team || HiddenWhileFightRuns(s, fight, *other)) continue;
+                    const auto body = BodyAt(track, clock);
+                    if (const auto into = body ? IntoBody(aim.eyes, along, body->at, reach) : std::nullopt) reach = *into;
+                }
+                // A deployable or a shield in the way is known only by the shot that hit it.
+                if (hitPlaced && hit->target == NoStreamPlayer) reach = (std::min)(reach, std::hypot(hit->x - aim.eyes.x, hit->y - aim.eyes.y, hit->z - aim.eyes.z));
+                return after(aim.eyes, reach);
+            }
+
+            if (style.loopStaysOnHit && hit) {
+                const auto target = hit->target != NoStreamPlayer ? tracks.find(PlayerOfSlot(s, hit->target)) : tracks.end();
+                if (const auto body = target != tracks.end() ? BodyAt(target->second, clock) : std::nullopt) return body->at;
+                if (hitPlaced) return {hit->x, hit->y, hit->z};
+            }
+            Position end = after(start, clear(start));
+            end.z += EndRaised;
+            return end;
+        }
+
         // Bodies and eyes at the clock, the shooter's shots and events at acting (ActionsLead).
-        void PlaceFiringLoop(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, std::span<const ShotRecord> all, double clock, double acting, double from, const Player& player, const FightPose::Track& track, bool own, bool ownWeaponHidden, Effects::Relation relation, std::uint8_t shooter, const std::function<std::optional<Position>(const std::string&)>& socketNow,
-                             std::vector<Effects::Placement>& out) {
-            constexpr float RunGap = 0.3f, AfterLast = 0.15f, AimedAt = 1000, LongestHold = 30, HitBefore = 0.05f;
-            constexpr std::uint8_t Stop = 0x08, Interrupt = 0x07;
+        void PlaceFiringLoop(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, std::span<const ShotRecord> all, double clock, double acting, double from, const Player& player, const FightPose::Track& track, bool own, bool ownWeaponHidden, Effects::Relation relation, std::uint8_t shooter,
+                             const std::function<std::optional<Position>(const std::string&)>& socketNow, std::vector<Effects::Placement>& out) {
             constexpr double Radians = 0.017453292519943295;
             const ShotRecord* last = LastAt(all, static_cast<float>(acting));
             if (!last || last->at < from || (own && ownWeaponHidden)) return;
@@ -1309,86 +1407,67 @@ namespace MatchLedger::Ui::Detail {
             const ChampionAssets::ShotStyle& style = *read;
             const Effects::ShotEffects* effects = own && style.ownEffects ? style.ownEffects.get() : style.effects.get();
             if (!effects || (effects->Of(Effects::Role::Loop).empty() && (!own || effects->Of(Effects::Role::Screen).empty()))) return;
-            const auto sameMode = [last](const ShotRecord& shot) { return shot.device == last->device && shot.mode == last->mode; };
-            const ShotRecord *first = last, *end = last;
-            for (const ShotRecord* each = last; each != all.data() && first->at - (each - 1)->at <= RunGap;)
-                if (sameMode(*--each)) first = each;
-            for (const ShotRecord* each = last + 1; each != all.data() + all.size() && each->at - end->at <= RunGap; ++each)
-                if (sameMode(*each)) end = each;
-            std::optional<float> heldUntil;
-            if (first == end) {
-                if (last->slot <= 1 || !s.streams) return;
-                for (const auto& event : Window(s.streams->Flash().View(), last->at, last->at + LongestHold))
-                    if (event.player == shooter && event.slot == last->slot && (event.code == Stop || event.code == Interrupt)) {
-                        heldUntil = event.at;
-                        break;
-                    }
-                if (!heldUntil || acting >= *heldUntil + AfterLast) return;
-            }
-            const TrackRecord* point = FightPose::PointAt(track, clock);
+            const LoopSpan span = LoopAround(*s.streams, shooter, *last);
+            if (acting > span.until + EffectTailSeconds) return;
+            const bool watched = relation == Effects::Relation::Owner;
+            const auto body = ShownBodyAt(track, static_cast<float>(clock), watched);
             const auto eyes = EyesWhenFired(track, player, static_cast<float>(clock));
-            if (!point || !eyes) return;
-            const double yaw = point->yaw * Radians, pitch = point->pitch * Radians;
+            if (!body || !eyes) return;
+            const double yaw = body->yaw * Radians, pitch = body->pitch * Radians;
             const Position along{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
             const ShotAim aim{*eyes, {eyes->x + along.x, eyes->y + along.y, eyes->z + along.z}, along};
             const std::string& socket = own ? style.ownSockets.loop : style.sockets.loop;
             Effects::Placement placed;
             placed.relation = relation;
-            placed.seed = static_cast<std::uint32_t>(shooter) << 24 ^ static_cast<std::uint32_t>(first - all.data()) ^ 0x10000000u;
-            placed.age = static_cast<float>(acting - first->at);
-            placed.activeFor = heldUntil ? *heldUntil - first->at : end->at - first->at + AfterLast;
+            placed.seed = static_cast<std::uint32_t>(shooter) << 24 ^ std::bit_cast<std::uint32_t>(span.from) ^ 0x10000000u;
+            placed.age = static_cast<float>(acting - span.from);
+            placed.activeFor = span.until - span.from;
             const Position start = socketNow(socket).value_or(FromEyes(aim, GuessedStart));
-            // As the game's UpdateBeamEffects: through the shooter's own eyes the beam ends where their latest shot hit;
-            // anyone else's runs from the muzzle the way they face to the weapon's range or the map in its way, raised a
-            // little (TgWeaponMeshActor's m_BeamEmitterEndPointOffset). A held one stays on the player it last healed or hit.
-            constexpr double EndRaised = 25;
-            Position target{last->x, last->y, last->z};
-            std::optional<Position> held;
-            if (heldUntil) {
-                std::uint8_t on = NoStreamPlayer;
-                // Heals are recorded without their device.
-                for (const auto& record : Window(s.streams->Combat().View(), last->at - HitBefore, static_cast<float>(acting))) {
-                    const bool healed = record.code == static_cast<std::uint8_t>(EventCode::Healed);
-                    if ((healed || (HitCode(record) && record.device == last->device)) && record.source == shooter && record.target != NoStreamPlayer && record.target != shooter) on = record.target;
-                }
-                const auto body = on != NoStreamPlayer ? tracks.find(PlayerOfSlot(s, on)) : tracks.end();
-                if (const auto walker = body != tracks.end() ? BodyAt(body->second, clock) : std::nullopt) held = walker->at;
-            }
-            if (held) {
-                target = *held;
-            } else if (!own) {
-                const double range = style.ballistics.range > 0 ? style.ballistics.range : AimedAt;
-                target = {start.x + along.x * range, start.y + along.y * range, start.z + along.z * range};
-                if (const auto world = ShotFlight::WorldCollision())
-                    if (const auto hit = world->Trace(start, target)) target = {start.x + (target.x - start.x) * hit->fraction, start.y + (target.y - start.y) * hit->fraction, start.z + (target.z - start.z) * hit->fraction};
-                target.z += EndRaised;
+            const auto hit = HitOfShot(*s.streams, shooter, *last);
+            Position target;
+            if (style.loopHoldsTarget) {
+                const FightPose::Track* held = HeldBy(s, tracks, shooter, *last, span.until, acting);
+                const auto holds = held ? BodyAt(*held, static_cast<float>(clock)) : std::nullopt;
+                if (!holds) return;
+                target = holds->at;
+                // For the clouds and crosses the beam leaves where it ends, which live 0.4 seconds.
+                constexpr float LeftBehind = 0.4f;
+                placed.targetBy = WayOf(*held, static_cast<float>(clock), LeftBehind);
+            } else {
+                target = LoopEnd(s, fight, tracks, player, style, hit, aim, start, watched, static_cast<float>(clock));
             }
             placed.at = EffectVector(start);
             placed.forward = {static_cast<float>(target.x - start.x), static_cast<float>(target.y - start.y), static_cast<float>(target.z - start.z)};
             placed.target = EffectVector(target);
-            placed.imageFromSource = style.loopImageFromSource;
-            // In tenths, as each value is a system of its own.
-            constexpr float FadeFrom = 800, FadeTo = 3000, FadeMost = 0.7f;
-            const auto length = static_cast<float>(std::hypot(target.x - start.x, target.y - start.y, target.z - start.z));
-            const Effects::Parameter fade[] = {{"DistanceFade", std::round(std::clamp((length - FadeFrom) / (FadeTo - FadeFrom), 0.0f, 1.0f) * FadeMost * 10) / 10}};
+            std::vector<Effects::Parameter> told;
+            if (style.loopFadesWithDistance) {
+                // In tenths, as each value is a system of its own.
+                constexpr float FadeFrom = 800, FadeTo = 3000, FadeMost = 0.7f;
+                const auto length = static_cast<float>(std::hypot(target.x - start.x, target.y - start.y, target.z - start.z));
+                told.push_back({"DistanceFade", std::round(std::clamp((length - FadeFrom) / (FadeTo - FadeFrom), 0.0f, 1.0f) * FadeMost * 10) / 10});
+            }
+            if (style.loopTellsHits) {
+                told.push_back({"beamImpact", hit ? 6.0f : 2.0f});
+                told.push_back({"beamAlpha", hit ? 1.0f : 0.2f});
+            }
             const auto placeLoop = [&](std::span<const Effects::Placed> systems, const Effects::Placement& placement) {
-                if (!style.loopFadesWithDistance) {
+                if (told.empty()) {
                     PlaceSystems(systems, placement, out);
                     return;
                 }
-                std::vector<Effects::Placed> faded(systems.begin(), systems.end());
-                for (auto& each : faded)
-                    each.system = Effects::WithParameters(each.system, fade);
-                Effects::Request(faded, GameFiles::Priority::Urgent);
-                PlaceSystems(faded, placement, out);
+                std::vector<Effects::Placed> given(systems.begin(), systems.end());
+                for (auto& each : given)
+                    each.system = Effects::WithParameters(each.system, told);
+                Effects::Request(given, GameFiles::Priority::Urgent);
+                PlaceSystems(given, placement, out);
             };
             placeLoop(effects->Of(Effects::Role::Loop), placed);
             for (const auto& row : own ? style.ownMoreRows : style.moreRows) {
                 if (row.role != Effects::Role::Loop) continue;
-                const Position from = socketNow(row.socket).value_or(start);
+                const Position at = socketNow(row.socket).value_or(start);
                 Effects::Placement more = placed;
-                more.at = EffectVector(from);
-                more.forward = {static_cast<float>(target.x - from.x), static_cast<float>(target.y - from.y), static_cast<float>(target.z - from.z)};
+                more.at = EffectVector(at);
+                more.forward = {static_cast<float>(target.x - at.x), static_cast<float>(target.y - at.y), static_cast<float>(target.z - at.z)};
                 more.seed ^= 0x2545f491u;
                 placeLoop(row.systems, more);
             }
@@ -1504,7 +1583,7 @@ namespace MatchLedger::Ui::Detail {
                 }
 
                 const auto byPawn = [&onPawn](float at) { return (at >= onPawn[0].first && at < onPawn[0].second) || (at >= onPawn[1].first && at < onPawn[1].second); };
-                if (recent.empty() || !byPawn(recent.back().at)) PlaceFiringLoop(s, tracks, all, clock, acting, from, *player, track, own, ownWeaponHidden, relation, shooter, socketNow, result.effects);
+                if (recent.empty() || !byPawn(recent.back().at)) PlaceFiringLoop(s, fight, tracks, all, clock, acting, from, *player, track, own, ownWeaponHidden, relation, shooter, socketNow, result.effects);
                 std::optional<FightPose::Doings> doings;
                 const auto ultimateAt = [&](float at) {
                     constexpr std::size_t Ultimate = 3;

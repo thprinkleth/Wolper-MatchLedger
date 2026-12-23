@@ -28,7 +28,7 @@ namespace MatchLedger::Effects::Detail {
     inline constexpr float EndlessLife = 5.0f;
     inline constexpr float Never = 1e9f;
     inline constexpr int LifeIntegralSteps = 32;
-    inline constexpr int MostBeamPieces = 48;
+    inline constexpr int MostBeamPieces = 64;
     inline constexpr int MostBeams = 16; // Alive at once in an emitter.
     // "decal:<width>|<height>|<everyone>|<owner>|<friendly>|<enemy>", as InternDecal writes it.
     inline constexpr std::string_view DecalPrefix = "decal:";
