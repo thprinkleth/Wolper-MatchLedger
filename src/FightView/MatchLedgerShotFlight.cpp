@@ -559,7 +559,8 @@ namespace MatchLedger::ShotFlight {
             if (ballistics.range <= 0) ballistics.range = static_cast<float>(reach);
             Position start = shot.start;
             Vector velocity{aim[0] * ballistics.speed, aim[1] * ballistics.speed, aim[2] * ballistics.speed + ballistics.tossZ};
-            const float shownAt = record.at - shot.lead + static_cast<float>(shot.burstIndex) * shot.burst.secondsApart;
+            const float recordedAt = record.at + static_cast<float>(shot.burstIndex) * shot.burst.secondsApart;
+            const float shownAt = recordedAt - shot.lead;
             float launchAt = shownAt;
             const auto ring = shot.streams->Projectiles().View();
             const ProjectileRecord* spawn = shot.burst.count > 1 ? BurstSpawnOf(ring, shot.shooter, record.at, aim, shot.burstIndex, shot.burst) : SpawnOf(ring, shot.shooter, record.at, aim);
@@ -570,8 +571,10 @@ namespace MatchLedger::ShotFlight {
             }
             // The recorder's own game had already thrown theirs when the server's word of it came.
             if (spawn && !(shot.recorders && !ballistics.serverFirst)) {
+                // It came with its shot, but the ring holds when it was read, up to this long after.
+                constexpr float ReadsApart = 0.0625f;
                 start = {spawn->x, spawn->y, spawn->z};
-                launchAt = spawn->at;
+                launchAt = std::clamp(recordedAt, spawn->at - ReadsApart, spawn->at);
             }
             // From the spawn's moment to the shot's.
             const auto spawned = [&](Flight flight) {
