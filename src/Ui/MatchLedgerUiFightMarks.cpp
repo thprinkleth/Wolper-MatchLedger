@@ -357,7 +357,10 @@ namespace MatchLedger::Ui::Detail {
         constexpr double OverFloor = 4;
         const double feet = model->Feet();
         double floor = actor.where.z - feet;
-        if (const double stood = FightPose::LastOnGround(track, moment); stood < moment) {
+        if (track.fall) {
+            if (std::isinf(track.fall->drop)) return;
+            floor = track.fall->from.z - track.fall->drop - feet;
+        } else if (const double stood = FightPose::LastOnGround(track, moment); stood < moment) {
             // Some dashes keep to the ground, which only the floor right there tells.
             const bool falls = (FightPose::PointAt(track, moment)->flags & TrackFalling) != 0;
             if (const auto under = falls ? std::nullopt : FloorUnder(actor.where, feet)) {

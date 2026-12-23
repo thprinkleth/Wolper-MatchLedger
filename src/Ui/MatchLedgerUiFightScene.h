@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <cfloat>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -418,6 +417,8 @@ namespace MatchLedger::Ui::Detail {
     bool KnownSpot(const Position& where);
     double EyeHeight(const Player& player);
     std::map<int, FightPose::Track> FightTracks(const Snapshot& s, const Fight& fight);
+    // The track of the player in a stream slot between two moments.
+    FightPose::Track TrackBetween(const Snapshot& s, int slot, double from, double to);
     std::optional<FightWalker> BodyAt(const FightPose::Track& track, float clock);
     // Whether the body jumps from one place to the other between two moments, as by a teleport, rather than moving there.
     bool JumpsBetween(const FightPose::Track& track, double from, double to);
@@ -426,8 +427,7 @@ namespace MatchLedger::Ui::Detail {
     std::optional<FightWalker> FacingBodyAt(const FightPose::Track& track, float clock);
     // As a picture shows it: players see their own body turn with their view.
     std::optional<FightWalker> ShownBodyAt(const FightPose::Track& track, float clock, bool watched);
-    // A body that fell stays where it was at `fellAt`.
-    std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock, double fellAt = DBL_MAX);
+    std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock);
     std::optional<FightEyes> EyesAt(const std::map<int, FightPose::Track>& tracks, const Player& player, double time);
     // Moves a player's eyes from their place on the pawn to where their game has them: they follow stairs and slopes late,
     // and the recording player's follow late when the server throws them.
@@ -468,8 +468,8 @@ namespace MatchLedger::Ui::Detail {
     void RequestHudArt(const Snapshot& s, double moment);
     void PreloadMatch(const Snapshot& s, const Fight& fight, const Position& eye, double clock, bool models);
     std::optional<FightView::Camera> OwnEyesCamera(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock);
-    FightPicture TakePicture(const Snapshot& s, const Fight& fight, std::span<const FightEvent> events, BarFades& fades, const FightView::Camera& camera, double clock, int watching, bool mayLoad, int sideOf = 0, float handsLowered = 0);
-    void TakeFightPicture(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events);
+    FightPicture TakePicture(const Snapshot& s, const Fight& fight, BarFades& fades, const FightView::Camera& camera, double clock, int watching, bool mayLoad, int sideOf = 0, float handsLowered = 0);
+    void TakeFightPicture(const Snapshot& s, const Fight& fight);
     ScopeView ScopeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
     int ClipAt(const Snapshot& s, const Player& player, double clock);
     // Io's Moonlight, 0 to 1 of the most she holds; nothing for a champion without it.
@@ -586,7 +586,8 @@ namespace MatchLedger::Ui::Detail {
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans);
     const Effects::Placed& HeldShieldEffect();
     class Outlines;
-    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
+    // The dead are DeadBodies.
+    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
     float RespawnIn(const Snapshot& s, const Player& player, double clock);
     SoundPlayer::Listener ListenerOf(const FightView::Camera& camera);
     SoundPlayer::Listener ListenerOf(const FightPicture& picture);
@@ -605,7 +606,7 @@ namespace MatchLedger::Ui::Detail {
     bool PlayIntroRuns();
     bool PlayIntroShows();
     bool PlayIntroVoice(const Snapshot& s);
-    bool TakeDirectedPicture(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events);
+    bool TakeDirectedPicture(const Snapshot& s, const Fight& fight);
     void PlayIntroOver(const Snapshot& s, const ImRect& area, ImTextureID models, ImVec2 rendered);
     void StopAtPlayEnd();
     void PotgPanel(const Snapshot& s);

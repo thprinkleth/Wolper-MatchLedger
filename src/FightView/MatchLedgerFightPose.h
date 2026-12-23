@@ -15,6 +15,15 @@
 // on nothing but the recording and the moment: nothing builds up from one picture to the next, so
 // pausing draws nothing new, a seek is right at once and a moment looks the same every time.
 namespace MatchLedger::FightPose {
+    // How a killed player's body comes down. The game takes all speed from it, so in the air it falls from rest.
+    struct Fall {
+        double killedAt = 0;
+        Position from;   // Where they were killed.
+        double drop = 0; // How far down it goes: 0 on the ground, infinite where no floor is under it.
+        double LandsAt() const;
+        Position At(double time) const;
+    };
+
     // One player's points in order, with how far they had moved along the floor by each.
     struct Track {
         std::span<const TrackRecord> points;
@@ -33,6 +42,11 @@ namespace MatchLedger::FightPose {
         // The points less what the payload moved them (PayloadRides), empty where it never did, and what holds them.
         std::span<const TrackRecord> ownSteps;
         std::shared_ptr<const void> stepsHeld;
+        // Everyone's kills and who this is in them, for where a life went after its last point.
+        std::span<const KillEvent> kills;
+        int player = 0;
+        // Where the body of who lies dead went from the kill on, which the points go no further than. Unset for the living.
+        std::optional<Fall> fall;
 
         // What the animation trees see of how they move.
         std::span<const TrackRecord> Steps() const {
@@ -71,6 +85,8 @@ namespace MatchLedger::FightPose {
         // When the camera last came back into the player's eyes, which raises the weapon anew, FLT_MAX for not lately. Only
         // what the hands need.
         float drawn = FLT_MAX;
+        // When they were killed, which ends every use of an ability. FLT_MAX for the living.
+        float killedAt = FLT_MAX;
     };
 
     // One use of an ability: from its start until it was over, FLT_MAX while it goes on past what is recorded.
@@ -143,7 +159,8 @@ namespace MatchLedger::FightPose {
 
     // yaw and pitch are where the player looks at this moment. The id keeps a crowd out of step. An emote is the
     // clips of the dance going on, when they are read: without them the champion stands as usual. The lead is as for
-    // ChooseHands.
+    // ChooseHands. Someone killed falls as in any other fall, then plays the clip of their death, which stays at its end.
+    // Who has none, as Sha Lin and Yagorath, goes on standing.
     Stand Choose(const ChampionAssets::Model& model, const Track& track, const Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote = nullptr, double lead = 0);
     // What a polymorphed player's body is swapped for: the assembly the game's pawn names for the polymorph a point is in
     // (TgPawn's TG_PAWN_POLYMORPH_CHICKEN_MESH_ID and TG_PAWN_POLYMORPH_RIDER_MESH_ID), and when the stretch began. None
@@ -175,9 +192,6 @@ namespace MatchLedger::FightPose {
     // The start of the stretch on a mount going on at the moment, as recorded.
     std::optional<float> MountedSince(const Track& track, double time);
 
-    // Falling down dead, from the moment of the kill. No layers once that is over, and for a
-    // champion with no such clip.
-    ChampionModel::Pose Dying(const ChampionAssets::Model& model, const Track& track, double clock, double killedAt);
     // What a player's own hands do at a moment, seen through their eyes. No layers when the game
     // shows none, as on a mount. The recording has their doings `lead` seconds later than their game showed them
     // (Ui::ActionsLead), but how they moved, looked, jumped and landed as it was.

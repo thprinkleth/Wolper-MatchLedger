@@ -1435,6 +1435,7 @@ namespace MatchLedger::FightPose {
                 use->end = event.at;
             }
         }
+        if (use) use->end = (std::min)(use->end, (std::max)(use->start, doings.killedAt));
         if (!use || use->end != FLT_MAX) return use;
         bool startedAgain = false;
         for (const FlashRecord& event : Window(doings.flash, clock, use->start + LongestUse)) {
@@ -1523,6 +1524,7 @@ namespace MatchLedger::FightPose {
         constexpr float ShownBefore = 0.5f;
         constexpr float QuietFor = 0.3f;
         auto use = LatestUse(doings.abilities[ability], clock);
+        if (use) use->end = (std::min)(use->end, (std::max)(use->start, doings.killedAt));
         if (!use || use->end <= use->start) return use;
         const std::uint32_t bit = ActiveBits[ability];
         bool shown = false;

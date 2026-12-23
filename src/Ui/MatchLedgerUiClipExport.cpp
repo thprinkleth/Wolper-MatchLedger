@@ -405,7 +405,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         void TakeClipPicture(const Snapshot& s, double clock, BarFades& fades, bool hud) {
-            clip.picture = TakePicture(s, clip.fight, clip.events, fades, clip.camera, clock, clip.watching, true);
+            clip.picture = TakePicture(s, clip.fight, fades, clip.camera, clock, clip.watching, true);
             if (!hud) clip.picture.camera.outlines = clip.picture.camera.rings = false;
         }
 

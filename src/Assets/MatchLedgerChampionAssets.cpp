@@ -1659,7 +1659,8 @@ namespace MatchLedger::ChampionAssets {
                         const int rowSlot = IntOf(effect, "SLOT_VALUE_ID");
                         const auto add = [&](std::vector<AbilityEffect>& list, AbilityEffect::When when, std::optional<Socket> unnamed = std::nullopt, std::optional<std::uint8_t> beamTarget = std::nullopt) { addEffect(list, when, IntOf(effect, "FX_ID"), nameOf(IntOf(effect, "SOCKET_RES_ID")), unnamed, beamTarget); };
                         // With no socket a row hangs on the mesh's own origin, which is at the feet.
-                        if (which < OwnAssemblies && rowSlot == 0 && (group == "whilealive" || group == "alwayson")) add(found.alive, AbilityEffect::When::While, Socket::Feet);
+                        if (which < OwnAssemblies && rowSlot == 0 && group == "whilealive") add(found.alive, AbilityEffect::When::While, Socket::Feet);
+                        if (which < OwnAssemblies && rowSlot == 0 && group == "alwayson") add(found.always, AbilityEffect::When::While, Socket::Feet);
                         if (which < OwnAssemblies && rowSlot == 0 && group == "takehit") add(found.takeHit, AbilityEffect::When::Start, Socket::Feet);
                         if (which < OwnAssemblies && rowSlot == 0 && group == "pawndied") add(found.died, AbilityEffect::When::Start, Socket::Feet);
                         if (which < OwnAssemblies && rowSlot == WeaponSlot && group == "fireaimed") add(found.fireAimed, AbilityEffect::When::While, Socket::Head);
