@@ -706,13 +706,8 @@ namespace MatchLedger::Ui::Detail {
         return std::pair{at, Effects::Vec3{facing.x / length, facing.y / length, facing.z / length}};
     }
 
-    float FeetOf(const ChampionAssets::Model& model) {
-        constexpr float CapsuleHalfHeight = 68;
-        return model.halfHeight > 0 ? model.halfHeight : CapsuleHalfHeight;
-    }
-
     std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnModel(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, const ChampionAssets::MeshSocket& socket) {
-        return SocketOnBody(clips, pose, where, yawDegrees, model.scale > 0 ? model.scale : 1, FeetOf(model), socket);
+        return SocketOnBody(clips, pose, where, yawDegrees, model.scale > 0 ? model.scale : 1, model.Feet(), socket);
     }
 
     namespace {
@@ -2921,7 +2916,7 @@ namespace MatchLedger::Ui::Detail {
         FightView::Camera DeadCameraOn(const FightWalker& target, double eyeHeight, bool killer) {
             constexpr double Altitude = 150, HalfCollisionHeight = 35;
             if (killer) {
-                const Position eyes{target.at.x, target.at.y, target.at.z + eyeHeight};
+                const Position eyes{target.at.x, target.at.y, target.at.z + eyeHeight - ChampionAssets::MeshBelowCylinder};
                 return CameraFrom(eyes, eyes, target.yaw, target.pitch, {-250, 0, 30});
             }
             const Position pivot{target.at.x, target.at.y, target.at.z + HalfCollisionHeight};
@@ -3228,7 +3223,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.pose = stand.pose;
                         actor.yaw = stand.yaw;
                         actor.pitch = 0;
-                        actor.where.z += FeetOf(*shaped.model) - FeetOf(*loaded.model);
+                        actor.where.z += shaped.model->Feet() - loaded.model->Feet();
                         picture.actors.push_back(std::move(actor));
                         continue;
                     }

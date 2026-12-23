@@ -278,7 +278,8 @@ struct RingInput {
     float4 color : COLOR;
 };
 ActorOutput RingVS(RingInput input) {
-    const float3 center = float3(input.rootX.w, input.rootY.w + 0.02, input.rootZ.w);
+    // A mesh's origin lies a little under the floor (ChampionAssets::MeshBelowCylinder).
+    const float3 center = float3(input.rootX.w, input.rootY.w + 0.05, input.rootZ.w);
     // The same few pixels wide from any distance.
     const float halfWidth = max(0.012, mul(worldToClip, float4(center, 1)).w * 0.0012);
     const float radius = 0.42 + input.ring.z * halfWidth;

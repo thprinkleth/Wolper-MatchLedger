@@ -117,6 +117,10 @@ namespace MatchLedger::ChampionAssets {
         float ammoShare = 0;
     };
 
+    // How much lower than its collision cylinder the game hangs a pawn's mesh, in engine units, so that a cylinder held just
+    // over the floor has its feet on it (ATgPawn::SetCollisionFromMeshAssembly).
+    inline constexpr float MeshBelowCylinder = 3;
+
     struct Model {
         // Everything visible, head included: one skinned mesh at the second level of detail, with
         // its images at up to 256 pixels. Players in the same body share it.
@@ -137,8 +141,14 @@ namespace MatchLedger::ChampionAssets {
         // What champion select shows on a lobby look: its preview assemblies' AlwaysOn rows, as Zhin's burning blade, and
         // through its intro the rows of the groups the intro's clips turn on, as Vivian's drones.
         std::vector<SocketEffect> lobbyEffects, lobbyIntroEffects;
-        float scale = 1;     // The game scales the skeleton, which the files leave out.
-        float halfHeight = 0; // Engine units from a recorded position down to the feet.
+        float scale = 1;      // The game scales the skeleton, which the files leave out.
+        float halfHeight = 0; // Half the pawn's collision cylinder, whose middle a recorded position is, in engine units.
+        // Engine units from a recorded position down to the feet.
+        [[nodiscard]] float Feet() const {
+            constexpr float TypicalHalfHeight = 68;
+            return (halfHeight > 0 ? halfHeight : TypicalHalfHeight) + MeshBelowCylinder;
+        }
+
         // Engine units the mesh sits ahead of the pawn's place, along its facing (the skeleton assembly's TRANSLATION_X,
         // as a deployable's mesh is placed from its actor): Imani's dragon 300.
         float ahead = 0;

@@ -405,7 +405,6 @@ namespace MatchLedger::Ui::Detail {
     std::optional<Position> StandingAt(const FightPose::Track& track, float at);
     std::array<float, 3> AlongJoint(const float (&m)[3][4], const std::array<float, 3>& v);
     std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnBody(const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, float bodyScale, float feet, const ChampionAssets::MeshSocket& socket);
-    float FeetOf(const ChampionAssets::Model& model);
     std::optional<std::pair<Effects::Vec3, Effects::Vec3>> SocketOnModel(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, const ChampionAssets::MeshSocket& socket);
     std::optional<Position> KeptSocket(const SocketKey& key, bool keep, const std::function<std::optional<Position>()>& work);
     Effects::Vec3 EffectVector(const Position& p);

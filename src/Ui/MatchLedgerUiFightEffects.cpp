@@ -704,7 +704,10 @@ namespace MatchLedger::Ui::Detail {
             offset[axis] = FirstPerson[axis] + (target[axis] - FirstPerson[axis]) * blend;
         offset[0] *= zoom;
         offset[2] *= zoom;
-        OutOfEyes behind{CameraFrom(eyes.at, eyes.at, eyes.yaw, eyes.pitch, offset), zoom};
+        // The game's camera out of the eyes goes by the pawn's mesh (TgCameraModule_ThirdPerson.Set3pCamAttachLocation).
+        Position pivot = eyes.at;
+        pivot.z -= ChampionAssets::MeshBelowCylinder * blend;
+        OutOfEyes behind{CameraFrom(pivot, pivot, eyes.yaw, eyes.pitch, offset), zoom};
         if (out.now == Outside::Mount) behind.camera.fieldOfView = MountedFieldOfView;
         return behind;
     }
@@ -1146,7 +1149,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto body = FacingBodyAt(track, moment);
                 const auto riding = body ? FightPose::Ride(mount, track, player, moment, body->yaw) : std::nullopt;
                 if (!riding) return std::nullopt;
-                return SocketOnBody(*mount.clips, riding->mount, body->at, riding->yaw, mount.scale, FeetOf(model), found->second);
+                return SocketOnBody(*mount.clips, riding->mount, body->at, riding->yaw, mount.scale, model.Feet(), found->second);
             });
         }
 
@@ -1168,7 +1171,7 @@ namespace MatchLedger::Ui::Detail {
             if (!since || !mount.clips) return;
             const auto socketAt = [&](const std::string& name) {
                 const auto socket = mount.sockets.find(name);
-                return socket == mount.sockets.end() ? std::nullopt : SocketOnBody(*mount.clips, rider.mountPose, rider.where, rider.yaw, mount.scale, FeetOf(model), socket->second);
+                return socket == mount.sockets.end() ? std::nullopt : SocketOnBody(*mount.clips, rider.mountPose, rider.where, rider.yaw, mount.scale, model.Feet(), socket->second);
             };
 
             const auto request = [mayLoad](const Effects::Placed& placed) {
@@ -1948,7 +1951,7 @@ namespace MatchLedger::Ui::Detail {
                     if (played.count) {
                         // Its mesh's origin is its feet. A model faces a quarter turn round from its mesh, as a pawn's does.
                         constexpr float MeshToModel = 90;
-                        FightView::Actor actor{{at.x, at.y, at.z + FeetOf(*loaded.model)}, static_cast<float>(at.yaw) + MeshToModel, 0, color, model};
+                        FightView::Actor actor{{at.x, at.y, at.z + loaded.model->Feet()}, static_cast<float>(at.yaw) + MeshToModel, 0, color, model};
                         actor.throughWalls = showsThroughWalls(team);
                         actor.pose = played;
                         if (const std::string& material = look->overlay.For(relationOf(team, entry.owner)); !material.empty()) {
@@ -2244,7 +2247,7 @@ namespace MatchLedger::Ui::Detail {
                 const ChampionAssets::Look petLook{pet.bot, pet.skin, 0, {}};
                 // A body with no collision height of its own (Luna's) has its feet put a capsule's half below the middle;
                 // its recorded mesh says where they really are.
-                if (const auto model = ChampionAssets::Read(petLook).model; model && !(model->halfHeight > 0) && hasMesh(&pet)) where.z += pet.mesh.z + FeetOf(*model) - pet.z;
+                if (const auto model = ChampionAssets::Read(petLook).model; model && !(model->halfHeight > 0) && hasMesh(&pet)) where.z += pet.mesh.z + model->Feet() - pet.z;
                 FightView::Actor actor{where, yaw, static_cast<float>(pet.pitch), color, petLook};
                 actor.throughWalls = showsThroughWalls(team);
                 const auto petModel = destroyed.count ? nullptr : ChampionAssets::Read(petLook).model;
@@ -2288,7 +2291,7 @@ namespace MatchLedger::Ui::Detail {
                 if (bot && model.status == ChampionAssets::Status::Loading) notLoaded.push_back(resting);
                 if (model.model) {
                     // A body faces along its own Y, a quarter turn on from a piece's X, with its feet where a piece's origin goes.
-                    FightView::Actor cart{{place.at[0], place.at[1], place.at[2] + model.model->halfHeight}, yaw + meshYaw + 90, 0, TeamColorOf(s, payload->attackers, viewersTeam), resting};
+                    FightView::Actor cart{{place.at[0], place.at[1], place.at[2] + model.model->Feet()}, yaw + meshYaw + 90, 0, TeamColorOf(s, payload->attackers, viewersTeam), resting};
                     cart.pose.Add({-1, 0});
                     cart.skyLight = true;
                     picture.actors.push_back(std::move(cart));

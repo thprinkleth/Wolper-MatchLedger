@@ -248,10 +248,9 @@ namespace MatchLedger::FightView {
         ModelInstance InstanceOf(const Actor& actor, const ChampionAssets::Model& model, std::uint32_t firstRow, float scale) {
             const float yaw = actor.yaw * RadiansPerDegree, c = std::cos(yaw), s = std::sin(yaw);
             if (scale <= 0) scale = model.scale > 0 ? model.scale : 1;
-            const float halfHeight = model.halfHeight > 0 ? model.halfHeight * MetresPerUnit : CapsuleHalfHeight;
             const Float3 center = ToMap(actor.where);
             // Bodies are exported facing along their +Z, and their feet at 0. A mount stands where its rider's feet would.
-            return {{{s * scale, 0, c * scale, center.x}, {0, scale, 0, center.y - halfHeight}, {-c * scale, 0, s * scale, center.z}}, firstRow, actor.color};
+            return {{{s * scale, 0, c * scale, center.x}, {0, scale, 0, center.y - model.Feet() * MetresPerUnit}, {-c * scale, 0, s * scale, center.z}}, firstRow, actor.color};
         }
 
         // A rider on a seat has their feet on it, wherever the mount's pose puts it.

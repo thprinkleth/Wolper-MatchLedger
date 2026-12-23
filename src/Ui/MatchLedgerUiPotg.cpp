@@ -332,7 +332,7 @@ namespace MatchLedger::Ui::Detail {
             const auto onFloor = [&](const Position& at, double reach) -> std::optional<Position> {
                 const auto hit = world ? world->Trace(at, {at.x, at.y, at.z - reach}) : std::nullopt;
                 if (!hit) return std::nullopt;
-                return Position{at.x, at.y, at.z - hit->fraction * reach + show.halfHeight};
+                return Position{at.x, at.y, at.z - hit->fraction * reach + show.halfHeight + ChampionAssets::MeshBelowCylinder};
             };
 
             // The game's spots are at most 120 units over their floor, and a play can start high in a jump.
