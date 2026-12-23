@@ -162,6 +162,8 @@ namespace MatchLedger::FightPose::Detail {
             float from = 0, until = FLT_MAX;
             // When the player came down before it, for a jump off ground that no point saw them on.
             float landed = FLT_MAX;
+            // A jump of their own, which the tree's nodes tell from a push or a device's leap (r_bIsJumping).
+            bool jumped = false;
         };
 
         static constexpr std::size_t MostRises = 4;
@@ -181,12 +183,12 @@ namespace MatchLedger::FightPose::Detail {
         }
     };
 
-    // What tells which of a player's dashes take all of their speed away as they end: their events and the equip slots of the
-    // devices that do (TreePlays::haltingDashes).
-    struct HaltingDashes {
+    // What tells of a player's falls besides the points: their events, which have the jumps of their own, and the equip slots
+    // of the devices whose dashes take all of their speed away as they end (TreePlays::haltingDashes).
+    struct FallEvents {
         std::span<const FlashRecord> flash;
         std::uint8_t player = NoStreamPlayer;
-        std::uint32_t equips = 0;
+        std::uint32_t haltingDashes = 0;
     };
 
     // How far a tree has blended to its glide clip, and since when that plays.
@@ -389,7 +391,7 @@ namespace MatchLedger::FightPose::Detail {
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity. A dash that moves as in
     // flight leaves the player falling, on the ground as well (TgPawn.EndPhysCharge). There a halting one is a fall for a
     // moment; one that goes on at a part of its speed comes down before the tree looks again.
-    Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0, const HaltingDashes& dashes = {});
+    Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow = 0, const FallEvents& events = {});
     // Androxus glides while he sinks with the jump key held. The key isn't recorded, but how fast he falls tells. A node that
     // comes back into the tree, as this one did at shownSince, has its child in use whole at once
     // (bForceChildFullWeightWhenBecomingRelevant).

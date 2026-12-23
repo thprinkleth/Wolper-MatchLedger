@@ -160,7 +160,7 @@ namespace MatchLedger::ChampionMoves {
         std::string takeOff, jumpUp, jumpDown, land;
         bool airOnly = false;
         // Where the slot begins in the middle of a rise the node plays the rise (m_bForceDownOnRelevantWhileFalling off), and
-        // doesn't fall at once as others do.
+        // doesn't fall at once as others do unless the player jumped.
         bool risesOnEntry = false;
         // A fall node's pre-down (TgAnimBlendByFallTransition): as Terminus's Shatterfall raises the hammer at the top of
         // its leap. See FallApex.

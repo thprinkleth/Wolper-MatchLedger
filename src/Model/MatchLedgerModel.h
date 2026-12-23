@@ -38,6 +38,7 @@ namespace MatchLedger {
         FireMulti = 0x14,
         InterruptAlternate = 0x18,
         KillOrAssist = 0x19,
+        SpecialEffect = 0x32, // One of the player's own, its number in the slot: 6 a jump, 7 a jump in the air, 8 a landing.
         Healed = 0x35,
         DamageReceived = 0x55,
         Reload = 0x58
