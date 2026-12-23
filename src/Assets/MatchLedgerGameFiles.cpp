@@ -35,6 +35,9 @@
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerFileUtil.h"
 #include "Support/MatchLedgerText.h"
+#ifdef _WIN32
+#include "src/Runtime/ModuleState.h"
+#endif
 
 namespace MatchLedger::GameFiles {
     namespace {
@@ -1188,6 +1191,14 @@ namespace MatchLedger::GameFiles {
     }
 
     void FreeInBackground(std::shared_ptr<const void> held) {
-        if (held) InBackground([held = std::move(held)] {});
+        if (!held) return;
+#ifdef _WIN32
+        // A static's destructor as the game exits: Windows takes no more background work and frees the memory by itself.
+        if (ModuleState::processEnding.load(std::memory_order_relaxed)) {
+            new std::shared_ptr(std::move(held));
+            return;
+        }
+#endif
+        InBackground([held = std::move(held)] {});
     }
 } // namespace MatchLedger::GameFiles
