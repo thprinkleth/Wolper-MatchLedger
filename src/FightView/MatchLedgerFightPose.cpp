@@ -311,10 +311,12 @@ namespace MatchLedger::FightPose {
                 for (int to = first + 1; to <= last; ++to) {
                     const float middle = points[to].at - secondsTo(to) / 2, climbing = climbTo(to);
                     const float left = climbed - Gravity * (middle - from);
+                    float whole = climbing;
                     if (climbing > sinksBelow && climbing - left > LeastPush && fall.riseCount < FallSpan::MostRises) {
-                        // The more of it this stretch shows, the earlier in it the push came.
-                        const float whole = to < last ? climbTo(to + 1) + Gravity * (secondsTo(to + 1) + secondsTo(to)) / 2 : climbing;
-                        const float share = whole > climbing ? (climbing - left) / (whole - left) : 1.0f;
+                        // The more of it this stretch shows, the earlier in it the push came. The rest of it, which the next
+                        // stretch shows, is no push of its own.
+                        if (to < last) whole = (std::max)(climbing, climbTo(to + 1) + Gravity * (secondsTo(to + 1) + secondsTo(to)) / 2);
+                        const float share = (climbing - left) / (whole - left);
                         fall.rises[fall.riseCount++] = {points[to].at - share * secondsTo(to)};
                         rising = true;
                     } else if (rising && climbing <= sinksBelow) {
@@ -322,7 +324,7 @@ namespace MatchLedger::FightPose {
                         rising = false;
                     }
                     from = middle;
-                    climbed = climbing;
+                    climbed = whole;
                 }
 
                 if (joined(last + 1)) {

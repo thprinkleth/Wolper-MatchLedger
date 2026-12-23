@@ -278,7 +278,17 @@ namespace MatchLedger::FightPose {
         for (auto& play : plays)
             if (clock - play.ends < Gap) play.ends = play.lasts = FLT_MAX;
 
-        AddFallPlays(plays, clips, FallNode(mount.moves.stance, mount.moves.fallBlends, ride->Start()), FallsOf(track, time), clock);
+        const Falls falls = FallsOf(track, time);
+        AddFallPlays(plays, clips, FallNode(mount.moves.stance, mount.moves.fallBlends, ride->Start()), falls, clock);
+
+        // A mount jumps from the ground alone, so one that rises again within a fall touched down between two points and
+        // began its landing for a frame.
+        constexpr float Frame = 1.0f / 60;
+        const int land = mount.moves.stance.land;
+        if (land < 0) return plays;
+        for (const FallSpan& fall : falls.All())
+            for (std::size_t rise = 1; rise < fall.riseCount; ++rise)
+                if (const float at = fall.rises[rise].from; at >= ride->Start() && at <= clock) plays.push_back({land, at, 1, at + Frame, SecondsOf(clips, land), false, at + Frame, at});
         return plays;
     }
 
