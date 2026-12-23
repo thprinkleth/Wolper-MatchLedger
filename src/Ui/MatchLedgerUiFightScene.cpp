@@ -3066,6 +3066,8 @@ namespace MatchLedger::Ui::Detail {
         Position viewerEye{};
         // What the watched player's own camera hides by CheckPenetration: whether it runs, their body below half zoom.
         bool penetrates = false, ownHidden = false, mounted = false;
+        // Whose pawn the camera goes with, the one the game never outlines (ATgSilhouetteManager's visibility).
+        int viewTarget = 0;
         ScopeView scope;
         if (watching) {
             const auto& player = KnownPlayer(s, watching);
@@ -3080,7 +3082,7 @@ namespace MatchLedger::Ui::Detail {
                 picture.camera = FightView::ThroughEyes(eyes->at, eyes->yaw + shake.yaw, eyes->pitch + shake.pitch);
                 picture.camera.roll = shake.roll * std::numbers::pi_v<float> / 180;
                 picture.camera.fieldOfView += shake.fieldOfView + firing.fieldOfView;
-                picture.watching = watching;
+                picture.watching = viewTarget = watching;
                 picture.watchedDead = eyes->held && std::none_of(player.lives.begin(), player.lives.end(), [clock](const Life& life) { return life.start <= clock && clock <= life.end; });
                 if (picture.watchedDead) picture.respawnIn = RespawnIn(s, player, clock);
                 const auto track = tracks.find(watching);
@@ -3117,6 +3119,7 @@ namespace MatchLedger::Ui::Detail {
                     if (death.target) {
                         picture.camera = DeadCameraOn(picture.walkers.at(death.target), EyeHeight(KnownPlayer(s, death.target)), death.killer);
                         picture.deathCam = true;
+                        viewTarget = death.target;
                         penetrates = false;
                         if (!death.killer) picture.spectating = PlayerName(KnownPlayer(s, death.target));
                     }
@@ -3191,6 +3194,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.yaw = pawn->yaw;
                         actor.pitch = pawn->pitch;
                         actor.pose = pawn->pose;
+                        actor.outlined = id != viewTarget;
                         const auto killed = dying.find(id);
                         actor.hitPulse = HitPulseAt(s, id, picture.watching, killed == dying.end() ? std::nullopt : std::optional<double>(killed->second), clock);
                         if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
@@ -3232,6 +3236,8 @@ namespace MatchLedger::Ui::Detail {
             actor.hitPulse = HitPulseAt(s, id, picture.watching, killed == dying.end() ? std::nullopt : std::optional<double>(killed->second), clock);
             const auto loaded = ChampionAssets::Read(actor.look);
             const bool dead = killed != dying.end() && killed->second <= shownAt;
+            // Dying turns the pawn's silhouettes off (TgPawn.PlayDying).
+            actor.outlined = id != viewTarget && !dead;
             // Polymorphed, the game draws another body in their place, where their own stood on the floor, until they die:
             // TgPawn.PlayDying ends the polymorph's look before the death plays.
             if (const auto track = dead ? tracks.end() : tracks.find(id); track != tracks.end())
@@ -3311,6 +3317,7 @@ namespace MatchLedger::Ui::Detail {
             if (const auto possessed = last ? PossessedAt(*player, track, last->at) : std::nullopt; possessed && possessed->span.body) last = possessed->span.body;
             if (!pose.count || !last || hiddenByCamera(id, {last->x, last->y, last->z}, look, killedAt)) continue;
             picture.actors.push_back({{last->x, last->y, last->z}, static_cast<float>(last->yaw), static_cast<float>(last->pitch), ViewTeamColor(s, *player, viewersTeam), look, pose, viewersTeam < 0 || player->team == viewersTeam || enemiesShow});
+            picture.actors.back().outlined = false;
             picture.actors.back().player = id;
             picture.actors.back().hitPulse = HitPulseAt(s, id, picture.watching, killedAt, clock);
         }
