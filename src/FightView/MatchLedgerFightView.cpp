@@ -1002,6 +1002,11 @@ namespace MatchLedger::FightView {
             return litPlaces_.emplace(place, light_->At(at, receiver, known->second ? &*known->second : nullptr)).first->second;
         }
 
+        MapLight::Light Renderer::PawnLight(const std::optional<LightFade>& lit, const Position& otherwise) {
+            if (!lit) return LightAt(otherwise, MapLight::Receiver::Character);
+            return MapLight::Between(LightAt(lit->from, MapLight::Receiver::Character), LightAt(lit->to, MapLight::Receiver::Character), lit->share);
+        }
+
         void Renderer::WriteModelLight(const MapLight::Light& light, const Glow& glow, Float3 at, std::span<const PointLight> lights, Float3 origin) {
             ModelConstants constants = LitBy(light, glow, at, lights);
             for (int i = 0; i < MostPointLights; ++i) {

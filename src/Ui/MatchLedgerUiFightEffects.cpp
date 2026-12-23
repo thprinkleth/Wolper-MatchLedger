@@ -405,7 +405,7 @@ namespace MatchLedger::Ui::Detail {
             hands.settings.body.push_back(form);
             hands.settings.weapon.push_back(form);
         }
-        if (const auto body = AimingBodyAt(track->second, static_cast<float>(clock))) hands.body = body->at;
+        hands.lit = LightFadeOf(track->second, player.id, clock);
         return hands;
     }
 

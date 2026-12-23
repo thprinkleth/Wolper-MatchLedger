@@ -119,6 +119,14 @@ namespace MatchLedger::FightView {
         bool operator==(const PointLight&) const = default;
     };
 
+    // The light a pawn stands in: its light environment looks for it now and then, and until the next look fades from what it
+    // found the time before to what it found last.
+    struct LightFade {
+        Position from, to;
+        float share = 1; // Of the light at `to`.
+        bool operator==(const LightFade&) const = default;
+    };
+
     struct Actor {
         Position where;           // The middle of the player, as the game places them.
         float yaw = 0, pitch = 0; // Degrees.
@@ -147,6 +155,7 @@ namespace MatchLedger::FightView {
         // Lit as a pawn whose light environment makes no harmonics light (bSynthesizeSHLight off, as the payload's): the
         // engine gives what is left of the light all round as a sky light, which changes only from up to down.
         bool skyLight = false;
+        std::optional<LightFade> lit; // Without, the light where it stands.
         // The material parameters the game's scripts set on their meshes as they go, as Vivian's gun shows the rounds left.
         // Only sections drawn with the game's own shaders show them.
         ChampionLook::MeshSettings settings;
@@ -201,9 +210,8 @@ namespace MatchLedger::FightView {
         float fieldOfView = 0;               // Their own lens, degrees across; 0 for the model's usual one.
         float lowered = 0;                   // Tipped down out of sight as they are put away, 0 to 1 for gone.
         bool showOnDemand = false;           // Their on-demand sections show (ChampionModel::ShownOnDemand).
-        // The middle of whoever holds them: the game lights the first-person meshes with their body's own light
-        // environment, so they take the light found there. The eye stands in without it.
-        std::optional<Position> body;
+        // The game lights the first-person meshes with the light environment of whoever holds them. Without, the light at the eye.
+        std::optional<LightFade> lit;
         bool operator==(const Hands&) const = default;
     };
 

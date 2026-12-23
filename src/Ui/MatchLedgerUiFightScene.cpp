@@ -299,6 +299,18 @@ namespace MatchLedger::Ui::Detail {
         return Turned(BodyAt(track, clock), FightAim::FacingAt(track, clock));
     }
 
+    std::optional<FightView::LightFade> LightFadeOf(const FightPose::Track& track, int player, double clock) {
+        // A pawn's light environment looks again after its MinTimeBetweenFullUpdates, a second give or take. When isn't
+        // recorded, so each player has a moment of their own, which also keeps the looks apart.
+        constexpr double Every = 1;
+        const double offset = std::remainder(player * 0.618034, Every);
+        const double latest = std::floor((clock - offset) / Every) * Every + offset;
+        const auto last = BodyAt(track, static_cast<float>(latest));
+        if (!last) return std::nullopt;
+        const auto before = BodyAt(track, static_cast<float>(latest - Every));
+        return FightView::LightFade{before ? before->at : last->at, last->at, static_cast<float>((clock - latest) / Every)};
+    }
+
     namespace {
         // Everyone at the moment, but everyone other than the watched player that much earlier.
         std::map<int, FightWalker> FightWalkers(const Snapshot& s, const Fight& fight, double moment, int watching = 0, double othersEarlier = 0) {
@@ -3243,6 +3255,7 @@ namespace MatchLedger::Ui::Detail {
             actor.throughWalls = viewersTeam < 0 || player.team == viewersTeam || enemiesShow;
             actor.riderHidden = hidden;
             actor.player = id;
+            if (const auto track = tracks.find(id); track != tracks.end()) actor.lit = LightFadeOf(track->second, id, shownAt);
             actor.stealth = StealthSeenBy(s, player, viewer, viewersTeam, viewerEye, walker.at, shownAt).look;
             const auto killed = dying.find(id);
             actor.hitPulse = HitPulseAt(s, id, picture.watching, killed == dying.end() ? std::nullopt : std::optional<double>(killed->second), clock);
