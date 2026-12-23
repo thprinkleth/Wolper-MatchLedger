@@ -548,6 +548,8 @@ namespace MatchLedger::Ui::Detail {
         FightPose::Doings doings = DoingsOf(s, id);
         // TgDevice.StartReload gives a reload this much more anywhere but on a dedicated server.
         doings.reloadLonger = 0.1f;
+        // The server's 24 ticks a second, and what the recording's moments may be off.
+        doings.stopsLater = 1.0f / 24 + 0.008f;
         doings.drawn = LastBackInEyes(doings, clock);
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));

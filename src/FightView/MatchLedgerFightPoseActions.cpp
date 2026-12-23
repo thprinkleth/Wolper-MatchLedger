@@ -805,6 +805,14 @@ namespace MatchLedger::FightPose {
                 return play;
             }
 
+            // When a play's use ended, one that ran out as the player's own game has it (Doings::stopsLater).
+            float EndForPlayer(const Doings& doings, std::span<const AbilityRecord> stream, const Use& play) {
+                float runsOut = play.end;
+                for (const AbilityRecord& record : Window(stream, play.start, play.end))
+                    if (record.code == static_cast<std::uint8_t>(EventCode::Start) && !(record.flags & AbilityOpenEnded)) runsOut = record.activeEnds;
+                return runsOut > play.end && runsOut - play.end <= doings.stopsLater ? runsOut : play.end;
+            }
+
             // How many plays of an ability's slot came one after another before the one from `start`, each within `reset` seconds
             // of the next, or any time apart for a reset of 0. A play starts where the device starts after it was idle.
             int PlaysBefore(std::span<const AbilityRecord> stream, float start, float reset) {
@@ -1018,6 +1026,7 @@ namespace MatchLedger::FightPose {
             if (!use) return std::nullopt;
             const auto stream = doings.abilities[static_cast<std::size_t>(ability)];
             AbilityPlay play{PlayOfUse(stream, *use, clock), chain};
+            play.use.end = EndForPlayer(doings, stream, play.use);
             const Use device = play.use;
             if (chain.aims) {
                 // When the player took aim isn't known without the events.
