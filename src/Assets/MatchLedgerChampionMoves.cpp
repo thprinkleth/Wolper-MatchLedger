@@ -355,6 +355,9 @@ namespace MatchLedger::ChampionMoves {
             chain.holdWhileUsed = find(names.holdWhileUsed);
             chain.endWhileUsed = find(names.endWhileUsed);
             chain.usedAbility = names.usedAbility;
+            std::ranges::transform(names.startToward, chain.startToward.begin(), find);
+            chain.startStanding = find(names.startStanding);
+            chain.startTurnRate = names.startTurnRate;
             if (names.startLoops) {
                 chain.hold = find(names.start);
                 chain.holdAlternate = chain.startAlternate;

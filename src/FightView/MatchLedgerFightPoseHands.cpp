@@ -255,13 +255,13 @@ namespace MatchLedger::FightPose {
         for (const int slot : order) {
             const ChainClip& play = plays[slot];
             if (play.weight <= 0) continue;
-            play.AddTo(pose);
+            const auto* chain = play.ability >= 0 ? &moves.abilities[play.ability] : nullptr;
+            AddAbility(pose, play, chain, points, index, shownFrom(play.use.start), clock);
             for (float& share : shares)
                 share *= 1 - play.weight;
             shares[slot] = play.weight;
             acting = static_cast<TreeSlot>(slot);
             // A hold with a fall node of its own plays that node's jump in the air, as Viktor's Hustle.
-            const auto* chain = play.ability >= 0 ? &moves.abilities[play.ability] : nullptr;
             if (chain && play.clip == chain->hold && chain->jumpUp >= 0) AddAir(pose, clips, FallNode(*chain, shownFrom(play.use.start)), falls, clock, play.weight);
         }
 

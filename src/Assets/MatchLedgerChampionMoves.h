@@ -149,6 +149,12 @@ namespace MatchLedger::ChampionMoves {
         // usedAbility the ability's place among them, -1 for none: Strix's flashbang from his pistol while his Q has it out.
         std::string startWhileUsed, holdWhileUsed, endWhileUsed;
         int usedAbility = -1;
+        // The start's clips by which way the player goes, clockwise from where they face, and the one for standing still, where
+        // a direction node blends them (TgAnimNodeBlendAnimsByDirection), as Vatu's dashes, and how fast their shares follow
+        // (as Gait::turnRate). Start is the one ahead. Empty where it plays one for all.
+        std::array<std::string, RunDirections> startToward;
+        std::string startStanding;
+        float startTurnRate = 0;
         // What the slot's own fall node plays in its place while the player is in the air and as they land, as Viktor's
         // Hustle under him. airOnly where it holds nothing on the ground (Ash's leap). A leap's take-off is its start too.
         std::string takeOff, jumpUp, jumpDown, land;
@@ -615,12 +621,20 @@ namespace MatchLedger::ChampionMoves {
         float alternateReset = 0;
         int startWhileUsed = -1, holdWhileUsed = -1, endWhileUsed = -1; // As SlotNames's.
         int usedAbility = -1;
+        std::array<int, RunDirections> startToward{-1, -1, -1, -1, -1, -1, -1, -1}; // As SlotNames's.
+        int startStanding = -1;
+        float startTurnRate = 0;
         bool Any() const {
             return start >= 0 || hold >= 0;
         }
 
         bool Alternates() const {
             return startAlternate >= 0 || holdAlternate >= 0 || endAlternate >= 0;
+        }
+
+        // Whether a clip of the chain is the one a direction node blends.
+        bool GoesByDirection(int clip) const {
+            return startTurnRate > 0 && clip >= 0 && clip == (start >= 0 ? start : hold);
         }
 
         bool ByState() const {

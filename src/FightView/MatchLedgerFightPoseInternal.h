@@ -108,6 +108,12 @@ namespace MatchLedger::FightPose::Detail {
         return ((point.flags >> TrackPhysicsShift) & TrackPhysicsMask) == Custom;
     }
 
+    // EPhysics::PHYS_Charging, as Vatu's dash.
+    inline bool Charging(const TrackRecord& point) {
+        constexpr std::uint32_t Charge = 16;
+        return ((point.flags >> TrackPhysicsShift) & TrackPhysicsMask) == Charge;
+    }
+
     inline bool Polymorphed(const TrackRecord& point) {
         return ((point.flags >> TrackPolymorphShift) & TrackPolymorphMask) != 0;
     }
@@ -367,6 +373,9 @@ namespace MatchLedger::FightPose::Detail {
     // What a fall node shows, blending between its children. Differences from `standing` add up; whole poses (-1) blend with
     // what the pose holds, which stands for the node's own standing child.
     void AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight = 1, int standing = -1);
+    // A play of an ability's chain. A clip its slot picks by which way the player goes is blended as they go and turn, from
+    // when the slot came in, `from` on the points' clock.
+    void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock, int startJoint = -1);
     void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales);
 
     // Defined in MatchLedgerFightPoseActions.cpp

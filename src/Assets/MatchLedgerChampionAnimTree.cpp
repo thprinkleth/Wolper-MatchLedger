@@ -85,6 +85,12 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::map<std::pair<int, int>, float> byPair_;
     };
 
+    // How fast a direction node's shares follow where the player goes.
+    float TurnRateOf(const PackageFile::Object& node) {
+        constexpr float ClassDefault = 10;
+        return NumberIn(Field(node.properties, "m_blendspeed"), ClassDefault);
+    }
+
     // A direction node's clips clockwise from straight ahead, and the one it plays standing when it has one.
     struct DirectionClips {
         std::array<std::string, ChampionMoves::RunDirections> run;
@@ -685,6 +691,12 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (auto clip = ClipOf(node); !clip.first.empty()) {
                 slot.start = std::move(clip.first);
                 slot.startLoops = clip.second;
+                if (node->className == "tganimnodeblendanimsbydirection") {
+                    DirectionClips directed = DirectionClipsOf(file_, *node);
+                    slot.startToward = std::move(directed.run);
+                    slot.startStanding = std::move(directed.standing);
+                    slot.startTurnRate = TurnRateOf(*node);
+                }
                 return slot;
             }
             if (const int other = AlternateChild(index); other >= 0) {
@@ -1137,14 +1149,14 @@ namespace MatchLedger::ChampionAssets::Detail {
     // What a speed node and a direction node on its running side go by. The numbers here are the classes' own, for a node that
     // keeps none.
     ChampionMoves::Gait GaitOf(PackageFile& file, int speed, const PackageFile::Object& runs) {
-        constexpr float ClassBlend = 0.1f, ClassDownShare = 0.2f, ClassTurnRate = 10;
+        constexpr float ClassBlend = 0.1f, ClassDownShare = 0.2f;
         const auto& properties = file.At(speed)->properties;
         const auto constraints = SpeedConstraints(file, speed);
         ChampionMoves::Gait gait;
         if (constraints.size() >= 2) gait.above = constraints[0] + (constraints[1] - constraints[0]) * NumberIn(Field(properties, "blenddownperc"), ClassDownShare);
         gait.toRun = NumberIn(Field(properties, "blenduptime"), ClassBlend);
         gait.toStand = NumberIn(Field(properties, "blenddowntime"), ClassBlend);
-        gait.turnRate = NumberIn(Field(runs.properties, "m_blendspeed"), ClassTurnRate);
+        gait.turnRate = TurnRateOf(runs);
         gait.rate = NumberIn(Field(runs.properties, "rate"), 1);
         return gait;
     }

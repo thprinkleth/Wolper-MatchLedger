@@ -108,18 +108,21 @@ namespace MatchLedger::FightPose {
                 }
                 return SpotOf(points[index]);
             }
+
+            Motion MotionFrom(const Spot& from, const Spot& to, float yaw) {
+                const float seconds = to.at - from.at;
+                if (seconds <= 0) return {};
+                const float dx = to.x - from.x, dy = to.y - from.y;
+                const float heading = std::atan2(dy, dx) * 180 / std::numbers::pi_v<float>;
+                return {std::sqrt(dx * dx + dy * dy) / seconds, std::remainder(heading - yaw, 360.0f), (to.z - from.z) / seconds, std::remainder(to.yaw - from.yaw, 360.0f) / seconds};
+            }
         } // namespace
 
         // Read over a stretch of time either side of the moment: from one point to the next, a
         // player's direction changes far too often to show, and a blend can follow this without jumps.
         Motion MotionAt(std::span<const TrackRecord> points, int index, float clock, float yaw) {
             constexpr float Window = 0.25f;
-            const Spot from = SpotAt(points, index, clock - Window), to = SpotAt(points, index, clock + Window);
-            const float seconds = to.at - from.at;
-            if (seconds <= 0) return {};
-            const float dx = to.x - from.x, dy = to.y - from.y;
-            const float heading = std::atan2(dy, dx) * 180 / std::numbers::pi_v<float>;
-            return {std::sqrt(dx * dx + dy * dy) / seconds, std::remainder(heading - yaw, 360.0f), (to.z - from.z) / seconds, std::remainder(to.yaw - from.yaw, 360.0f) / seconds};
+            return MotionFrom(SpotAt(points, index, clock - Window), SpotAt(points, index, clock + Window), yaw);
         }
 
         float TravelledAt(const Track& track, int index, float clock) {
@@ -221,6 +224,46 @@ namespace MatchLedger::FightPose {
                 const float phase = Looped(1, time * stance.gait.rate / (std::max)(SecondsOf(clips, stance.run[0]), 0.01f));
                 for (std::size_t direction = 0; direction < stance.run.size(); ++direction)
                     add(stance.run[direction], phase * SecondsOf(clips, stance.run[direction]), share * runs * running.toward[direction]);
+            }
+
+            // Which way the pawn itself faces, as its points have it. It doesn't turn with the player's view while it charges
+            // (CHARGE_NoTurn, as Vatu's dash), and faces them again once that is over.
+            float PawnYaw(std::span<const TrackRecord> points, int index, float time) {
+                const int last = static_cast<int>(points.size()) - 1;
+                while (index > 0 && points[index].at > time)
+                    --index;
+                while (index < last && points[index + 1].at <= time)
+                    ++index;
+                const bool chargeEnds = Charging(points[index]) && index < last && !Charging(points[index + 1]);
+                return chargeEnds ? static_cast<float>(points[index].yaw) : SpotAt(points, index, time).yaw;
+            }
+
+            // Each direction's part in what a direction node shows, that of standing still last. Settled as the node comes into
+            // the tree at `from`, they ease toward where the pawn goes from where it faces.
+            using DirectionParts = std::array<float, ChampionMoves::RunDirections + 1>;
+
+            DirectionParts DirectionPartsAt(std::span<const TrackRecord> points, int index, float from, float clock, float turnRate) {
+                constexpr float Step = 0.03f;
+                // By then nothing is left of where they went before.
+                constexpr float LookBack = 1;
+                from = (std::max)(from, clock - LookBack);
+                DirectionParts parts{};
+                for (float at = from; at == from || at < clock; at += Step) {
+                    const float seconds = std::clamp(clock - at, 0.0f, Step), middle = at + seconds / 2;
+                    const float kept = at == from ? 0 : std::exp(-turnRate * seconds);
+                    for (float& part : parts)
+                        part *= kept;
+
+                    const Motion motion = MotionFrom(SpotAt(points, index, middle - Step), SpotAt(points, index, middle + Step), PawnYaw(points, index, middle));
+                    if (motion.speed < StillSpeed) {
+                        parts.back() += 1 - kept;
+                        continue;
+                    }
+                    const auto [one, other, toOther] = RunsToward(motion.direction);
+                    parts[static_cast<std::size_t>(one)] += (1 - kept) * (1 - toOther);
+                    parts[static_cast<std::size_t>(other)] += (1 - kept) * toOther;
+                }
+                return parts;
             }
 
             // How far the tree's booster node has blended to its flying child. The node has that child up while the booster
@@ -433,6 +476,29 @@ namespace MatchLedger::FightPose {
             }
         } // namespace
 
+        void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock, int startJoint) {
+            if (!chain || !chain->GoesByDirection(play.clip)) {
+                play.AddTo(pose, startJoint);
+                return;
+            }
+
+            const auto clipOf = [&](std::size_t place) {
+                const int clip = place < chain->startToward.size() ? chain->startToward[place] : chain->startStanding;
+                return clip >= 0 ? clip : play.clip;
+            };
+            DirectionParts parts = DirectionPartsAt(points, index, from, clock, chain->startTurnRate);
+            // Whole poses go over one another, each by its share of what it and those under it have together.
+            float under = 1 - play.weight;
+            for (std::size_t place = 0; place < parts.size(); ++place) {
+                for (std::size_t other = place + 1; other < parts.size(); ++other)
+                    if (clipOf(other) == clipOf(place)) parts[place] += std::exchange(parts[other], 0.0f);
+                const float part = play.weight * parts[place];
+                if (part < FaintestLayer) continue;
+                under += part;
+                pose.Add({clipOf(place), play.time, part / under, startJoint});
+            }
+        }
+
         void AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight, int standing) {
             if (weight < FaintestLayer || falls.count == 0) return;
             constexpr std::size_t States = ChampionMoves::FallBlends::States;
@@ -619,7 +685,7 @@ namespace MatchLedger::FightPose {
 
                     const int from = chain && chain->overJoint >= 0 ? chain->overJoint : wholeBody ? -1 : moves.upperBody;
                     if (ability.under >= 0 && ability.underWeight > 0) pose.Add({ability.under, ability.underTime, ability.underWeight, from});
-                    ability.AddTo(pose, from);
+                    AddAbility(pose, ability, chain, points, index, ability.use.start, clock, from);
                     if (falls && !leaps) addFalls();
                 };
 
