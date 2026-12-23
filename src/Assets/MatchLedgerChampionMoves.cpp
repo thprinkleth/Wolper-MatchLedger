@@ -734,6 +734,13 @@ namespace MatchLedger::ChampionMoves {
         return scales;
     }
 
+    MovementTurn FindMovementTurn(const ChampionModel::Clips& clips, const MovementTurnNames& names) {
+        MovementTurn turn{names.rate, {}};
+        for (const std::string& name : names.clips)
+            if (const int clip = clips.Find(name); clip >= 0) turn.clips.push_back(clip);
+        return turn;
+    }
+
     Moves Find(const ChampionModel::Clips& clips, const TreeSlots& slots) {
         std::vector<Words> names;
         names.reserve(clips.all.size());

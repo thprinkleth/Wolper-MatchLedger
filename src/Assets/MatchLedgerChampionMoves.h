@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <map>
 #include <memory>
@@ -507,6 +508,24 @@ namespace MatchLedger::ChampionMoves {
         std::vector<int> clips;
     };
 
+    // The tree's control that turns the whole body to where it goes, by as much as some clips show, and how fast it follows
+    // (TgSkelCon_RotateToVelocity): Moji's scamper, Imani's glide and many of the dances that can be walked in. The clips
+    // name the control in their metadata, or play under the nodes it takes its strength from. None for a tree without one.
+    struct MovementTurnNames {
+        float rate = 0;
+        std::vector<std::string> clips;
+    };
+
+    struct MovementTurn {
+        float rate = 0;
+        std::vector<int> clips;
+        bool TurnsWith(int clip) const {
+            return std::find(clips.begin(), clips.end(), clip) != clips.end();
+        }
+    };
+
+    MovementTurn FindMovementTurn(const ChampionModel::Clips& clips, const MovementTurnNames& names);
+
     // A joint one of the tree's spinner controls (TgSkelCon_Spinner) turns in its own frame about an axis, by the engine's
     // rotator as RollNames: one set spinning in the package turns at its rate all along (Grohk's crystal, Inara's rocks);
     // Raum's and Ruckus's barrels, and those the weapon's form spins by name as it fires (Vivian's crystal), speed up over
@@ -922,6 +941,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<AbilityClips> fireModes;
         std::vector<ScaleKeys> scales;
         Roll roll;
+        MovementTurn movementTurn;
         std::vector<Spinner> spinners;
         TurnInPlace turn;
         FallBlends fallBlends; // As TreeSlots::fallBlends.

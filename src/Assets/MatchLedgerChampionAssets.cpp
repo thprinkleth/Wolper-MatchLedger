@@ -165,11 +165,12 @@ namespace MatchLedger::ChampionAssets {
 
         // An emote item is a device row whose owner clip set holds the dance: "emote" alone, or a lead-in and loops by
         // these names, the ones TgAnimBlendByEmote's children stand for and every emote set in the game uses.
-        std::shared_ptr<const Emote> BakeEmote(std::vector<std::uint8_t> file, const Model& model, const std::vector<ChampionMoves::ScaleNames>& scales) {
+        std::shared_ptr<const Emote> BakeEmote(std::vector<std::uint8_t> file, const Model& model, const std::vector<ChampionMoves::ScaleNames>& scales, const ChampionMoves::MovementTurnNames& movementTurn) {
             auto emote = std::make_shared<Emote>();
             emote->clips = ChampionModel::BakeClips(std::move(file), *model.body, model.weapon.get());
             const auto& clips = *emote->clips;
             emote->scales = ChampionMoves::FindScales(clips, scales);
+            emote->movementTurn = ChampionMoves::FindMovementTurn(clips, movementTurn);
             const auto first = [&clips](std::initializer_list<std::string_view> names) {
                 for (const auto name : names)
                     if (const int clip = clips.Find(name); clip >= 0) return clip;
@@ -922,6 +923,7 @@ namespace MatchLedger::ChampionAssets {
                 if (fastest > 0) model->moves.roll.degreesPerUnit = model->moves.roll.degreesPerSecond / fastest;
                 if (supportIsBooster) model->moves.tree.flyingEquip = ChampionMoves::SupportEquipSlot;
                 model->moves.scales = ChampionMoves::FindScales(*model->clips, facts.scales, model->moves.abilities, model->moves.postures, model->moves.treePostures, model->moves.stance);
+                model->moves.movementTurn = ChampionMoves::FindMovementTurn(*model->clips, facts.movementTurn);
                 if (look.lobby)
                     for (auto& scale : model->moves.scales)
                         HoldLastKeyUntilPassed(scale.keys);
@@ -957,6 +959,7 @@ namespace MatchLedger::ChampionAssets {
                 const Baked::Steady steady;
                 std::vector<std::uint8_t> file;
                 std::vector<ChampionMoves::ScaleNames> scales;
+                ChampionMoves::MovementTurnNames movementTurn;
                 try {
                     OpenTables(call);
                     const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", emote);
@@ -968,7 +971,9 @@ namespace MatchLedger::ChampionAssets {
                     file = ReadClips(call, *set, worn.mesh);
                     if (worn.tree) {
                         PackageFiles packages;
-                        scales = ReadClipScales(packages, *set, FindResource(call, worn.tree, "AnimTree"));
+                        const auto tree = FindResource(call, worn.tree, "AnimTree");
+                        scales = ReadClipScales(packages, *set, tree);
+                        movementTurn = ReadMovementTurn(packages, *set, tree);
                     }
                     call("package.close", {{"path", set->package}});
                     call("package.close", {{"path", worn.mesh.package}});
@@ -976,11 +981,11 @@ namespace MatchLedger::ChampionAssets {
                     if (steady) Baked::KeepMaybe<Emote>(kept, nullptr);
                     return;
                 }
-                GameFiles::RunAside([this, look, emote, generation, model, kept, steady, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), scales = std::move(scales)] {
+                GameFiles::RunAside([this, look, emote, generation, model, kept, steady, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), scales = std::move(scales), movementTurn = std::move(movementTurn)] {
                     if (!Current(generation)) return;
                     std::shared_ptr<const Emote> baked;
                     try {
-                        baked = BakeEmote(std::move(*file), *model, scales);
+                        baked = BakeEmote(std::move(*file), *model, scales, movementTurn);
                         if (steady) Baked::KeepMaybe(kept, baked);
                     } catch (const std::exception&) {
                     }
@@ -2402,6 +2407,7 @@ namespace MatchLedger::ChampionAssets {
                     facts.slots.deviceSlots.clear();
                 }
                 facts.scales = ReadClipScales(files, set, where);
+                if (!hands) facts.movementTurn = ReadMovementTurn(files, set, where);
                 std::scoped_lock lock(readsMutex_);
                 return trees_.try_emplace(tree, std::move(facts)).first->second;
             }

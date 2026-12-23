@@ -470,4 +470,10 @@ namespace MatchLedger::FightPose::Detail {
     std::array<std::optional<DroneLife>, 2> DroneLives(const Doings& doings, float clock);
     void AddDrones(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::Drone>& drones, const Doings& doings, float clock);
 
+    // Defined in MatchLedgerFightPoseRide.cpp
+    // Where the tree's control for it has turned a body that goes somewhere (ChampionMoves::MovementTurn), in degrees of the
+    // world. It follows also while none of its clips show. As they come in, at `since`, it sets out for where the player
+    // looks until they go on.
+    float HeadingAt(const Track& track, double time, float rate, float since);
+
 } // namespace MatchLedger::FightPose::Detail

@@ -1236,18 +1236,24 @@ namespace MatchLedger::FightPose {
                 return {turn[0] / length, turn[1] / length, turn[2] / length, turn[3] / length};
             }
 
-            // The tree's control that rolls a joint as the pawn travels, by as much as its clips show of the whole body.
-            void AddRoll(Pose& pose, const ChampionMoves::Roll& roll, float travelled) {
-                if (roll.joint < 0 || roll.degreesPerUnit <= 0) return;
-                float strength = 0, under = 1;
+            // How much of a joint some of a pose's clips for the whole body show, as a control takes its strength from them.
+            float ShownBy(const Pose& pose, std::span<const int> clips, int joint) {
+                float shown = 0, under = 1;
                 for (int layer = pose.count - 1; layer >= 0 && under > 0; --layer) {
                     const auto& each = pose.layers[static_cast<std::size_t>(layer)];
                     if (each.clip < 0 || each.additiveTo >= 0 || each.startJoint >= 0) continue;
                     // The first layer is the pose the others go over.
-                    const float shows = layer == 0 ? under : under * std::clamp(ChampionModel::ShareAt(pose, layer, roll.joint), 0.0f, 1.0f);
-                    if (std::find(roll.clips.begin(), roll.clips.end(), each.clip) != roll.clips.end()) strength += shows;
+                    const float shows = layer == 0 ? under : under * std::clamp(ChampionModel::ShareAt(pose, layer, joint), 0.0f, 1.0f);
+                    if (std::ranges::find(clips, each.clip) != clips.end()) shown += shows;
                     under -= shows;
                 }
+                return shown;
+            }
+
+            // The tree's control that rolls a joint as the pawn travels.
+            void AddRoll(Pose& pose, const ChampionMoves::Roll& roll, float travelled) {
+                if (roll.joint < 0 || roll.degreesPerUnit <= 0) return;
+                const float strength = ShownBy(pose, roll.clips, roll.joint);
                 if (strength > 0) pose.Turn(roll.joint, ControlTurn(roll.axis, roll.degreesPerUnit * travelled, strength));
             }
 
@@ -1446,6 +1452,14 @@ namespace MatchLedger::FightPose {
             if (held >= 0) AddLooped(stand.pose, clips, held, heldSince, heldShare);
             return stand;
         };
+        // Since is when the clips that turn the body to where it goes came in, by the clock their doings are read at.
+        const auto facingIn = [&](const Pose& shown, const ChampionMoves::MovementTurn& turn, float since) {
+            constexpr int Root = 0;
+            const float share = turn.clips.empty() ? 0 : ShownBy(shown, turn.clips, Root);
+            if (share <= 0) return yaw;
+            const float heading = HeadingAt(track, time, turn.rate, since - static_cast<float>(lead));
+            return yaw + share * std::remainder(heading - yaw, 360.0f);
+        };
 
         const Motion motion = MotionAt(points, index, clock, yaw);
         if (model.ultimateForm && model.ultimateForm->clips) {
@@ -1466,7 +1480,12 @@ namespace MatchLedger::FightPose {
         }
 
         const auto dance = EmoteAt(doings, acting.clock);
-        if (dance && emote) return {DancePose(*emote, acting.clock - dance->start, motion.speed), yaw, true};
+        if (dance && emote) {
+            const Pose danced = DancePose(*emote, acting.clock - dance->start, motion.speed);
+            const bool turnsLater = emote->start >= 0 && !emote->movementTurn.TurnsWith(emote->start);
+            const float turnsSince = dance->start + (turnsLater ? SecondsOf(*emote->clips, emote->start) : 0);
+            return {danced, facingIn(danced, emote->movementTurn, turnsSince), true};
+        }
         const Flight flight = moves.soar.idle >= 0 ? FlightAt(points, index, clock) : Flight{};
         const float flying = flight.on ? Eased(0, FadeSeconds, flight.since) : 0;
         const int posture = PostureAt(moves, doings, points, acting);
@@ -1537,13 +1556,13 @@ namespace MatchLedger::FightPose {
         AddRoll(pose, moves.roll, TravelledAt(track, index, clock));
         AddSpinners(pose, moves.spinners, doings, acting.clock);
         HideScaled(pose, clips, moves.scales);
-        // A dash faces where the pawn does, as anything else: the trees' TgSkelCon_RotateToVelocity is on only in a moving
-        // emote, so a player who turns round in the air charges backwards.
         if (moves.facesMovement) return intoPosture({pose, yaw + motion.direction * RunShare(motion.speed)});
         // Turned in place, the legs lag behind the look and the upper body turns back to it (the tree's rotator turns the
         // root by the node's share of the tree, and its aim offsets aim from there).
         const float lag = turned.degrees * turned.share;
-        if (lag == 0) return intoPosture({pose, yaw});
+        // A dash whose tree doesn't turn the body faces where the pawn does, as anything else: who looks round in the air
+        // charges backwards.
+        if (lag == 0) return intoPosture({pose, facingIn(pose, moves.movementTurn, ability.use.start)});
         pose.twistJoint = moves.upperBody;
         pose.twistDegrees = lag;
         return intoPosture({pose, yaw - lag});
