@@ -2206,24 +2206,28 @@ namespace MatchLedger::Ui::Detail {
             };
 
             bool read = true;
-            const auto hang = [&](const std::vector<Effects::Placed>& group, float from, float until, bool shows, std::uint32_t salt) {
+            const auto hang = [&](const std::vector<Effects::Placed>& group, float size, float from, float until, bool shows, std::uint32_t salt) {
                 if (group.empty() || clock < from || until <= from || clock - until >= EffectsPlayOutWithin) return;
                 auto systems = overItsArea(group, look, entry.owner);
                 // Ahead of the rest, as a shield's stand-in is the plainest shape in view.
                 if (mayLoad) Effects::Request(systems, GameFiles::Priority::Urgent);
                 if (!shows) std::erase_if(systems, [&](const Effects::Placed& placed) { return !staysOnTheMap(placed); });
                 if (systems.empty()) return;
-                if (onShape)
-                    for (auto& system : systems)
-                        system.scale *= life.at.scale;
+                for (auto& system : systems)
+                    system.scale *= size;
                 if (!AddEffects(systems, hung, clock - from, until == FLT_MAX ? UntilItGoes : until - from, 1, seed ^ salt, relation, picture.effects)) read = false;
             };
 
-            hang(look.always, life.born, FLT_MAX, meshShows, 0);
-            hang(look.alive, life.born, life.ends, meshShows, 0);
-            hang(look.deploying, life.born, (std::min)(life.deployed, life.ends), meshShows, 0x3c6ef372u);
-            hang(look.deployed, life.deployed, life.ends, meshShows, 0xbb67ae85u);
-            hang(look.fading, life.ends, FLT_MAX, actorShows, 0x510e527fu);
+            // The server spreads a pool and sends its size as often as it ticks (NetServerMaxTickRate).
+            constexpr float ServerTicks = 27;
+            const float sentAt = std::floor((std::min)(clock, life.ends) * ServerTicks) / ServerTicks;
+            const float left = entry.lifespan > 0 ? std::clamp((entry.endsAt - sentAt) / entry.lifespan, 0.0f, 1.0f) : 1.0f;
+            const float size = onShape ? life.at.scale : 1.0f;
+            hang(look.always, size, life.born, FLT_MAX, meshShows, 0);
+            hang(look.alive, size, life.born, life.ends, meshShows, 0);
+            hang(look.deploying, size, life.born, (std::min)(life.deployed, life.ends), meshShows, 0x3c6ef372u);
+            hang(look.deployed, size * std::lerp(look.lastSpread, look.firstSpread, left), life.deployed, life.ends, meshShows, 0xbb67ae85u);
+            hang(look.fading, size, life.ends, FLT_MAX, actorShows, 0x510e527fu);
 
             const auto leave = [&](const std::vector<Effects::Placed>& group, float from, std::uint32_t salt) {
                 if (group.empty() || clock < from) return;
