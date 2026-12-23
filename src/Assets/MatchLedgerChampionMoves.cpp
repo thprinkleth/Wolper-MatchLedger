@@ -578,6 +578,11 @@ namespace MatchLedger::ChampionMoves {
             return calm;
         }
 
+        // A slot's place among the abilities, as in AbilityChains.
+        constexpr int AbilityOf(TreeSlot slot) {
+            return static_cast<int>(slot) - static_cast<int>(TreeSlot::Alt);
+        }
+
         TreePlays ReadTreePlays(const ChampionModel::Clips& clips, const TreeSlots& slots, const Stance& usual) {
             const auto find = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
             const auto branchOf = [&find](const ReloadNames& names) {
@@ -646,6 +651,7 @@ namespace MatchLedger::ChampionMoves {
                 plays.supportStances.push_back(find(name));
             if (std::find(plays.supportStances.begin(), plays.supportStances.end(), -1) != plays.supportStances.end()) plays.supportStances.clear();
             plays.supportStanceReset = slots.supportStanceReset;
+            if (slots.nodeClass == "tganimblendbypaladinscharacter_bombking") plays.throwsBomb = plays.setsOffBomb = AbilityOf(TreeSlot::F);
             return plays;
         }
 
@@ -921,6 +927,7 @@ namespace MatchLedger::ChampionMoves {
         moves.fireModes = ReadFireModes(clips, slots, idle);
         TakeTreeFire(moves.fireModes, moves.stance, clips, names, slots, true);
         moves.tree = ReadTreePlays(clips, slots, moves.stance);
+        if (moves.tree.setsOffBomb >= 0) moves.tree.setsOffBomb = AbilityOf(TreeSlot::Alt);
         ShootByTree(moves.stance, moves.tree);
         moves.treePostures = ReadPostures(clips, slots);
         for (const auto& names : slots.abilityRuns) {

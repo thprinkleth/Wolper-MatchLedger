@@ -20,7 +20,7 @@ namespace MatchLedger::FightPose::Detail {
         }
     } // namespace
 
-    SlotNode::SlotNode(const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, bool shoots, bool reloads, const Doings& doings) : doings_(doings) {
+    SlotNode::SlotNode(const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, bool shoots, bool reloads, const Doings& doings) : tree_(tree), doings_(doings) {
         const auto hold = [this](int child, const SlotPlay& play, std::uint8_t equip) {
             if (child > 0 && child < Children && !play.splitOnly) slots_[child] = {&play, equip};
         };
@@ -38,7 +38,7 @@ namespace MatchLedger::FightPose::Detail {
         const auto& [play, equip] = slots_[child];
         if (!play || record.player != doings_.slot) return false;
         if (child == static_cast<int>(TreeSlot::Reload)) return Is(record, EventCode::Reload);
-        if (record.slot != equip) return false;
+        if (EquipPlayed(tree_, doings_, record) != equip) return false;
         if (play->startsOnFire) return IsFire(record);
         if (play->startsOnAim && Is(record, EventCode::Targeting)) return AimedUseAt(doings_, equip, record.at).aimed == record.at;
         return Is(record, EventCode::Start) || (play->startsOnBuildUp && Is(record, EventCode::BuildUp));

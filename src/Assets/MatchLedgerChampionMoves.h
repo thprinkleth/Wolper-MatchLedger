@@ -874,6 +874,11 @@ namespace MatchLedger::ChampionMoves {
         // The equip slots, as bits, of the devices whose dash moves as in flight and ends with all of its speed gone, which
         // leaves the player falling for a moment on the ground as well. The model's loader fills them in.
         std::uint32_t haltingDashes = 0;
+        // The ability whose button throws Bomb King's Poppy Bomb and sets off one that lies there, -1 in any other's trees, and
+        // the one whose slot a press that sets it off plays. Only his own game knows such a press and shows the detonator's in
+        // his hands, others see him throw.
+        int throwsBomb = -1;
+        int setsOffBomb = -1;
         // What the tree's idle slot plays standing, running and in a jump, -1 where it names no clip of the set.
         Stance stance;
         std::vector<std::pair<float, int>> stanceBySpeed; // As TreeSlots's.

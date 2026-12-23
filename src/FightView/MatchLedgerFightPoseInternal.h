@@ -380,6 +380,7 @@ namespace MatchLedger::FightPose::Detail {
         bool SameNode(int child, int other) const;
         bool LeavesAlone(int child, int other) const;
 
+        const ChampionMoves::TreePlays& tree_;
         const Doings& doings_;
         std::array<Slot, Children> slots_{};
     };
@@ -449,9 +450,12 @@ namespace MatchLedger::FightPose::Detail {
     ShotRun ShotsInRow(const Doings& doings, std::uint8_t equip, float clock, float reset);
     std::optional<ChainClip> FireByMode(const Clips& clips, const std::vector<ChampionMoves::AbilityClips>& modes, const ChampionMoves::TreePlays& tree, const Doings& doings, const Burst& burst, float clock);
     std::optional<Use> RecordedUse(const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
-    std::optional<Use> AbilityUse(const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
+    // The equip slot whose play of the tree an event is of: its device's own, but for a press that sets off a bomb
+    // (TreePlays::setsOffBomb), after which the device fires nothing.
+    std::uint8_t EquipPlayed(const ChampionMoves::TreePlays& tree, const Doings& doings, const FlashRecord& event);
+    std::optional<Use> AbilityUse(const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     AimedUse AimedUseAt(const Doings& doings, std::uint8_t equip, float clock);
-    std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
+    std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     // Whether an ability's device is in use at a moment, and the bits of those that are, by their place among the abilities.
     bool InUseAt(const Doings& doings, int ability, float moment);
     unsigned AbilitiesInUse(const Doings& doings, float moment);
@@ -463,7 +467,7 @@ namespace MatchLedger::FightPose::Detail {
     // The newest of those, for a view whose slot node isn't followed. Skipped holds a bit for each ability, by its place in
     // the chains, that shows some other way.
     ChainClip AbilityShown(const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped = 0);
-    float ReloadCutAt(const ChampionMoves::AbilityChains& chains, const Doings& doings, std::span<const TrackRecord> points, int index, const ReloadEvent& reload, float clock);
+    float ReloadCutAt(const ChampionMoves::AbilityChains& chains, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, const ReloadEvent& reload, float clock);
     ReloadState ReloadStateAt(const ChampionMoves::Reload& reload, const ToggleState& toggle, const Motion& motion, const Doings& doings, const ReloadEvent& event, float clock);
     // A reload's clip from its start, which gives way early at `cutAt`, where something else took its slot over.
     ChainClip ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float clock, float cutAt = FLT_MAX);

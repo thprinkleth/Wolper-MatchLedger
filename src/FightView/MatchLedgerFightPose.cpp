@@ -1123,7 +1123,7 @@ namespace MatchLedger::FightPose {
                 std::optional<ChainClip> byMode;
                 if (shown.burst && !shown.toggled) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
                 ChainClip reload;
-                if (const auto event = LatestReload(doings, points, index, clock)) reload = ReloadShownAt(clips, moves.tree, stance.reload, *event, ReloadStateAt(moves.tree.reloads, toggle, motion, doings, *event, clock), clock, ReloadCutAt(moves.abilities, doings, points, index, *event, clock));
+                if (const auto event = LatestReload(doings, points, index, clock)) reload = ReloadShownAt(clips, moves.tree, stance.reload, *event, ReloadStateAt(moves.tree.reloads, toggle, motion, doings, *event, clock), clock, ReloadCutAt(moves.abilities, moves.tree, doings, points, index, *event, clock));
                 // The weapon does one or the other, whichever began later.
                 if (reload.weight > 0 && (!shown.burst || reload.began >= shown.burst->last)) {
                     shown = {};
@@ -1193,7 +1193,7 @@ namespace MatchLedger::FightPose {
             int PostureAt(const Moves& moves, const Doings& doings, std::span<const TrackRecord> points, const Moment& acting) {
                 for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
                     if (moves.postures[static_cast<std::size_t>(ability)].run[0] < 0) continue;
-                    const auto use = AbilityUse(doings, points, acting.index, acting.clock, ability);
+                    const auto use = AbilityUse(moves.tree, doings, points, acting.index, acting.clock, ability);
                     if (use && acting.clock >= use->start && acting.clock < use->end) return ability;
                 }
                 return -1;

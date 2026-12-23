@@ -370,7 +370,7 @@ namespace MatchLedger::FightPose {
             for (const auto& swap : moves.abilityRuns) {
                 const auto ability = std::find(ChampionMoves::AbilityEquipSlotOf.begin(), ChampionMoves::AbilityEquipSlotOf.end(), swap.equip);
                 if (ability == ChampionMoves::AbilityEquipSlotOf.end()) continue;
-                const auto use = AbilityUse(doings, points, doingsIndex, doingsClock, static_cast<int>(ability - ChampionMoves::AbilityEquipSlotOf.begin()));
+                const auto use = AbilityUse(moves.tree, doings, points, doingsIndex, doingsClock, static_cast<int>(ability - ChampionMoves::AbilityEquipSlotOf.begin()));
                 if (use && doingsClock >= use->start && doingsClock < use->end) runs.run = swap.run;
             }
             const float travelled = TravelledAt(track, index, clock);
@@ -443,7 +443,7 @@ namespace MatchLedger::FightPose {
                 const ReloadState state = ReloadStateAt(tree.reloads, toggle, motion, doings, *event, clock);
                 if (const auto chosen = ReloadClipAndRate(clips, tree, stance.reload, *event, state)) {
                     const float seconds = SecondsOf(clips, chosen->first) / chosen->second, over = event->at + seconds;
-                    const float ends = nodes.empty() ? (std::min)(over, ReloadCutAt(abilities, doings, points, index, *event, clock)) : goesUntil(TreeSlot::Reload, event->at, over);
+                    const float ends = nodes.empty() ? (std::min)(over, ReloadCutAt(abilities, tree, doings, points, index, *event, clock)) : goesUntil(TreeSlot::Reload, event->at, over);
                     plays.push_back({chosen->first, event->at, chosen->second, ends, seconds, false, ends});
                 }
             }
@@ -455,7 +455,7 @@ namespace MatchLedger::FightPose {
                 }
             }
             for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
-                const auto played = abilities[static_cast<std::size_t>(ability)].Any() ? AbilityPlayAt(abilities[static_cast<std::size_t>(ability)], doings, points, index, clock, ability) : std::nullopt;
+                const auto played = abilities[static_cast<std::size_t>(ability)].Any() ? AbilityPlayAt(abilities[static_cast<std::size_t>(ability)], tree, doings, points, index, clock, ability) : std::nullopt;
                 if (!played) continue;
                 const auto& chain = played->chain;
                 const Use& use = played->use;
