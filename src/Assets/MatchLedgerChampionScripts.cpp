@@ -42,6 +42,33 @@ namespace MatchLedger::ChampionAssets::Detail {
         return worn;
     }
 
+    // As above for all a player wears: the game asks the weapon's skin before the body's.
+    int WornAssembly(const Call& call, int assembly, const Look& look) {
+        const int worn = WornAssembly(call, assembly, look.weaponSkin);
+        return worn == assembly ? WornAssembly(call, assembly, look.skin) : worn;
+    }
+
+    // An assembly's row with every effect it shows: its own, then each parent's but for those listed already with the same
+    // display group, slot and order.
+    Json AssemblyWithEffects(const Call& call, int assembly) {
+        constexpr int MostParents = 8;
+        Json row = assembly ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly) : Json();
+        if (!row.is_object()) return row;
+        const auto sameEffect = [](const Json& a, const Json& b) { return IntOf(a, "DISPLAY_GROUP_RES_ID") == IntOf(b, "DISPLAY_GROUP_RES_ID") && IntOf(a, "SLOT_VALUE_ID") == IntOf(b, "SLOT_VALUE_ID") && IntOf(a, "DISPLAY_ORDER") == IntOf(b, "DISPLAY_ORDER"); };
+        Json effects = row.value("DATA_SET_ASM_MESH_FXS", Json::array());
+        int parent = IntOf(row, "PARENT_ASM_ID");
+        for (int depth = 0; parent && depth < MostParents; ++depth) {
+            const Json above = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", parent);
+            if (!above.is_object()) break;
+            const Json listed = effects;
+            for (const auto& effect : above.value("DATA_SET_ASM_MESH_FXS", Json::array()))
+                if (std::none_of(listed.begin(), listed.end(), [&](const Json& other) { return sameEffect(other, effect); })) effects.push_back(effect);
+            parent = IntOf(above, "PARENT_ASM_ID");
+        }
+        row["DATA_SET_ASM_MESH_FXS"] = std::move(effects);
+        return row;
+    }
+
     // The effects a look's skins swap (DATA_SET_SKIN_FX_XREF), by the FX they replace: Bewitching Evie's green flame for
     // her staff's ice.
     std::map<int, int> SkinEffectSwaps(const Call& call, const Look& look) {

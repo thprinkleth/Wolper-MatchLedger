@@ -333,6 +333,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     // ---- Defined in MatchLedgerChampionScripts.cpp ----
     std::optional<Found> FindMesh(const Call& call, int assembly);
     int WornAssembly(const Call& call, int assembly, int skin);
+    int WornAssembly(const Call& call, int assembly, const Look& look);
+    Json AssemblyWithEffects(const Call& call, int assembly);
     std::map<int, int> SkinEffectSwaps(const Call& call, const Look& look);
     std::optional<HeldWhen> HeldWhenOf(std::string_view group, std::string_view pawnClass, const std::set<std::string, std::less<>>& setUp);
     std::optional<float> AmmoShareOf(std::string_view group);

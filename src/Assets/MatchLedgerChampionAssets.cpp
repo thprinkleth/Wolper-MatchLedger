@@ -1496,9 +1496,7 @@ namespace MatchLedger::ChampionAssets {
                 const std::string pawnClass = Lower(pawnName.substr(pawnName.rfind('.') + 1));
                 std::vector<int> assemblies = {IntOf(bot, "CORE_ASM_ID"), IntOf(bot, "BODY_ASM_ID")};
                 const auto swaps = SkinEffectSwaps(call, look);
-                // The weapon's place in assemblies, and the assembly its skin wears, whose mesh holds the sockets.
-                std::size_t weaponAt = SIZE_MAX;
-                int wornWeapon = 0;
+                std::size_t weaponAt = SIZE_MAX; // In assemblies.
                 SetupGroups weaponSetUp;
                 // The third-person clips are exported against the worn body, whose joints the sockets are put in terms of.
                 const auto bodyMesh = FindWornMesh(call, IntOf(bot, "BODY_ASM_ID"), look.skin);
@@ -1542,7 +1540,6 @@ namespace MatchLedger::ChampionAssets {
                     if (const int model = IntOf(device, ThirdPersonModel)) {
                         if (slot == WeaponSlot && weaponAt == SIZE_MAX) {
                             weaponAt = assemblies.size();
-                            wornWeapon = WornAssembly(call, model, look.weaponSkin);
                             weaponSetUp = WeaponSetupGroups(call, device);
                         }
                         assemblies.push_back(model);
@@ -1558,14 +1555,14 @@ namespace MatchLedger::ChampionAssets {
                 for (std::size_t which = 0; which < assemblies.size(); ++which) {
                     const int assembly = assemblies[which];
                     constexpr std::size_t OwnAssemblies = 2; // The core and the body lead the list.
-                    const Json row = assembly ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly) : Json();
+                    const Json row = AssemblyWithEffects(call, WornAssembly(call, assembly, look));
                     if (!row.is_object()) continue;
-                    // The rows' sockets are the assembly's own mesh's, read once something asks for them.
+                    // The rows' sockets are the worn assembly's own mesh's, read once something asks for them.
                     std::optional<std::map<std::string, MeshSocket>> sockets;
                     const auto socketOf = [&](const std::string& name) -> const MeshSocket* {
                         if (!sockets) {
-                            auto mesh = which == weaponAt ? FindMesh(call, wornWeapon) : std::nullopt;
-                            if (!mesh) mesh = FindResource(call, IntOf(row, "MESH_RES_ID"), "SkeletalMesh");
+                            auto mesh = FindResource(call, IntOf(row, "MESH_RES_ID"), "SkeletalMesh");
+                            if (!mesh) mesh = FindMesh(call, assembly);
                             sockets = mesh ? AlignedSockets(call, *mesh, bodyMesh ? *bodyMesh : *mesh) : std::map<std::string, MeshSocket>();
                             if (mesh) call("package.close", {{"path", mesh->package}});
                         }
@@ -1665,7 +1662,7 @@ namespace MatchLedger::ChampionAssets {
                 // The first-person held model's rows for each ability's and support device's slot, and those its form's script
                 // turns on there, as Imani's flame cannon.
                 const Json heldOwn = HeldDevice(call, bot, FirstPersonModel);
-                const Json heldOwnRow = heldOwn.is_object() && IntOf(heldOwn, FirstPersonModel) ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(heldOwn, FirstPersonModel)) : Json();
+                const Json heldOwnRow = heldOwn.is_object() ? AssemblyWithEffects(call, WornAssembly(call, IntOf(heldOwn, FirstPersonModel), look)) : Json();
                 for (const auto& effect : heldOwnRow.is_object() ? heldOwnRow.value("DATA_SET_ASM_MESH_FXS", Json::array()) : Json::array()) {
                     using When = AbilityEffect::When;
                     const int rowSlot = IntOf(effect, "SLOT_VALUE_ID");
@@ -2287,7 +2284,8 @@ namespace MatchLedger::ChampionAssets {
                 const std::string pawnName = resourceName(IntOf(bot, "PAWN_CLASS_RES_ID"));
                 const std::string pawnClass = Lower(pawnName.substr(pawnName.rfind('.') + 1));
                 const auto setUp = WeaponSetupGroups(call, device);
-                for (const auto& effect : assembly.value("DATA_SET_ASM_MESH_FXS", Json::array())) {
+                const Json shown = AssemblyWithEffects(call, wornAssembly);
+                for (const auto& effect : shown.is_object() ? shown.value("DATA_SET_ASM_MESH_FXS", Json::array()) : Json::array()) {
                     const std::string group = Lower(resourceName(IntOf(effect, "DISPLAY_GROUP_RES_ID")));
                     const auto ammoShare = AmmoShareOf(group);
                     const auto when = ammoShare ? HeldWhen::AmmoAbove : HeldWhenOf(group, pawnClass, setUp.held);
