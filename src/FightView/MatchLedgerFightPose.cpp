@@ -585,13 +585,13 @@ namespace MatchLedger::FightPose {
                 const bool spareUpper = moves.upperBody >= 0 || motion.speed < StillSpeed;
                 Action shown;
                 std::optional<ChainClip> byMode;
-                ReloadShown reload;
+                ChainClip reload;
                 if (spareUpper) {
                     shown = LatestFire(clips, stance, moves.tree, toggle, doings, points, index, clock);
                     if (shown.burst && !shown.toggled) byMode = FireByMode(clips, moves.fireModes, moves.tree, doings, *shown.burst, clock);
-                    reload = ReloadShownAt(clips, moves.tree, stance.reload, moves.abilities, toggle, motion, doings, points, index, clock);
+                    if (const auto event = LatestReload(doings, points, index, clock)) reload = ReloadShownAt(clips, moves.tree, stance.reload, *event, ReloadStateAt(moves.tree.reloads, toggle, motion, doings, *event, clock), clock, ReloadCutAt(moves.abilities, doings, points, index, *event, clock));
                     // The weapon does one or the other, whichever began later.
-                    if (reload.clip >= 0 && (!shown.burst || reload.began >= shown.burst->last)) {
+                    if (reload.weight > 0 && (!shown.burst || reload.began >= shown.burst->last)) {
                         shown = {};
                         byMode = {};
                     } else {
@@ -625,13 +625,8 @@ namespace MatchLedger::FightPose {
 
                 const bool abilityFirst = reload.clip >= 0 ? reload.began > ability.began : shown.burst && shown.burst->last > ability.began;
                 if (abilityFirst) addAbility();
-                if (reload.clip >= 0) {
-                    pose.Add({reload.clip, reload.time, reload.weight, moves.upperBody});
-                } else if (byMode) {
-                    if (byMode->clip >= 0) byMode->AddTo(pose, moves.upperBody);
-                } else {
-                    AddAction(pose, clips, shown, clock, moves.upperBody);
-                }
+                const ChainClip weapon = reload.clip >= 0 ? reload : byMode ? *byMode : ClipOf(clips, shown, clock);
+                weapon.AddTo(pose, moves.upperBody);
                 if (!abilityFirst) addAbility();
             }
 

@@ -17,16 +17,6 @@ namespace MatchLedger::FightPose {
             constexpr float ShotsApart = 0.3f;
             // How clips blend when the tree couldn't be read. Most trees blend a shot in at once and out over 0.2 s.
             constexpr ChampionMoves::SlotPlay UnreadFirePlay{0, 0.2f}, UnreadReloadPlay{0.06f, 0.12f}, UnreadAbilityPlay{0.08f, 0.15f};
-            // The weapon's equip slot, as its events are numbered.
-            constexpr std::uint8_t WeaponSlot = 1;
-            // Whether the recording has the ring's events at all, whether or not this player made any.
-            bool HasEvents(const Doings& doings) {
-                return (!doings.flash.empty() || doings.ringEnd > -FLT_MAX) && doings.slot != NoStreamPlayer;
-            }
-
-            bool Is(const FlashRecord& record, EventCode code) {
-                return record.code == static_cast<std::uint8_t>(code);
-            }
 
             bool OfWeapon(const FlashRecord& record, const Doings& doings) {
                 return record.player == doings.slot && record.slot == WeaponSlot;
@@ -263,7 +253,7 @@ namespace MatchLedger::FightPose {
             // relevant (Vora's stages in first person).
         } // namespace
 
-        Action LatestFire(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, const ToggleState& toggle, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, std::vector<FirePlay>* plays) {
+        Action LatestFire(const Clips& clips, const Stance& stance, const ChampionMoves::TreePlays& tree, const ToggleState& toggle, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, const SlotNode* node, std::vector<FirePlay>* plays) {
             constexpr std::size_t MostShots = 64;
             constexpr float LookBack = 3, LongestGapInBurst = 1;
             Action fire;
@@ -408,24 +398,30 @@ namespace MatchLedger::FightPose {
             const bool countsTurns = byStarts && byTree && !byTree->resetsOnceOut && byTree->TakesTurns();
             int turn = countsTurns ? turnSinceSpawn() : 0;
 
+            // When a play leaves the slot by itself, the shot at `last` being the newest it goes on through.
+            const auto leavesAt = [&](float start, const Play& each, float last) {
+                const float over = start + each.seconds;
+                if (each.loops) return WeaponStopAfter(doings, last);
+                if (heldUntilStopped) return (std::max)(over, WeaponStopAfter(doings, last));
+                return play.untilStopped ? (std::min)(over, WeaponStopAfter(doings, last)) : over;
+            };
+
             Shot started = shots[0];
-            float first = started.at, last = started.at;
+            float first = started.at, last = started.at, took = started.at;
             for (std::size_t each = 1; each < count; ++each) {
                 const Shot& next = shots[each];
                 const float gap = next.at - last;
                 if (gap >= ShotsApart) first = next.at;
-                bool again = gap >= ShotsApart;
-                if (tree.read) again = playsAgain(next.at, started.at, last, playFrom(started, turn));
+                const Play playing = playFrom(started, turn);
+                bool again = tree.read ? playsAgain(next.at, started.at, last, playing) : gap >= ShotsApart;
                 if (const auto* own = next.mode != started.mode ? treeShot(next, turn, false) : nullptr; own && own->when.mode >= 0) again = true;
+                const float left = leavesAt(started.at, playing, last);
+                const bool taken = node && node->TakenFrom(static_cast<int>(ChampionMoves::TreeSlot::Fire), last, left, std::nextafter(next.at, -FLT_MAX)).child;
+                if (taken) first = next.at, again = true;
+                if (taken || next.at >= left) took = next.at;
                 if (again) {
-                    const Play ended = playFrom(started, turn);
-                    keep(started.at, ended.loops ? next.at : (std::min)(next.at, started.at + ended.seconds), ended);
-                    const auto blendedOut = [&] {
-                        float inUse = ended.loops ? WeaponStopAfter(doings, last) : started.at + ended.seconds;
-                        if (heldUntilStopped) inUse = (std::max)(inUse, WeaponStopAfter(doings, last));
-                        return next.at >= inUse + play.blendOut;
-                    };
-                    turn = turnAfter(started, turn, next, byTree && byTree->resetsOnceOut && blendedOut());
+                    keep(started.at, playing.loops ? next.at : (std::min)(next.at, started.at + playing.seconds), playing);
+                    turn = turnAfter(started, turn, next, next.at >= left + play.blendOut);
                     started = next;
                 }
                 last = next.at;
@@ -445,6 +441,8 @@ namespace MatchLedger::FightPose {
             fire.rate = playing.rate;
             fire.loops = playing.loops;
             fire.toggled = playing.toggled;
+            fire.took = took;
+            fire.blendIn = play.blendIn;
             fire.blendOut = play.blendOut;
             fire.burst = Burst{first, last, start, stopped, started.refire};
             // When the cycle that holds the last shot of a clip looping from the start comes to its end.
@@ -463,21 +461,32 @@ namespace MatchLedger::FightPose {
                 if (tree.read && heldUntilStopped) {
                     const float firesAgainBy = last + std::clamp(shots[count - 1].refire, 0.0f, LongestRefire) + StillFiring;
                     fire.ends = (std::max)(fire.ends, untilStopped ? fire.burst->stopped : WeaponStartAfter(doings, last, firesAgainBy));
+                } else if (untilStopped) {
+                    fire.ends = (std::min)(fire.ends, stopped);
                 }
             }
             keep(start, fire.ends, playing);
-            if (clock >= fire.ends + fire.blendOut) fire = {};
+            // The node still asks after a play that is over: another slot's start it stood in the way of never came to show.
+            if (!node && clock >= fire.ends + fire.blendOut) fire = {};
             return fire;
         }
 
-        void AddAction(Pose& pose, const Clips& clips, const Action& action, float clock, int startJoint) {
-            if (!action.burst) return;
-            const float weight = clock < action.ends || action.blendOut <= 0 ? 1 : 1 - Eased(0, action.blendOut, clock - action.ends);
-            if (clock >= action.ends && (weight <= 0 || action.blendOut <= 0)) return;
-            const float seconds = SecondsOf(clips, action.clip), lastFrame = (std::max)(0.0f, seconds - 0.001f);
-            // Past its end a clip holds where it stopped, which for a loop is the end of a cycle.
-            const float played = (std::min)(clock, action.ends) * action.rate - action.burst->Since() * action.rate - (clock < action.ends ? 0.0f : 0.001f);
-            pose.Add({action.clip, action.loops ? Looped(seconds, (std::max)(played, 0.0f)) : std::clamp(played, 0.0f, lastFrame), weight, startJoint});
+        ChainClip ClipOf(const Clips& clips, const Action& action, float clock) {
+            ChainClip shown;
+            if (!action.burst) return shown;
+            // A loop holds the end of its last cycle as it blends out.
+            const float until = action.loops ? (std::min)(clock, action.ends - 0.001f) : clock;
+            const float seconds = SecondsOf(clips, action.clip), into = (std::max)(until - action.burst->start, 0.0f) * action.rate;
+            shown.clip = action.clip;
+            shown.time = action.loops ? Looped(seconds, into) : (std::min)(into, LastFrame(seconds));
+            shown.began = action.burst->start;
+            shown.started = action.burst->last;
+            shown.took = action.took;
+            shown.left = action.ends;
+            shown.blendIn = action.blendIn;
+            shown.blendOut = action.blendOut;
+            shown.weight = shown.WeightAt(clock);
+            return shown;
         }
 
         // A reload as the recording has it: when it began, the time the game gave it (0 where it isn't recorded), the
@@ -539,26 +548,23 @@ namespace MatchLedger::FightPose {
             return std::pair{chosen.clip, rate > 0 ? rate : 1.0f};
         }
 
-        // The clip plays from the reload's start, ends early at `cutAt`, where something else took the slot over, and blends
-        // as the slot node's blend times say.
-        namespace {
-            ReloadShown ReloadAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float cutAt, float clock) {
-                constexpr float CutBlend = 0.1f;
-                const auto chosen = ReloadClipAndRate(clips, tree, named, event, state);
-                if (!chosen || clock < event.at) return {};
-                const auto [clip, rate] = *chosen;
-                const ChampionMoves::SlotPlay& play = tree.read ? tree.reload : UnreadReloadPlay;
-                const float seconds = SecondsOf(clips, clip);
-                const float ends = (std::min)(event.at + seconds / rate, cutAt);
-                const float blendOut = cutAt < event.at + seconds / rate ? (std::min)(play.blendOut, CutBlend) : play.blendOut;
-                float weight = play.blendIn > 0 ? Eased(0, play.blendIn, clock - event.at) : 1;
-                if (clock >= ends) weight *= blendOut > 0 ? 1 - Eased(0, blendOut, clock - ends) : 0;
-                if (weight <= 0) return {};
-                return {clip, std::clamp(((std::min)(clock, ends) - event.at) * rate, 0.0f, (std::max)(0.0f, seconds - 0.001f)), weight, event.at};
-            }
-
-            // An ability's clip at a moment of its use, how far into it, and when that clip began.
-        } // namespace
+        ChainClip ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float clock, float cutAt) {
+            constexpr float CutBlend = 0.1f;
+            ChainClip shown;
+            const auto chosen = ReloadClipAndRate(clips, tree, named, event, state);
+            if (!chosen) return shown;
+            const auto [clip, rate] = *chosen;
+            const ChampionMoves::SlotPlay& play = tree.read ? tree.reload : UnreadReloadPlay;
+            const float seconds = SecondsOf(clips, clip), over = event.at + seconds / rate;
+            shown.clip = clip;
+            shown.time = (std::min)((clock - event.at) * rate, LastFrame(seconds));
+            shown.began = shown.started = shown.took = event.at;
+            shown.left = (std::min)(over, cutAt);
+            shown.blendIn = play.blendIn;
+            shown.blendOut = cutAt < over ? (std::min)(play.blendOut, CutBlend) : play.blendOut;
+            shown.weight = shown.WeightAt(clock);
+            return shown;
+        }
 
         const ShotRecord* LatestAbilityShot(const Doings& doings, int ability, const Use& use, float clock, std::uint8_t gunEquip) {
             const auto recent = Window(doings.shots, use.start, clock);
@@ -571,7 +577,7 @@ namespace MatchLedger::FightPose {
 
         // Forward declaration for FireByMode.
         namespace {
-            ChainClip ChainAt(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, float clock);
+            ChainClip ChainAt(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, float stopped, float clock);
             // The mode the weapon fires in at the clock: its newest Start's, which comes before the shot by up to its wind-up
             // (Vora's last stage, 0.4 s), or in recordings without events the newest primary shot's. 0 with none near.
         } // namespace
@@ -632,7 +638,7 @@ namespace MatchLedger::FightPose {
         } // namespace
 
         ShotRun ShotsInRow(const Doings& doings, std::uint8_t equip, float clock, float reset) {
-            return InRow(doings, equip, clock, reset, [](const FlashRecord& record) { return Is(record, EventCode::Fire) || Is(record, EventCode::FireNoSim) || Is(record, EventCode::FireMulti); });
+            return InRow(doings, equip, clock, reset, IsFire);
         }
 
         // What a weapon fired by holding plays in the mode shot in, when the tree picks by mode: its chain runs from the burst's
@@ -645,7 +651,9 @@ namespace MatchLedger::FightPose {
             const auto& chain = modes[(std::min)(ModeAt(doings, burst.last), modes.size() - 1)];
             if (chain.hold < 0) return std::nullopt;
             constexpr float StillFiring = 0.2f;
-            const ChainClip shown = ChainAt(clips, chain, play, Use{burst.first, burst.stopped < FLT_MAX ? burst.stopped : burst.last + StillFiring}, clock);
+            const float stopped = burst.stopped < FLT_MAX ? burst.stopped : burst.last + StillFiring;
+            ChainClip shown = ChainAt(clips, chain, play, Use{burst.first, stopped}, stopped, clock);
+            shown.started = burst.last;
             if (chain.spinUp < 0 || shown.clip != chain.hold || !HasEvents(doings)) return shown;
             // A hold that waits for the spin plays its lead-ins from where it began, the last held on its last frame, until
             // the barrels are at full spin, and the hold blends in over them from then (as the chain's shot clip over it).
@@ -665,36 +673,49 @@ namespace MatchLedger::FightPose {
             if (spunShare >= 1) return shown;
             warming.shot = shown.clip;
             warming.shotTime = shown.time;
-            warming.shotWeight = shown.weight * spunShare;
+            warming.shotWeight = spunShare;
             return warming;
         }
+
         namespace {
-            ChainClip ChainAt(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, float clock) {
-                const float fadeOut = play.blendOut;
-                if (!chain.Any() || clock < use.start) return {};
-                const float in = Blended(play.blendIn, clock - use.start), into = clock - use.start;
-                if (clock >= use.end && chain.end >= 0) {
-                    const float since = clock - use.end, length = SecondsOf(clips, chain.end);
-                    if (since >= length) return {};
-                    return {chain.end, since, Blended(fadeOut, length - since), use.end};
-                }
-                const float startLength = chain.start >= 0 ? SecondsOf(clips, chain.start) : 0;
+            // The slot leaves as the last of the clips is over, or, where the tree says so, as the device stops, and that clip
+            // stays under its blend out. One that doesn't loop holds its last frame until the next is up, as a tree's sequence
+            // does: Androxus's Reversal buildup until it hits or misses.
+            ChainClip ChainAt(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, float stopped, float clock) {
+                ChainClip shown;
+                if (!chain.Any() || clock < use.start) return shown;
+                const auto lengthOf = [&clips](int clip) { return clip >= 0 ? SecondsOf(clips, clip) : 0.0f; };
+                const float holdBegins = use.start + lengthOf(chain.start);
                 // A loop that would only start once the use is over has nothing to hold.
-                const bool holds = chain.hold >= 0 && !(chain.holdLoops && use.end <= use.start + startLength);
-                // A lead-in with a way out and nothing to loop stops on its last frame until the use is over, as a tree's
-                // sequence that doesn't loop does: Androxus's Reversal buildup until it hits or misses.
-                const bool stopsOnLast = chain.start >= 0 && chain.hold < 0 && chain.end >= 0 && use.end > use.start + startLength;
-                if (chain.start >= 0 && into < startLength) return {chain.start, into, in * (holds || stopsOnLast ? 1 : Blended(fadeOut, startLength - into)), use.start};
-                if (stopsOnLast) return {chain.start, (std::max)(0.0f, startLength - 0.001f), in, use.start};
-                if (!holds) return {};
-                const float holdLength = SecondsOf(clips, chain.hold), holding = into - startLength, began = use.start + startLength;
-                if (!chain.holdLoops) {
-                    if (holding >= holdLength) return {};
-                    return {chain.hold, holding, in * Blended(fadeOut, holdLength - holding), began};
+                const bool holds = chain.hold >= 0 && !(chain.holdLoops && use.end <= holdBegins);
+
+                bool loops = false;
+                if (chain.end >= 0 && clock >= use.end) {
+                    shown.clip = chain.end;
+                    shown.began = use.end;
+                } else if (holds && clock >= holdBegins) {
+                    shown.clip = chain.hold;
+                    shown.began = holdBegins;
+                    loops = chain.holdLoops;
+                } else {
+                    shown.clip = chain.start;
+                    shown.began = use.start;
                 }
-                const float out = clock < use.end ? 1 : 1 - Blended(fadeOut, clock - use.end);
-                if (out <= 0) return {};
-                return {chain.hold, Looped(holdLength, holding), in * out, began};
+                if (shown.clip < 0) return shown;
+                const float seconds = SecondsOf(clips, shown.clip), into = clock - shown.began;
+                shown.time = loops ? Looped(seconds, into) : (std::min)(into, LastFrame(seconds));
+
+                float over = holdBegins;
+                if (chain.end >= 0)
+                    over = use.end + lengthOf(chain.end);
+                else if (holds)
+                    over = chain.holdLoops ? use.end : holdBegins + lengthOf(chain.hold);
+                shown.left = play.untilStopped && stopped > use.start ? play.untilClipEnds ? (std::min)(over, stopped) : stopped : over;
+                shown.started = shown.took = use.start;
+                shown.blendIn = play.blendIn;
+                shown.blendOut = play.blendOut;
+                shown.weight = shown.WeightAt(clock);
+                return shown;
             }
 
             // Recordings from before the ability streams have the abilities' flags on the points: a use is a run of them.
@@ -897,7 +918,7 @@ namespace MatchLedger::FightPose {
                     const bool own = record.slot == equip;
                     if (chain.stateFlash && record.code == chain.stateFlash && (own || record.slot == 0)) {
                         set = (record.packed >> 24) >> 1;
-                    } else if (own && chain.stateOnFire > 0 && !fired && (Is(record, EventCode::Fire) || Is(record, EventCode::FireNoSim) || Is(record, EventCode::FireMulti))) {
+                    } else if (own && chain.stateOnFire > 0 && !fired && IsFire(record)) {
                         fired = true;
                         if (!chain.fireStateNeedsHit || HitAfter(doings, equip, record.at, play.use.end)) set = static_cast<std::size_t>(chain.stateOnFire);
                     } else if (own && chain.stateOnHit > 0 && !hit && record.mode == 0 && Is(record, EventCode::Hit)) {
@@ -936,6 +957,7 @@ namespace MatchLedger::FightPose {
             if (!use) return std::nullopt;
             const auto stream = doings.abilities[static_cast<std::size_t>(ability)];
             AbilityPlay play{PlayOfUse(stream, *use, clock), chain};
+            const Use device = play.use;
             // A toggle's second press, putting Strix's pistol or Koga's claws away, is a use of a hundredth of a second at most,
             // after which the node shows its other side.
             constexpr float UsedAfter = 0.1f;
@@ -949,6 +971,8 @@ namespace MatchLedger::FightPose {
                 EndOnGeneric1(play, doings, ability);
             else
                 MoveOnByGeneric1(play, doings, ability, clock);
+            play.started = device.start;
+            play.stopped = (std::max)(device.end, play.use.start);
             return play;
         }
 
@@ -958,59 +982,11 @@ namespace MatchLedger::FightPose {
             bool SecondStanceAfter(const Doings& doings, float moment) {
                 constexpr float LookAhead = 60;
                 for (const FlashRecord& record : Window(doings.flash, moment, moment + LookAhead)) {
-                    if (record.player != doings.slot || !(Is(record, EventCode::Fire) || Is(record, EventCode::FireNoSim) || Is(record, EventCode::FireMulti))) continue;
+                    if (record.player != doings.slot || !IsFire(record)) continue;
                     if (record.slot == WeaponSlot) return false;
                     if (record.slot == ChampionMoves::SupportEquipSlot) return true;
                 }
                 return false;
-            }
-
-            // The support device's newest play: the tree's slot for it from the device's latest Start, as the slot blends in when
-            // the device starts to fire, or from its newest shot where the slot waits for shots (Imani's fire stance) or the tree
-            // is unread, until the device stops (Strix's pistol, Koga's claws). The clip a charge picks where the slot picks by
-            // one, the other side's on every other shot in a row where a stance transitioner swaps sides (Makoa's anchor in his
-            // ultimate), and the stance a play in a row comes to where the slot steps through them (Koga's claws). A play that
-            // comes while the one before still shows takes over at once, as the slot node only plays its child again.
-            ChainClip SupportShown(const Clips& clips, const ChampionMoves::AbilityClips& support, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock) {
-                if (!support.Any() || !HasEvents(doings)) return {};
-                const auto used = SupportUseOf(doings, ChampionMoves::SupportEquipSlot, clock);
-                if (!used) return {};
-                ChampionMoves::SlotPlay play = tree.read ? tree.support : UnreadAbilityPlay;
-                const bool onShots = !tree.read || play.startsOnFire;
-                const float start = onShots ? used->lastFire : play.replays ? used->latestStart : used->start;
-                if (start < 0) return {};
-                ChampionMoves::AbilityClips shot = support;
-                if (support.Alternates() && ShotsInRow(doings, ChampionMoves::SupportEquipSlot, used->lastFire, support.alternateReset).count % 2 == 1) shot = support.Alternated();
-                if (const int charged = ChargedClip(tree.supportByCharge, tree.supportChargeSeconds, doings, ChampionMoves::SupportEquipSlot, used->lastFire); charged >= 0) shot = {charged};
-                const auto& stances = tree.supportStances;
-                const float reset = stances.empty() ? 0 : tree.supportStanceReset;
-                const ShotRun row = onShots ? ShotsInRow(doings, ChampionMoves::SupportEquipSlot, start, reset) : StartsInRow(doings, ChampionMoves::SupportEquipSlot, start, reset);
-                const auto stanceOf = [&stances](int nth) { return stances[static_cast<std::size_t>(nth) % stances.size()]; };
-                int before = shot.start;
-                if (!stances.empty()) {
-                    shot.start = stanceOf((std::max)(row.count, 1) - 1);
-                    before = stanceOf(row.count + static_cast<int>(stances.size()) - 2);
-                }
-                if (row.count >= 2 && before >= 0 && start - row.previous < SecondsOf(clips, before)) play.blendIn = 0;
-                const Use use{start, (std::max)(start, used->end)};
-                ChainClip clip = ChainAt(clips, shot, play, use, clock);
-                clip.support = true;
-                clip.use = use;
-                return clip;
-            }
-
-            // A champion's own slot for a device of theirs (ChampionMoves::DeviceSlot): from the device's start, its latest one
-            // where the slot replays, or its first shot where the slot waits for one, until it stops, as Imani's flame cannon is held.
-            ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, float clock) {
-                const auto used = SupportUseOf(doings, slot.equip, clock);
-                if (!used) return {};
-                const float started = slot.play.replays ? used->latestStart : used->start;
-                const Use use{slot.play.startsOnFire && used->fired != FLT_MAX ? used->fired : started, used->end};
-                if (clock < use.start) return {};
-                ChainClip clip = ChainAt(clips, slot.chain, slot.play, use, clock);
-                clip.support = true;
-                clip.use = use;
-                return clip;
             }
 
             // Where a held use's slot plays from: a slot with only a clip to play replays it from each start that follows a shot,
@@ -1027,9 +1003,87 @@ namespace MatchLedger::FightPose {
                 }
                 return latest;
             }
-
-            // Skipped holds a bit for each ability, by its place in the chains, that shows some other way.
         } // namespace
+
+        // The tree's slot for it from the device's latest Start, as the slot blends in when the device starts to fire, or from
+        // its newest shot where the slot waits for shots (Imani's fire stance) or the tree is unread, until the device stops
+        // (Strix's pistol, Koga's claws). The clip a charge picks where the slot picks by one, the other side's on every other
+        // shot in a row where a stance transitioner swaps sides (Makoa's anchor in his ultimate), and the stance a play in a row
+        // comes to where the slot steps through them (Koga's claws). A play that comes while the one before still shows takes
+        // over at once, as the slot node only plays its child again.
+        ChainClip SupportShown(const Clips& clips, const ChampionMoves::AbilityClips& support, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock) {
+            if (!support.Any() || !HasEvents(doings)) return {};
+            const auto used = SupportUseOf(doings, ChampionMoves::SupportEquipSlot, clock);
+            if (!used) return {};
+            ChampionMoves::SlotPlay play = tree.read ? tree.support : UnreadAbilityPlay;
+            const bool onShots = !tree.read || play.startsOnFire;
+            const float start = onShots ? used->lastFire : play.replays ? used->latestStart : used->start;
+            if (start < 0) return {};
+            ChampionMoves::AbilityClips shot = support;
+            if (support.Alternates() && ShotsInRow(doings, ChampionMoves::SupportEquipSlot, used->lastFire, support.alternateReset).count % 2 == 1) shot = support.Alternated();
+            if (const int charged = ChargedClip(tree.supportByCharge, tree.supportChargeSeconds, doings, ChampionMoves::SupportEquipSlot, used->lastFire); charged >= 0) shot = {charged};
+            const auto& stances = tree.supportStances;
+            const float reset = stances.empty() ? 0 : tree.supportStanceReset;
+            const ShotRun row = onShots ? ShotsInRow(doings, ChampionMoves::SupportEquipSlot, start, reset) : StartsInRow(doings, ChampionMoves::SupportEquipSlot, start, reset);
+            const auto stanceOf = [&stances](int nth) { return stances[static_cast<std::size_t>(nth) % stances.size()]; };
+            int before = shot.start;
+            if (!stances.empty()) {
+                shot.start = stanceOf((std::max)(row.count, 1) - 1);
+                before = stanceOf(row.count + static_cast<int>(stances.size()) - 2);
+            }
+            if (row.count >= 2 && before >= 0 && start - row.previous < SecondsOf(clips, before)) play.blendIn = 0;
+            const Use use{start, (std::max)(start, used->end)};
+            ChainClip clip = ChainAt(clips, shot, play, use, use.end, clock);
+            clip.support = true;
+            clip.use = use;
+            return clip;
+        }
+
+        ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, float clock) {
+            const auto used = SupportUseOf(doings, slot.equip, clock);
+            if (!used) return {};
+            const float started = slot.play.replays ? used->latestStart : used->start;
+            const Use use{slot.play.startsOnFire && used->fired != FLT_MAX ? used->fired : started, used->end};
+            if (clock < use.start) return {};
+            ChainClip clip = ChainAt(clips, slot.chain, slot.play, use, use.end, clock);
+            clip.support = true;
+            clip.use = use;
+            return clip;
+        }
+
+        ChainClip AbilityClipAt(const Clips& clips, const ChampionMoves::AbilityClips& own, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability, float from) {
+            const auto played = own.Any() ? AbilityPlayAt(own, doings, points, index, clock, ability) : std::nullopt;
+            if (!played) return {};
+            auto [use, chain, started, stopped] = *played;
+            if (chain.secondStance >= 0 && SecondStanceAfter(doings, use.start)) chain.start = chain.secondStance;
+            const auto& play = tree.read ? tree.abilities[static_cast<std::size_t>(ability)] : UnreadAbilityPlay;
+            if (play.replays && chain.hold < 0 && chain.end < 0) {
+                const float again = ReplayedFrom(doings.abilities[static_cast<std::size_t>(ability)], use, clock);
+                if (again > use.start) use.start = started = again;
+            }
+            if (use.start < from) {
+                const auto later = Window(doings.abilities[static_cast<std::size_t>(ability)], from, (std::min)(use.end, clock));
+                const auto start = std::ranges::find_if(later, [](const AbilityRecord& record) { return record.code == static_cast<std::uint8_t>(EventCode::Start) && (record.flags & AbilityActive); });
+                if (start == later.end()) return {};
+                use.start = started = start->at;
+            }
+
+            ChainClip clip = ChainAt(clips, chain, play, use, stopped, clock);
+            if (clip.clip < 0) return clip;
+            clip.ability = ability;
+            clip.use = use;
+            clip.started = clip.took = started;
+            clip.weight = clip.WeightAt(clock);
+            // A shot plays at once over the hold and blends back as the trees blend a shot out.
+            constexpr float ShotBlendOut = 0.2f;
+            if (const ShotRecord* shot = chain.fire >= 0 && clip.weight > 0 ? LatestAbilityShot(doings, ability, use, clock, tree.abilityGunEquip) : nullptr) {
+                const float length = SecondsOf(clips, chain.fire), since = clock - shot->at;
+                clip.shot = chain.fire;
+                clip.shotTime = (std::min)(since, LastFrame(length));
+                clip.shotWeight = since < length ? 1 : 1 - Blended(ShotBlendOut, since - length);
+            }
+            return clip;
+        }
 
         ChainClip AbilityShown(const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped) {
             ChainClip shown = SupportShown(clips, support, tree, doings, clock);
@@ -1041,7 +1095,7 @@ namespace MatchLedger::FightPose {
                 if (takesOver) {
                     if (shown.clip >= 0) left = shown;
                     shown = clip;
-                } else if (left.clip < 0 || clip.began > left.began) {
+                } else if (left.clip < 0 || clip.started > left.started) {
                     left = clip;
                 }
             };
@@ -1052,28 +1106,13 @@ namespace MatchLedger::FightPose {
                 consider(clip, shown.clip < 0 || clip.began >= shown.began);
             }
             for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
-                if ((skipped >> ability) & 1 || !chains[static_cast<std::size_t>(ability)].Any()) continue;
-                const auto played = AbilityPlayAt(chains[static_cast<std::size_t>(ability)], doings, points, index, clock, ability);
-                if (!played) continue;
-                auto [use, chain] = *played;
-                if (chain.secondStance >= 0 && SecondStanceAfter(doings, use.start)) chain.start = chain.secondStance;
-                const auto& play = tree.read ? tree.abilities[static_cast<std::size_t>(ability)] : UnreadAbilityPlay;
-                if (play.replays && chain.hold < 0 && chain.end < 0) use.start = ReplayedFrom(doings.abilities[static_cast<std::size_t>(ability)], use, clock);
-                ChainClip clip = ChainAt(clips, chain, play, use, clock);
-                clip.ability = ability;
-                clip.use = use;
-                // A shot plays at once over the hold and blends back as the trees blend a shot out.
-                constexpr float ShotBlendOut = 0.2f;
-                if (const ShotRecord* shot = chain.fire >= 0 && clip.weight > 0 ? LatestAbilityShot(doings, ability, use, clock, tree.abilityGunEquip) : nullptr) {
-                    const float length = SecondsOf(clips, chain.fire), since = clock - shot->at;
-                    clip.shot = chain.fire;
-                    clip.shotTime = (std::min)(since, (std::max)(0.0f, length - 0.001f));
-                    clip.shotWeight = clip.weight * (since < length ? 1 : 1 - Blended(ShotBlendOut, since - length));
-                }
-                // Going on from its lead-in to its hold is no new play, so a support play (not its way out) started since the
-                // ability keeps the slot: Koga's first strike as his claws come out, in first person.
-                const bool underSupport = shown.support && shown.began == shown.use.start && clip.clip == chain.hold && use.start < shown.began;
-                consider(clip, !underSupport && (shown.clip < 0 || clip.began > shown.began));
+                if ((skipped >> ability) & 1) continue;
+                const ChainClip clip = AbilityClipAt(clips, chains[static_cast<std::size_t>(ability)], tree, doings, points, index, clock, ability);
+                // Going on from its lead-in to its hold is no new play, so another ability started since, or a support play (not
+                // its way out), keeps the slot: Koga's first strike as his claws come out.
+                const bool underSupport = shown.support && shown.began == shown.use.start && clip.use.start < shown.began && clip.began < clip.use.end;
+                const bool newer = shown.support ? clip.began > shown.began && !underSupport : clip.started > shown.started;
+                consider(clip, shown.clip < 0 || newer);
             }
             // As the one shown blends in, the slot node blends from the child it left.
             if (shown.weight < 1 && left.clip >= 0) {
@@ -1117,13 +1156,6 @@ namespace MatchLedger::FightPose {
             const bool byParts = std::ranges::any_of(reload.clips, [](const ChampionMoves::ReloadClip& each) { return each.when.part >= 0; });
             if (!byParts || event.part == LastPart) state.longer = doings.reloadLonger;
             return state;
-        }
-
-        ReloadShown ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ChampionMoves::AbilityChains& chains, const ToggleState& toggle, const Motion& motion, const Doings& doings, std::span<const TrackRecord> points, int index, float clock) {
-            const auto event = LatestReload(doings, points, index, clock);
-            if (!event) return {};
-            const ReloadState state = ReloadStateAt(tree.reloads, toggle, motion, doings, *event, clock);
-            return ReloadAt(clips, tree, named, *event, state, ReloadCutAt(chains, doings, points, index, *event, clock), clock);
         }
 
         // Shots and reloads over the upper body, and abilities over all of it or the upper body, the newest on top.
@@ -1381,7 +1413,7 @@ namespace MatchLedger::FightPose {
         const auto swapped = LatestUse(doings, static_cast<std::size_t>(swap - chains.begin()), clock);
         const auto since = Window(doings.flash, swapped ? swapped->start : clock - LookBack, clock);
         for (auto record = since.rbegin(); record != since.rend(); ++record) {
-            if (record->player != doings.slot || !(Is(*record, EventCode::Fire) || Is(*record, EventCode::FireNoSim) || Is(*record, EventCode::FireMulti))) continue;
+            if (record->player != doings.slot || !IsFire(*record)) continue;
             if (record->slot == WeaponSlot) return false;
             if (record->slot == ChampionMoves::SupportEquipSlot) return true;
         }

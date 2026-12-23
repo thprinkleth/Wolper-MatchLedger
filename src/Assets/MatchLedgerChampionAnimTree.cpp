@@ -53,13 +53,14 @@ namespace MatchLedger::ChampionAssets::Detail {
     // TgAnimNodeBlendList's DefaultBlendTime, which a node of its class or a subclass takes where it keeps none.
     constexpr float BlendListDefaultTime = 0.25f;
 
-    std::vector<float> NumbersIn(const PackageObjects::Property* array) {
-        std::vector<float> numbers;
+    template<typename Number>
+    std::vector<Number> NumbersIn(const PackageObjects::Property* array) {
+        std::vector<Number> numbers;
         if (!array) return numbers;
         GamePackage::Reader values(array->value);
         const std::size_t count = values.ReadSize();
         for (std::size_t each = 0; each < count && !values.Failed(); ++each)
-            numbers.push_back(values.Read<float>());
+            numbers.push_back(values.Read<Number>());
         if (values.Failed()) numbers.clear();
         return numbers;
     }
@@ -68,7 +69,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // pair, else the child's own, else its DefaultBlendTime.
     class BlendTimes {
     public:
-        BlendTimes(const PackageFile& file, const PackageFile::Object& node, float classDefault) : usual_(NumberIn(Field(node.properties, "defaultblendtime"), classDefault)), byChild_(NumbersIn(Field(node.properties, "childblendtimes"))) {
+        BlendTimes(const PackageFile& file, const PackageFile::Object& node, float classDefault) : usual_(NumberIn(Field(node.properties, "defaultblendtime"), classDefault)), byChild_(NumbersIn<float>(Field(node.properties, "childblendtimes"))) {
             file.ForEachStruct(Field(node.properties, "specificchildblendtimes"), [this](const Members& entry) { byPair_.try_emplace({IntegerIn(Field(entry, "fromchild"), 0), IntegerIn(Field(entry, "tochild"), 0)}, NumberIn(Field(entry, "blendtime"), 0)); });
         }
 
@@ -319,6 +320,19 @@ namespace MatchLedger::ChampionAssets::Detail {
 
         bool HasToggle(int index) {
             return FindNode(index, "tganimnodetogglewithtransition") >= 0;
+        }
+
+        // Whether a slot's clip, on the ground too, is a fall node's rise, which its fall child follows: Octavia's lift.
+        bool GivesWayToFall(int index) {
+            const auto* node = file_.At(index);
+            if (!node || node->className != "tganimblendbyfall") return false;
+            const auto children = ChildrenOf(file_, node);
+            const auto clipOf = [&](std::string_view name) {
+                const auto child = std::ranges::find(children, name, &TreeChild::name);
+                return child == children.end() ? std::string() : FirstClip(child->index).first;
+            };
+            const std::string rise = clipOf("up");
+            return !rise.empty() && rise == clipOf("none") && rise != clipOf("down");
         }
 
         // The clips of the first percent node under a slot (TgAnimBlendByPercent), each with its child's share.
@@ -1088,7 +1102,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // list its constraints keeps.
     std::vector<float> SpeedConstraints(PackageFile& file, int index) {
         const auto* node = file.At(index);
-        std::vector<float> constraints = NumbersIn(node ? Field(node->properties, "constraints") : nullptr);
+        std::vector<float> constraints = NumbersIn<float>(node ? Field(node->properties, "constraints") : nullptr);
         if (constraints.empty()) constraints = {0, 180, 350, 900};
         return constraints;
     }
@@ -1670,18 +1684,27 @@ namespace MatchLedger::ChampionAssets::Detail {
         return groups;
     }
 
-    // How a device-slot node plays one of its slots: its blend times from standing and back, and the slot's
+    // How a device-slot node plays one of its slots: its blend times from standing and the others and back, and the slot's
     // ChildAnimParameters, of which only what differs from the class's defaults is stored. By those defaults only the
-    // weapon's own slot plays its clip in the time the game gives it.
+    // weapon's own slot plays its clip in the time the game gives it, and every slot takes the node from any other.
     ChampionMoves::SlotPlay ReadSlotPlay(PackageFile& file, int nodeIndex, std::size_t slot) {
         ChampionMoves::SlotPlay play;
         play.fitsDuration = slot == static_cast<std::size_t>(ChampionMoves::TreeSlot::Fire);
         const auto* node = file.At(nodeIndex);
         if (!node || slot == 0) return play;
         const BlendTimes blends(file, *node, play.blendIn);
-        play.blendIn = blends.Between(0, static_cast<int>(slot));
+        for (std::size_t other = 0; other < play.blendOver.size(); ++other)
+            play.blendOver[other] = blends.Between(static_cast<int>(other), static_cast<int>(slot));
+        play.blendIn = play.blendOver[0];
         play.blendOut = blends.Between(static_cast<int>(slot), 0);
+
         const Members params = file.MembersOf(node->Element("m_childparams", static_cast<int>(slot) - 1));
+        // The listed slots are the exceptions either way: those it leaves alone, or the only ones it takes the node from.
+        for (const int other : NumbersIn<int>(Field(params, "ninterruptexceptionsbychildindex")))
+            if (other > 0 && other < static_cast<int>(play.blendOver.size())) play.yieldsTo |= 1u << other;
+        if (!FlagIn(Field(params, "binterruptotheranims"), true)) play.yieldsTo = ~play.yieldsTo;
+        play.goesOnUnder = FlagIn(Field(params, "baddtostackifotheraniminterrupted"), play.goesOnUnder);
+        play.startsOnBuildUp = FlagIn(Field(params, "bblendinonbuildup"), play.startsOnBuildUp);
         play.replays = FlagIn(Field(params, "breplayifactive"), play.replays);
         play.fitsDuration = FlagIn(Field(params, "bautoscalebyduration"), play.fitsDuration);
         play.untilStopped = FlagIn(Field(params, "bblendoutifstopped"), play.untilStopped);
@@ -1691,24 +1714,25 @@ namespace MatchLedger::ChampionAssets::Detail {
         return play;
     }
 
+    // Whether a node is another or in its branch.
+    bool BranchHolds(PackageFile& file, int from, int wanted) {
+        std::set<int> seen;
+        std::vector<int> open{from};
+        while (!open.empty()) {
+            const int at = open.back();
+            open.pop_back();
+            if (at == wanted) return true;
+            if (at < 0 || !seen.insert(at).second) continue;
+            for (const auto& child : ChildrenOf(file, file.At(at)))
+                open.push_back(child.index);
+        }
+        return false;
+    }
+
     // A first-person tree's drones (ChampionMoves::DroneNames): each TgAnimBlendByChurchillDrone node's clips, and the
     // first joint of the innermost per-bone blend holding it in its target, whose branch it poses (Vivian's left drone from
     // drone_bn, her right one from r_drone_bn within it).
     std::vector<ChampionMoves::DroneNames> ReadDrones(PackageFile& file, const Found& tree, TreeReader& reader) {
-        const auto holds = [&file](int from, int wanted) {
-            std::set<int> seen;
-            std::vector<int> open{from};
-            while (!open.empty()) {
-                const int at = open.back();
-                open.pop_back();
-                if (at == wanted) return true;
-                if (at < 0 || !seen.insert(at).second) continue;
-                for (const auto& child : ChildrenOf(file, file.At(at)))
-                    open.push_back(child.index);
-            }
-            return false;
-        };
-
         struct Branch {
             int blend, target;
             std::string joint;
@@ -1734,7 +1758,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             const Branch* innermost = nullptr;
             for (const auto& branch : branches)
-                if (holds(branch.target, index) && (!innermost || holds(innermost->target, branch.blend))) innermost = &branch;
+                if (BranchHolds(file, branch.target, index) && (!innermost || BranchHolds(file, innermost->target, branch.blend))) innermost = &branch;
             if (!innermost) continue;
             drone.joint = innermost->joint;
             drones.push_back(std::move(drone));
@@ -2112,19 +2136,33 @@ namespace MatchLedger::ChampionAssets::Detail {
             PackageFile& file = FileOf(files, found->package);
             TreeReader reader(file);
             const auto nodes = SlotNodes(file, *found, reader);
+            const auto childAt = [&reader](int node, std::size_t slot) {
+                const auto children = reader.Children(node);
+                return slot < children.size() ? children[slot].index : -1;
+            };
             // A slot's child and the node that holds it, the fullest node that has one. -1 for an empty slot.
             const auto holderOf = [&](ChampionMoves::TreeSlot which) -> std::pair<int, int> {
-                const auto slot = static_cast<std::size_t>(which);
-                for (const int node : nodes) {
-                    const auto children = reader.Children(node);
-                    if (slot < children.size() && children[slot].index >= 0) return {node, children[slot].index};
-                }
+                for (const int node : nodes)
+                    if (const int child = childAt(node, static_cast<std::size_t>(which)); child >= 0) return {node, child};
                 return {nodes.empty() ? -1 : nodes.front(), -1};
+            };
+
+            const auto playOf = [&](int holder, std::size_t slot) {
+                ChampionMoves::SlotPlay play = ReadSlotPlay(file, holder, slot);
+                const int own = childAt(holder, slot);
+                if (reader.GivesWayToFall(own)) play.untilClipEnds = true;
+                for (std::size_t each = 0; each < nodes.size(); ++each) {
+                    if (childAt(nodes[each], slot) >= 0) play.nodes |= 1u << each;
+                    if (own < 0 || nodes[each] == holder || !BranchHolds(file, own, nodes[each])) continue;
+                    for (std::size_t inner = static_cast<std::size_t>(ChampionMoves::TreeSlot::Alt); inner < ChampionMoves::SlotPlay::Children; ++inner)
+                        if (childAt(nodes[each], inner) >= 0) play.holds |= 1u << inner;
+                }
+                return play;
             };
 
             slots.read = !nodes.empty();
             for (std::size_t slot = 0; slot < slots.plays.size(); ++slot)
-                slots.plays[slot] = ReadSlotPlay(file, holderOf(static_cast<ChampionMoves::TreeSlot>(slot)).first, slot);
+                slots.plays[slot] = playOf(holderOf(static_cast<ChampionMoves::TreeSlot>(slot)).first, slot);
             const int idle = holderOf(ChampionMoves::TreeSlot::Idle).second, fire = holderOf(ChampionMoves::TreeSlot::Fire).second, reload = holderOf(ChampionMoves::TreeSlot::Reload).second;
             reader.StandsOn(idle);
             slots.stance = reader.Stance(idle);
@@ -2231,7 +2269,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 for (std::size_t child = FirstOwnChild; child < children.size(); ++child) {
                     const bool known = std::any_of(slots.deviceSlots.begin(), slots.deviceSlots.end(), [child](const auto& each) { return each.child == static_cast<int>(child); });
                     if (children[child].index < 0 || known) continue;
-                    slots.deviceSlots.push_back({static_cast<int>(child), 0, reader.Slot(children[child].index), ReadSlotPlay(file, node, child)});
+                    slots.deviceSlots.push_back({static_cast<int>(child), 0, reader.Slot(children[child].index), playOf(node, child)});
                 }
             }
             if (!hands) {

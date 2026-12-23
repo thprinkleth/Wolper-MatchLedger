@@ -1,0 +1,141 @@
+#include "FightView/MatchLedgerFightPoseInternal.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace MatchLedger::FightPose::Detail {
+
+    using ChampionMoves::SlotPlay;
+    using ChampionMoves::TreeSlot;
+
+    namespace {
+        // Records of one moment in different streams, whose times can differ by a rounding.
+        constexpr float SameMoment = 0.005f;
+
+        bool AtOnce(float one, float other) {
+            return std::abs(one - other) < SameMoment;
+        }
+    } // namespace
+
+    SlotNode::SlotNode(const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, bool shoots, bool reloads, const Doings& doings) : doings_(doings) {
+        const auto hold = [this](int child, const SlotPlay& play, std::uint8_t equip) {
+            if (child > 0 && child < Children) slots_[child] = {&play, equip};
+        };
+        if (shoots) hold(static_cast<int>(TreeSlot::Fire), tree.fire, WeaponSlot);
+        if (reloads) hold(static_cast<int>(TreeSlot::Reload), tree.reload, WeaponSlot);
+        for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
+            if (chains[ability].Any()) hold(static_cast<int>(TreeSlot::Alt) + ability, tree.abilities[ability], ChampionMoves::AbilityEquipSlotOf[ability]);
+        if (support.Any()) hold(static_cast<int>(TreeSlot::Support), tree.support, ChampionMoves::SupportEquipSlot);
+        for (const auto& slot : deviceSlots)
+            if (slot.chain.Any()) hold(slot.child, slot.play, slot.equip);
+    }
+
+    bool SlotNode::Starts(const FlashRecord& record, int child) const {
+        const auto& [play, equip] = slots_[child];
+        if (!play || record.player != doings_.slot) return false;
+        if (child == static_cast<int>(TreeSlot::Reload)) return Is(record, EventCode::Reload);
+        if (record.slot != equip) return false;
+        if (play->startsOnFire) return IsFire(record);
+        return Is(record, EventCode::Start) || (play->startsOnBuildUp && Is(record, EventCode::BuildUp));
+    }
+
+    bool SlotNode::SameNode(int child, int other) const {
+        const unsigned own = slots_[child].play->nodes, others = slots_[other].play->nodes;
+        const unsigned fullest = own & (0u - own);
+        return !own || !others || (others & fullest);
+    }
+
+    bool SlotNode::LeavesAlone(int child, int other) const {
+        return (slots_[child].play->yieldsTo >> other) & 1u;
+    }
+
+    SlotNode::Takeover SlotNode::TakenFrom(int child, float started, float left, float until) const {
+        if (!slots_[child].play) return {};
+        // The recording keeps the game's order within a tick, so of the events at the start's own moment those after it count.
+        const auto events = Window(doings_.flash, started - SameMoment, until);
+        auto from = std::find_if(events.begin(), events.end(), [started](const FlashRecord& record) { return record.at >= started + SameMoment; });
+        for (auto each = from; each != events.begin();)
+            if (Starts(*--each, child)) {
+                from = each + 1;
+                break;
+            }
+
+        for (; from != events.end(); ++from)
+            for (int other = 1; other < Children; ++other)
+                if (other != child && Starts(*from, other) && SameNode(child, other) && !(from->at + SameMoment <= left && LeavesAlone(other, child))) return {from->at, other};
+        return {};
+    }
+
+    float SlotNode::GoesUntil(int child, float started, float left, float until) const {
+        const Takeover taker = TakenFrom(child, started, left, until);
+        return taker.child ? (std::min)(left, taker.at + slots_[taker.child].play->blendOver[child]) : left;
+    }
+
+    std::array<int, SlotNode::Children> SlotNode::Settle(Plays& plays, float clock) const {
+        // Of the plays that are over, one still matters if another's start may have been ignored over it.
+        const auto goesOn = [clock](const ChainClip& play) { return play.clip >= 0 && clock < play.left + play.blendOut; };
+        float earliest = FLT_MAX;
+        for (const ChainClip& play : plays)
+            if (goesOn(play)) earliest = (std::min)(earliest, play.started);
+
+        std::array<int, Children> order{};
+        std::size_t count = 0;
+        for (int child = 1; child < Children; ++child) {
+            if (!slots_[child].play || (!goesOn(plays[child]) && plays[child].left <= earliest)) plays[child] = {};
+            if (plays[child].clip >= 0) order[count++] = child;
+        }
+        const auto shown = std::span(order).first(count);
+
+        std::array<Takeover, Children> taken{};
+        for (const int child : shown) {
+            const float started = plays[child].started;
+            if (HasEvents(doings_)) {
+                taken[child] = TakenFrom(child, started, plays[child].left, clock);
+                continue;
+            }
+            // Older files without the events leave the node to the newest start.
+            for (const int other : shown)
+                if (plays[other].started > started && plays[other].started < taken[child].at) taken[child] = {plays[other].started, other};
+        }
+        const auto startedBefore = [&](int one, int other) {
+            if (!AtOnce(plays[one].started, plays[other].started)) return plays[one].started < plays[other].started;
+            return taken[one].child == other && taken[other].child != one;
+        };
+        for (std::size_t each = 1; each < count; ++each)
+            for (std::size_t at = each; at > 0 && startedBefore(shown[at], shown[at - 1]); --at)
+                std::swap(shown[at], shown[at - 1]);
+
+        for (const int child : shown) {
+            const auto ignoredOver = [&](int other) {
+                const ChainClip& playing = plays[other];
+                const float started = plays[child].started;
+                if (other == child || playing.clip < 0 || !SameNode(other, child) || !LeavesAlone(child, other)) return false;
+                if ((slots_[other].play->holds >> child) & 1u) return false;
+                const bool wasOn = AtOnce(playing.took, started) ? taken[child].child != other : playing.took < started;
+                return wasOn && playing.left >= started + SameMoment && taken[other].at >= started;
+            };
+            const auto over = std::ranges::find_if(shown, ignoredOver);
+            if (over == shown.end()) continue;
+            const float free = plays[*over].left;
+            plays[child] = {};
+            plays[child].left = free;
+        }
+
+        for (const int child : shown) {
+            ChainClip& play = plays[child];
+            if (play.clip < 0) continue;
+            for (const int from : shown)
+                if (taken[from].child == child && AtOnce(taken[from].at, play.took) && plays[from].left > play.took && slots_[child].play->nodes) play.blendIn = slots_[child].play->blendOver[from];
+            play.weight = play.WeightAt(clock);
+        }
+        for (const int child : shown) {
+            const Takeover& taker = taken[child];
+            if (taker.at > clock || slots_[child].play->goesOnUnder) continue;
+            const ChainClip& over = plays[taker.child];
+            const bool blendsIn = over.clip >= 0 && AtOnce(over.took, taker.at) && clock < over.took + over.blendIn;
+            plays[child].weight = blendsIn ? plays[child].WeightAt(taker.at) : 0;
+        }
+        return order;
+    }
+
+} // namespace MatchLedger::FightPose::Detail

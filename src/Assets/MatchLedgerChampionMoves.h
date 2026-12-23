@@ -250,11 +250,25 @@ namespace MatchLedger::ChampionMoves {
     // StartsOnFire waits for the shot itself, as a bow's clip is its release and not its draw. The defaults are the
     // node class's own.
     struct SlotPlay {
+        // Standing's child of the node and those of its seventeen slots.
+        static constexpr std::size_t Children = 18;
         float blendIn = 0.15f, blendOut = 0.15f;
         bool replays = true, fitsDuration = false;
         bool untilStopped = false, untilClipEnds = true;
         bool startsOnFire = false;
+        bool startsOnBuildUp = false;
         float rateScale = 1;
+        // Over another slot's clip, by that slot's child: the seconds to blend in, and a bit for each whose play a start of
+        // this one is ignored over.
+        std::array<float, Children> blendOver{};
+        unsigned yieldsTo = 0;
+        // Its play goes on under another's that takes the node from it, where any other's is over for good (Viktor's Hustle).
+        bool goesOnUnder = false;
+        // A bit for each of the tree's device-slot nodes that holds the slot. Those of different nodes play side by side.
+        unsigned nodes = 0;
+        // A bit for each slot that such a node inside this one's own branch holds, which plays over it there where this one's
+        // node ignores it, as Zhin's riposte from his counter. The weapon's is the chain's own (AbilityClips::fire).
+        unsigned holds = 0;
     };
 
     // What must hold for one of a reload's clips, as the nodes above it pick their children, -1 where none of them asks.
