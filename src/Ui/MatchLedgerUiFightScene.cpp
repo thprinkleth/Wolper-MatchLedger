@@ -788,9 +788,18 @@ namespace MatchLedger::Ui::Detail {
 
         constexpr double EffectTailSeconds = 2.5;
 
+        // What a shot plays on the weapon in the watched player's hands.
+        struct HandEffect {
+            ChampionAssets::SocketEffect effect;
+            float age = 0;
+            float activeFor = 0;
+            std::uint32_t seed = 0;
+        };
+
         struct FightShots {
             std::vector<FightView::ShotShape> shapes;
             std::vector<Effects::Placement> effects;
+            std::vector<HandEffect> onHands;
         };
 
     } // namespace
@@ -820,12 +829,39 @@ namespace MatchLedger::Ui::Detail {
             return effects && PlaceSystems(effects->Of(role), placement, out);
         }
 
-        void PlaceMuzzle(const Effects::ShotEffects* effects, std::span<const ChampionAssets::SocketRow> moreRows, const std::string& turnSocket, const Effects::Placement& placement, std::vector<Effects::Placement>& out) {
-            const auto own = turnSocket.empty() ? moreRows.end() : std::find_if(moreRows.begin(), moreRows.end(), [&](const ChampionAssets::SocketRow& row) { return row.role == Effects::Role::Muzzle && row.socket == turnSocket; });
-            if (own != moreRows.end())
-                PlaceSystems(own->systems, placement, out);
-            else
-                PlaceEffects(effects, Effects::Role::Muzzle, placement, out);
+        bool HasSocket(const ChampionAssets::Hands* hands, const std::string& socket) {
+            if (!hands) return false;
+            const auto found = hands->sockets.find(socket);
+            return found != hands->sockets.end() && !found->second.joint.empty();
+        }
+
+        // A shot's flash: on the socket whose turn it is, with that socket's own row where it has one. Guns that take no turns
+        // flash from the muzzle and from every other socket with a row. `hands` are the shooter's own where the picture draws
+        // them, and carry what flashes on them.
+        void PlaceMuzzle(const Effects::ShotEffects& effects, const ChampionAssets::ShotStyle& style, bool own, const ChampionAssets::Hands* hands, std::size_t turn, Effects::Placement placed, const Position& otherwise, const std::function<std::optional<Position>(const std::string&)>& socketNow, FightShots& result) {
+            const auto playOn = [&](const std::string& socket, const std::vector<Effects::Placed>& systems) {
+                if (HasSocket(hands, socket)) {
+                    for (const auto& system : systems)
+                        result.onHands.push_back({{system, socket}, placed.age, placed.activeFor, placed.seed});
+                    return;
+                }
+                placed.at = EffectVector(socketNow(socket).value_or(otherwise));
+                PlaceSystems(systems, placed, result.effects);
+            };
+            const auto& moreRows = own ? style.ownMoreRows : style.moreRows;
+            const auto flashes = [](const ChampionAssets::SocketRow& row) { return row.role == Effects::Role::Muzzle; };
+            if (!style.turnSockets.empty()) {
+                const std::string& socket = style.turnSockets[turn % style.turnSockets.size()];
+                const auto row = std::find_if(moreRows.begin(), moreRows.end(), [&](const ChampionAssets::SocketRow& each) { return flashes(each) && each.socket == socket; });
+                playOn(socket, row != moreRows.end() ? row->systems : effects.Of(Effects::Role::Muzzle));
+                return;
+            }
+            playOn((own ? style.ownSockets : style.sockets).muzzle, effects.Of(Effects::Role::Muzzle));
+            for (const auto& row : moreRows) {
+                if (!flashes(row)) continue;
+                placed.seed ^= 0x2545f491u;
+                playOn(row.socket, row.systems);
+            }
         }
 
         // An instant shot's tracer from where it left the weapon to where it ended: a beam between the two, or at `speed`
@@ -847,15 +883,6 @@ namespace MatchLedger::Ui::Detail {
                 placed.target = EffectVector(end);
             }
             PlaceEffects(effects, Effects::Role::Tracer, placed, out);
-        }
-
-        void PlaceMoreRows(std::span<const ChampionAssets::SocketRow> rows, Effects::Role role, Effects::Placement placement, const std::function<std::optional<Position>(const std::string&)>& socketNow, const Position& otherwise, std::vector<Effects::Placement>& out) {
-            for (const auto& row : rows) {
-                if (row.role != role) continue;
-                placement.at = EffectVector(socketNow(row.socket).value_or(otherwise));
-                placement.seed ^= 0x2545f491u;
-                PlaceSystems(row.systems, placement, out);
-            }
         }
 
         // Io's healing arrows (TgDeviceForm_DruidRMB.Fire), only for a shot at an ally: a beam from where the shot left her
@@ -1303,9 +1330,14 @@ namespace MatchLedger::Ui::Detail {
             return volley;
         }
 
-        // Bodies and eyes at the clock, the shooter's shots and events at acting (ActionsLead).
-        void PlaceFiringLoop(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, std::span<const ShotRecord> all, double clock, double acting, double from, const Player& player, const FightPose::Track& track, bool own, bool ownWeaponHidden, Effects::Relation relation, std::uint8_t shooter, const std::function<std::optional<Position>(const std::string&)>& socketNow,
-                             std::vector<Effects::Placement>& out) {
+        bool ReachesTarget(const Effects::System& system) {
+            return std::any_of(system.emitters.begin(), system.emitters.end(), [](const Effects::Emitter& emitter) { return emitter.kind == Effects::Kind::Beam; });
+        }
+
+        // Bodies and eyes at the clock, the shooter's shots and events at acting (ActionsLead). `hands` are the shooter's own
+        // where the picture draws them.
+        void PlaceFiringLoop(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, std::span<const ShotRecord> all, double clock, double acting, double from, const Player& player, const FightPose::Track& track, bool own, const ChampionAssets::Hands* hands, bool ownWeaponHidden, Effects::Relation relation, std::uint8_t shooter,
+                             const std::function<std::optional<Position>(const std::string&)>& socketNow, FightShots& result) {
             constexpr float RunGap = 0.3f, AfterLast = 0.15f, AimedAt = 1000, LongestHold = 30, HitBefore = 0.05f;
             constexpr std::uint8_t Stop = 0x08, Interrupt = 0x07;
             constexpr double Radians = 0.017453292519943295;
@@ -1377,18 +1409,22 @@ namespace MatchLedger::Ui::Detail {
             constexpr float FadeFrom = 800, FadeTo = 3000, FadeMost = 0.7f;
             const auto length = static_cast<float>(std::hypot(target.x - start.x, target.y - start.y, target.z - start.z));
             const Effects::Parameter fade[] = {{"DistanceFade", std::round(std::clamp((length - FadeFrom) / (FadeTo - FadeFrom), 0.0f, 1.0f) * FadeMost * 10) / 10}};
-            const auto placeLoop = [&](std::span<const Effects::Placed> systems, const Effects::Placement& placement) {
-                if (!style.loopFadesWithDistance) {
-                    PlaceSystems(systems, placement, out);
-                    return;
+            const auto placeLoop = [&](const std::string& on, std::vector<Effects::Placed> systems, const Effects::Placement& placement) {
+                if (style.loopFadesWithDistance) {
+                    for (auto& each : systems)
+                        each.system = Effects::WithParameters(each.system, fade);
+                    Effects::Request(systems, GameFiles::Priority::Urgent);
                 }
-                std::vector<Effects::Placed> faded(systems.begin(), systems.end());
-                for (auto& each : faded)
-                    each.system = Effects::WithParameters(each.system, fade);
-                Effects::Request(faded, GameFiles::Priority::Urgent);
-                PlaceSystems(faded, placement, out);
+                if (HasSocket(hands, on))
+                    std::erase_if(systems, [&](const Effects::Placed& each) {
+                        const auto loaded = Effects::Read(each.system);
+                        if (!loaded.system || ReachesTarget(*loaded.system)) return false;
+                        result.onHands.push_back({{each, on}, placement.age, placement.activeFor, placement.seed});
+                        return true;
+                    });
+                PlaceSystems(systems, placement, result.effects);
             };
-            placeLoop(effects->Of(Effects::Role::Loop), placed);
+            placeLoop(socket, effects->Of(Effects::Role::Loop), placed);
             for (const auto& row : own ? style.ownMoreRows : style.moreRows) {
                 if (row.role != Effects::Role::Loop) continue;
                 const Position from = socketNow(row.socket).value_or(start);
@@ -1396,7 +1432,7 @@ namespace MatchLedger::Ui::Detail {
                 more.at = EffectVector(from);
                 more.forward = {static_cast<float>(target.x - from.x), static_cast<float>(target.y - from.y), static_cast<float>(target.z - from.z)};
                 more.seed ^= 0x2545f491u;
-                placeLoop(row.systems, more);
+                placeLoop(row.socket, row.systems, more);
             }
             // An ability's on-screen systems are its first-person model's rows, which PlaceHandAbilityEffects puts on the lens.
             if (!own || last->slot > 1) return;
@@ -1404,7 +1440,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr double DistFromCamera = 225;
             placed.at = EffectVector({eyes->x + along.x * DistFromCamera, eyes->y + along.y * DistFromCamera, eyes->z + along.z * DistFromCamera});
             placed.forward = EffectVector(along);
-            PlaceEffects(effects, Effects::Role::Screen, placed, out);
+            PlaceEffects(effects, Effects::Role::Screen, placed, result.effects);
         }
 
         void PlaceGrenadeEffects(const Effects::ShotEffects* effects, const ShotFlight::Flight& flight, float ends, float since, float bounceShowsFaster, const Effects::Placement& placed, std::vector<Effects::Placement>& out) {
@@ -1460,7 +1496,7 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        FightShots ShotsAt(const Snapshot& s, const Fight& fight, double clock, const std::map<int, FightPose::Track>& tracks, int viewersTeam, int watching, int ownEyes, bool ownWeaponHidden, const OwnSocketAt& ownSocketAt) {
+        FightShots ShotsAt(const Snapshot& s, const Fight& fight, double clock, const std::map<int, FightPose::Track>& tracks, int viewersTeam, int watching, int ownEyes, const ChampionAssets::Hands* ownHands, bool ownWeaponHidden, const OwnSocketAt& ownSocketAt) {
             // A model faces the way it went over this much of its flight.
             constexpr double TrailSeconds = 0.03;
             FightShots result;
@@ -1484,6 +1520,7 @@ namespace MatchLedger::Ui::Detail {
                 // With no team to go by, as in a replay's free camera, the first team is taken as the viewer's.
                 const Effects::Relation relation = id == watching ? Effects::Relation::Owner : player->team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
                 const bool own = id == ownEyes;
+                const ChampionAssets::Hands* const hands = own ? ownHands : nullptr;
                 const auto shooterLook = LookOf(*player);
                 const auto socketAt = [&](const std::string& socket, double moment, bool keep, bool behindEyes = false) -> std::optional<Position> {
                     if (socket.empty()) return std::nullopt;
@@ -1510,7 +1547,7 @@ namespace MatchLedger::Ui::Detail {
                 }
 
                 const auto byPawn = [&onPawn](float at) { return (at >= onPawn[0].first && at < onPawn[0].second) || (at >= onPawn[1].first && at < onPawn[1].second); };
-                if (recent.empty() || !byPawn(recent.back().at)) PlaceFiringLoop(s, tracks, all, clock, acting, from, *player, track, own, ownWeaponHidden, relation, shooter, socketNow, result.effects);
+                if (recent.empty() || !byPawn(recent.back().at)) PlaceFiringLoop(s, tracks, all, clock, acting, from, *player, track, own, hands, ownWeaponHidden, relation, shooter, socketNow, result);
                 std::optional<FightPose::Doings> doings;
                 const auto ultimateAt = [&](float at) {
                     constexpr std::size_t Ultimate = 3;
@@ -1527,7 +1564,6 @@ namespace MatchLedger::Ui::Detail {
                     const Effects::ShotEffects* effects = own && style.ownEffects ? style.ownEffects.get() : style.effects.get();
                     if (style.ultimateEffects && ultimateAt(shot.at)) effects = own && style.ownUltimateEffects ? style.ownUltimateEffects.get() : style.ultimateEffects.get();
                     const ChampionAssets::ShotSockets& sockets = own ? style.ownSockets : style.sockets;
-                    const auto& moreRows = own ? style.ownMoreRows : style.moreRows;
                     const bool flashShows = !(own && ownWeaponHidden) && RoleShows(effects, Effects::Role::Muzzle, age);
                     const auto index = static_cast<std::size_t>(&shot - all.data());
                     Effects::Placement placed;
@@ -1589,9 +1625,8 @@ namespace MatchLedger::Ui::Detail {
                             }
                             if (muzzleShows) {
                                 placed.seed = seed;
-                                placed.at = EffectVector(socketNow(style.turnSockets.empty() ? sockets.muzzle : tracerSocket).value_or(guessed));
                                 placed.forward = along;
-                                PlaceEffects(effects, Effects::Role::Muzzle, placed, result.effects);
+                                PlaceMuzzle(*effects, style, own, hands, index, placed, guessed, socketNow, result);
                             }
                             continue;
                         }
@@ -1605,11 +1640,8 @@ namespace MatchLedger::Ui::Detail {
                             placed.seed ^= static_cast<std::uint32_t>(each) * 0x9e3779b9u;
                             if (RoleShows(effects, Effects::Role::Tracer, age)) PlaceTracer(effects, placed, socketAt(tracerSocket, firedAt, true).value_or(guessed), aim->end, tracerSpeed, result.effects);
                             if (muzzleShows) {
-                                placed.at = EffectVector(socketNow(turn.empty() ? sockets.muzzle : tracerSocket).value_or(guessed));
                                 placed.forward = along;
-                                PlaceMuzzle(effects, moreRows, turn.empty() ? std::string() : tracerSocket, placed, result.effects);
-                                // Guns that take turns flash from their sockets already.
-                                if (turn.empty() && !moreRows.empty()) PlaceMoreRows(moreRows, Effects::Role::Muzzle, placed, socketNow, guessed, result.effects);
+                                PlaceMuzzle(*effects, style, own, hands, index + each, placed, guessed, socketNow, result);
                             }
                         }
                         // As the game's PlayInstantHitImpactEffects: a player hit shows the weapon's hit effect alone, which
@@ -1655,9 +1687,7 @@ namespace MatchLedger::Ui::Detail {
                         // A burst flashes its fire with its first shot only.
                         if (flashShows && each == 0) {
                             placed.forward = EffectVector(aim->along);
-                            placed.at = EffectVector(socketNow(style.turnSockets.empty() ? sockets.muzzle : style.turnSockets[index % style.turnSockets.size()]).value_or(launch));
-                            PlaceMuzzle(effects, moreRows, style.turnSockets.empty() ? std::string() : style.turnSockets[index % style.turnSockets.size()], placed, result.effects);
-                            if (style.turnSockets.empty() && !moreRows.empty()) PlaceMoreRows(moreRows, Effects::Role::Muzzle, placed, socketNow, launch, result.effects);
+                            PlaceMuzzle(*effects, style, own, hands, index, placed, launch, socketNow, result);
                         }
                         if (since < flight->shows) continue;
                         placed.forward = EffectVector(thrown.along);
@@ -2476,7 +2506,7 @@ namespace MatchLedger::Ui::Detail {
         // Whether what plays on the first-person weapon is drawn through the hands' own lens: not a ribbon left along the
         // socket's way nor a beam reaching into the world, whose far ends keep to the view's.
         bool OnHandsLens(const Effects::System& system) {
-            return !LeavesRibbonInWorld(system) && std::none_of(system.emitters.begin(), system.emitters.end(), [](const Effects::Emitter& emitter) { return emitter.kind == Effects::Kind::Beam; });
+            return !LeavesRibbonInWorld(system) && !ReachesTarget(system);
         }
 
         // The picture's effects from `from` on, as they play on the first-person weapon: through the hands' own lens.
@@ -2581,7 +2611,7 @@ namespace MatchLedger::Ui::Detail {
             return way;
         }
 
-        void PlaceHandEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
+        void PlaceHandEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, std::span<const HandEffect> fired, FightPicture& picture, bool mayLoad) {
             const auto seen = ChampionAssets::ReadHands(picture.hands->look).hands;
             const auto track = tracks.find(player.id);
             if (!seen || !seen->clips || track == tracks.end()) return;
@@ -2612,6 +2642,8 @@ namespace MatchLedger::Ui::Detail {
                         added->carriedBy = way;
             };
 
+            for (const HandEffect& each : fired)
+                place(each.effect, each.age, each.activeFor, each.seed);
             const auto seedOf = [&player](std::size_t each, float start) { return static_cast<std::uint32_t>(player.id) * 2654435761u ^ static_cast<std::uint32_t>(start * 1000) ^ static_cast<std::uint32_t>(0x2000 + each); };
             const auto doings = HandDoingsOf(s, player.id, acting);
             for (std::size_t each = 0; each < seen->held.size(); ++each)
@@ -3351,13 +3383,21 @@ namespace MatchLedger::Ui::Detail {
         // Also behind a scope, which hides the weapon but not where its shots leave.
         const int ownEyes = picture.watching && !picture.watchedDead && !picture.outsideEyes ? picture.watching : 0;
         if (ownEyes && mayLoad) ChampionAssets::RequestHands({viewer->profile, viewer->skin, viewer->weaponSkin, viewer->champion});
-        auto fired = ShotsAt(s, fight, clock, tracks, viewersTeam, picture.watching, ownEyes, picture.scope.has_value(), [&](const std::string& socket, double moment, bool keep, bool behindEyes) { return OwnSocketAtMoment(s, *viewer, tracks, socket, moment, keep, behindEyes); });
+        const auto ownHands = picture.hands ? ChampionAssets::ReadHands(picture.hands->look).hands : nullptr;
+        const auto ownSocketAt = [&](const std::string& socket, double moment, bool keep, bool behindEyes) -> std::optional<Position> {
+            // Now, it is where the picture draws the weapon, kicks and all.
+            const bool drawn = moment == clock && ownHands && ownHands->clips && HasSocket(ownHands.get(), socket);
+            if (!drawn) return OwnSocketAtMoment(s, *viewer, tracks, socket, moment, keep, behindEyes);
+            const FightView::Hands& hands = *picture.hands;
+            return SocketThroughEyes(picture.camera, *ownHands, hands.fieldOfView, hands.pose, ownHands->sockets.at(socket), nullptr, hands.lowered, nullptr, behindEyes);
+        };
+        auto fired = ShotsAt(s, fight, clock, tracks, viewersTeam, picture.watching, ownEyes, ownHands.get(), picture.scope.has_value(), ownSocketAt);
         picture.shots = std::move(fired.shapes);
         picture.effects = std::move(fired.effects);
         picture.effects.insert(picture.effects.end(), pawnEffects.begin(), pawnEffects.end());
         MapEffects::Place(s.map, picture.camera, clock, GateChangesOf(s), viewersTeam, mayLoad, picture.effects);
         PlaceDeathEffects(s, dying, viewersTeam, picture, mayLoad);
-        if (picture.hands) PlaceHandEffects(s, *viewer, tracks, picture, mayLoad);
+        if (picture.hands) PlaceHandEffects(s, *viewer, tracks, fired.onHands, picture, mayLoad);
         if (ownEyes) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
         if (viewer && !picture.watchedDead) PlaceWoundEffects(s, *viewer, tracks, picture, mayLoad);
         TakePieces(s, fight, tracks, picture, viewersTeam, enemiesShow, mayLoad, notLoaded);
