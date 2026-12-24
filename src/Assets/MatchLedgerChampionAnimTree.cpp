@@ -615,6 +615,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (when.every == 1) {
                     shots.resetAfter = turns->resetAfter;
                     shots.resetsOnceOut = turns->resetsOnceOut;
+                    shots.chained = type.ends_with("sequencechain");
                 }
                 std::erase_if(children, [](const TreeChild& child) { return child.index < 0; });
                 for (std::size_t nth = 0; nth < children.size(); ++nth) {

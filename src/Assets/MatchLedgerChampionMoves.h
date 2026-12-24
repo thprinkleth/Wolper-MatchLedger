@@ -300,6 +300,7 @@ namespace MatchLedger::ChampionMoves {
         float resetAfter = 0;
         bool resetsOnceOut = false;
         bool resetsOnReload = false;
+        bool chained = false; // The turns are a TgAnimSequenceChain's.
         // What the shot at a turn plays, started in a mode with that many rounds left, -1 for not known. Null where none takes it.
         const Shot* At(int turn, int mode, int ammo) const {
             for (const Shot& shot : clips) {

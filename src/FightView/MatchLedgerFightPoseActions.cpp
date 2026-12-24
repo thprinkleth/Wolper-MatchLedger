@@ -383,7 +383,12 @@ namespace MatchLedger::FightPose {
                 if ((byTree->resetAfter > 0 && next.at - before.at >= byTree->resetAfter) || (byTree->resetsOnceOut && out)) return 0;
                 if (byTree->resetsOnReload && std::ranges::any_of(Window(doings.flash, before.at, next.at), isReload)) return 0;
                 const auto* found = treeShot(before, turn, false);
-                return found && found->when.every > 1 ? turn + 1 : turn;
+                if (!found || found->when.every <= 1) return turn;
+                // A chain steps once a tick, and one that lost the node in the tick it stepped in hasn't ticked since: Maeve's
+                // throw after a pounce that came together with one.
+                const float afterTick = before.at + SameMoment;
+                const bool ticked = !byTree->chained || !node || node->GoesUntil(static_cast<int>(ChampionMoves::TreeSlot::Fire), before.at, FLT_MAX, afterTick) > afterTick;
+                return ticked ? turn + 1 : turn;
             };
             // Where the turns stand at the oldest of these shots, by the weapon's plays since the pawn spawned.
             const auto turnSinceSpawn = [&] {
