@@ -3092,8 +3092,9 @@ namespace MatchLedger::Ui::Detail {
                     if (loaded.system && Effects::Over(*loaded.system, clock - since, activeFor)) continue;
                     if (effect.ofShots && ShotsShow(doings, picture.hands->look, true, equip, use.start, (std::min)(clock, use.end), *effect.ofShots)) continue;
                     const auto seed = seedOf(seedBase + each, since);
+                    const float told = equip == ChampionMoves::AbilityEquipSlotOf[1] ? picture.ownShieldLeft : 1;
                     if (!effect.onScreen && !effect.effect.socket.empty()) {
-                        place(effect.effect, clock - since, activeFor, seed);
+                        place(effect.effect, clock - since, activeFor, seed, told);
                         continue;
                     }
                     // A row with no socket hangs on the first-person model's own origin, which rides the eye.
@@ -3103,7 +3104,7 @@ namespace MatchLedger::Ui::Detail {
                         forward = AxesOf(picture.camera).ahead;
                     }
                     const std::size_t before = picture.effects.size();
-                    AddEffects(std::span(&effect.effect.placed, 1), {at, forward}, clock - since, activeFor, 1, seed, Effects::Relation::Owner, picture.effects, &carrier);
+                    AddEffects(std::span(&effect.effect.placed, 1), {at, forward}, clock - since, activeFor, told, seed, Effects::Relation::Owner, picture.effects, &carrier);
                     for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added)
                         added->foreground = effect.onScreen;
                     if (!effect.onScreen && loaded.system && OnHandsLens(*loaded.system)) ThroughHandsLens(picture, before);
@@ -3152,7 +3153,7 @@ namespace MatchLedger::Ui::Detail {
             if (!seen || !seen->clips || track == tracks.end()) return;
             const auto clock = static_cast<float>(picture.clock), acting = static_cast<float>(picture.clock + ActionsLead(s, player.id));
             Carrier carrier{&track->second, clock};
-            const auto place = [&](const ChampionAssets::SocketEffect& effect, float age, float activeFor, std::uint32_t seed) {
+            const auto place = [&](const ChampionAssets::SocketEffect& effect, float age, float activeFor, std::uint32_t seed, float told = 1) {
                 const auto loaded = Effects::Read(effect.placed.system);
                 if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1), GameFiles::Priority::Urgent);
                 if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
@@ -3162,7 +3163,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto at = SocketThroughEyes(picture.camera, *seen, picture.hands->fieldOfView, picture.hands->pose, socket->second, &facing, picture.hands->lowered, &up);
                 if (!at) return;
                 const std::size_t before = picture.effects.size();
-                AddEffects(std::span(&effect.placed, 1), {EffectVector(*at), facing, up}, age, activeFor, 1, seed, Effects::Relation::Owner, picture.effects, &carrier);
+                AddEffects(std::span(&effect.placed, 1), {EffectVector(*at), facing, up}, age, activeFor, told, seed, Effects::Relation::Owner, picture.effects, &carrier);
                 if (picture.effects.size() == before || !loaded.system) return;
                 if (OnHandsLens(*loaded.system)) {
                     ThroughHandsLens(picture, before);
@@ -4113,9 +4114,9 @@ namespace MatchLedger::Ui::Detail {
             const auto fallen = dead.find(id);
             if (const Player& player = KnownPlayer(s, id); !HiddenWhileFightRuns(s, fight, player)) PlacePolymorphBursts(s, fallen == dead.end() ? track : fallen->second, player, viewersTeam, picture, mayLoad);
         }
+        TakePieces(s, fight, tracks, dead, picture, viewersTeam, outlines, mayLoad, notLoaded);
         if (picture.hands) PlaceHandEffects(s, *viewer, tracks, fired.onHands, picture, mayLoad);
         if (viewer && !picture.watchedDead) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
-        TakePieces(s, fight, tracks, dead, picture, viewersTeam, outlines, mayLoad, notLoaded);
         TakeBars(s, picture, fades, outlines, enemiesShow, viewersTeam);
         if (picture.watching) TakeDeadMarks(s, dead, picture, viewersTeam);
         TakeNumbers(s, fight, tracks, picture);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -148,6 +149,19 @@ namespace MatchLedger::Effects {
         void At(float time, const Numbers& numbers, float* out) const;
     };
 
+    // How a distribution takes the parameter it is fed by (UDistributionFloatParameterBase): from its input range into its
+    // output range, or as it is.
+    struct Fed {
+        float lowIn = 0, highIn = 1, lowOut = 0, highOut = 1;
+        bool direct = false;
+
+        float Of(float value) const {
+            if (direct) return value;
+            if (highIn <= lowIn) return lowOut;
+            return lowOut + (std::clamp(value, lowIn, highIn) - lowIn) * (highOut - lowOut) / (highIn - lowIn);
+        }
+    };
+
     enum class Kind : std::uint8_t {
         Sprite,
         Mesh,
@@ -197,6 +211,7 @@ namespace MatchLedger::Effects {
         Curve value, alpha;
         std::array<bool, 3> axes{true, true, true};
         std::array<float, 3> lowest{}, highest{};
+        std::optional<Fed> alphaFed; // Its alpha is a parameter's, which Placement::told may set.
     };
 
     // A value the emitter hands its material for each particle (ParticleModuleParameterDynamic).
@@ -658,7 +673,10 @@ namespace MatchLedger::Effects {
         float activeFor = PlaysOut; // Seconds it spawns for: a projectile's until it stops.
         float scale = 1;
         Vec3 stretch{1, 1, 1}; // Each of its axes' share of the scale while it stays at `at`, as an actor's DrawScale3D gives.
-        float fade = 1;        // Scales every particle's colour and opacity, as a shield does with its health.
+        float fade = 1;        // Scales every particle's colour and opacity.
+        // What the game sets the parameter of its particles' opacity to while it plays (Fade, Alpha, Intensity): what a shield
+        // has left, which its material turns into cracks. 1 for all of it, or where the game sets none.
+        float told = 1;
         std::uint32_t seed = 0;
         Relation relation = Relation::Enemy;
         // Drawn over the world, as the engine's foreground group draws a camera lens effect (TgEmitter_CameraEffect).

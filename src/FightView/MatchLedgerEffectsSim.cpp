@@ -520,7 +520,7 @@ namespace MatchLedger::Effects {
         };
 
         // A particle's size and colour, by its emitter's modules in their order. Without a size of its own it has none.
-        void Shade(const Emitter& emitter, float loopTime, float age, Random& random, Particle& particle) {
+        void Shade(const Emitter& emitter, float loopTime, float age, float told, Random& random, Particle& particle) {
             const float lived = particle.lived;
             Vec3 base = random.Sum(emitter.startSizes, loopTime);
             // A ribbon keeps the size its points have once their modules spawned them, SizeMultiplyLife's first value in it, and
@@ -562,11 +562,14 @@ namespace MatchLedger::Effects {
                     case Step::What::ColorOverLife:
                         color = random.Vector(step.value, lived, color);
                         alpha = random.Float(step.alpha, lived, alpha);
+                        if (step.alphaFed && told != 1) alpha = step.alphaFed->Of(told);
                         break;
-                    case Step::What::ColorScaleOverLife:
+                    case Step::What::ColorScaleOverLife: {
                         color = Times(color, random.Vector(step.value, lived, {1, 1, 1}));
-                        alpha *= random.Float(step.alpha, lived, 1);
+                        const float by = random.Float(step.alpha, lived, 1);
+                        alpha *= step.alphaFed && told != 1 ? step.alphaFed->Of(told) : by;
                         break;
+                    }
                 }
             }
             particle.size = size;
@@ -708,7 +711,7 @@ namespace MatchLedger::Effects {
             }
             if (eye && emitter.farCulled && !emitter.cameraOffset.Present() && !placement.foreground && Length(eye->at - particle.at) >= emitter.farCull) return std::nullopt;
 
-            Shade(emitter, loopTime, age, random, particle);
+            Shade(emitter, loopTime, age, placement.told, random, particle);
             for (float& channel : particle.color)
                 channel *= placement.fade;
             const float turned = RateSeconds(emitter.rotationRateLife, emitter.rotationLifeIntegral, emitter.endless, age, life).x;

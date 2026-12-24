@@ -466,7 +466,8 @@ namespace MatchLedger::ChampionAssets {
         // A shield whose effect the game turns on natively (Fernando's): the effect covers its collision shape, at the shape's
         // scale and around its middle, which puts the bottom edge just over the floor. Around the actor it sank into it.
         bool effectOnShape = false;
-        std::string name; // The game's class, for reports.
+        bool tellsHealth = false; // A shield that tells its effects the share of health it has left, for their cracks.
+        std::string name;         // The game's class, for reports.
         // The game's effects for it (TgDeployable's display groups) by when they show: from its birth until its actor is gone,
         // from its birth until it ends, and from when it has deployed until it ends. A shield's dome is one.
         std::vector<Effects::Placed> always, alive, deployed;

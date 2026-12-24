@@ -357,6 +357,7 @@ namespace MatchLedger::Ui::Detail {
         bool lensShown = false;
         std::string spectating; // The teammate a dead player watches.
         std::optional<FightView::Hands> hands;
+        float ownShieldLeft = 1; // The share of its health left to Vivian's own shield, which her weapon draws.
         // The game's overlay over these eyes while a scope is up, and what UIHudSniper shows on it, a moment longer.
         std::optional<MovieArt::Art> scope;
         std::optional<SniperMarks> sniper;
@@ -625,7 +626,7 @@ namespace MatchLedger::Ui::Detail {
     };
 
     // Socket is the one of the carrier's that `stand` is of, if it is one.
-    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr, const ChampionAssets::MeshSocket* socket = nullptr);
+    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float told, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr, const ChampionAssets::MeshSocket* socket = nullptr);
     // A deployable's effects over the area that the talent and cards its owner took give it.
     std::vector<Effects::Placed> OverItsArea(std::span<const Effects::Placed> systems, const ChampionAssets::PieceLook& look, const PlayerStreams& owner);
     // Where a shot stopped on the map.

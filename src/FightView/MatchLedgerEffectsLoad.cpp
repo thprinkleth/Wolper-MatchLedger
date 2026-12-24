@@ -276,10 +276,18 @@ namespace MatchLedger::Effects::Detail {
             return curve;
         }
 
+        // How a parameter distribution takes its parameter on one of its axes.
+        Fed TakenBy(const Json& properties, std::size_t axis) {
+            Fed fed;
+            fed.direct = Has(TextValue(Field(properties, "parammode")), "direct");
+            const std::pair<const char*, float*> ends[] = {{"mininput", &fed.lowIn}, {"maxinput", &fed.highIn}, {"minoutput", &fed.lowOut}, {"maxoutput", &fed.highOut}};
+            for (const auto& [field, end] : ends)
+                if (const auto axes = AxesOf(properties, field); !axes.empty()) *end = axes[(std::min)(axis, axes.size() - 1)];
+            return fed;
+        }
+
         // The value a parameter distribution takes while the game hasn't set its parameter. The game sets some by name at run
         // time, mostly an area's radius, and never sets others; either way their effects are authored to look right with it.
-        // A parameter the caller has set goes through the distribution's range as the engine's does: clamped to its input
-        // range and carried over to its output range (0 to 1 each unless the data says otherwise), or as it is in direct mode.
         struct ParameterValue {
             std::vector<float> axes;
             bool given = false; // Set by the caller rather than the distribution's constant.
@@ -296,17 +304,8 @@ namespace MatchLedger::Effects::Detail {
             std::vector<float> axes = stored ? AxesOf(properties, "constant") : std::vector<float>(vector ? 3 : 1, 0.0f);
             if (axes.size() != 1 && axes.size() != 3) return std::nullopt;
             if (given == set.end()) return ParameterValue{axes};
-            const bool direct = Has(TextValue(Field(properties, "parammode")), "direct");
-            const auto axesOf = [&properties](std::string_view field, float otherwise) { return Field(properties, field) ? AxesOf(properties, field) : std::vector<float>{otherwise}; };
-            const auto lowIn = axesOf("mininput", 0), highIn = axesOf("maxinput", 1), lowOut = axesOf("minoutput", 0), highOut = axesOf("maxoutput", 1);
-            for (std::size_t axis = 0; axis < axes.size(); ++axis) {
-                const auto of = [axis](const std::vector<float>& values) { return values[(std::min)(axis, values.size() - 1)]; };
-                if (direct || lowIn.empty() || highIn.empty() || lowOut.empty() || highOut.empty()) {
-                    axes[axis] = given->second;
-                    continue;
-                }
-                axes[axis] = of(highIn) <= of(lowIn) ? of(lowOut) : of(lowOut) + (std::clamp(given->second, of(lowIn), of(highIn)) - of(lowIn)) * (of(highOut) - of(lowOut)) / (of(highIn) - of(lowIn));
-            }
+            for (std::size_t axis = 0; axis < axes.size(); ++axis)
+                axes[axis] = TakenBy(properties, axis).Of(given->second);
             return ParameterValue{axes, true};
         }
 
@@ -546,8 +545,13 @@ namespace MatchLedger::Effects::Detail {
                 return events.try_emplace(name, static_cast<int>(events.size()) + 1).first->second;
             }
 
+            std::optional<Fed> FedIn(const Json& properties, std::string_view name) const {
+                const auto fed = files.fed.find(TextValue(Field(Members(Field(properties, name)), "distribution")));
+                return fed != files.fed.end() ? std::optional(fed->second) : std::nullopt;
+            }
+
             // A colour fed by a particle parameter takes it only where the caller set it, as Seris's weapon sets her heal
-            // beam's DistanceFade: those the game fades at run time and is never given here (shields, cloaks) would go dark.
+            // beam's DistanceFade: those the game fades at run time and is never given here (cloaks) would go dark.
             Curve CurveIn(const Json& properties, std::string_view name) const {
                 const Json* value = Field(properties, name);
                 const bool given = files.givenParameters.contains(TextValue(Field(Members(value), "distribution")));
@@ -697,9 +701,9 @@ namespace MatchLedger::Effects::Detail {
                     emitter.startColor = CurveIn(p, "startcolor");
                     emitter.startAlpha = CurveIn(p, "startalpha");
                 } else if (kind == "particlemodulecoloroverlife") {
-                    emitter.steps.push_back({Step::What::ColorOverLife, CurveIn(p, "coloroverlife"), CurveIn(p, "alphaoverlife")});
+                    emitter.steps.push_back({.what = Step::What::ColorOverLife, .value = CurveIn(p, "coloroverlife"), .alpha = CurveIn(p, "alphaoverlife"), .alphaFed = FedIn(p, "alphaoverlife")});
                 } else if (kind == "particlemodulecolorscaleoverlife") {
-                    emitter.steps.push_back({Step::What::ColorScaleOverLife, CurveIn(p, "colorscaleoverlife"), CurveIn(p, "alphascaleoverlife")});
+                    emitter.steps.push_back({.what = Step::What::ColorScaleOverLife, .value = CurveIn(p, "colorscaleoverlife"), .alpha = CurveIn(p, "alphascaleoverlife"), .alphaFed = FedIn(p, "alphascaleoverlife")});
                 } else if (kind == "particlemodulevelocity") {
                     emitter.starts.push_back(Emitter::Velocity{CurveIn(p, "startvelocity"), CurveIn(p, "startvelocityradial"), Flag(Field(p, "binworldspace"), false)});
                 } else if (kind == "particlemodulevelocitycone") {
@@ -1229,6 +1233,7 @@ namespace MatchLedger::Effects::Detail {
                 files.unbaked[path] = std::move(*curve);
                 continue;
             }
+            if (Has(Lower(object.result.value("class", std::string())), "parameter")) files.fed[path] = TakenBy(Properties(object.result), 0);
             auto value = ParameterConstant(object.result, set);
             if (!value) continue;
             files.parameters[path] = std::move(value->axes);

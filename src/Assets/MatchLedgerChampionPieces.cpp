@@ -828,6 +828,11 @@ namespace MatchLedger::ChampionAssets::Detail {
         ShownGroups groups = GroupsOfClass(look.name, chain, look.hiddenAtEnd);
         const bool shield = look.name.find("Shield") != std::string::npos;
         look.effectOnShape = shield && AddNativeGroup(call, assembly, groups);
+        look.tellsHealth = std::ranges::any_of(chain, [](const std::string& of) {
+            // Whose scripts hand their health on as it changes (UpdateHealthVisuals).
+            constexpr std::string_view Tell[] = {"tgdeploy_azaanwall", "tgdeploy_churchillshield", "tgdeploy_shieldbarik", "tgdeploy_shieldnyx", "tgdeploy_shieldsiegeunit", "tgdeploy_vanguardshield"};
+            return std::ranges::find(Tell, of) != std::end(Tell);
+        });
         if (look.name == "TgDeploy_Barrage") look.blastLead = 0.2f;
         ReadArea(call, deployable.id, row, look);
         ReadSpread(call, deployable.id, look);

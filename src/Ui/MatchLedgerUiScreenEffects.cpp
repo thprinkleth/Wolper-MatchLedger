@@ -33,24 +33,12 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        // A system's parameter goes in steps here, as each value makes a system of its own.
-        constexpr int RedSteps = 20;
+        // How much is healed goes in steps for how many crosses come, as each makes a system of its own.
         constexpr int HealingSteps = 4;
 
-        // The game's red goes no further than this, at a fifth of the health and below.
-        constexpr float MostRed = 0.6f;
-
-        // For each step of the red but none at all.
-        std::span<const Effects::Placed> LowHealthSystems() {
-            static const auto systems = [] {
-                std::vector<Effects::Placed> made;
-                for (int step = 1; step <= std::lround(MostRed * RedSteps); ++step) {
-                    const Effects::Parameter parameters[] = {{"Fade", static_cast<float>(step) / RedSteps}};
-                    made.push_back({Effects::Intern("FX_Generic_Combat.Particles.FX_Gen_Cbt_LowHealth_A", parameters), 1});
-                }
-                return made;
-            }();
-            return systems;
+        const Effects::Placed& LowHealthSystem() {
+            static const Effects::Placed system{Effects::Intern("FX_Generic_Combat.Particles.FX_Gen_Cbt_LowHealth_A"), 1};
+            return system;
         }
 
         // For each step of how much is healed, and last for a heal so large that it glows.
@@ -125,13 +113,13 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // Adds one of the camera's systems, and lets it be drawn over the world and the first-person weapon.
-        void AddToLens(const Effects::Placed& placed, float age, float activeFor, float fade, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier* carrier = nullptr) {
+        void AddToLens(const Effects::Placed& placed, float age, float activeFor, float told, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier* carrier = nullptr) {
             const auto loaded = Effects::Read(placed.system);
             if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&placed, 1), GameFiles::Priority::Urgent);
             if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
             const auto [at, forward] = LensPlace(picture.camera);
             const std::size_t before = picture.effects.size();
-            AddEffects(std::span(&placed, 1), {at, forward}, age, activeFor, fade, seed, Effects::Relation::Owner, picture.effects, carrier);
+            AddEffects(std::span(&placed, 1), {at, forward}, age, activeFor, told, seed, Effects::Relation::Owner, picture.effects, carrier);
             for (std::size_t added = before; added < picture.effects.size(); ++added)
                 picture.effects[added].foreground = true;
         }
@@ -212,12 +200,7 @@ namespace MatchLedger::Ui::Detail {
         // The red that reaches in from the edges below half health (TgEmitter_CameraEffect_LowHealth), pulsing by the clock.
         void PlaceLowHealth(std::span<const VitalsRecord> vitals, std::span<const HealingShown> healing, FightPicture& picture, bool mayLoad) {
             const auto clock = static_cast<float>(picture.clock);
-            const auto systems = LowHealthSystems();
-            const int step = static_cast<int>(std::lround(RednessAt(vitals, healing, clock) * RedSteps));
-            if (step < 1) return;
-            // Those a step away show nothing, but are on the graphics card by the time the red comes to them.
-            for (int each = (std::max)(step - 1, 1); each <= (std::min)(step + 1, static_cast<int>(systems.size())); ++each)
-                AddToLens(systems[static_cast<std::size_t>(each - 1)], clock, each == step ? UntilItGoes : 0, 1, 0, picture, mayLoad);
+            if (const float redness = RednessAt(vitals, healing, clock); redness > 0) AddToLens(LowHealthSystem(), clock, UntilItGoes, redness, 0, picture, mayLoad);
         }
 
         // The crosses that drift over the view of whoever is healed (TgEmitter_CameraEffect_Heal), one effect for heals that
@@ -226,8 +209,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr float PlayedOutWithin = 1, FullAt = 100, CriticalAt = 200;
             const auto clock = static_cast<float>(picture.clock);
             const int now = HealingShown::TenthAt(clock);
-            const auto opacity = [](float intensity) { return 0.1f + 0.9f * intensity; };
-            const float shownNow = opacity((std::min)(HealingShownIn(healing, now) / FullAt, 1.0f));
+            const float shownNow = (std::min)(HealingShownIn(healing, now) / FullAt, 1.0f);
             auto end = std::upper_bound(healing.begin(), healing.end(), now, [](int tenth, const HealingShown& each) { return tenth < each.tenth; });
             while (end != healing.begin() && std::prev(end)->Begins() + HealingShown::Each + PlayedOutWithin > clock) {
                 auto first = std::prev(end);
@@ -244,10 +226,8 @@ namespace MatchLedger::Ui::Detail {
                 const int step = (std::min)(static_cast<int>(std::lround(most / FullAt * HealingSteps)), HealingSteps);
                 const auto systems = HealingSystems();
                 const Effects::Placed& placed = most >= CriticalAt ? systems.back() : systems[static_cast<std::size_t>(step - 1)];
-                // All its particles are as opaque as what shows now makes them, those of heals gone by too. Fade takes from the
-                // colour as well, so it goes by the root: they add the same light.
-                const float fade = std::sqrt(shownNow / opacity(static_cast<float>(step) / HealingSteps));
-                AddToLens(placed, clock - first->Begins(), ends - first->Begins(), fade, seed ^ static_cast<std::uint32_t>(first->tenth) * 40503u, picture, mayLoad);
+                // All its particles are as opaque as what shows now makes them, those of heals gone by too.
+                AddToLens(placed, clock - first->Begins(), ends - first->Begins(), shownNow, seed ^ static_cast<std::uint32_t>(first->tenth) * 40503u, picture, mayLoad);
             }
         }
 
@@ -482,10 +462,9 @@ namespace MatchLedger::Ui::Detail {
 
     std::span<const Effects::Placed> CommonScreenEffects() {
         static const auto systems = [] {
-            const auto red = LowHealthSystems(), healing = HealingSystems();
-            std::vector<Effects::Placed> all(red.begin(), red.end());
-            all.insert(all.end(), healing.begin(), healing.end());
-            all.insert(all.end(), {Statuses().frozen, Statuses().dazed});
+            const auto healing = HealingSystems();
+            std::vector<Effects::Placed> all(healing.begin(), healing.end());
+            all.insert(all.end(), {LowHealthSystem(), Statuses().frozen, Statuses().dazed});
             for (const auto& [category, placed] : Statuses().byCategory)
                 if (placed.system) all.push_back(placed);
             return all;

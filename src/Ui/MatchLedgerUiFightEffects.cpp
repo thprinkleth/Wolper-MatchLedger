@@ -1457,7 +1457,7 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
-    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float fade, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier, const ChampionAssets::MeshSocket* socket) {
+    bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float told, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier, const ChampionAssets::MeshSocket* socket) {
         const Effects::Vec3 at = stand.at;
         bool ready = !systems.empty();
         for (const Effects::Placed& placed : systems) {
@@ -1484,7 +1484,7 @@ namespace MatchLedger::Ui::Detail {
             placement.age = (std::max)(age, 0.0f);
             placement.activeFor = activeFor;
             placement.scale = placed.scale;
-            placement.fade = fade;
+            placement.told = told;
             placement.seed = seed;
             placement.relation = relation;
             out.push_back(std::move(placement));
@@ -2657,7 +2657,9 @@ namespace MatchLedger::Ui::Detail {
                 if (systems.empty()) return;
                 for (auto& system : systems)
                     system.scale *= size;
-                if (!AddEffects(systems, hung, clock - from, until == FLT_MAX ? UntilItGoes : until - from, 1, seed ^ salt, relation, picture.effects)) read = false;
+                // What comes with its end is never told.
+                const float told = look.tellsHealth && from < life.ends ? HealthShare(entry) : 1;
+                if (!AddEffects(systems, hung, clock - from, until == FLT_MAX ? UntilItGoes : until - from, told, seed ^ salt, relation, picture.effects)) read = false;
             };
 
             // The server spreads a pool and sends its size as often as it ticks (NetServerMaxTickRate).
@@ -2714,6 +2716,7 @@ namespace MatchLedger::Ui::Detail {
 
             const ChampionAssets::PieceLook& look = *life.look;
             if (look.wallMiddle) return addWall(life, team, color);
+            if (stands && look.tellsHealth && static_cast<int>(entry.owner) == hidesOwnShield) picture.ownShieldLeft = HealthShare(entry);
             const bool actorShows = !hiddenFromOwner(life) && (stands || clock < life.ends + look.afterlife);
             const bool meshShows = actorShows && (stands || !look.hiddenAtEnd);
             const bool read = addEffects(life, team, actorShows, meshShows);
@@ -3005,7 +3008,7 @@ namespace MatchLedger::Ui::Detail {
             const VitalsRecord* first = vitals;
             while (first != all.data() && (first - 1)->shield && (first - 1)->health)
                 --first;
-            if (effects && AddEffects(std::span(&effects->shielded, 1), {EffectVector(walker.at)}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
+            if (effects && AddEffects(std::span(&effects->shielded, 1), {EffectVector(walker.at)}, clock - first->at, UntilItGoes, left, static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
             const auto model = ChampionAssets::Read(look).model;
             const float radius = (std::max)(BubbleRadius, model && model->halfHeight > 0 ? model->halfHeight * BubbleOverHead : 0.0f);
             picture.bubbles.push_back({walker.at, radius, ViewTeamColor(s, player, viewersTeam), left});
