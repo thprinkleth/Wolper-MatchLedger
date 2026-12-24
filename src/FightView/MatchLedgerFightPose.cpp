@@ -1836,6 +1836,82 @@ namespace MatchLedger::FightPose {
         return pose;
     }
 
+    std::vector<ClipShown> ClipsShown(const Pose& pose, const Moves* moves) {
+        constexpr float NotifyWeightThreshold = 0.01f;
+        std::vector<ClipShown> shown;
+        std::vector<float> weights;
+        // How much the layers over the one looked at leave of it where they leave the most.
+        float uncovered = 1;
+        const auto leftUnder = [&](int first, int last) {
+            const auto& shares = pose.bodyParts->shares;
+            float left = shares.empty() ? 1.0f : 0.0f;
+            for (std::size_t joint = 0; left < 1 && joint < shares.front().size(); ++joint) {
+                float here = 1;
+                for (int each = first; each <= last; ++each)
+                    here *= 1 - ChampionModel::ShareAt(pose, each, static_cast<int>(joint));
+                left = (std::max)(left, here);
+            }
+            return left;
+        };
+        int lastOfPlay = -1; // Of layers that share their place.
+        for (int each = pose.count - 1; each >= 0; --each) {
+            const auto& layer = pose.layers[static_cast<std::size_t>(each)];
+            const float weight = each > 0 ? uncovered * std::clamp(ChampionModel::ShareAt(pose, each), 0.0f, 1.0f) : uncovered;
+            if (layer.part >= 0) {
+                if (lastOfPlay < 0) lastOfPlay = each;
+                if (!layer.beside) {
+                    uncovered *= leftUnder(each, lastOfPlay);
+                    lastOfPlay = -1;
+                }
+            } else if (layer.startJoint < 0 && layer.additiveTo < 0) {
+                uncovered -= weight;
+            }
+            if (layer.clip < 0) continue;
+            const auto known = static_cast<std::size_t>(std::ranges::find(shown, layer.clip, &ClipShown::clip) - shown.begin());
+            if (known == shown.size()) {
+                shown.emplace_back();
+                weights.push_back(-1);
+            }
+            if (weight <= weights[known]) continue;
+            shown[known] = {layer.clip, layer.time, weight >= NotifyWeightThreshold};
+            weights[known] = weight;
+        }
+        if (!moves) return shown;
+
+        const auto ofOneNode = [moves](int one, int other) {
+            const auto ofRun = [&](const auto& run) { return std::ranges::find(run, one) != run.end() && std::ranges::find(run, other) != run.end(); };
+            const auto ofStance = [&](const Stance& stance) { return ofRun(stance.run) || std::ranges::any_of(stance.fasterRuns, ofRun, &ChampionMoves::FasterRun::run); };
+            const auto ofPlay = [&](const ChampionMoves::BodyPlay& play) {
+                const auto first = std::ranges::find(play.clips, one, &ChampionMoves::BodyPlay::Shown::clip), second = std::ranges::find(play.clips, other, &ChampionMoves::BodyPlay::Shown::clip);
+                return first != play.clips.end() && second != play.clips.end() && first->set >= 0 && first->set == second->set;
+            };
+            return ofStance(moves->stance) || ofStance(moves->swapped) || ofStance(moves->calm.stance) || ofStance(moves->tree.toggled.stance) || std::ranges::any_of(moves->postures, ofStance) || std::ranges::any_of(moves->bodyPlays, ofPlay);
+        };
+        for (std::size_t each = 0; each < shown.size(); ++each)
+            for (std::size_t other = 0; other < shown.size() && shown[each].sends; ++other)
+                shown[each].sends = weights[other] <= weights[each] || !ofOneNode(shown[each].clip, shown[other].clip);
+        return shown;
+    }
+
+    std::optional<float> PlayedPast(std::span<const ClipShown> before, const ClipShown& now, float length, float at, float seconds) {
+        if (!now.sends) return std::nullopt;
+        // No clip plays at more times its own rate than this. One that went further was put there.
+        constexpr float FastestRate = 6;
+        const float furthest = FastestRate * seconds;
+        const auto was = std::ranges::find(before, now.clip, &ClipShown::clip);
+        if (was != before.end()) {
+            const float played = now.time - was->time;
+            if (played >= 0 && played <= furthest) return at >= was->time && at < now.time ? std::optional((now.time - at) * seconds / played) : std::nullopt;
+            const float around = played + length;
+            if (played < 0 && around <= furthest) {
+                if (at >= was->time) return (now.time + length - at) * seconds / around;
+                return at < now.time ? std::optional((now.time - at) * seconds / around) : std::nullopt;
+            }
+        }
+        const float from = now.time <= furthest ? 0 : now.time - seconds;
+        return at >= from && at < now.time ? std::optional((std::min)(now.time - at, seconds)) : std::nullopt;
+    }
+
     double LastOnGround(const Track& track, double time) {
         const TrackRecord* now = PointAt(track, time);
         if (!now) return time;

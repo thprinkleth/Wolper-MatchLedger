@@ -1308,6 +1308,81 @@ namespace MatchLedger::Ui::Detail {
             return kept.emplace(key, work()).first->second;
         }
 
+        // The clips a body showed at a moment: a dance's while it danced, else its model's own.
+        struct BodyClips {
+            std::vector<FightPose::ClipShown> shown;
+            std::shared_ptr<const ChampionAssets::Emote> dance;
+            int awaited = 0; // The dance it should have shown, not read yet.
+        };
+
+        // An effect one of a body's clips started as it played, by the body's own clock.
+        struct ClipStart {
+            const ChampionAssets::ClipEffect* effect = nullptr;
+            std::shared_ptr<const ChampionAssets::Emote> dance; // Whose it is, null for the model's own.
+            float at = 0, until = FLT_MAX;                      // Until is when the body stopped showing the clip.
+            std::uint32_t seed = 0;
+        };
+
+        // Calls place for each effect the clips a body showed over the last `reach` seconds and up to now started, as the
+        // game's animation nodes send a clip's notifies off (UAnimNodeSequence::AdvanceBy): as it plays past them, whatever has
+        // the body play it. Each step of the clock is looked at once and kept, clipsAt telling what the body showed then.
+        template<class ClipsAt, class Reach, class Place>
+        void EachClipStart(const std::shared_ptr<const ChampionAssets::Model>& model, const ChampionAssets::Look& look, const FightPose::Track& track, float clock, const BodyClips& now, const ClipsAt& clipsAt, const Reach& reach, const Place& place) {
+            constexpr float Step = 1.0f / 30;
+            constexpr long long KeptBefore = 300, StartsEarlier = 60;
+            constexpr std::size_t MostBodies = 64;
+            struct Kept {
+                std::shared_ptr<const ChampionAssets::Model> model;
+                long long first = 0, last = -1;
+                BodyClips clips; // At the last step.
+                std::deque<ClipStart> starts;
+                int awaited = 0; // As BodyClips::awaited, of any step.
+            };
+            // Another match's track may lie where a closed one's did, but doesn't begin at the same moment.
+            static std::map<std::tuple<const ChampionAssets::Model*, const TrackRecord*, float, double>, Kept> bodies;
+
+            const auto momentOf = [](long long step) { return Step * static_cast<float>(step); };
+            const auto add = [&model](const BodyClips& before, const BodyClips& after, long long step, float moment, float seconds, auto& starts) {
+                const auto& effects = after.dance ? after.dance->clipEffects : model->clipEffects;
+                const auto& clips = after.dance ? *after.dance->clips : *model->clips;
+                const std::span<const FightPose::ClipShown> shownBefore = before.dance == after.dance ? std::span(before.shown) : std::span<const FightPose::ClipShown>();
+                for (const auto& shown : after.shown)
+                    for (std::size_t each = 0; each < effects.size(); ++each) {
+                        if (effects[each].clip != shown.clip) continue;
+                        const auto ago = FightPose::PlayedPast(shownBefore, shown, clips.all[static_cast<std::size_t>(shown.clip)].seconds, effects[each].at, seconds);
+                        if (ago) starts.push_back({&effects[each], after.dance, moment - *ago, FLT_MAX, static_cast<std::uint32_t>(step) * 40503u ^ static_cast<std::uint32_t>(0x4000 + each)});
+                    }
+            };
+
+            if (bodies.size() >= MostBodies) bodies.clear();
+            Kept& kept = bodies[{model.get(), track.points.data(), track.points.front().at, track.fall ? track.fall->killedAt : 0}];
+            const auto step = static_cast<long long>(std::floor(clock / Step));
+            const bool fresh = !kept.model || (kept.awaited && ChampionAssets::ReadEmote(look, kept.awaited));
+            if (fresh || step < kept.last || step > kept.last + StartsEarlier) {
+                const auto from = step - static_cast<long long>(std::ceil(reach() / Step));
+                if (fresh || from < kept.first || from > kept.last) kept = {model, from - StartsEarlier, from - StartsEarlier, clipsAt(momentOf(from - StartsEarlier)), {}};
+            }
+            while (kept.last < step) {
+                BodyClips next = clipsAt(momentOf(++kept.last));
+                add(kept.clips, next, kept.last, momentOf(kept.last), Step, kept.starts);
+                for (ClipStart& start : kept.starts)
+                    if (start.until == FLT_MAX && (start.dance != next.dance || std::ranges::find(next.shown, start.effect->clip, &FightPose::ClipShown::clip) == next.shown.end())) start.until = momentOf(kept.last);
+                if (next.awaited) kept.awaited = next.awaited;
+                kept.clips = std::move(next);
+            }
+            kept.first = (std::max)(kept.first, step - KeptBefore);
+            while (!kept.starts.empty() && kept.starts.front().at < momentOf(kept.first))
+                kept.starts.pop_front();
+
+            for (const ClipStart& start : kept.starts)
+                if (start.at <= clock) place(start);
+            // From the last step to the picture's own moment.
+            std::vector<ClipStart> latest;
+            if (kept.last == step) add(kept.clips, now, step + 1, clock, clock - momentOf(step), latest);
+            for (const ClipStart& start : latest)
+                place(start);
+        }
+
         void PlaceMountEffects(const FightView::Actor& rider, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float clock, bool mayLoad, Effects::Relation relation, std::vector<Effects::Placement>& out) {
             const auto& mount = *rider.mount;
             const auto since = FightPose::MountedSince(track, clock);
@@ -2697,15 +2772,22 @@ namespace MatchLedger::Ui::Detail {
             // A rider's body sits on the mount's seat, which this doesn't follow.
             const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.pose.count && !actor.mount; });
             const FightView::Actor* body = model && drawn != picture.actors.end() ? &*drawn : nullptr;
+            // The dance going on at a moment, once its clips are read.
+            const auto danceAt = [&](float moment) {
+                const auto dance = FightPose::EmoteAt(doings, moment + lead);
+                return dance && dance->emote ? ChampionAssets::ReadEmote(look, dance->emote) : nullptr;
+            };
             const auto socketAt = [&](const ChampionAssets::MeshSocket& socket, float moment) -> std::optional<Effects::Stand> {
                 const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
                 if (!stood) return std::nullopt;
-                const auto stand = FightPose::Choose(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, nullptr, lead);
-                return stand.pose.count ? SocketOnModel(*model, *model->clips, stand.pose, stood->at, stand.yaw, socket) : std::nullopt;
+                const auto dance = danceAt(moment);
+                const auto stand = FightPose::Choose(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, dance.get(), lead);
+                const auto& clips = stand.danced ? *dance->clips : stand.inUltimateForm ? *model->ultimateForm->clips : *model->clips;
+                return stand.pose.count ? SocketOnModel(*model, clips, stand.pose, stood->at, stand.yaw, socket) : std::nullopt;
             };
             const float shownAt = id == picture.watching ? clock : clock - static_cast<float>(picture.othersEarlier);
             Carrier carrier{ownTrack, shownAt};
-            if (carrier.track && body && !body->clips) carrier.socketAt = socketAt;
+            if (carrier.track && body) carrier.socketAt = socketAt;
             const auto onSocket = [&](const ChampionAssets::MeshSocket& socket) -> std::optional<Effects::Stand> {
                 if (!body) return std::nullopt;
                 return SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, socket);
@@ -2898,27 +2980,51 @@ namespace MatchLedger::Ui::Detail {
                 AddEffects(std::span(&effect.placed, 1), *placed, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relation, picture.effects, &carrier, &effect.onMesh);
             }
 
-            // What the model's own clips start while it is posed in them: on its sockets as it stands now, or where they stood
-            // when the notify went off for one left unattached.
-            if (body && !body->clips && !model->clipEffects.empty() && ownTrack) {
-                const float reached = (std::min)(acting, doings.killedAt);
-                for (const auto& play : FightPose::ModelPlays(*model, *ownTrack, doings, reached)) {
-                    for (std::size_t each = 0; each < model->clipEffects.size(); ++each) {
-                        const auto& effect = model->clipEffects[each];
-                        const auto socket = model->sockets.find(effect.effect.socket);
-                        if (effect.clip != play.clip || socket == model->sockets.end()) continue;
-                        const auto loaded = Effects::Read(effect.effect.placed.system);
-                        EachNotified(play, effect.at, reached, loaded.system.get(), [&](float started, float activeFor) {
-                            if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
-                            // What would never run out ends with them.
-                            if (activeFor < Effects::PlaysOut) activeFor = (std::min)(activeFor, doings.killedAt - started);
-                            if (died && loaded.system && Effects::Over(*loaded.system, acting - started, activeFor)) return;
-                            const auto placed = effect.attached ? onSocket(socket->second) : KeptStand({model.get(), ownTrack->points.data(), started, 0.0f, effect.effect.socket}, [&] { return socketAt(socket->second, started - lead); });
-                            const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
-                            if (placed) AddEffects(std::span(&effect.effect.placed, 1), *placed, acting - started, activeFor, 1, seed, relation, picture.effects, effect.attached ? &carrier : nullptr, &socket->second);
-                        });
+            // What the clips it shows start, its dance's too: on its sockets as it stands now, or where they stood when the
+            // notify went off for one left unattached.
+            if (body && ownTrack) {
+                const auto clipsAt = [&](float moment) {
+                    BodyClips clips;
+                    const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
+                    if (!stood || FightPose::MountedSince(*ownTrack, moment)) return clips;
+                    clips.dance = danceAt(moment);
+                    const auto stand = FightPose::Choose(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, clips.dance.get(), lead);
+                    if (!stand.danced) {
+                        const auto unread = clips.dance ? std::nullopt : FightPose::EmoteAt(doings, moment + lead);
+                        clips.awaited = unread ? unread->emote : 0;
+                        clips.dance = nullptr;
                     }
-                }
+                    if (!stand.inUltimateForm) clips.shown = FightPose::ClipsShown(stand.pose, stand.danced ? nullptr : &model->moves);
+                    return clips;
+                };
+                // How far back something the clips started may still show. A dance's effects aren't looked through for that.
+                const auto reach = [&] {
+                    constexpr float Every = 0.5f;
+                    const auto events = Window(doings.flash, shownAt - EffectsPlayOutWithin, acting);
+                    if (body->clips || std::ranges::any_of(events, [&](const FlashRecord& event) { return event.player == doings.slot && event.slot == FightPose::EmoteSlot; })) return EffectsPlayOutWithin;
+                    float longest = 0;
+                    for (const auto& effect : model->clipEffects) {
+                        const auto system = Effects::Read(effect.effect.placed.system).system;
+                        while (longest < EffectsPlayOutWithin && (!system || !Effects::Over(*system, longest, Effects::PlaysOut)))
+                            longest += Every;
+                    }
+                    return longest;
+                };
+                BodyClips now;
+                if (body->clips) now.dance = danceAt(shownAt);
+                if (!body->clips || (now.dance && now.dance->clips == body->clips)) now.shown = FightPose::ClipsShown(body->pose, body->clips ? nullptr : &model->moves);
+                EachClipStart(model, look, *ownTrack, shownAt, now, clipsAt, reach, [&](const ClipStart& start) {
+                    const auto& effect = *start.effect;
+                    const auto socket = model->sockets.find(effect.effect.socket);
+                    if (socket == model->sockets.end()) return;
+                    const auto loaded = Effects::Read(effect.effect.placed.system);
+                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
+                    // The game leaves one to run out by itself, whatever they play by then. What never would stops with its clip here.
+                    const float activeFor = !loaded.system || Effects::RunsOut(*loaded.system) ? Effects::PlaysOut : start.until == FLT_MAX ? UntilItGoes : start.until - start.at;
+                    if (loaded.system && Effects::Over(*loaded.system, shownAt - start.at, activeFor)) return;
+                    const auto placed = effect.attached ? onSocket(socket->second) : KeptStand({model.get(), ownTrack->points.data(), start.at, 0.0f, effect.effect.socket}, [&] { return socketAt(socket->second, start.at); });
+                    if (placed) AddEffects(std::span(&effect.effect.placed, 1), *placed, shownAt - start.at, activeFor, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ start.seed, relation, picture.effects, effect.attached ? &carrier : nullptr, &socket->second);
+                });
             }
             const auto rider = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.mount; });
             if (model && rider != picture.actors.end() && ownTrack) PlaceMountEffects(*rider, *model, *ownTrack, id, shownAt, mayLoad, relation, picture.effects);

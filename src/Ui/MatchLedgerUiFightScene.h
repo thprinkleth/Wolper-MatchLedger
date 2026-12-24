@@ -571,8 +571,8 @@ namespace MatchLedger::Ui::Detail {
     struct Carrier {
         const FightPose::Track* track = nullptr;
         float clock = 0;
-        // Where a socket of its mesh stood at a moment. Unset while the mesh shows what this can't tell, as a dance: what is
-        // on its sockets then goes the body's way.
+        // Where a socket of its mesh stood at a moment. Unset while no mesh of its own is drawn: what is on it then goes the
+        // body's way.
         std::function<std::optional<Effects::Stand>(const ChampionAssets::MeshSocket& socket, float moment)> socketAt;
         std::shared_ptr<const Effects::Way> way; // Null while it stands still.
         float reaches = 0;                       // Seconds back that `way` was worked out for.

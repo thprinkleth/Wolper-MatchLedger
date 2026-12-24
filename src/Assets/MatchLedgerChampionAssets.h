@@ -647,6 +647,7 @@ namespace MatchLedger::ChampionAssets {
         // Through the champion's tree: dances shared between champions put the weapon away by scaling its joint to nothing.
         std::vector<ChampionMoves::ScaleKeys> scales;
         ChampionMoves::MovementTurn movementTurn;
+        std::vector<ClipEffect> clipEffects; // What its clips start on the model's sockets.
     };
 
     // Reads an emote item's clips for a ready model, behind any model waiting. Asking again does nothing.

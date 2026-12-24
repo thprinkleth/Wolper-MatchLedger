@@ -132,6 +132,8 @@ namespace MatchLedger::FightPose {
     };
 
     std::optional<SupportUse> SupportUseOf(const Doings& doings, std::uint8_t equip, float clock);
+    // TgDevice_Emote's equip slot (EQP_EMOTE).
+    inline constexpr std::uint8_t EmoteSlot = 7;
     // A dance and its emote item, 0 when the recording doesn't say which.
     struct Dance {
         float start = 0;
@@ -229,14 +231,26 @@ namespace MatchLedger::FightPose {
     // The hands' plays a moment may still show the doings of: the weapon's recent shots, its latest reload and each ability's
     // latest use, oldest of each first. Behind a scope too, where the game plays them on its hidden model all the same.
     std::vector<ClipPlay> HandPlays(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
-    // The same for the third-person model, whose clips start effects of their own (Omen's ultimate).
-    std::vector<ClipPlay> ModelPlays(const ChampionAssets::Model& model, const Track& track, const Doings& doings, double time);
     // And for a ridden mount, as Ride plays them: its idle, its forward run and its jumps, a loop once for each stretch of
     // the ride it was in the tree for.
     std::vector<ClipPlay> MountPlays(const ChampionAssets::Mount& mount, const Track& track, double time);
     // When a play reaches a moment `at` seconds into its clip, at or before the clock and before the play is over, the
     // latest pass for a loop. None when it doesn't.
     std::optional<float> PlayReached(const ClipPlay& play, float at, float clock);
+    // A clip of a third-person pose, how far into it, and whether it sends off what is set along it: when the pose shows it
+    // by more than the game's AnimNodeSequence.NotifyWeightThreshold, and of a direction node's clips only the one shown
+    // most, as UTgAnimNodeBlendAnimsByDirection plays them all under that one's name.
+    struct ClipShown {
+        int clip = -1;
+        float time = 0;
+        bool sends = false;
+    };
+
+    // Each clip of a pose once. The moves are null for a dance's clips.
+    std::vector<ClipShown> ClipsShown(const ChampionModel::Pose& pose, const ChampionMoves::Moves* moves);
+    // How long before the later of two looks at a body, `seconds` apart, a clip sent off what is set at the moment `at` of
+    // its own. None when it didn't between the two. A clip that the earlier look lacks, or had further on, started between.
+    std::optional<float> PlayedPast(std::span<const ClipShown> before, const ClipShown& now, float length, float at, float seconds);
     // How the camera animations the hands' clips start (ChampionAssets::CameraKick) turn the view at a moment, as the game
     // turns its own player's alone: Kinessa's scoped shot, Lian's reload. The aim stays where it was.
     RecoilTurn KickAt(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);

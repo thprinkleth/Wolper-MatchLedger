@@ -170,12 +170,30 @@ namespace MatchLedger::ChampionAssets {
             keys.insert(keys.begin(), {0.0f, last});
         }
 
+        std::vector<std::string> JointsOf(const MeshSockets& sockets) {
+            std::vector<std::string> joints;
+            for (const auto& [name, socket] : sockets)
+                if (!socket.joint.empty() && std::find(joints.begin(), joints.end(), socket.joint) == joints.end()) joints.push_back(socket.joint);
+            return joints;
+        }
+
+        // What ReadClipEffects found, of the clips and sockets there are.
+        std::vector<ClipEffect> Placeable(std::vector<std::pair<std::string, ClipEffect>> found, const ChampionModel::Clips& clips, const MeshSockets& sockets) {
+            std::vector<ClipEffect> effects;
+            for (auto& [name, effect] : found) {
+                effect.clip = clips.Find(name);
+                if (effect.clip >= 0 && sockets.contains(effect.effect.socket)) effects.push_back(std::move(effect));
+            }
+            return effects;
+        }
+
         // An emote item is a device row whose owner clip set holds the dance: "emote" alone, or a lead-in and loops by
         // these names, the ones TgAnimBlendByEmote's children stand for and every emote set in the game uses.
-        std::shared_ptr<const Emote> BakeEmote(std::vector<std::uint8_t> file, const Model& model, const std::vector<ChampionMoves::ScaleNames>& scales, const ChampionMoves::MovementTurnNames& movementTurn) {
+        std::shared_ptr<const Emote> BakeEmote(std::vector<std::uint8_t> file, const Model& model, const std::vector<ChampionMoves::ScaleNames>& scales, const ChampionMoves::MovementTurnNames& movementTurn, std::vector<std::pair<std::string, ClipEffect>> clipEffects) {
             auto emote = std::make_shared<Emote>();
-            emote->clips = ChampionModel::BakeClips(std::move(file), *model.body, model.weapon.get());
+            emote->clips = ChampionModel::BakeClips(std::move(file), *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets));
             const auto& clips = *emote->clips;
+            emote->clipEffects = Placeable(std::move(clipEffects), clips, model.sockets);
             emote->scales = ChampionMoves::FindScales(clips, scales);
             emote->movementTurn = ChampionMoves::FindMovementTurn(clips, movementTurn);
             const auto first = [&clips](std::initializer_list<std::string_view> names) {
@@ -961,10 +979,7 @@ namespace MatchLedger::ChampionAssets {
                 if (look.lobby)
                     for (auto& scale : model->moves.scales)
                         HoldLastKeyUntilPassed(scale.keys);
-                for (auto& [name, effect] : clipEffects) {
-                    effect.clip = model->clips->Find(name);
-                    if (effect.clip >= 0 && model->sockets.contains(effect.effect.socket)) model->clipEffects.push_back(std::move(effect));
-                }
+                model->clipEffects = Placeable(std::move(clipEffects), *model->clips, model->sockets);
                 KeepModel(keep, *model);
                 entry->second.model = std::move(model);
             }
@@ -994,6 +1009,7 @@ namespace MatchLedger::ChampionAssets {
                 std::vector<std::uint8_t> file;
                 std::vector<ChampionMoves::ScaleNames> scales;
                 ChampionMoves::MovementTurnNames movementTurn;
+                std::vector<std::pair<std::string, ClipEffect>> clipEffects;
                 try {
                     OpenTables(call);
                     const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", emote);
@@ -1003,8 +1019,9 @@ namespace MatchLedger::ChampionAssets {
                         return;
                     }
                     file = ReadClips(call, *set, worn.mesh);
+                    PackageFiles packages;
+                    clipEffects = ReadClipEffects(packages, *set, look);
                     if (worn.tree) {
-                        PackageFiles packages;
                         const auto tree = FindResource(call, worn.tree, "AnimTree");
                         scales = ReadClipScales(packages, *set, tree, {look.skin, look.weaponSkin});
                         movementTurn = ReadMovementTurn(packages, *set, tree);
@@ -1015,11 +1032,11 @@ namespace MatchLedger::ChampionAssets {
                     if (steady) Baked::KeepMaybe<Emote>(kept, nullptr);
                     return;
                 }
-                GameFiles::RunAside([this, look, emote, generation, model, kept, steady, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), scales = std::move(scales), movementTurn = std::move(movementTurn)] {
+                GameFiles::RunAside([this, look, emote, generation, model, kept, steady, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), scales = std::move(scales), movementTurn = std::move(movementTurn), clipEffects = std::move(clipEffects)] {
                     if (!Current(generation)) return;
                     std::shared_ptr<const Emote> baked;
                     try {
-                        baked = BakeEmote(std::move(*file), *model, scales, movementTurn);
+                        baked = BakeEmote(std::move(*file), *model, scales, movementTurn, clipEffects);
                         if (steady) Baked::KeepMaybe(kept, baked);
                     } catch (const std::exception&) {
                     }
@@ -1267,10 +1284,7 @@ namespace MatchLedger::ChampionAssets {
                 mount.riderScales = ChampionMoves::FindScales(*mount.riderClips, files.riderScales);
                 if (!files.seat.empty()) mount.seat = mount.clips->FindJoint(files.seat);
                 if (mount.moves.stance.idle < 0 || mount.riderMoves.stance.idle < 0 || (mount.kind == MountKind::Seat && mount.seat < 0)) return nullptr;
-                for (auto& [name, effect] : files.clipEffects) {
-                    effect.clip = mount.clips->Find(name);
-                    if (effect.clip >= 0 && mount.sockets.contains(effect.effect.socket)) mount.clipEffects.push_back(std::move(effect));
-                }
+                mount.clipEffects = Placeable(std::move(files.clipEffects), *mount.clips, mount.sockets);
                 return files.mount;
             }
 
@@ -2331,12 +2345,6 @@ namespace MatchLedger::ChampionAssets {
                 return sockets;
             }
 
-            static std::vector<std::string> JointsOf(const MeshSockets& sockets) {
-                std::vector<std::string> joints;
-                for (const auto& [name, socket] : sockets)
-                    if (!socket.joint.empty() && std::find(joints.begin(), joints.end(), socket.joint) == joints.end()) joints.push_back(socket.joint);
-                return joints;
-            }
             HandFiles ReadHandFiles(const Call& call, const Look& look, unsigned generation, const Limits& limits) {
                 const unsigned textureSize = limits.hands.largest;
                 OpenTables(call);

@@ -1583,8 +1583,7 @@ namespace MatchLedger::FightPose {
     }
 
     std::optional<Dance> EmoteAt(const Doings& doings, float clock) {
-        // TgDevice_Emote sits in EQP_EMOTE and fires for as long as its emote plays.
-        constexpr std::uint8_t EmoteSlot = 7;
+        // TgDevice_Emote fires for as long as its emote plays.
         constexpr float LongestEmote = 20;
         if (doings.slot == NoStreamPlayer) return std::nullopt;
         const auto recent = Window(doings.flash, clock - LongestEmote, clock);
