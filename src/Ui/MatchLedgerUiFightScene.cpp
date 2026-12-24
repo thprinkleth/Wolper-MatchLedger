@@ -3196,7 +3196,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& bursts : effects->polymorphs)
                     for (const auto& systems : {std::span(bursts.begins), std::span(bursts.ends)})
                         abilityEffects.insert(abilityEffects.end(), systems.begin(), systems.end());
-            abilityEffects.insert(abilityEffects.end(), {effects->healed, effects->shielded});
+            abilityEffects.insert(abilityEffects.end(), {effects->healed, effects->shielded, effects->mounted});
             for (const auto& list : effects->firstPerson)
                 for (const auto& effect : list)
                     ownViewEffects.push_back(effect.effect.placed);

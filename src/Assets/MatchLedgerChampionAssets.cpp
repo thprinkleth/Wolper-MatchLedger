@@ -1299,7 +1299,7 @@ namespace MatchLedger::ChampionAssets {
                 Mount& mount = *files.mount;
                 mount.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), ChampionModel::MeshKind::Body, ShadingFrom(files.mesh), LookFrom(files.mesh, files.limits.textures, files.limits.materialQuality, files.limits.skyLight)); });
                 mount.clips = Shared(mountClips_, std::pair(files.set, files.mesh), generation, MountClipsKept(files.set, files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clips), *mount.body, nullptr, ChampionModel::Viewpoint::ThirdPerson, std::span(&files.seat, 1)); });
-                mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get()); });
+                mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets)); });
                 mount.moves = ChampionMoves::FindMountRide(*mount.clips, mount.kind == MountKind::Seat);
                 mount.riderMoves = ChampionMoves::FindRiderRide(*mount.riderClips, mount.moves);
                 mount.onFoot = std::make_shared<const std::vector<int>>(ChampionModel::SameJoints(*mount.riderClips, *model.clips));
@@ -1599,6 +1599,7 @@ namespace MatchLedger::ChampionAssets {
                 const Effects::Parameter size{"charactersize", found.effectSize};
                 found.healed.system = Effects::Intern("FX_Generic_Status.Particles.FX_Gen_Stat_Healing_Loop_3P", {&size, 1});
                 found.shielded.system = Effects::Intern("FX_Generic_Status.Particles.FX_Gen_Shield_A", {&size, 1});
+                found.mounted.system = Effects::Intern("FX_Generic_Combat.Particles.FX_Mounting_A");
                 std::map<int, std::string> names;
                 const auto nameOf = [&](int resource) -> const std::string& {
                     auto known = names.find(resource);

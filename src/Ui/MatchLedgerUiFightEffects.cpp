@@ -1595,7 +1595,22 @@ namespace MatchLedger::Ui::Detail {
                 place(start);
         }
 
+        // On a rider's own body, which stands on the mount's joint on a seat.
+        std::optional<Effects::Stand> SocketOnRider(const ChampionAssets::Mount& mount, const ChampionModel::Pose& rider, const ChampionModel::Pose& ridden, const Position& where, float yaw, float feet, const ChampionAssets::MeshSocket& socket) {
+            Position seat = where;
+            if (mount.seat >= 0) {
+                const float scale = mount.scale * 100; // Units in a metre of the model.
+                const auto joint = ChampionModel::JointPosition(*mount.clips, ridden, mount.seat);
+                const Effects::Vec3 ahead = Facing(yaw, 0);
+                seat.x += scale * (ahead.y * joint[0] + ahead.x * joint[2]);
+                seat.y += scale * (ahead.y * joint[2] - ahead.x * joint[0]);
+                seat.z += scale * joint[1];
+            }
+            return SocketOnBody(*mount.riderClips, rider, seat, yaw, mount.riderScale, feet, socket);
+        }
+
         void PlaceMountEffects(const FightView::Actor& rider, const ChampionAssets::Model& model, const FightPose::Track& track, int player, float clock, bool mayLoad, Effects::Relation relation, std::vector<Effects::Placement>& out) {
+            constexpr float FirstMoment = 1.0f / 60;
             const auto& mount = *rider.mount;
             const auto since = FightPose::MountedSince(track, clock);
             if (!since || !mount.clips) return;
@@ -1603,7 +1618,11 @@ namespace MatchLedger::Ui::Detail {
             Carrier carrier{&track, clock, [&](const ChampionAssets::MeshSocket& socket, float moment) -> std::optional<Effects::Stand> {
                                 const auto body = ShownBodyAt(track, moment, relation == Effects::Relation::Owner);
                                 const auto riding = body ? FightPose::Ride(mount, track, moment) : std::nullopt;
-                                return riding ? SocketOnBody(*mount.clips, riding->mount, body->at, riding->yaw, mount.scale, model.Feet(), socket) : std::nullopt;
+                                if (!riding) return std::nullopt;
+                                // The game moves the new mount down to its rider's feet (TgPawn.CreateMountMeshAndEffects), but what
+                                // its effects leave in the world in their first moment stays above.
+                                const float feet = moment < *since + FirstMoment ? 0 : model.Feet();
+                                return SocketOnBody(*mount.clips, riding->mount, body->at, riding->yaw, mount.scale, feet, socket);
                             }};
 
             const auto request = [mayLoad](const Effects::Placed& placed) {
@@ -3307,8 +3326,7 @@ namespace MatchLedger::Ui::Detail {
             const auto model = ChampionAssets::Read(look).model;
             const float half = model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight;
             const Effects::Vec3 forward = Facing(walker.yaw, 0), right{-forward.y, forward.x, 0};
-            // A rider's body sits on the mount's seat, which this doesn't follow.
-            const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.pose.count && !actor.mount; });
+            const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.pose.count; });
             const FightView::Actor* body = model && drawn != picture.actors.end() ? &*drawn : nullptr;
             // The dance going on at a moment, once its clips are read.
             const auto danceAt = [&](float moment) {
@@ -3318,6 +3336,7 @@ namespace MatchLedger::Ui::Detail {
             const auto socketAt = [&](const ChampionAssets::MeshSocket& socket, float moment) -> std::optional<Effects::Stand> {
                 const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
                 if (!stood) return std::nullopt;
+                if (const auto riding = body->mount ? FightPose::Ride(*body->mount, *ownTrack, moment) : std::nullopt) return SocketOnRider(*body->mount, riding->rider, riding->mount, stood->at, riding->yaw, model->Feet(), socket);
                 const auto dance = danceAt(moment);
                 const auto stand = FightPose::Choose(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, dance.get(), lead);
                 const auto& clips = stand.danced ? *dance->clips : stand.inUltimateForm ? *model->ultimateForm->clips : *model->clips;
@@ -3328,6 +3347,7 @@ namespace MatchLedger::Ui::Detail {
             if (carrier.track && body) carrier.socketAt = socketAt;
             const auto onSocket = [&](const ChampionAssets::MeshSocket& socket) -> std::optional<Effects::Stand> {
                 if (!body) return std::nullopt;
+                if (body->mount) return SocketOnRider(*body->mount, body->pose, body->mountPose, body->where, body->yaw, model->Feet(), socket);
                 return SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, socket);
             };
 
@@ -3523,7 +3543,7 @@ namespace MatchLedger::Ui::Detail {
 
             // What the clips it shows start, its dance's too: on its sockets as it stands now, or where they stood when the
             // notify went off for one left unattached.
-            if (body && ownTrack) {
+            if (body && !body->mount && ownTrack) {
                 const auto clipsAt = [&](float moment) {
                     BodyClips clips;
                     const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
@@ -3567,8 +3587,13 @@ namespace MatchLedger::Ui::Detail {
                     if (placed) AddEffects(std::span(&effect.effect.placed, 1), *placed, shownAt - start.at, activeFor, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ start.seed, relation, picture.effects, effect.attached ? &carrier : nullptr, &socket->second);
                 });
             }
-            const auto rider = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.mount; });
-            if (model && rider != picture.actors.end() && ownTrack) PlaceMountEffects(*rider, *model, *ownTrack, id, shownAt, mayLoad, relation, picture.effects);
+            if (body && body->mount && ownTrack) {
+                PlaceMountEffects(*body, *model, *ownTrack, id, shownAt, mayLoad, relation, picture.effects);
+                if (const auto since = effects ? FightPose::MountedSince(*ownTrack, shownAt) : std::nullopt) {
+                    if (mayLoad && Effects::Read(effects->mounted.system).status == Effects::Status::Loading) Effects::Request(std::span(&effects->mounted, 1));
+                    AddEffects(std::span(&effects->mounted, 1), {EffectVector(walker.at), forward}, shownAt - *since, Effects::PlaysOut, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*since * 1000) ^ 0x6700u, relation, picture.effects, &carrier);
+                }
+            }
             // What the effects on them show while they last, from the recorded list: stuns, burning, curses, marks, glows,
             // at the champion's own size once that is read.
             const PlayerStreams* own = s.StreamsOf(id);
