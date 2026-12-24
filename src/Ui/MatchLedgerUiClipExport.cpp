@@ -442,6 +442,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 const ImRect area(at, {at.x + size.x, at.y + size.y});
                 TopOver(s, fightPicture, area, false);
                 KillFeedOver(s, fightPicture, area);
+                EyeOverlays(fightPicture, at, size);
             }
 
             ImGui::PopFont();

@@ -33,6 +33,34 @@ namespace MatchLedger::MovieArt {
         Count
     };
 
+    // UIHudSniper's marks, its darkened rim and the outlines of its bullets drawn as the movie's base. A bullet's frames
+    // show one to four of its rounds.
+    namespace SniperParts {
+        enum : int {
+            Pins0,
+            Pins1,
+            Pins2,
+            Pins3,
+            Frame,
+            Bullet0,
+            Bullet1,
+            Bullet2,
+            Bullet3,
+            Bullet4,
+            Bullet5,
+            ChargeLeft0,
+            ChargeLeft1,
+            ChargeLeft2,
+            ChargeLeft3,
+            ChargeRight0,
+            ChargeRight1,
+            ChargeRight2,
+            ChargeRight3,
+            Ready,
+            Count
+        };
+    } // namespace SniperParts
+
     namespace BinocularsParts {
         enum : int {
             Notches,

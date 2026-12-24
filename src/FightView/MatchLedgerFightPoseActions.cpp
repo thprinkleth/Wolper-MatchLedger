@@ -1600,9 +1600,18 @@ namespace MatchLedger::FightPose {
         return std::nullopt;
     }
 
-    std::optional<int> AmmoAt(const Doings& doings, double time, int clip) {
+    std::optional<int> AmmoAt(const Doings& doings, double time, int clip, std::span<const float> perShot) {
         constexpr float LookBack = 120, LongestReload = 20;
         if (!HasEvents(doings)) return std::nullopt;
+        const auto taken = [&](const FlashRecord& start) {
+            const int usual = start.mode < perShot.size() && perShot[start.mode] >= 1 ? static_cast<int>(perShot[start.mode]) : 1;
+            if (usual == 1) return usual;
+            // Some shots are free, as those of Kinessa's ultimate, which the next one tells by finding as many.
+            constexpr float NextShot = 5;
+            for (const FlashRecord& each : Window(doings.flash, start.at, start.at + NextShot))
+                if (&each > &start && OfWeapon(each, doings) && (Is(each, EventCode::Start) || Is(each, EventCode::Reload))) return each.packed >> 24 == start.packed >> 24 ? 0 : usual;
+            return usual;
+        };
         const auto clock = static_cast<float>(time);
         const auto recent = Window(doings.flash, clock - LookBack, clock);
         for (auto record = recent.rbegin(); record != recent.rend(); ++record) {
@@ -1610,7 +1619,7 @@ namespace MatchLedger::FightPose {
             if (!OfWeapon(*record, doings) || (!start && !reload)) continue;
             // A reload's own byte is what it began with.
             const int found = static_cast<int>(record->packed >> 24);
-            int ammo = start ? (std::max)(found - 1, 0) : found;
+            int ammo = start ? (std::max)(found - taken(*record), 0) : found;
             float since = record->at;
             if (reload && record->value > 0 && record->value < LongestReload && clock >= record->at + record->value) {
                 if (clip <= 0) return std::nullopt;
@@ -1630,7 +1639,8 @@ namespace MatchLedger::FightPose {
                 int old = 0;
                 for (const FlashRecord& each : Window(doings.flash, counted->at - CountLate, since))
                     if (OfWeapon(each, doings) && Is(each, EventCode::Start)) old = (std::max)(old, static_cast<int>(each.packed >> 24));
-                if (counted->ammo > old) ammo = counted->ammo;
+                // One between what a shot found and what it should have left is from after it: that one took less.
+                if (counted->ammo > old || (start && counted->ammo > ammo && counted->ammo < found)) ammo = counted->ammo;
             }
             return clip > 0 ? (std::min)(ammo, clip) : ammo;
         }

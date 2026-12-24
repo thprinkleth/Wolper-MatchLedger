@@ -229,8 +229,7 @@ namespace MatchLedger::Ui {
                 UnderInterface("Killcam###WolperLedgerKillcam", texture, killcam.presence, true, [&](ImVec2 display) {
                     const auto screen = [&](const Position& where) { return FightView::Project(picture.camera, display, where); };
                     FightBars(s, picture.bars, {0, 0}, display, screen, picture.watching);
-                    if (picture.scope) ScopeOverlay(*picture.scope, {0, 0}, display, AmmoShown(picture));
-                    AbilityScenes(picture, {0, 0}, display);
+                    EyeOverlays(picture, {0, 0}, display);
                     YouMarker(s, picture.bars, display, screen);
                     FightNumbers(picture.numbers, {0, 0}, display, screen, {});
                     if (picture.watching && !picture.watchedDead) FightCrosshair({display.x * 0.5f, display.y * 0.5f});
@@ -354,6 +353,7 @@ namespace MatchLedger::Ui {
                     // The view covers the game's own top bar, and with it the teams, the objective and the respawn timers. Whose
                     // eyes these are is the ringed icon there; the death recap names the killer.
                     teamsFoot = (std::max)(TopOver(s, picture, area, false).second, KillFeedOver(s, picture, area));
+                    EyeOverlays(picture, area.Min, size);
                     ImGui::PopStyleVar();
                 }
                 LoadingOverPicture({area.Min.x, teamsFoot}, {size.x, area.Max.y - teamsFoot}, frame);

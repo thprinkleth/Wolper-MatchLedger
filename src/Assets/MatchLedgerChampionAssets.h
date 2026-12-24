@@ -539,6 +539,9 @@ namespace MatchLedger::ChampionAssets {
         // is a melee reach, as Terminus's axe's 18 feet.
         bool swings = false;
         float scopeFieldOfView = 0, setupTime = 0;
+        // The seconds this weapon takes to charge behind its scope, 0 for one that doesn't: Kinessa's, the custom value 1 of
+        // the fire mode it has there (TgDevice_SniperMode.RefreshZoomState).
+        float scopeChargeSeconds = 0;
         // Its first mode's pre-hit delay in seconds, over which a sight's (TgDevice_ToggleADS) view narrows, and its post-hit
         // delay, over which it widens again from all the way in.
         float sightIn = 0;
@@ -588,11 +591,11 @@ namespace MatchLedger::ChampionAssets {
         // their look alone (Fired per shot, lifetime 0), as Koga's Skewer flames over his screen and around him.
         std::vector<int> firedGroups;
         // Its ammo is Io's Moonlight (TgDevice_DruidRMB), which her HUD's UIHudIo shows as a crescent by the crosshair; and
-        // its first mode's ammo before cards change it: what a clip holds (property 426), what a shot spends (1853) and
-        // what comes back a second (1854).
+        // its first mode's ammo before cards change it: what a clip holds (property 426), what a shot of each mode spends
+        // (1853) and what comes back a second (1854).
         bool moonlight = false;
         float clip = 0;
-        float ammoPerShot = 0;
+        std::vector<float> ammoPerShot;
         float ammoPerSecond = 0;
 
         // Its kind (DATA_SET_DEVICES.SLOT_USED_VALUE_ID), and whether it is held in the hand, as every weapon and a few

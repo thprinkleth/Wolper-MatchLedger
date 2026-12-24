@@ -1991,18 +1991,11 @@ namespace MatchLedger::Ui::Detail {
                 FightBars(s, picture.bars, area.Min, size, screen, picture.watching);
                 ImGui::PopStyleVar();
                 HudPart(shown, HudLastPart, {}, [&] { FightNumbers(picture.numbers, area.Min, size, screen, NumberKeepOut(picture, area.Min, size, 0, true)); });
-                if (picture.hud) {
-                    HudPart(shown, 0, {}, [&] {
-                        ImGui::GetWindowDrawList()->PushClipRect(area.Min, area.Max, true);
-                        if (picture.scope) ScopeOverlay(*picture.scope, area.Min, size, AmmoShown(picture));
-                        AbilityScenes(picture, area.Min, size);
-                        ImGui::GetWindowDrawList()->PopClipRect();
-                    });
-                    if (const Player* player = PlayerById(s, picture.watching)) HudPart(shown, 1, {-60 * HudScale(size), 0}, [&] { HealthPanelOver(s, *player, *picture.hud, {area.Min, size, HudScale(size)}, picture.clock); });
-                }
+                if (const Player* player = picture.hud ? PlayerById(s, picture.watching) : nullptr) HudPart(shown, 1, {-60 * HudScale(size), 0}, [&] { HealthPanelOver(s, *player, *picture.hud, {area.Min, size, HudScale(size)}, picture.clock); });
                 PotgTeams(s, picture, area);
                 KillFeedOver(s, picture, area);
                 KillRewardsOver(s, picture, area.Min, size);
+                EyeOverlays(picture, area.Min, size);
                 const ImVec2 middle(area.Min.x + size.x * 0.5f, area.Min.y + size.y * 0.5f);
                 if (picture.watching && !picture.watchedDead) HudPart(shown, 0, {}, [&] { FightCrosshair(middle); }, middle, CrosshairGrown);
             }

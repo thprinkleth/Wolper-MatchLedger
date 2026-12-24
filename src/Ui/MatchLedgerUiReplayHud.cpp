@@ -529,25 +529,6 @@ namespace MatchLedger::Ui::Detail {
             return {at.x + (size.x - 1920 * k) * 0.5f, at.y, k};
         }
 
-    } // namespace
-
-    void ScopeOverlay(MovieArt::Art scope, ImVec2 at, ImVec2 size, int ammo) {
-        const auto layers = HudArt::MovieLayers(scope);
-        if (layers.empty()) return;
-        auto* draw = ImGui::GetWindowDrawList();
-        const ImU32 tint = UiColor::ScaleAlpha(IM_COL32_WHITE, ImGui::GetStyle().Alpha);
-        const SceneStage stage = FitTall(at, size);
-        for (const auto& layer : layers) {
-            if (layer.index >= 0 && ammo >= 0 && layer.index >= ammo) continue;
-            draw->AddImage(layer.picture.texture, stage.At(layer.left, layer.top), stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height), {0, 0}, {1, 1}, tint);
-        }
-    }
-
-    int AmmoShown(const FightPicture& picture) {
-        return picture.hud && picture.hud->state && picture.hud->ammoRecorded ? (std::max)(0, static_cast<int>(picture.hud->state->ammo)) : -1;
-    }
-
-    namespace {
         // HudWhite, HudMuted, HealthWhite, ShieldGold live in MatchLedgerUiReplayHud.h.
 
         void HudPicture(const HudArt::Picture& picture, ImVec2 from, ImVec2 to, float alpha = 1, bool mirrored = false, std::optional<ImRect> clip = std::nullopt) {
@@ -704,15 +685,15 @@ namespace MatchLedger::Ui::Detail {
             line(27.95f, 854.2f, 22, StreamerMode::PlayerName(player.name, player.local), IM_COL32_WHITE);
         }
 
-        void SceneLayer(const SceneStage& stage, const HudArt::MovieLayer& layer, float dx = 0, float dy = 0) {
+        void SceneLayer(const SceneStage& stage, const HudArt::MovieLayer& layer, float dx = 0, float dy = 0, float alpha = 1) {
             std::optional<ImRect> clip;
             if (layer.clip) clip = ImRect(stage.At((*layer.clip)[0], (*layer.clip)[1]), stage.At((*layer.clip)[2], (*layer.clip)[3]));
-            HudPicture(layer.picture, stage.At(layer.left + dx, layer.top + dy), stage.At(layer.left + dx + layer.picture.width, layer.top + dy + layer.picture.height), 1, false, clip);
+            HudPicture(layer.picture, stage.At(layer.left + dx, layer.top + dy), stage.At(layer.left + dx + layer.picture.width, layer.top + dy + layer.picture.height), alpha, false, clip);
         }
 
-        void SceneOutlines(const SceneStage& stage, const std::vector<MovieArt::Outline>& outlines) {
+        void SceneOutlines(const SceneStage& stage, const std::vector<MovieArt::Outline>& outlines, float shown = 1) {
             auto* draw = ImGui::GetWindowDrawList();
-            const float alpha = ImGui::GetStyle().Alpha;
+            const float alpha = shown * ImGui::GetStyle().Alpha;
             std::vector<ImVec2> points;
             for (const auto& outline : outlines) {
                 const ImU32 color = ImGui::ColorConvertFloat4ToU32({outline.color[0], outline.color[1], outline.color[2], outline.color[3] * alpha});
@@ -843,12 +824,90 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // How far one of the game's own HUD tweens is, 0 to 1: they ease out.
+        float Tweened(float since, float seconds) {
+            const float share = std::clamp(since / seconds, 0.0f, 1.0f);
+            return share * (2 - share);
+        }
+
+        // The places are the movie's, and what changes, from what and by when the scene's own code's. `ammo` is negative when
+        // it isn't known.
+        void SniperOverlay(const SniperMarks& marks, int ammo, ImVec2 at, ImVec2 size) {
+            namespace Parts = MovieArt::SniperParts;
+            const auto layers = HudArt::MovieLayers(MovieArt::Art::SniperScope);
+            if (layers.empty()) return;
+            constexpr float OpeningSeconds = 0.25f, OpeningFrame = 800 / 1035.6f;
+            constexpr float PinsAfter = 0.15f, OpeningPins = 400.0f / 960, PinSeconds = 0.1f, PinAlpha = 0.5f;
+            constexpr float ShotSeconds = 0.15f, ShotFrame = 1060 / 1035.6f, ShotCharge = 400.0f / 230;
+            constexpr std::array<float, 4> ChargedBy{0.15f, 0.4f, 0.65f, 0.9f};
+            constexpr float ChevronSeconds = 0.15f, ChevronWay = 54;
+            constexpr float ReadySeconds = 0.25f, ReadyGrown = 3;
+            constexpr int RoundsPerBullet = 4;
+            constexpr float SpentSeconds = 0.25f, SpentGrown = 2;
+
+            const SceneStage stage = FitTall(at, size);
+            const auto grownAbout = [&stage](float x, float y, float scale) { return SceneStage{stage.left + x * stage.k * (1 - scale), stage.top + y * stage.k * (1 - scale), stage.k * scale}; };
+            const float shown = marks.closed >= 0 ? 1 - marks.closed / SniperMarks::ClosingSeconds : (std::min)(marks.opened / SniperMarks::ClosingSeconds, 1.0f);
+            // A shot moves the frame out and back in, and throws the chevrons outward.
+            const float opened = Tweened(marks.opened, OpeningSeconds);
+            const float kick = marks.shot < 0 ? 0 : Tweened(marks.shot, ShotSeconds) - Tweened(marks.shot - ShotSeconds, ShotSeconds);
+            const float thrown = marks.shot < 0 || (marks.charging >= 0 && marks.charging < marks.shot) ? 0 : Tweened(marks.shot, ShotSeconds);
+            const float ready = marks.charging - marks.chargeSeconds;
+            const int spentBullet = ammo >= 0 && marks.shot >= 0 && marks.shot < SpentSeconds ? (ammo + RoundsPerBullet - 1) / RoundsPerBullet : -1;
+
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * std::clamp(shown, 0.0f, 1.0f));
+            for (const auto& layer : layers) {
+                const int part = layer.part;
+                if (part >= Parts::Pins0 && part <= Parts::Pins3) {
+                    const float since = marks.opened - PinsAfter;
+                    SceneLayer(grownAbout(960, 533.8f, std::lerp(OpeningPins, 1.0f, Tweened(since, OpeningSeconds))), layer, 0, 0, PinAlpha * Tweened(since - PinSeconds * static_cast<float>(part - Parts::Pins0), PinSeconds));
+                } else if (part == Parts::Frame) {
+                    SceneLayer(grownAbout(960, 534.7f, std::lerp(OpeningFrame, 1.0f, opened) * std::lerp(1.0f, ShotFrame, kick)), layer, 0, 0, opened);
+                } else if (part >= Parts::Bullet0 && part <= Parts::Bullet5) {
+                    const int bullet = part - Parts::Bullet0, left = ammo < 0 ? RoundsPerBullet : ammo - RoundsPerBullet * bullet;
+                    const bool spent = bullet == spentBullet;
+                    if (left < 1 && !spent) continue;
+                    if (layer.frame != (std::min)(spent ? left + RoundsPerBullet : left, RoundsPerBullet) - 1) continue;
+                    const float gone = spent ? Tweened(marks.shot, SpentSeconds) : 0;
+                    SceneLayer(grownAbout(layer.left + layer.picture.width * 0.5f, layer.top + layer.picture.height * 0.5f, std::lerp(1.0f, SpentGrown, gone)), layer, 0, 0, 1 - gone);
+                } else if (part >= Parts::ChargeLeft0 && part <= Parts::ChargeRight3) {
+                    const bool right = part >= Parts::ChargeRight0;
+                    const int chevron = part - (right ? Parts::ChargeRight0 : Parts::ChargeLeft0);
+                    const float since = marks.charging - ChargedBy[static_cast<std::size_t>(chevron)] * marks.chargeSeconds;
+                    if (marks.chargeSeconds <= 0 || since < 0 || thrown >= 1) continue;
+                    const float come = Tweened(since, ChevronSeconds);
+                    SceneLayer(grownAbout(right ? 1365.0f : 555.0f, 535.75f, std::lerp(1.0f, ShotCharge, thrown)), layer, ChevronWay * (1 - come) * (right ? 1 : -1), 0, come * (1 - thrown));
+                } else if (part == Parts::Ready) {
+                    if (marks.chargeSeconds <= 0 || ready < 0 || ready >= ReadySeconds) continue;
+                    const float grown = Tweened(ready, ReadySeconds);
+                    SceneOutlines(grownAbout(960, 533.7f, std::lerp(1.0f, ReadyGrown, grown)), *layer.outlines, 1 - grown);
+                } else {
+                    SceneLayer(stage, layer);
+                }
+            }
+            ImGui::PopStyleVar();
+        }
+
+        void ScopeOverlay(MovieArt::Art scope, ImVec2 at, ImVec2 size) {
+            const SceneStage stage = FitTall(at, size);
+            for (const auto& layer : HudArt::MovieLayers(scope))
+                SceneLayer(stage, layer);
+        }
+
     } // namespace
 
-    void AbilityScenes(const FightPicture& picture, ImVec2 at, ImVec2 size) {
-        if (picture.binoculars) BinocularsOverlay(*picture.binoculars, at, size);
-        if (picture.seven) SevenOverlay(*picture.seven, at, size);
-        if (picture.moonlight) MoonlightOverlay(*picture.moonlight, picture.clock, at, size);
+    void EyeOverlays(const FightPicture& picture, ImVec2 at, ImVec2 size) {
+        ImGui::GetWindowDrawList()->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
+        HudPart(picture.hudShown, 0, {}, [&] {
+            if (picture.sniper)
+                SniperOverlay(*picture.sniper, picture.hud && picture.hud->state && picture.hud->ammoRecorded ? (std::max)(0, static_cast<int>(picture.hud->state->ammo)) : -1, at, size);
+            else if (picture.scope)
+                ScopeOverlay(*picture.scope, at, size);
+            if (picture.binoculars) BinocularsOverlay(*picture.binoculars, at, size);
+            if (picture.seven) SevenOverlay(*picture.seven, at, size);
+            if (picture.moonlight) MoonlightOverlay(*picture.moonlight, picture.clock, at, size);
+        });
+        ImGui::GetWindowDrawList()->PopClipRect();
     }
 
     namespace {
@@ -1329,8 +1388,6 @@ namespace MatchLedger::Ui::Detail {
         constexpr float DirectionSeconds = 1, HitMarkerSeconds = 0.25f, HalfPi = 1.5707963f;
         HudPart(shown, 0, {}, [&] {
             const float alpha = ImGui::GetStyle().Alpha;
-            if (picture.scope) ScopeOverlay(*picture.scope, at, size, AmmoShown(picture));
-            AbilityScenes(picture, at, size);
             for (const auto& direction : hud.directions) {
                 const float severity = direction.amount < 350 ? 0 : direction.amount < 700 ? 1 : 2;
                 const float span = 0.3f + 0.12f * severity, thickness = (4 + 2 * severity) * k, angle = direction.angle - HalfPi;

@@ -228,6 +228,16 @@ namespace MatchLedger::Ui::Detail {
         int fireMode = 0;
     };
 
+    // UIHudSniper's marks behind Kinessa's scope, by the seconds since each last began, negative for one that hasn't.
+    struct SniperMarks {
+        static constexpr float ClosingSeconds = 0.05f; // The movie fades in and out over them.
+        float opened = 0;
+        float closed = -1;
+        float charging = -1;
+        float chargeSeconds = 0; // What a full charge takes.
+        float shot = -1;
+    };
+
     struct TeamTile {
         int player = 0;
         bool hidden = false, dead = false;
@@ -312,8 +322,9 @@ namespace MatchLedger::Ui::Detail {
         bool lensShown = false;
         std::string spectating; // The teammate a dead player watches.
         std::optional<FightView::Hands> hands;
-        // The game's overlay over these eyes while a scope is up.
+        // The game's overlay over these eyes while a scope is up, and what UIHudSniper shows on it, a moment longer.
         std::optional<MovieArt::Art> scope;
+        std::optional<SniperMarks> sniper;
         // The scenes an ultimate puts over its user's own eyes.
         std::optional<BinocularsView> binoculars;
         std::optional<SevenView> seven;
@@ -374,6 +385,7 @@ namespace MatchLedger::Ui::Detail {
         std::optional<MovieArt::Art> overlay;
         float share = 1;     // How far the view has narrowed toward fieldOfView.
         float lensShift = 0; // Degrees the first-person weapon's own lens changes by meanwhile.
+        std::optional<SniperMarks> sniper;
         float Narrowed(float usual) const {
             return fieldOfView > 0 ? usual + (fieldOfView - usual) * share : usual;
         }

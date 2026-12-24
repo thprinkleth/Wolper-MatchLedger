@@ -873,7 +873,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
         if (!device.is_object()) return view;
         std::vector<std::string> chain;
-        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_feyeheightsmoothfactor", "m_busesoutrolockout", "m_foutrolockouttime"}, &chain);
+        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_feyeheightsmoothfactor", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay"}, &chain);
         const auto flag = [&values](const char* name) {
             const auto found = values.find(name);
             return found != values.end() && found->second.is_boolean() && found->second.get<bool>();
@@ -891,6 +891,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             std::size_t kind = bar->second.is_number() ? bar->second.get<std::size_t>() : std::size(Names);
             if (bar->second.is_string()) kind = static_cast<std::size_t>(std::find(std::begin(Names), std::end(Names), Lower(bar->second.get<std::string>())) - std::begin(Names));
             if (kind < std::size(Names)) view.timerBar = static_cast<DeviceView::TimerBar>(kind);
+            // Scopes and other toggles never start the timer this bar would follow.
+            if (view.timerBar == DeviceView::TimerBar::PostHit && flag("m_bnoautofireposthitdelay")) view.timerBar = DeviceView::TimerBar::None;
         }
 
         view.timerBarFills = flag("m_devicetimerbarcountsup");
@@ -901,13 +903,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::stable_sort(modes.begin(), modes.end(), [](const Json& a, const Json& b) { return IntOf(a, "FIRE_MODE_SEQUENCE") < IntOf(b, "FIRE_MODE_SEQUENCE"); });
         int curvesResource = 0, cameraAnim = 0;
         float customValue1 = 0;
+        float lastCustomValue1 = 0;
         for (const auto& mode : modes) {
             DeviceView::ModeTimes times;
             float held = 0, cooldown = 0;
+            float& perShot = view.ammoPerShot.emplace_back();
             for (const auto& property : mode.value("DATA_SET_DEVICE_MODE_PROPERTIES", Json::array())) {
                 const int id = IntOf(property, "PROP_ID");
-                if (float* value = id == ClipSize ? &held : id == Cooldown ? &cooldown : nullptr) *value = FloatOf(property, "BASE_VALUE", 0);
+                if (float* value = id == ClipSize ? &held : id == Cooldown ? &cooldown : id == AmmoPerShot ? &perShot : nullptr) *value = FloatOf(property, "BASE_VALUE", 0);
                 if (id == SetupTime && view.setupTime <= 0) view.setupTime = (std::max)(FloatOf(property, "BASE_VALUE", 0), 0.0f);
+                if (id == CustomValue1) lastCustomValue1 = FloatOf(property, "BASE_VALUE", 0);
                 if (float* time = id == PreHitDelay ? &times.preHit : id == PersistTime ? &times.persist : id == RefireTime ? &times.refire : nullptr) *time = FloatOf(property, "BASE_VALUE", 0);
             }
             if (&mode == &modes.front()) {
@@ -921,7 +926,6 @@ namespace MatchLedger::ChampionAssets::Detail {
                     if (id == CustomValue1) customValue1 = value;
                     if (id == Range) view.swings = value > 0 && value <= LongestReach;
                     if (id == ClipSize) view.clip = (std::max)(value, 0.0f);
-                    if (id == AmmoPerShot) view.ammoPerShot = (std::max)(value, 0.0f);
                     if (id == AmmoPerSecond) view.ammoPerSecond = (std::max)(value, 0.0f);
                 }
             }
@@ -936,6 +940,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         view.thirdPersonUntilHit = inChain("tgdevice_dragonslam");
         view.moonlight = inChain("tgdevice_druidrmb");
         view.setsOffShots = inChain("tgdevice_bombkingdetonator");
+        if (inChain("tgdevice_kinessainhand")) view.scopeChargeSeconds = lastCustomValue1;
         // Vatu's Ambush, Evie's Blink, Ying's Dimensional Link, Talus's teleport punch and the rest that set their user's place.
         constexpr std::string_view Teleports[] = {"tgdevice_shadowteleport", "tgdevice_blink", "tgdevice_dimensionallink", "tgdevice_telepunch", "tgdevice_demonteleport", "tgdevice_markandrecall", "tgdevice_kasumimovement", "tgdevice_kasumiq"};
         view.teleports = std::any_of(std::begin(Teleports), std::end(Teleports), inChain);

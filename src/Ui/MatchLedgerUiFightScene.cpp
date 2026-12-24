@@ -2544,7 +2544,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const PlayerStateRecord& state : Window(states, clock - Lately, clock))
                     magazine = (std::max<int>)(magazine, state.ammo);
             const FightPose::Doings doings = DoingsOf(s, picture.watching);
-            if (const auto ammo = hud.state && magazine > 0 ? FightPose::AmmoAt(doings, acting, magazine) : std::nullopt) {
+            if (const auto ammo = hud.state && magazine > 0 ? FightPose::AmmoAt(doings, acting, magazine, ChampionAssets::ReadDeviceView(hud.weapon).ammoPerShot) : std::nullopt) {
                 hud.state->ammo = static_cast<std::int16_t>(*ammo);
                 hud.ammoRecorded = true;
             }
@@ -3722,6 +3722,7 @@ namespace MatchLedger::Ui::Detail {
                     scope = ScopeAt(s, player, acting, mayLoad);
                     picture.camera.fieldOfView = scope.Narrowed(picture.camera.fieldOfView);
                     picture.scope = scope.overlay;
+                    picture.sniper = scope.sniper;
                     TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
                     picture.moonlight = MoonlightAt(s, player, acting, mayLoad);
                 }

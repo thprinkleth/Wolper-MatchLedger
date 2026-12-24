@@ -165,7 +165,7 @@ namespace MatchLedger::Ui::Detail {
                 constexpr std::int32_t Active = 1 << 25;
                 for (const EffectRecord& effect : ListAt(streams_.effectIndex.View(), streams_.effects.View(), at - lead_))
                     if (effect.extra & Active) moment.locks |= ChampionAssets::KindOfStatus(effect.group).locks;
-                moment.empty = ReloadAt(doings_, at) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_) == 0);
+                moment.empty = ReloadAt(doings_, at) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].ammoPerShot) == 0);
                 return moment;
             }
 

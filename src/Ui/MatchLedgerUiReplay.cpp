@@ -913,6 +913,7 @@ namespace MatchLedger::Ui {
                     const bool topShows = !intro && !pictureAlone;
                     const float topFoot = topShows ? TopOver(s, fightPicture, area, true).second : area.Min.y;
                     const float teamsFoot = topShows ? (std::max)(topFoot, KillFeedOver(s, fightPicture, area)) : area.Min.y;
+                    if (!pictureAlone) EyeOverlays(fightPicture, area.Min, area.GetSize());
 #ifndef _WIN32
                     if (playerOnly) PlayerBar(s, fight, allEvents, FightMoments(s, fight), fightPicture, area);
 #endif
@@ -1084,10 +1085,13 @@ namespace MatchLedger::Ui {
                 }
                 fightMarks.clear();
                 const auto marked = MarkedEvents(fight, events, fightPicture.clock);
-                if (ClipExport::PictureAlone(s))
+                if (ClipExport::PictureAlone(s)) {
                     PlainPicture(frame.texture, pixels, at, cardPixels, Metrics::ControlRounding);
-                else
+                } else {
                     ShowFightPicture(s, marked, frame.texture, pixels, at, cardPixels, Metrics::ControlRounding, floating <= 0);
+                    EyeOverlays(fightPicture, at, cardPixels);
+                }
+
                 LoadingOverPicture(at, cardPixels, frame);
                 FrameRateLabel(at);
                 if (floating > 0) FloatingFightView(s, fight, fights, marked, events, frame, pixels, floating, floatingArea);

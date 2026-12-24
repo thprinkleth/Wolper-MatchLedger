@@ -141,8 +141,9 @@ namespace MatchLedger::FightPose {
     std::optional<Dance> EmoteAt(const Doings& doings, float clock);
     // The rounds in the held weapon at a moment, as its scripts are told them: each shot's start says how many it found
     // (TgDeviceForm.StartFire's nAmmoRemaining, the top byte of its ring event), a reload fills the weapon once it is over
-    // and a respawn hands it over full. Clip is a full magazine, 0 where it isn't known. None where nothing says.
-    std::optional<int> AmmoAt(const Doings& doings, double time, int clip);
+    // and a respawn hands it over full. Clip is a full magazine, 0 where it isn't known, and perShot what a shot of each
+    // fire mode takes, one where it says nothing. None where nothing says.
+    std::optional<int> AmmoAt(const Doings& doings, double time, int clip, std::span<const float> perShot = {});
     // How far a charge being held at a moment has got, as a share of a full one (fullCharge seconds, as
     // ChampionMoves::TreePlays::chargeSeconds): from the device's newest ToggleOn until it is let go or interrupted. None
     // while the device holds no charge.

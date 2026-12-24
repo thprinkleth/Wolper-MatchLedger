@@ -149,9 +149,8 @@ namespace MatchLedger::Ui::Detail {
     void HudText(ImVec2 at, float em, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold);
     void FightNumbers(std::span<const FightNumber> numbers, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen, std::span<const ImRect> keepOut);
     float HudScale(ImVec2 size);
-    void ScopeOverlay(MovieArt::Art scope, ImVec2 at, ImVec2 size, int ammo);
-    int AmmoShown(const FightPicture& picture);
-    void AbilityScenes(const FightPicture& picture, ImVec2 at, ImVec2 size);
+    // A scope or an ultimate's scene, which the game lays over the whole rest of its HUD: drawn after all of it.
+    void EyeOverlays(const FightPicture& picture, ImVec2 at, ImVec2 size);
     void HealthPanelOver(const Snapshot& s, const Player& player, const FightHud& hud, const HudStage& stage, double clock);
     void FightHudOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot = 0);
     void PictureLabel(ImVec2 at, ImVec2 size);

@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <initializer_list>
 #include <iterator>
@@ -39,6 +38,7 @@ namespace MatchLedger::MovieArt {
             bool outlines = false;
             // What the script shows it at, drawn in here where its shapes lie over each other and each lets the next through.
             float alpha = 1;
+            std::size_t mostFrames = SIZE_MAX; // The rest repeat the last of these.
         };
 
         struct Source {
@@ -46,7 +46,6 @@ namespace MatchLedger::MovieArt {
             const char* textureGroup;
             const char* sprite;
             std::initializer_list<std::string_view> hidden;
-            std::string_view belt;
             std::string_view framesOf;
             float pixelsPerUnit;
             std::string_view apart;
@@ -60,24 +59,49 @@ namespace MatchLedger::MovieArt {
         };
 
         const std::array<Source, static_cast<std::size_t>(Art::Count)> Sources{{
-            {"hud.hudoverlays", "hud.", "UIHudSniper", {"Background1", "Frame1", "AmmoBelt1", "Ready1", "Ready0", "ChargeLeft", "ChargeRight"}, "AmmoBelt0", {}, 1, {}},
-            {"hud.hudoverlays", "hud.", "UIHudStrix", {"StealthMeter"}, {}, {}, 1, {}},
-            {"worldoverlay.worldoverlay", "worldoverlay.", "Damage", {}, {}, "Anim/Text", 2, {}},
-            {"hud.hud", "hud.", "CastBar", {}, {}, {}, 2, "Anim"},
+            {"hud.hudoverlays",
+             "hud.",
+             "UIHudSniper",
+             {"Background1", "Frame1", "AmmoBelt1", "Ready1"},
+             {},
+             1,
+             {},
+             {{"Pins/Group0"},
+              {"Pins/Group1"},
+              {"Pins/Group2"},
+              {"Pins/Group3"},
+              {"Frame0"},
+              {"AmmoBelt0/Ammo0/Icon", true, false, 1, 4},
+              {"AmmoBelt0/Ammo1/Icon", true, false, 1, 4},
+              {"AmmoBelt0/Ammo2/Icon", true, false, 1, 4},
+              {"AmmoBelt0/Ammo3/Icon", true, false, 1, 4},
+              {"AmmoBelt0/Ammo4/Icon", true, false, 1, 4},
+              {"AmmoBelt0/Ammo5/Icon", true, false, 1, 4},
+              {"ChargeLeft/Charge0"},
+              {"ChargeLeft/Charge1"},
+              {"ChargeLeft/Charge2"},
+              {"ChargeLeft/Charge3"},
+              {"ChargeRight/Charge0"},
+              {"ChargeRight/Charge1"},
+              {"ChargeRight/Charge2"},
+              {"ChargeRight/Charge3"},
+              {"Ready0", false, true}}},
+            {"hud.hudoverlays", "hud.", "UIHudStrix", {"StealthMeter"}, {}, 1, {}},
+            {"worldoverlay.worldoverlay", "worldoverlay.", "Damage", {}, "Anim/Text", 2, {}},
+            {"hud.hud", "hud.", "CastBar", {}, {}, 2, "Anim"},
             {"hud.hudoverlays",
              "hud.",
              "UIHudBinoculars",
              {"BarrageMeter0", "BarrageMeter1", "BarrageMeter2"},
              {},
-             {},
              1,
              {},
              {{"HeadingMeter/Notches"}, {"HeadingMeter"}, {"BarrageFrame0", true}, {"BarrageFrame1", true}, {"BarrageFrame2", true}, {"Reticule/InnerArrow0", true}, {"Reticule/OuterArrow0", true}, {"Reticule/InnerArrow1", true}, {"Reticule/OuterArrow1", true}, {"Reticule/InnerArrow2", true}, {"Reticule/OuterArrow2", true}, {"Reticule/InnerArrow3", true}, {"Reticule/OuterArrow3", true}, {"Reticule", true}, {"Refire"}}},
-            {"hud.hudoverlays", "hud.", "UIHudSeven", {}, {}, {}, 1, {}, {{"Background0"}, {"CircleTarget", true, true}, {"Background1"}, {"SevenFireMode/Fire2", true}, {"SevenFireMode/Fire1", true}, {"SevenFireMode/Fire0", true}}, true},
-            {"endofmatch.endofmatch", "endofmatch.", "UIHudResult", {"POTGPlayerPortrait/Champion/Highlight", "POTGPlayerPortrait/Champion/Icon"}, {}, {}, 1.5f, {}, {{"POTGBackground"}, {"POTGPlayerPortrait"}}, false, "Result/PlayOfTheGameContainer/PlayOfTheGame", nullptr, true},
-            {"sharedassets.sharedassets", "sharedassets.", "ChampionFrame", {}, {}, {}, 1, {}, {}, false, {}, L"Startup.upk", false, "sharedassets_i7b"},
-            {"hud.hudoverlays", "hud.", "UIHudIo", {}, {}, {}, 1, {}, {{"Bar1/Bar"}, {"Bar1/Threshold"}}},
-            {"hud.hud", "hud.", "UIHudSkills", {}, {}, {}, 1, {}, {{"Ready"}, {"Active"}, {"Shadow", false, false, 0.5f}}, false, "Skill2", nullptr, true, {}, true},
+            {"hud.hudoverlays", "hud.", "UIHudSeven", {}, {}, 1, {}, {{"Background0"}, {"CircleTarget", true, true}, {"Background1"}, {"SevenFireMode/Fire2", true}, {"SevenFireMode/Fire1", true}, {"SevenFireMode/Fire0", true}}, true},
+            {"endofmatch.endofmatch", "endofmatch.", "UIHudResult", {"POTGPlayerPortrait/Champion/Highlight", "POTGPlayerPortrait/Champion/Icon"}, {}, 1.5f, {}, {{"POTGBackground"}, {"POTGPlayerPortrait"}}, false, "Result/PlayOfTheGameContainer/PlayOfTheGame", nullptr, true},
+            {"sharedassets.sharedassets", "sharedassets.", "ChampionFrame", {}, {}, 1, {}, {}, false, {}, L"Startup.upk", false, "sharedassets_i7b"},
+            {"hud.hudoverlays", "hud.", "UIHudIo", {}, {}, 1, {}, {{"Bar1/Bar"}, {"Bar1/Threshold"}}},
+            {"hud.hud", "hud.", "UIHudSkills", {}, {}, 1, {}, {{"Ready"}, {"Active"}, {"Shadow", false, false, 0.5f}}, false, "Skill2", nullptr, true, {}, true},
         }};
 
         bool Below(std::string_view path, std::string_view name) {
@@ -407,19 +431,6 @@ namespace MatchLedger::MovieArt {
             return layers;
         }
 
-        int BulletOf(const std::string& path, std::string_view belt) {
-            if (belt.empty() || !path.starts_with(belt) || path.size() <= belt.size() + 5) return -1;
-            const std::string_view rest = std::string_view(path).substr(belt.size());
-            if (!rest.starts_with("/Ammo")) return -1;
-
-            int bullet = 0;
-            std::size_t at = 5;
-            for (; at < rest.size() && std::isdigit(static_cast<unsigned char>(rest[at])); ++at) {
-                bullet = bullet * 10 + (rest[at] - '0');
-            }
-            return at > 5 ? bullet : -1;
-        }
-
         std::optional<std::map<int, SwfShapes::Bitmap>> LoadBitmaps(const std::filesystem::path& packagePath, const SwfShapes::Movie& shapes, const std::vector<Item>& items, const std::map<int, SwfImageInfo>& declared) {
             std::map<int, std::string> wanted;
             for (const Item& item : items) {
@@ -575,7 +586,7 @@ namespace MatchLedger::MovieArt {
         Walk walk(call, at, meta->characters, source, shapes);
         if (!source.partsOnly) walk.Root(root);
         for (int part = 0; part < static_cast<int>(source.parts.size()); ++part) {
-            const std::size_t frames = walk.Root(root, part, 0);
+            const std::size_t frames = (std::min)(walk.Root(root, part, 0), std::next(source.parts.begin(), part)->mostFrames);
             if (std::next(source.parts.begin(), part)->everyFrame) {
                 for (std::size_t frame = 1; frame < frames; ++frame) {
                     walk.Root(root, part, frame);
@@ -589,7 +600,7 @@ namespace MatchLedger::MovieArt {
 
         std::map<std::tuple<int, int, int>, std::vector<const Item*>> byLayer;
         for (const Item& item : walk.items) {
-            const int index = item.index >= 0 ? item.index : !source.apart.empty() && Below(item.path, source.apart) ? 0 : BulletOf(item.path, source.belt);
+            const int index = item.index >= 0 ? item.index : !source.apart.empty() && Below(item.path, source.apart) ? 0 : -1;
             byLayer[{item.part, item.frame, index}].push_back(&item);
         }
 

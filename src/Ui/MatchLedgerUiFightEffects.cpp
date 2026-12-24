@@ -101,6 +101,33 @@ namespace MatchLedger::Ui::Detail {
             return 0;
         }
 
+        // The charge starts with the scope's Fire, or with the end of a use of the weapon that reaches into the scope, and
+        // over again with the end of each shot (TgPawn_Kinessa.OnDeviceFormFire and OnDeviceFormStopFire).
+        SniperMarks SniperMarksAt(std::span<const FlashRecord> flash, std::uint8_t player, float fired, float chargeSeconds, float clock) {
+            constexpr std::uint8_t WeaponSlot = 1;
+            constexpr float LongestUse = 2;
+            float charges = fired, shot = -1;
+            bool inUse = false;
+            for (const FlashRecord& record : Window(flash, fired - LongestUse, clock)) {
+                if (record.player != player || record.slot != WeaponSlot) continue;
+                const auto code = static_cast<EventCode>(record.code);
+                const bool stops = code == EventCode::Stop || code == EventCode::Interrupt || code == EventCode::InterruptAlternate;
+                if (code == EventCode::Fire)
+                    inUse = true;
+                else if (stops)
+                    inUse = false;
+                else
+                    continue;
+                if (record.at <= fired)
+                    charges = inUse ? FLT_MAX : fired;
+                else if (stops)
+                    charges = record.at;
+                else
+                    shot = record.at;
+            }
+            return {.opened = clock - fired, .charging = charges != FLT_MAX ? clock - charges : -1, .chargeSeconds = chargeSeconds, .shot = shot >= 0 ? clock - shot : -1};
+        }
+
     } // namespace
 
     ScopeView ScopeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
@@ -125,14 +152,32 @@ namespace MatchLedger::Ui::Detail {
         }
         // A scope is up from its Fire to its ToggleOff. Its uses can't tell: a press back in within 0.2 s, as quick hops in and
         // out of Kinessa's scope are, joins two uses into one.
+        const bool sniper = view.overlay == MovieArt::Art::SniperScope;
+        float fired = 0, closed = -1;
         if (const auto press = slot == ids.end() ? std::nullopt : SightPressAt(flash, flashPlayer, at)) {
-            if (at < press->fired || at >= press->off) return {};
-        } else if (!FiredAt(altStream, at)) {
+            if (at < press->fired || at >= press->off + (sniper ? SniperMarks::ClosingSeconds : 0)) return {};
+            fired = press->fired;
+            if (at >= press->off) closed = at - press->off;
+        } else if (const auto since = FiredAt(altStream, at)) {
+            fired = *since;
+        } else {
             return {};
         }
+
+        ScopeView scope;
+        if (sniper) {
+            int weapon = WeaponAt(streams->shots.View(), at);
+            if (!weapon) weapon = HudArt::DevicesOf(player.profile).weapon;
+            if (mayLoad) ChampionAssets::RequestDeviceViews({&weapon, 1});
+            scope.sniper = SniperMarksAt(flash, flashPlayer, fired, ChampionAssets::ReadDeviceView(weapon).scopeChargeSeconds, at);
+            scope.sniper->closed = closed;
+            if (closed >= 0) return scope;
+        }
+
         // While the device is being read, a recorded zoom still narrows the view.
-        const float angle = view.scopeFieldOfView > 0 ? view.scopeFieldOfView : view.overlay == MovieArt::Art::SniperScope || !view.known ? RecordedZoom(streams->meters.View(), at) : 0;
-        return {angle, view.overlay};
+        scope.fieldOfView = view.scopeFieldOfView > 0 ? view.scopeFieldOfView : sniper || !view.known ? RecordedZoom(streams->meters.View(), at) : 0;
+        scope.overlay = view.overlay;
+        return scope;
     }
 
     int ClipAt(const Snapshot& s, const Player& player, double clock) {
@@ -197,7 +242,7 @@ namespace MatchLedger::Ui::Detail {
         // Each heal arrow's start records the Moonlight before the arrow spends it. Cards raise the most she holds and, as
         // far as recordings show, the refill alike; a refill starts about half a second after the heal stops.
         const float most = (std::max)(view.clip, MostStartAmmoOf(*s.streams, flashPlayer));
-        const float perSecond = (std::max)(view.ammoPerSecond * most / view.clip, 1.0f);
+        const float perSecond = (std::max)(view.ammoPerSecond * most / view.clip, 1.0f), perShot = view.ammoPerShot.front();
         constexpr float RefillWait = 0.5f;
         // Twice a refill from empty: a start further away than this says nothing about now.
         const float reach = 2 * (most / perSecond + RefillWait);
@@ -224,7 +269,7 @@ namespace MatchLedger::Ui::Detail {
         if (!last) {
             if (next) moonlight = StartAmmo(*next);
         } else {
-            const float spent = (std::max)(StartAmmo(*last) - view.ammoPerShot, 0.0f);
+            const float spent = (std::max)(StartAmmo(*last) - perShot, 0.0f);
             if (stoppedAt < 0 || stoppedAt > at) {
                 // Within a heal, down toward the next arrow's start, or what this one left at the stop.
                 const bool nextInHeal = next && (stoppedAt < 0 || next->at <= stoppedAt);
@@ -236,7 +281,7 @@ namespace MatchLedger::Ui::Detail {
                 const float filling = stoppedAt + RefillWait;
                 float rate = perSecond;
                 float from = filling;
-                if (next && StartAmmo(*next) < most - view.ammoPerShot * 0.5f) {
+                if (next && StartAmmo(*next) < most - perShot * 0.5f) {
                     // Not full again by the next heal: up at the refill's rate so as to meet the next start.
                     const float rise = (std::max)(StartAmmo(*next) - spent, 0.0f);
                     from = (std::max)(stoppedAt, next->at - rise / perSecond);
