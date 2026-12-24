@@ -335,6 +335,10 @@ namespace MatchLedger::ChampionAssets {
         // Both, for a shot while the shooter's ultimate is in use, where the weapon's form swaps its groups then: Kinessa's
         // Headhunter (TgDeviceForm_KinessaInhand: TracerBeamC and D, KinessaFireMode1_B, the _B impacts). Null for none.
         std::shared_ptr<const Effects::ShotEffects> ultimateEffects, ownUltimateEffects;
+        // The talents that take the blast off its projectiles, by their devices, and what those show where they end then, for
+        // everyone: Ash's Slug Shot. Null for none.
+        std::vector<int> blastlessTalents;
+        std::shared_ptr<const Effects::ShotEffects> blastlessEffects;
         // On the third-person model, and on the first-person one through the shooter's own eyes.
         ShotSockets sockets, ownSockets;
         std::vector<SocketRow> moreRows, ownMoreRows;

@@ -1360,7 +1360,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             static void RequestEffectsOf(const ShotStyle& mode, GameFiles::Priority priority) {
-                for (const auto& effects : {mode.effects, mode.ownEffects, mode.ultimateEffects, mode.ownUltimateEffects})
+                for (const auto& effects : {mode.effects, mode.ownEffects, mode.ultimateEffects, mode.ownUltimateEffects, mode.blastlessEffects})
                     if (effects) Effects::Request(*effects, priority);
                 for (const auto* rows : {&mode.moreRows, &mode.ownMoreRows})
                     for (const auto& row : *rows)

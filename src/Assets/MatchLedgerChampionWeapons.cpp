@@ -592,6 +592,20 @@ namespace MatchLedger::ChampionAssets::Detail {
         return {std::clamp(static_cast<int>(NumberIn(burst, "m_nbursttotalshots", 1)), 1, MostInBurst), NumberIn(device, "m_fburstspreadhalfangledeg", 0)};
     }
 
+    // The talents that take all of its radius, in table units, off a weapon's explosion.
+    std::vector<int> BlastlessTalents(const Call& call, int deviceId, float radius) {
+        constexpr int RadiusProperty = 6, Subtract = 70;
+        std::vector<int> talents;
+        for (const Json& device : RowsWith(call, "DATA_SET_DEVICES", "REF_DEVICE_ID", deviceId))
+            for (const auto& mode : device.value("DATA_SET_DEVICE_MODES", Json::array()))
+                for (const auto& link : mode.value("DATA_SET_DEVICE_MODE_EFFECT_GROUPS", Json::array())) {
+                    const Json group = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", IntOf(link, "EFFECT_GROUP_ID"));
+                    for (const auto& effect : group.is_object() ? group.value("DATA_SET_EFFECTS", Json::array()) : Json::array())
+                        if (IntOf(effect, "PROP_ID") == RadiusProperty && IntOf(effect, "CALC_METHOD_VALUE_ID") == Subtract && FloatOf(effect, "BASE_VALUE") >= radius) talents.push_back(IntOf(device, "DEVICE_ID"));
+                }
+        return talents;
+    }
+
     // A champion's held weapon, and the slot value its list gives a device of theirs.
 
     bool AssemblyNamesSlot(const Call& call, int assembly, int slotValue) {
@@ -738,6 +752,11 @@ namespace MatchLedger::ChampionAssets::Detail {
                     style.ultimateEffects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks, true).effects;
                     if (hasOwn) style.ownUltimateEffects = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks, true).effects;
                 }
+                if (!style.blastlessTalents.empty()) {
+                    classRows.plainImpacts = true;
+                    classRows.radius = 0;
+                    style.blastlessEffects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks).effects;
+                }
                 if (healingArrows && !flies) {
                     style.tracerFromHealed = true;
                     style.sockets.tracer = style.ownSockets.tracer = FiringSocket;
@@ -815,8 +834,10 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!(style.ballistics.speed > 0)) style.ballistics.speed = GroundRunnerSpeed;
                 // Ash's and Willo's shots without a damage radius take their _B impacts and don't go off at their range.
                 ProjectileRows classRows;
-                classRows.plainImpacts = (OfClass(projectileClass, "tgproj_flakrocket") || OfClass(projectileClass, "tgproj_willoinhand")) && !(style.ballistics.radius > 0);
+                const bool plainWithoutBlast = OfClass(projectileClass, "tgproj_flakrocket") || OfClass(projectileClass, "tgproj_willoinhand");
+                classRows.plainImpacts = plainWithoutBlast && !(style.ballistics.radius > 0);
                 if (classRows.plainImpacts) style.ballistics.explodesAtRange = false;
+                if (plainWithoutBlast && !classRows.plainImpacts) style.blastlessTalents = BlastlessTalents(call, deviceId, style.ballistics.radius / UnitsPerTableUnit);
                 classRows.genericFlies = OfClass(projectileClass, "tgproj_furiaq");
                 classRows.genericMarks = OfClass(projectileClass, "tgproj_extracolliders");
                 classRows.setOff = style.ballistics.becomes != 0;

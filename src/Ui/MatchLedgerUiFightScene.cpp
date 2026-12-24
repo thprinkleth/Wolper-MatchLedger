@@ -875,6 +875,13 @@ namespace MatchLedger::Ui::Detail {
             return !talent.empty() && talent.front().device == (*effects).*which;
         }
 
+        // Whether the shooter's projectiles go off without a blast, by the talent they hold.
+        bool LosesBlast(const Snapshot& s, std::uint8_t shooter, const ChampionAssets::ShotStyle& style) {
+            if (!style.blastlessEffects) return false;
+            const auto held = HeldLoadouts(s.streams->Of(shooter).loadout.View());
+            return !held.empty() && std::ranges::find(style.blastlessTalents, held.back().talent) != style.blastlessTalents.end();
+        }
+
         constexpr double EffectTailSeconds = 2.5;
 
         // What a shot plays on the weapon in the watched player's hands.
@@ -1839,10 +1846,12 @@ namespace MatchLedger::Ui::Detail {
             const ChampionAssets::ShotStyle& style = shot.style;
             const ShotFlight::Flight& flight = *shot.flight;
             if (flight.end == ShotFlight::End::Placed) return; // TakePieces shows it from there on.
-            const bool goesOff = flight.end != ShotFlight::End::Range || style.ballistics.explodesAtRange;
+            const bool blastless = LosesBlast(s, shot.slot, style);
+            const Effects::ShotEffects* const effects = blastless ? style.blastlessEffects.get() : shot.effects;
+            const bool goesOff = flight.end != ShotFlight::End::Range || (style.ballistics.explodesAtRange && !blastless);
             const bool sticks = style.ballistics.sticksFor > 0;
             const Effects::Vec3 ahead = EffectVector(WayInFlight(flight, shot.ends, shot.launch, sticks));
-            const auto shows = [&shot](Effects::Role role) { return shot.effects && !shot.effects->Of(role).empty(); };
+            const auto shows = [effects](Effects::Role role) { return effects && !effects->Of(role).empty(); };
             Effects::Placement stopped;
             stopped.relation = shot.relation;
             stopped.seed = shot.seed ^ 0x51ed270bu;
@@ -1853,7 +1862,7 @@ namespace MatchLedger::Ui::Detail {
             const bool justBounced = style.grenade && LastTouched(flight, shot.ends);
             if (flight.detonated && shows(Effects::Role::Detonated)) {
                 stopped.forward = style.ballistics.setOffBySlot ? Effects::Vec3{flight.normal[0], flight.normal[1], flight.normal[2]} : ahead;
-                PlaceEffects(shot.effects, Effects::Role::Detonated, stopped, out);
+                PlaceEffects(effects, Effects::Role::Detonated, stopped, out);
                 return;
             }
             Effects::Role role = Effects::Role::Impact;
@@ -1866,14 +1875,14 @@ namespace MatchLedger::Ui::Detail {
             }
             if (sticks) stopped.forward = ahead;
             if (role != Effects::Role::Fizzle && shows(Effects::Role::TalentBurst) && TookTalent(s, shot.thrower, shot.slot, &ChampionAssets::AbilityEffects::burstTalent)) role = Effects::Role::TalentBurst;
-            PlaceEffects(shot.effects, role, stopped, out);
+            PlaceEffects(effects, role, stopped, out);
             if (role == Effects::Role::Hit || role == Effects::Role::Impact) {
                 stopped.forward = ahead;
-                PlaceEffects(shot.effects, Effects::Role::Extra, stopped, out);
+                PlaceEffects(effects, Effects::Role::Extra, stopped, out);
             }
             if (goesOff && shows(Effects::Role::Blast) && TookTalent(s, shot.thrower, shot.slot, &ChampionAssets::AbilityEffects::blastTalent)) {
                 stopped.forward = {flight.normal[0], flight.normal[1], flight.normal[2]};
-                PlaceEffects(shot.effects, Effects::Role::Blast, stopped, out);
+                PlaceEffects(effects, Effects::Role::Blast, stopped, out);
             }
         }
 
@@ -2285,7 +2294,7 @@ namespace MatchLedger::Ui::Detail {
 
             // `hit` is at the moment the projectile was fired.
             void Stopped(MapHit hit, const ShotFlight::Flight& flight, const ChampionAssets::ShotStyle& flown, const Position& launch, const Position& eyes) {
-                const auto& effects = flown.effects;
+                const auto& effects = LosesBlast(s, shooter, flown) ? flown.blastlessEffects : flown.effects;
                 if (!LeavesMarks(effects) || flight.end == ShotFlight::End::Range || flight.end == ShotFlight::End::Placed) return;
                 const bool setOff = flight.detonated && flown.ballistics.setOffBySlot;
                 if (flight.detonated && !setOff && !effects->Of(Effects::Role::Detonated).empty()) return;
