@@ -2946,6 +2946,10 @@ namespace MatchLedger::Ui::Detail {
                     abilityEffects.push_back(effect.placed);
             abilityEffects.insert(abilityEffects.end(), effects->kill.systems.begin(), effects->kill.systems.end());
             ChampionAssets::RequestOverlay(effects->kill.overlay.everyone);
+            if (!state.shapes.empty())
+                for (const auto& bursts : effects->polymorphs)
+                    for (const auto& systems : {std::span(bursts.begins), std::span(bursts.ends)})
+                        abilityEffects.insert(abilityEffects.end(), systems.begin(), systems.end());
             abilityEffects.push_back(effects->healed);
             for (const auto& list : effects->firstPerson)
                 for (const auto& effect : list)
@@ -3205,6 +3209,30 @@ namespace MatchLedger::Ui::Detail {
                     });
                 }
             }
+        }
+
+        // What a player bursts in where they stand as a polymorph begins and as it ends.
+        void PlacePolymorphBursts(const Snapshot& s, const FightPose::Track& track, const Player& player, int viewersTeam, FightPicture& picture, bool mayLoad) {
+            constexpr double LongestBurst = 3;
+            const bool watched = player.id == picture.watching;
+            const double shownAt = picture.clock - (watched ? 0 : picture.othersEarlier);
+            const auto change = FightPose::LastPolymorphChange(track, shownAt, LongestBurst);
+            // Killed by a polymorph's own bite, nothing is left to burst.
+            if (!change || (track.fall && track.fall->death == FightPose::Death::Eaten)) return;
+            const float at = change->to ? change->at : std::nextafter(change->at, 0.0f);
+            const auto polymorph = FightPose::PolymorphAt(track, at);
+            const auto body = ShownBodyAt(track, at, watched);
+            if (!polymorph || !body) return;
+            const Player* by = PolymorphedBy(s, player, polymorph->began);
+            const auto look = LookOf(by ? *by : player);
+            if (mayLoad) ChampionAssets::RequestAbilityEffects(look);
+            const auto effects = ChampionAssets::ReadAbilityEffects(look);
+            if (!effects) return;
+            const auto& bursts = change->to ? effects->polymorphs[change->to - 1].begins : effects->polymorphs[change->from - 1].ends;
+            if (mayLoad) Effects::Request(bursts);
+            const auto seed = static_cast<std::uint32_t>(player.id) * 2654435761u ^ static_cast<std::uint32_t>(change->at * 1000) ^ 0x8000u;
+            const auto relation = watched ? Effects::Relation::Owner : player.team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
+            AddEffects(bursts, {EffectVector(body->at), Facing(body->yaw, 0)}, static_cast<float>(shownAt - change->at), Effects::PlaysOut, 1, seed, relation, picture.effects);
         }
 
         struct StealthSight {
@@ -4057,6 +4085,10 @@ namespace MatchLedger::Ui::Detail {
         picture.effects.insert(picture.effects.end(), pawnEffects.begin(), pawnEffects.end());
         MapEffects::Place(s.map, picture.camera, clock, GateChangesOf(s), viewersTeam, mayLoad, picture.effects);
         PlaceDeathEffects(s, dead, viewersTeam, picture, mayLoad);
+        for (const auto& [id, track] : tracks) {
+            const auto fallen = dead.find(id);
+            if (const Player& player = KnownPlayer(s, id); !HiddenWhileFightRuns(s, fight, player)) PlacePolymorphBursts(s, fallen == dead.end() ? track : fallen->second, player, viewersTeam, picture, mayLoad);
+        }
         if (picture.hands) PlaceHandEffects(s, *viewer, tracks, fired.onHands, picture, mayLoad);
         if (viewer && !picture.watchedDead) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
         TakePieces(s, fight, tracks, dead, picture, viewersTeam, outlines, mayLoad, notLoaded);

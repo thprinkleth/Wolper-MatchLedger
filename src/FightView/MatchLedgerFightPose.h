@@ -189,6 +189,15 @@ namespace MatchLedger::FightPose {
     };
 
     std::optional<Polymorph> PolymorphAt(const Track& track, double time);
+
+    // A polymorph beginning or ending, as EPolymorphType: 0 for themselves. A kill ends one too.
+    struct PolymorphChange {
+        float at = 0;
+        std::uint32_t from = 0, to = 0;
+    };
+
+    // The last one within so many seconds before a moment.
+    std::optional<PolymorphChange> LastPolymorphChange(const Track& track, double time, double within);
     // A polymorphed player as that assembly's model (ChampionAssets::AssemblyLook): it stands, runs and jumps on its own
     // clips where the player goes, after the clip its tree plays once as it appears.
     Stand ChoosePolymorphed(const ChampionAssets::Model& shape, const Track& track, int player, double time, float yaw);

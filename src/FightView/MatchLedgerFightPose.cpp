@@ -1797,6 +1797,19 @@ namespace MatchLedger::FightPose {
         return Polymorph{Assemblies[kind], first->at};
     }
 
+    std::optional<PolymorphChange> LastPolymorphChange(const Track& track, double time, double within) {
+        const auto kindOf = [](const TrackRecord& point) { return (point.flags >> TrackPolymorphShift) & TrackPolymorphMask; };
+        const TrackRecord* point = PointAt(track, time);
+        if (!point) return std::nullopt;
+        if (track.fall && time >= track.fall->killedAt && kindOf(*point)) {
+            if (time - track.fall->killedAt > within) return std::nullopt;
+            return PolymorphChange{static_cast<float>(track.fall->killedAt), kindOf(*point), 0};
+        }
+        for (; point > track.points.data() && time - point->at <= within; --point)
+            if (kindOf(*point) != kindOf(point[-1]) && point->at - point[-1].at <= LongestTrackGap) return PolymorphChange{point->at, kindOf(point[-1]), kindOf(*point)};
+        return std::nullopt;
+    }
+
     Stand ChoosePolymorphed(const ChampionAssets::Model& shape, const Track& track, int player, double time, float yaw) {
         constexpr int DifferentIds = 97;
         constexpr float IdleOffsetPerId = 0.37f;

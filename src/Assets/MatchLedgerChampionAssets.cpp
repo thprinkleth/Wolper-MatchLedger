@@ -1840,6 +1840,8 @@ namespace MatchLedger::ChampionAssets {
                 }
                 found.kill = ReadKillLook(call, look);
                 found.diesPlainly = pawnClass == "tgpawn_lazarus";
+                const auto burstOf = [&](int fx) { return SystemsOfEffect(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, fx))); };
+                found.polymorphs = {{{burstOf(6675), burstOf(6674)}, {burstOf(10450), burstOf(10450)}}};
                 return found;
             }
 

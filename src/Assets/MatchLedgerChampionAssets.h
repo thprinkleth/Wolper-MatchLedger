@@ -825,6 +825,11 @@ namespace MatchLedger::ChampionAssets {
         float hiddenAfter = 0; // Seconds. 0 for a skin whose kills die as usual.
     };
 
+    // What bursts where a player stands as a polymorph begins and as it ends.
+    struct PolymorphBursts {
+        std::vector<Effects::Placed> begins, ends;
+    };
+
     struct AbilityEffects {
         // By ability as ChampionMoves::AbilityChains: alternate fire, Q, F and ultimate.
         std::array<std::vector<AbilityEffect>, ChampionMoves::AbilitySlots> bySlot;
@@ -849,6 +854,8 @@ namespace MatchLedger::ChampionAssets {
         std::vector<AbilityEffect> takeHit, died;
         KillLook kill;
         bool diesPlainly = false; // No weapon skin's kill shows on them (TgPawn_Lazarus.GetDamageTypeOverride).
+        // By EPolymorphType less one, as the skins of whose polymorph it is have them (ATgPawn::PlayPolymorphEffects).
+        std::array<PolymorphBursts, 2> polymorphs;
         // After showing a hit, the next hit this champion lands shows on its target only this many seconds later
         // (c_fNextTakeHitDisplayDelay: Ruckus 0.1).
         float takeHitDelay = 0.25f;
