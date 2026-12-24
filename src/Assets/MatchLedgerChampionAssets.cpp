@@ -30,7 +30,16 @@ namespace MatchLedger::ChampionAssets {
     namespace {
         using namespace Detail;
 
-        ChampionModel::ShadingOf ShadingFrom(const std::string& packagePath) {
+        // Where a mesh's materials are read: beside it, but for one whose package holds none of what it is dressed in.
+        std::filesystem::path MaterialPackage(const Found& mesh) {
+            const std::string* package = &mesh.package;
+            if (std::none_of(mesh.dressedIn.begin(), mesh.dressedIn.end(), [&mesh](const auto& worn) { return worn.package == mesh.package; }))
+                for (const auto& worn : mesh.dressedIn)
+                    if (!worn.package.empty()) package = &worn.package;
+            return std::filesystem::path(std::u8string(package->begin(), package->end()));
+        }
+
+        ChampionModel::ShadingOf ShadingFrom(const Found& mesh) {
             struct Instances {
                 GamePackage::Package package;
                 std::map<std::string, std::size_t> byPath;
@@ -38,7 +47,7 @@ namespace MatchLedger::ChampionAssets {
             };
 
             const auto instances = std::make_shared<Instances>();
-            if (!instances->package.Open(std::filesystem::path(std::u8string(packagePath.begin(), packagePath.end())))) return {};
+            if (!instances->package.Open(MaterialPackage(mesh))) return {};
             const auto& exports = instances->package.exports;
             for (std::size_t i = 0; i < exports.size(); ++i)
                 if (instances->package.ClassName(exports[i]).starts_with("materialinstance")) instances->byPath.emplace(Lower(instances->package.ObjectPath(exports[i])), i);
@@ -96,14 +105,13 @@ namespace MatchLedger::ChampionAssets {
             if (onDemand)
                 for (const auto& [slot, drawnIn] : onDemand->drawnIn)
                     if (!drawnIn.empty()) materials.push_back(drawnIn);
-            ChampionLook::Fetch(call, std::filesystem::path(std::u8string(mesh.package.begin(), mesh.package.end())), materials, materialQuality);
+            ChampionLook::Fetch(call, MaterialPackage(mesh), materials, materialQuality);
         }
 
         // onDemand for a model whose on-demand sections are drawn in an effect's see-through material.
         // loadedEarlier is ChampionLook::Read's, a path as the tool gives it or none.
-        ChampionModel::LookOf LookFrom(const std::string& packagePath, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool onDemand = false, const std::string& loadedEarlier = {}) {
-            const auto pathOf = [](const std::string& text) { return std::filesystem::path(std::u8string(text.begin(), text.end())); };
-            return [path = pathOf(packagePath), earlier = pathOf(loadedEarlier), sizing, materialQuality, skyLight, onDemand](std::span<const std::string> materials) { return ChampionLook::Read(path, materials, sizing, materialQuality, skyLight, onDemand, onDemand, earlier); };
+        ChampionModel::LookOf LookFrom(const Found& mesh, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool onDemand = false, const std::string& loadedEarlier = {}) {
+            return [path = MaterialPackage(mesh), earlier = std::filesystem::path(std::u8string(loadedEarlier.begin(), loadedEarlier.end())), sizing, materialQuality, skyLight, onDemand](std::span<const std::string> materials) { return ChampionLook::Read(path, materials, sizing, materialQuality, skyLight, onDemand, onDemand, earlier); };
         }
 
         // The mesh file's own images are uncompressed, kept in memory beside the game's, and only drawn where the game's look
@@ -116,7 +124,7 @@ namespace MatchLedger::ChampionAssets {
             const std::array<int, 2> levels = preferredLod == 0 ? std::array<int, 2>{0, ModestLevelOfDetail} : std::array<int, 2>{preferredLod, 0};
             const unsigned imageSize = (std::min)(textureSize, LargestMeshImage);
             for (const int level : levels) {
-                auto reply = call("mesh.preview", {{"path", mesh.package}, {"index", mesh.index}, {"lod", level}, {"textures", true}, {"textureSize", static_cast<int>(imageSize)}, {"skin", true}});
+                auto reply = call("mesh.preview", {{"path", mesh.package}, {"index", mesh.index}, {"lod", level}, {"textures", true}, {"textureSize", static_cast<int>(imageSize)}, {"skin", true}, {"materials", MaterialsOf(mesh)}});
                 if (reply.error.empty() && !reply.payloads.empty()) return std::move(reply.payloads[0]);
                 error = reply.error;
             }
@@ -125,7 +133,7 @@ namespace MatchLedger::ChampionAssets {
 
         std::vector<std::uint8_t> ReadHandMesh(const Call& call, const Found& mesh, unsigned textureSize) {
             const unsigned imageSize = (std::min)(textureSize, LargestHandMeshImage);
-            auto reply = call("mesh.preview", {{"path", mesh.package}, {"index", mesh.index}, {"lod", 0}, {"textures", true}, {"textureSize", static_cast<int>(imageSize)}, {"skin", true}});
+            auto reply = call("mesh.preview", {{"path", mesh.package}, {"index", mesh.index}, {"lod", 0}, {"textures", true}, {"textureSize", static_cast<int>(imageSize)}, {"skin", true}, {"materials", MaterialsOf(mesh)}});
             if (!reply.error.empty()) throw std::runtime_error(reply.error);
             if (reply.payloads.empty()) throw std::runtime_error("The mesh came back empty.");
             return std::move(reply.payloads[0]);
@@ -723,7 +731,7 @@ namespace MatchLedger::ChampionAssets {
                 bool resting = false; // A body with no clips to read, which stands at rest.
                 // A deployable's assembly, whose materials can be named for first person (Mal'Damba's serpent wears its weapon's).
                 bool assembly = false;
-                std::string arrival; // An assembly's, as ReadArrival gives it.
+                std::string arrival;                            // An assembly's, as ReadArrival gives it.
                 std::pair<std::string, std::string> lobbyClips; // A lobby look's, as ReadLobbyClips gives them.
                 // A lobby look's: the packages of the body and the weapon worn in a match, where a mod changed them.
                 std::string matchBody;
@@ -817,14 +825,15 @@ namespace MatchLedger::ChampionAssets {
                     const Quality::TextureSizing& imageSize = files.limits.textures;
                     const int quality = files.limits.materialQuality;
                     const bool skyLight = files.limits.skyLight;
-                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, imageSize, quality, skyLight, false, files.matchBody)); });
+                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh), LookFrom(files.mesh, imageSize, quality, skyLight, false, files.matchBody)); });
                     try {
-                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(files.weapon->package), LookFrom(files.weapon->package, imageSize, quality, skyLight, false, files.matchWeapon)); });
+                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(*files.weapon), LookFrom(*files.weapon, imageSize, quality, skyLight, false, files.matchWeapon)); });
                     } catch (const std::exception&) {
                         files.weapon.reset();
                     }
                     const auto bakeClips = [&](bool lastTry) {
-                        return Shared(clips_, std::pair(files.mesh, files.weapon), generation, ClipsKept(files.mesh, files.weapon, files.limits), files.steady, [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets), lastTry ? std::move(files.weaponClips) : files.weaponClips); });
+                        return Shared(clips_, std::pair(files.mesh, files.weapon), generation, ClipsKept(files.mesh, files.weapon, files.limits), files.steady,
+                                      [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets), lastTry ? std::move(files.weaponClips) : files.weaponClips); });
                     };
                     try {
                         model.clips = bakeClips(!model.weapon);
@@ -838,7 +847,7 @@ namespace MatchLedger::ChampionAssets {
                     if (files.ultMesh && files.ultSet) {
                         try {
                             Model::UltimateForm ult;
-                            ult.body = Shared(bodies_, *files.ultMesh, generation, BodyKept(*files.ultMesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.ultBody), ChampionModel::MeshKind::Body, ShadingFrom(files.ultMesh->package), LookFrom(files.ultMesh->package, imageSize, quality, skyLight)); });
+                            ult.body = Shared(bodies_, *files.ultMesh, generation, BodyKept(*files.ultMesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.ultBody), ChampionModel::MeshKind::Body, ShadingFrom(*files.ultMesh), LookFrom(*files.ultMesh, imageSize, quality, skyLight)); });
                             ult.clips = Shared(clips_, std::pair(*files.ultMesh, std::optional<Found>{}), generation, ClipsKept(*files.ultMesh, std::nullopt, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.ultClips), *ult.body, nullptr, ChampionModel::Viewpoint::ThirdPerson); });
                             ult.intro = ult.clips->Find("intro");
                             ult.loop = ult.clips->Find("run_f");
@@ -1161,10 +1170,10 @@ namespace MatchLedger::ChampionAssets {
                 const int plain = MountAssemblyOf(call, bot);
                 int worn = WornAssembly(call, plain, mountSkin);
                 Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", worn);
-                auto mesh = assembly.is_object() ? FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh") : std::nullopt;
+                auto mesh = assembly.is_object() ? FindDressedMesh(call, assembly) : std::nullopt;
                 if (!mesh && worn != plain) {
                     assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", plain);
-                    mesh = assembly.is_object() ? FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh") : std::nullopt;
+                    mesh = assembly.is_object() ? FindDressedMesh(call, assembly) : std::nullopt;
                 }
                 const Json sets = assembly.is_object() ? assembly.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array()) : Json::array();
                 const auto set = sets.empty() ? std::nullopt : FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
@@ -1229,7 +1238,7 @@ namespace MatchLedger::ChampionAssets {
 
             std::shared_ptr<const Mount> BakeMount(const Look& look, MountFiles& files, const Model& model, unsigned generation) {
                 Mount& mount = *files.mount;
-                mount.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), ChampionModel::MeshKind::Body, ShadingFrom(files.mesh.package), LookFrom(files.mesh.package, files.limits.textures, files.limits.materialQuality, files.limits.skyLight)); });
+                mount.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), ChampionModel::MeshKind::Body, ShadingFrom(files.mesh), LookFrom(files.mesh, files.limits.textures, files.limits.materialQuality, files.limits.skyLight)); });
                 mount.clips = Shared(mountClips_, std::pair(files.set, files.mesh), generation, MountClipsKept(files.set, files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clips), *mount.body, nullptr, ChampionModel::Viewpoint::ThirdPerson, std::span(&files.seat, 1)); });
                 mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get()); });
                 mount.moves = ChampionMoves::FindMountRide(*mount.clips, mount.kind == MountKind::Seat);
@@ -1548,7 +1557,7 @@ namespace MatchLedger::ChampionAssets {
                 // The third-person clips are exported against the worn body, whose joints the sockets are put in terms of.
                 const auto bodyMesh = FindWornMesh(call, IntOf(bot, "BODY_ASM_ID"), look.skin);
                 std::array<ScriptedGroupSets, ChampionMoves::AbilitySlots> scripted;
-                std::array<std::string, ChampionMoves::AbilitySlots> forms; // Lowercase.
+                std::array<std::string, ChampionMoves::AbilitySlots> forms;   // Lowercase.
                 std::array<float, ChampionMoves::AbilitySlots> firstRanges{}; // Engine units, of each ability's first fire mode.
                 constexpr int RangeProperty = 5;
                 constexpr float UnitsPerTableUnit = 16;
@@ -2096,7 +2105,8 @@ namespace MatchLedger::ChampionAssets {
             // A deployable's skinned assembly with its anim set's clips, at the assembly's scale, its origin at its feet.
             ModelFiles ReadAssemblyModelFiles(const Call& call, int id, unsigned generation, const Limits& limits) {
                 const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", id);
-                const auto mesh = assembly.is_object() ? FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh") : std::nullopt;
+                // One dressed in an effect's material is drawn in it by an overlay (PieceLook::overlay) alone.
+                const auto mesh = !assembly.is_object() ? std::nullopt : DressedInEffect(call, assembly) ? FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh") : FindDressedMesh(call, assembly);
                 const Json sets = assembly.is_object() ? assembly.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array()) : Json::array();
                 const auto set = sets.empty() ? std::nullopt : FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
                 if (!mesh || !set) throw std::runtime_error("This model has no clips.");
@@ -2224,7 +2234,7 @@ namespace MatchLedger::ChampionAssets {
             // A bot with no skeleton of its own whose body is still a skeletal mesh, as the payload: that body at rest.
             ModelFiles ReadRestingModelFiles(const Call& call, const Json& bot, unsigned generation, const Limits& limits) {
                 const Json body = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(bot, "BODY_ASM_ID"));
-                const auto mesh = body.is_object() ? FindResource(call, IntOf(body, "MESH_RES_ID"), "SkeletalMesh") : std::nullopt;
+                const auto mesh = body.is_object() ? FindDressedMesh(call, body) : std::nullopt;
                 if (!mesh) throw std::runtime_error("This champion has no skeleton.");
                 ModelFiles files;
                 files.model = std::make_shared<Model>();
@@ -2384,7 +2394,7 @@ namespace MatchLedger::ChampionAssets {
             std::shared_ptr<const Hands> BakeHands(HandFiles& files, unsigned generation, const Limits& limits) {
                 Hands& hands = *files.hands;
                 const auto bake = [&](const Found& mesh, std::vector<std::uint8_t>& file, const std::optional<ChampionModel::ShownOnDemand>& onDemand) {
-                    const auto read = [&] { return ChampionModel::BakeMesh(std::move(file), ChampionModel::MeshKind::Weapon, ShadingFrom(mesh.package), LookFrom(mesh.package, files.textures, files.materialQuality, files.skyLight, onDemand.has_value()), onDemand); };
+                    const auto read = [&] { return ChampionModel::BakeMesh(std::move(file), ChampionModel::MeshKind::Weapon, ShadingFrom(mesh), LookFrom(mesh, files.textures, files.materialQuality, files.skyLight, onDemand.has_value()), onDemand); };
                     return onDemand ? read() : Shared(handBodies_, mesh, generation, HandBodyKept(mesh, limits), files.steady, read);
                 };
                 hands.arms = bake(files.arms ? *files.arms : files.held, files.armsFile, files.arms ? std::nullopt : files.onDemand);
@@ -2473,7 +2483,7 @@ namespace MatchLedger::ChampionAssets {
             std::map<Found, std::shared_ptr<const ChampionModel::Body>> bodies_; // Weapons too.
             std::map<std::pair<Found, std::optional<Found>>, std::shared_ptr<const ChampionModel::Clips>> clips_;
             std::map<WeaponKey, std::shared_ptr<const std::vector<ShotStyle>>> weapons_; // Null while being read.
-            std::set<std::string> readAhead_;                                    // Keys of reads asked for only ahead of need, and of weapons whose effects wait too.
+            std::set<std::string> readAhead_;                                            // Keys of reads asked for only ahead of need, and of weapons whose effects wait too.
             std::map<Look, LoadedHands> hands_;
             std::map<Look, std::shared_ptr<const AbilityEffects>> abilityEffects_; // Null while being read.
             std::map<int, StatusLook> statusLooks_;
@@ -2500,16 +2510,16 @@ namespace MatchLedger::ChampionAssets {
             std::map<std::string, SetupGroups> setupGroups_;
             std::optional<ScriptIndex> scriptIndex_; // Set once under readsMutex_, then only read.
             bool scriptIndexRead_ = false;
-            ClassCache classes_;                                                                        // By projectile or device form class resource, under readsMutex_.
-            std::map<std::pair<int, int>, std::shared_ptr<const ProjectileMesh>> projectiles_;          // By row and worn assembly, null while being read.
-            std::map<int, std::shared_ptr<const ProjectileMesh>> chains_;                               // By assembly, null while being read.
-            std::map<Look, WornBody> wornBodies_;                                                       // Once the look's model is ready.
-            std::map<std::pair<Look, int>, std::shared_ptr<const Emote>> emotes_;                       // By look and emote item, null while being read.
+            ClassCache classes_;                                                               // By projectile or device form class resource, under readsMutex_.
+            std::map<std::pair<int, int>, std::shared_ptr<const ProjectileMesh>> projectiles_; // By row and worn assembly, null while being read.
+            std::map<int, std::shared_ptr<const ProjectileMesh>> chains_;                      // By assembly, null while being read.
+            std::map<Look, WornBody> wornBodies_;                                              // Once the look's model is ready.
+            std::map<std::pair<Look, int>, std::shared_ptr<const Emote>> emotes_;              // By look and emote item, null while being read.
             std::map<Look, MatchIntro> matchIntros_;
             std::map<std::pair<Look, int>, std::shared_ptr<const Mount>> mounts_;                       // By look and mount skin, null while being read and when there is none.
             std::map<std::pair<Found, Found>, std::shared_ptr<const ChampionModel::Clips>> mountClips_; // By clip set and mesh.
             std::map<std::pair<Look, MountKind>, std::shared_ptr<const ChampionModel::Clips>> riderClips_;
-            std::map<WornPiece, std::shared_ptr<const PieceLook>> deployables_, pets_; // Null while being read.
+            std::map<WornPiece, std::shared_ptr<const PieceLook>> deployables_, pets_;     // Null while being read.
             std::map<std::pair<int, int>, std::shared_ptr<const WallPillar>> wallPillars_; // By assembly and skin, null while being read.
         };
 
@@ -2647,7 +2657,6 @@ namespace MatchLedger::ChampionAssets {
     MatchIntro ReadMatchIntro(const Look& look) {
         return Instance().ReadMatchIntro(look);
     }
-
 
     void RequestMount(const Look& look, int mountSkin, GameFiles::Priority priority) {
         Instance().RequestMount(look, mountSkin, priority);

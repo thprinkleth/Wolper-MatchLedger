@@ -27,8 +27,7 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     std::optional<Found> FindMesh(const Call& call, int assembly) {
         const Json row = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", assembly);
-        if (row.is_null()) return std::nullopt;
-        return FindResource(call, IntOf(row, "MESH_RES_ID"), "SkeletalMesh");
+        return row.is_null() ? std::nullopt : FindDressedMesh(call, row);
     }
 
     // The assembly a skin swaps one for, or the same one.
@@ -566,8 +565,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         for (const auto& [own, calls] : groupCalls) {
             std::vector<HelperCall> from;
             // RecoverDeviceState only puts back what the events did, for a client that missed them.
-            if (const auto found = callers.find(own); found != callers.end())
-                std::copy_if(found->second.begin(), found->second.end(), std::back_inserter(from), [](const HelperCall& each) { return each.caller != "recoverdevicestate"; });
+            if (const auto found = callers.find(own); found != callers.end()) std::copy_if(found->second.begin(), found->second.end(), std::back_inserter(from), [](const HelperCall& each) { return each.caller != "recoverdevicestate"; });
             if (from.empty() || std::any_of(from.begin(), from.end(), [](const HelperCall& each) { return each.passes == Passes::Constant; })) from = {{own, Passes::Anything}};
             for (const auto& groupCall : calls) {
                 auto& view = views[groupCall.view];

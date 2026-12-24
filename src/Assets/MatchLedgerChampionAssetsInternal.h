@@ -405,6 +405,10 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::string EffectGroupName(const Call& call, const Json& effect);
     std::vector<Effects::Placed> GroupSystems(const Call& call, const Json& assembly, std::string_view group, const std::map<int, int>& swaps = {});
     std::string ResourceName(const Call& call, int resource);
+    Found Dressed(const Call& call, Found mesh, const Json& assembly);
+    std::optional<Found> FindDressedMesh(const Call& call, const Json& assembly);
+    bool DressedInEffect(const Call& call, const Json& assembly);
+    Json MaterialsOf(const Found& mesh);
     OverlayMaterials MaterialVersions(const Call& call, int group, const std::string& own);
     OverlayMaterials Lowered(OverlayMaterials materials);
     std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special);

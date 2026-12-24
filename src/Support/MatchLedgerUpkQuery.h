@@ -76,8 +76,17 @@ namespace MatchLedger::UpkQuery {
     }
 
     struct Found {
+        struct Material {
+            std::string package;
+            int index = 0;
+
+            auto operator<=>(const Material&) const = default;
+        };
+
         std::string package;
         int index = 0;
+        // A mesh's: what it wears in place of its own materials, by slot. One with no package leaves its slot as it is.
+        std::vector<Material> dressedIn;
 
         auto operator<=>(const Found&) const = default;
     };

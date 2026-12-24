@@ -98,6 +98,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             files.scale *= FloatOf(assembly, "SCALE", 1);
             files.ownMesh = mesh.has_value();
             if (files.ownMesh) {
+                mesh = Dressed(call, std::move(*mesh), assembly);
                 files.scale *= ReadTreeScale(call, IntOf(assembly, "ANIM_TREE_RES_ID"));
                 files.turn = ReadProjectileTurn(call, assembly);
             }
@@ -123,7 +124,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (mesh) break;
         }
         if (!mesh) return std::nullopt;
-        auto reply = call("mesh.preview", {{"path", mesh->package}, {"index", mesh->index}, {"lod", 0}, {"textures", files.image.empty()}, {"textureSize", TextureSize}, {"skin", false}});
+        auto reply = call("mesh.preview", {{"path", mesh->package}, {"index", mesh->index}, {"lod", 0}, {"textures", files.image.empty()}, {"textureSize", TextureSize}, {"skin", false}, {"materials", MaterialsOf(*mesh)}});
         call("package.close", {{"path", mesh->package}});
         if (!reply.error.empty() || reply.payloads.empty()) return std::nullopt;
         files.mesh = std::move(reply.payloads[0]);
@@ -267,7 +268,7 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // In the mesh's own pose and space, as its component places it, so a recorded mesh place puts it where the game did.
     std::vector<std::uint8_t> ReadPieceMesh(const Call& call, const Found& mesh, bool textures) {
-        auto reply = call("mesh.preview", {{"path", mesh.package}, {"index", mesh.index}, {"lod", 0}, {"textures", textures}, {"textureSize", TextureSize}, {"skin", false}});
+        auto reply = call("mesh.preview", {{"path", mesh.package}, {"index", mesh.index}, {"lod", 0}, {"textures", textures}, {"textureSize", TextureSize}, {"skin", false}, {"materials", MaterialsOf(mesh)}});
         call("package.close", {{"path", mesh.package}});
         if (!reply.error.empty() || reply.payloads.empty()) return {};
         return std::move(reply.payloads[0]);
@@ -282,7 +283,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (!mesh) return std::nullopt;
         ProjectileFiles files;
         files.scale = FloatOf(row, "SCALE", 1);
-        files.mesh = ReadPieceMesh(call, *mesh, true);
+        files.mesh = ReadPieceMesh(call, Dressed(call, *mesh, row), true);
         if (files.mesh.empty()) return std::nullopt;
         return files;
     }
@@ -366,21 +367,14 @@ namespace MatchLedger::ChampionAssets::Detail {
     // The display groups a deployable's script turns on (TgDeployable), lowercase, each with the list of what shows then.
     using ShownGroups = std::map<std::string, std::vector<Effects::Placed> PieceLook::*, std::less<>>;
 
-    bool ShowsWhileStanding(std::vector<Effects::Placed> PieceLook::*list) {
+    bool ShowsWhileStanding(std::vector<Effects::Placed> PieceLook::* list) {
         return list == &PieceLook::always || list == &PieceLook::alive || list == &PieceLook::deployed;
     }
 
     // Those of a deployable's own mesh, with what its class's script does otherwise.
     ShownGroups GroupsOfClass(const std::string& name, std::span<const std::string> chain, bool hiddenAtEnd) {
         ShownGroups groups{
-            {"alwayson", &PieceLook::always},
-            {"whilealive", &PieceLook::alive},
-            {"onwhendeployed", &PieceLook::deployed},
-            {"deploying", &PieceLook::deploying},
-            {"deployablefizzle", &PieceLook::fading},
-            {"destroyed", &PieceLook::gone},
-            {"destroyedbykill", &PieceLook::killed},
-            {"destroyedbytimeout", &PieceLook::timedOut},
+            {"alwayson", &PieceLook::always}, {"whilealive", &PieceLook::alive}, {"onwhendeployed", &PieceLook::deployed}, {"deploying", &PieceLook::deploying}, {"deployablefizzle", &PieceLook::fading}, {"destroyed", &PieceLook::gone}, {"destroyedbykill", &PieceLook::killed}, {"destroyedbytimeout", &PieceLook::timedOut},
         };
         const auto isA = [chain](std::string_view parent) { return std::ranges::find(chain, parent) != chain.end(); };
         if (isA("tgdeploy_bomb") || isA("tgdeploy_explosion")) {
@@ -539,6 +533,70 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (materials.friendly.empty()) materials.friendly = own;
             if (materials.enemy.empty()) materials.enemy = own;
         }
+        return materials;
+    }
+
+    // An assembly's mesh in what it dresses it in (its material group), which is all that tells a skin's colours, a golden
+    // weapon or another mount from the one whose mesh it shares. The mesh is then its copy beside those materials where a
+    // package holds both, since the game's look of them is read from one package.
+    Found Dressed(const Call& call, Found mesh, const Json& assembly) {
+        std::map<int, std::string> names; // By slot.
+        if (const int group = IntOf(assembly, "MATERIAL_RES_GROUP_ID"))
+            for (const Json& version : RowsWith(call, "DATA_SET_MATERIAL_RESOURCES", "MATERIAL_RES_GROUP_ID", group))
+                if (IntOf(version, "MATERIAL_RES_TYPE_VALUE_ID") == FriendlyVersion) names.try_emplace(IntOf(version, "SORT_ORDER"), ResourceName(call, IntOf(version, "RES_ID")));
+
+        const auto copiesOf = [&call](const std::string& name) {
+            std::vector<Found> copies;
+            const auto reply = call("workspace.search", {{"query", name}});
+            for (const auto& hit : reply.error.empty() ? reply.result.value("results", Json::array()) : Json::array())
+                if (Lower(hit.at("object").get<std::string>()) == Lower(name)) copies.push_back({hit.at("path").get<std::string>(), hit.at("index").get<int>()});
+            return copies;
+        };
+        std::map<int, std::vector<Found>> copies;
+        bool beside = true;
+        for (const auto& [slot, name] : names) {
+            const auto first = UpkQuery::HitOf(call("workspace.search", {{"query", name}, {"exact", true}}), Lower(name));
+            if (!first) continue; // A few are listed before their files ship.
+            copies[slot] = {*first};
+            beside = beside && first->package == mesh.package;
+        }
+
+        const auto in = [](const std::vector<Found>& of, const std::string& package) { return std::find_if(of.begin(), of.end(), [&package](const Found& copy) { return copy.package == package; }); };
+        if (!beside) {
+            for (auto& [slot, all] : copies)
+                all = copiesOf(names[slot]);
+            const auto held = [&](const std::string& package) { return std::count_if(copies.begin(), copies.end(), [&](const auto& each) { return in(each.second, package) != each.second.end(); }); };
+            if (!GameFiles::ChangedByMod(mesh.package))
+                for (const Found& copy : copiesOf(ResourceName(call, IntOf(assembly, "MESH_RES_ID"))))
+                    if (held(copy.package) > held(mesh.package)) mesh = copy;
+        }
+        for (const auto& [slot, all] : copies) {
+            if (all.empty()) continue;
+            const auto own = in(all, mesh.package);
+            const Found& worn = own != all.end() ? *own : all.front();
+            if (mesh.dressedIn.size() <= static_cast<std::size_t>(slot)) mesh.dressedIn.resize(static_cast<std::size_t>(slot) + 1);
+            mesh.dressedIn[static_cast<std::size_t>(slot)] = {worn.package, worn.index};
+        }
+        return mesh;
+    }
+
+    // An assembly's skinned mesh as above.
+    std::optional<Found> FindDressedMesh(const Call& call, const Json& assembly) {
+        auto mesh = FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh");
+        return mesh ? std::optional(Dressed(call, std::move(*mesh), assembly)) : std::nullopt;
+    }
+
+    // Whether an assembly dresses its mesh in an effect's see-through material and not in other colours of its own.
+    bool DressedInEffect(const Call& call, const Json& assembly) {
+        const int group = IntOf(assembly, "MATERIAL_RES_GROUP_ID");
+        return group && !SolidMaterial(call, MaterialVersions(call, group, {}).friendly);
+    }
+
+    // As mesh.preview takes them.
+    Json MaterialsOf(const Found& mesh) {
+        Json materials = Json::array();
+        for (const auto& worn : mesh.dressedIn)
+            materials.push_back(worn.package.empty() ? Json() : Json{{"path", worn.package}, {"index", worn.index}});
         return materials;
     }
 
@@ -762,19 +820,19 @@ namespace MatchLedger::ChampionAssets::Detail {
             const Json left = wornAssembly(destroyed);
             if (left.is_object()) ReadGroupEffects(call, left, {{"alwayson", &PieceLook::fading}, {"deployablefizzle", &PieceLook::fading}}, swaps, look);
         }
-        // A creature of an effect's material, as Mal'Damba's serpent: its material group dresses its skinned mesh, which plays
-        // its tree's clips.
-        if (const int group = IntOf(assembly, "MATERIAL_RES_GROUP_ID"))
+        // A creature of an effect's material, as Mal'Damba's serpent, whose skinned mesh plays its tree's clips.
+        const bool ofEffect = DressedInEffect(call, assembly);
+        if (ofEffect)
             if (const auto [intro, loop] = ReadIntroAndLoop(call, assembly); !intro.empty() || !loop.empty()) {
                 look.animated = IntOf(assembly, "ASM_ID");
                 look.intro = intro;
                 look.loop = loop;
-                look.overlay = Lowered(MaterialVersions(call, group, {}));
+                look.overlay = Lowered(MaterialVersions(call, IntOf(assembly, "MATERIAL_RES_GROUP_ID"), {}));
                 return files;
             }
-        // One in its own materials whose tree plays clips of its own arrives, stands and falls apart on them, as Grohk's totem
+        // One in solid materials whose tree plays clips of its own arrives, stands and falls apart on them, as Grohk's totem
         // rises and Vivian's drones hover. Its mesh at rest stands in until the model is read.
-        if (!IntOf(assembly, "MATERIAL_RES_GROUP_ID"))
+        if (!ofEffect)
             if (const auto clips = ReadDeployedClips(call, assembly); !clips.intro.empty() || !clips.loop.empty()) {
                 look.animated = IntOf(assembly, "ASM_ID");
                 look.intro = clips.intro;
@@ -784,7 +842,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const std::string meshName = ResourceName(call, IntOf(assembly, "MESH_RES_ID"));
         if (!NamesNoMesh(meshName))
             if (const auto mesh = FindAnyMesh(call, meshName)) {
-                if (auto file = ReadPieceMesh(call, *mesh, true); !file.empty()) {
+                if (auto file = ReadPieceMesh(call, Dressed(call, *mesh, assembly), true); !file.empty()) {
                     const Json root = Glb::Open(std::vector<std::uint8_t>(file)).root;
                     if (InvisibleMaterial(root)) {
                         files.barrier = std::move(file);
@@ -834,7 +892,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         worn.skin = pet.skin;
         // The payload's team ring round it (PushObjective Prox Active), and a body-only pet's own glow, as Luna's.
         ReadGroupEffects(call, assembly, {{"alwayson", &PieceLook::always}}, SkinEffectSwaps(call, worn), look);
-        if (const auto mesh = FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh")) files.body = ReadPieceMesh(call, *mesh, true);
+        if (const auto mesh = FindDressedMesh(call, assembly)) files.body = ReadPieceMesh(call, *mesh, true);
         return files;
     }
 
@@ -922,7 +980,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         pillar.expired = GroupSystems(call, row, "generic2", swaps);
         const std::string meshName = ResourceName(call, IntOf(row, "MESH_RES_ID"));
         if (!NamesNoMesh(meshName))
-            if (const auto mesh = FindAnyMesh(call, meshName)) files.mesh = ReadPieceMesh(call, *mesh, true);
+            if (const auto mesh = FindAnyMesh(call, meshName)) files.mesh = ReadPieceMesh(call, Dressed(call, *mesh, row), true);
         return files;
     }
 
