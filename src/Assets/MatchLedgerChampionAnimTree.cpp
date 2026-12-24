@@ -2125,7 +2125,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         play.fitsDuration = FlagIn(Field(params, "bautoscalebyduration"), play.fitsDuration);
         play.untilStopped = FlagIn(Field(params, "bblendoutifstopped"), play.untilStopped);
         play.untilClipEnds = FlagIn(Field(params, "bblendoutonanimend"), play.untilClipEnds);
-        play.startsOnFire = !FlagIn(Field(params, "bblendinonstartfire"), true) && FlagIn(Field(params, "bblendinonfire"), false);
+        const bool startsOnStart = FlagIn(Field(params, "bblendinonstartfire"), true);
+        play.startsOnFire = !startsOnStart && FlagIn(Field(params, "bblendinonfire"), false);
+        play.needsAim = play.startsOnAim && !startsOnStart && !play.startsOnFire;
         play.rateScale = NumberIn(Field(params, "fautoscaledplayratemultiplier"), play.rateScale);
         const auto children = ChildrenOf(file, node);
         play.stands = slot < children.size() && children[slot].index >= 0 && children[slot].index == children.front().index;

@@ -61,7 +61,7 @@ namespace MatchLedger::FightPose::Detail {
         if (EquipPlayed(tree_, doings_, record) != equip) return false;
         if (play->startsOnFire) return IsFire(record) && !(doings_.ownGame && LetGoByStart(record, doings_.flash));
         if (play->startsOnAim && Is(record, EventCode::Targeting)) return AimedUseAt(doings_, equip, record.at).aimed == record.at;
-        return Is(record, EventCode::Start) || (play->startsOnBuildUp && Is(record, EventCode::BuildUp));
+        return (!play->needsAim && Is(record, EventCode::Start)) || (play->startsOnBuildUp && Is(record, EventCode::BuildUp));
     }
 
     bool SlotNode::SameNode(int child, int other) const {

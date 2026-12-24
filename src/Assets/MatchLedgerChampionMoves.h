@@ -347,6 +347,7 @@ namespace MatchLedger::ChampionMoves {
         bool startsOnFire = false;
         bool startsOnBuildUp = false;
         bool startsOnAim = false; // As the player takes aim (SlotNames::aims).
+        bool needsAim = false;    // And only then: Azaan slams his hammer without aiming, so his body goes on as it was.
         float rateScale = 1;
         // Over another slot's clip, by that slot's child: the seconds to blend in, and a bit for each whose play a start of
         // this one is ignored over.

@@ -1128,10 +1128,10 @@ namespace MatchLedger::FightPose {
             }
 
             // A slot aimed in first (AbilityClips::aims) plays its end from the device's start, however long that then goes on.
-            std::optional<AbilityPlay> AimedPlayAt(const ChampionMoves::AbilityClips& chain, const Doings& doings, float clock, int ability) {
+            std::optional<AbilityPlay> AimedPlayAt(const ChampionMoves::AbilityClips& chain, bool needsAim, const Doings& doings, float clock, int ability) {
                 const AimedUse use = AimedUseAt(doings, ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability)], clock);
                 AbilityPlay play;
-                play.started = (std::min)(use.aimed, use.started);
+                play.started = needsAim ? use.aimed : (std::min)(use.aimed, use.started);
                 if (play.started == FLT_MAX) return std::nullopt;
                 play.chain = chain;
                 play.use = {play.started, use.started < FLT_MAX ? use.started : use.letGo};
@@ -1183,7 +1183,7 @@ namespace MatchLedger::FightPose {
         }
 
         std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability) {
-            if (chain.aims && HasEvents(doings)) return AimedPlayAt(chain, doings, clock, ability);
+            if (chain.aims && HasEvents(doings)) return AimedPlayAt(chain, tree.abilities[static_cast<std::size_t>(ability)].needsAim, doings, clock, ability);
             const auto use = AbilityUse(tree, doings, points, index, clock, ability);
             if (!use) return std::nullopt;
             const auto stream = doings.abilities[static_cast<std::size_t>(ability)];
