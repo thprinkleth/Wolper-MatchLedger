@@ -694,7 +694,12 @@ namespace MatchLedger::Ui::Detail {
     // What whoever caused an effect wears, whose skins can swap how it shows (UTgEffectForm::GetSkinOverrideForFX): the
     // bearer's own for one that names nobody known, as most come from themselves.
     ChampionAssets::Look CauserLook(const Snapshot& s, const Player& bearer, const EffectRecord& entry);
+    // A little over the time between two reads of a player's statuses.
+    inline constexpr float StatusesReadApart = 0.25f;
+    // As their list was read. The timer is the one it was last given.
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
+    // From when they came to when they went, as far as what caused them and how long they last tell it.
+    std::vector<StatusSpan> StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock);
     // From when to when the statuses around the clock show their player from behind, each so much later.
     void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans);
     // Whether shots a device fired during a use of it, by what shows them (ShotsAt), show its rows of a role themselves

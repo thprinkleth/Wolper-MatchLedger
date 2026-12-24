@@ -1661,49 +1661,54 @@ namespace MatchLedger::Ui::Detail {
             AddEffects(marker->second, {EffectVector(*at)}, clock - use->start, use->end == FLT_MAX ? UntilItGoes : use->end - use->start, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ 0x7000u, relation, out);
         }
 
+        // Null for an effect that names nobody known.
+        const Player* CauserOf(const Snapshot& s, const EffectRecord& entry) {
+            // The players by their numbers, worked out again as a recording grows by a quarter.
+            static std::weak_ptr<const Streams> foundIn;
+            static std::size_t read = 0;
+            static std::array<int, 16> players{};
+            const auto numberOf = [](const EffectRecord& each) { return static_cast<std::uint32_t>(each.extra) >> 28; };
+            const auto number = numberOf(entry);
+            if (number == 0) return nullptr;
+            const bool known = foundIn.lock() == s.streams;
+            std::size_t entries = 0;
+            if (!known || !players[number])
+                for (const auto& [id, player] : s.players)
+                    if (const PlayerStreams* own = s.StreamsOf(id)) entries += own->effects.View().size();
+            if (!known || (!players[number] && entries > read + read / 4)) {
+                foundIn = s.streams;
+                read = entries;
+                // A recording names them only as causes. What three players or more are each under from a cause of their own, as
+                // the passives every champion has, comes from themselves: the more of them, the surer.
+                std::map<int, std::map<int, std::uint32_t>> holders; // By group, each with the number that caused it, 0 for several.
+                for (const auto& [id, player] : s.players) {
+                    const PlayerStreams* own = s.StreamsOf(id);
+                    if (!own) continue;
+                    for (const EffectRecord& each : own->effects.View()) {
+                        const auto named = holders[each.group].try_emplace(id, numberOf(each)).first;
+                        if (named->second != numberOf(each)) named->second = 0;
+                    }
+                }
+                std::array<std::map<int, std::size_t>, 16> votes;
+                for (const auto& [group, causes] : holders) {
+                    std::set<std::uint32_t> numbers;
+                    if (causes.size() < 3 || !std::ranges::all_of(causes, [&numbers](const auto& cause) { return cause.second && numbers.insert(cause.second).second; })) continue;
+                    for (const auto& [id, cause] : causes)
+                        votes[cause][id] += causes.size();
+                }
+                for (std::size_t each = 0; each < votes.size(); ++each) {
+                    const auto surest = std::ranges::max_element(votes[each], {}, [](const auto& vote) { return vote.second; });
+                    players[each] = surest == votes[each].end() ? 0 : surest->first;
+                }
+            }
+            return PlayerById(s, players[number]);
+        }
+
     } // namespace
 
     ChampionAssets::Look CauserLook(const Snapshot& s, const Player& bearer, const EffectRecord& entry) {
-        // The players by their numbers, worked out again as a recording grows by a quarter.
-        static std::weak_ptr<const Streams> foundIn;
-        static std::size_t read = 0;
-        static std::array<int, 16> players{};
-        const auto numberOf = [](const EffectRecord& each) { return static_cast<std::uint32_t>(each.extra) >> 28; };
-        const auto number = numberOf(entry);
-        if (number == 0) return LookOf(bearer);
-        const bool known = foundIn.lock() == s.streams;
-        std::size_t entries = 0;
-        if (!known || !players[number])
-            for (const auto& [id, player] : s.players)
-                if (const PlayerStreams* own = s.StreamsOf(id)) entries += own->effects.View().size();
-        if (!known || (!players[number] && entries > read + read / 4)) {
-            foundIn = s.streams;
-            read = entries;
-            // A recording names them only as causes. What three players or more are each under from a cause of their own, as the
-            // passives every champion has, comes from themselves: the more of them, the surer.
-            std::map<int, std::map<int, std::uint32_t>> holders; // By group, each with the number that caused it, 0 for several.
-            for (const auto& [id, player] : s.players) {
-                const PlayerStreams* own = s.StreamsOf(id);
-                if (!own) continue;
-                for (const EffectRecord& each : own->effects.View()) {
-                    const auto named = holders[each.group].try_emplace(id, numberOf(each)).first;
-                    if (named->second != numberOf(each)) named->second = 0;
-                }
-            }
-            std::array<std::map<int, std::size_t>, 16> votes;
-            for (const auto& [group, causes] : holders) {
-                std::set<std::uint32_t> numbers;
-                if (causes.size() < 3 || !std::ranges::all_of(causes, [&numbers](const auto& cause) { return cause.second && numbers.insert(cause.second).second; })) continue;
-                for (const auto& [id, cause] : causes)
-                    votes[cause][id] += causes.size();
-            }
-            for (std::size_t each = 0; each < votes.size(); ++each) {
-                const auto surest = std::ranges::max_element(votes[each], {}, [](const auto& vote) { return vote.second; });
-                players[each] = surest == votes[each].end() ? 0 : surest->first;
-            }
-        }
-        const auto causer = s.players.find(players[number]);
-        return LookOf(causer == s.players.end() ? bearer : causer->second);
+        const Player* causer = CauserOf(s, entry);
+        return LookOf(causer ? *causer : bearer);
     }
 
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock) {
@@ -1725,6 +1730,8 @@ namespace MatchLedger::Ui::Detail {
                     seenUntil.push_back(next);
                 } else {
                     seenUntil[known] = next;
+                    spans[known].entry.endsAt = entry.endsAt;
+                    spans[known].entry.length = entry.length;
                 }
             }
         }
@@ -1733,10 +1740,46 @@ namespace MatchLedger::Ui::Detail {
         return spans;
     }
 
-    namespace {
-        // A little over the time between two reads of a player's statuses.
-        constexpr float StatusesReadApart = 0.25f;
+    std::vector<StatusSpan> StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock) {
+        const auto index = own.effectIndex.View();
+        const int slot = SlotOfPlayer(s, player.id);
+        // What is first listed at a moment came since the read before, with the last hit, heal or shot of whoever caused it.
+        const auto cameAt = [&](const EffectRecord& status, float listed) {
+            constexpr std::uint8_t WeaponSlot = 1;
+            constexpr float Rounding = 0.002f;
+            const ListIndexRecord* before = LastAt(index, listed - Rounding);
+            const float after = (std::max)(listed - StatusesReadApart, before ? before->at : 0);
+            // Someone else may have renewed it since.
+            const auto list = ListAt(index, own.effects.View(), listed + Rounding);
+            const auto first = std::ranges::find_if(list, [&status](const EffectRecord& each) { return each.group == status.group && each.slot == status.slot; });
+            const Player* causer = CauserOf(s, first != list.end() ? *first : status);
+            const int source = causer ? SlotOfPlayer(s, causer->id) : -1;
+            const auto combat = Window(s.streams->Combat().View(), after, listed);
+            const auto did = std::find_if(combat.rbegin(), combat.rend(), [&](const CombatRecord& record) {
+                constexpr std::uint8_t Latent = 16; // What a status there already does.
+                return record.target == slot && (causer ? record.source == source : record.source != slot) && (HitCode(record) || record.code == static_cast<std::uint8_t>(EventCode::Healed)) && !(record.flags & Latent);
+            });
+            if (did != combat.rend()) return did->at;
+            if (source != slot) return listed;
+            const auto shots = Window(own.shots.View(), after, listed);
+            const auto shot = std::find_if(shots.rbegin(), shots.rend(), [](const ShotRecord& each) { return each.slot > WeaponSlot && !(each.flags & ShotRepeat); });
+            return shot != shots.rend() ? shot->at : listed;
+        };
 
+        auto spans = StatusesAround(index, own.effects.View(), clock + StatusesReadApart);
+        for (StatusSpan& span : spans) {
+            const float gone = span.start + span.lasted, length = span.entry.length, renewed = span.entry.endsAt - length;
+            span.start = cameAt(span.entry, span.start);
+            if (span.lasted == UntilItGoes) continue;
+            // One that ran out was gone before the list was read again.
+            const float ranOut = length > 0 ? cameAt(span.entry, renewed) + length : gone;
+            span.lasted = (ranOut <= gone && gone - ranOut <= 2 * StatusesReadApart ? ranOut : gone) - span.start;
+        }
+        std::erase_if(spans, [clock](const StatusSpan& span) { return span.start > clock; });
+        return spans;
+    }
+
+    namespace {
         // When a status listed or gone at a moment really came or went: what it does to the body shows in the track sooner.
         float BodyChangedBy(std::span<const TrackRecord> points, float moment) {
             constexpr std::uint32_t Body = (TrackPostureMask << TrackPostureShift) | (TrackPolymorphMask << TrackPolymorphShift);
@@ -3456,7 +3499,7 @@ namespace MatchLedger::Ui::Detail {
             // at the champion's own size once that is read.
             const PlayerStreams* own = s.StreamsOf(id);
             if (!own || !effects) continue;
-            auto spans = StatusesAround(own->effectIndex.View(), own->effects.View(), clock);
+            auto spans = StatusesOn(s, player, *own, clock);
             AddFiredStatuses(*own, clock, spans);
             AddHitStatuses(s, player, clock, spans);
             for (const StatusSpan& span : spans) {

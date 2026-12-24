@@ -261,10 +261,12 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        // Each condition their pawn is in or was in lately, from when it came to when it went.
-        void AddConditions(std::span<const PlayerStateRecord> states, float clock, std::vector<StatusShown>& shown) {
+        // Each condition their pawn is in or was in lately, from when it came to when it went. It is read as seldom as their
+        // effect groups, which tell the moment more closely where they put the player in it.
+        std::vector<StatusShown> ConditionsShown(std::span<const PlayerStateRecord> states, std::span<const StatusShown> byGroup, float clock) {
             constexpr float PlayedOutWithin = 3;
-            const auto end = std::upper_bound(states.begin(), states.end(), clock, [](float at, const PlayerStateRecord& state) { return at < state.at; });
+            std::vector<StatusShown> shown;
+            const auto end = std::upper_bound(states.begin(), states.end(), clock + StatusesReadApart, [](float at, const PlayerStateRecord& state) { return at < state.at; });
             for (const auto& [condition, placed] : Statuses().byCondition) {
                 const auto holds = [condition](const PlayerStateRecord& state) { return (state.conditions & condition) != 0; };
                 for (auto gone = end; gone != states.begin();) {
@@ -275,10 +277,18 @@ namespace MatchLedger::Ui::Detail {
                         while (first != states.begin() && holds(*std::prev(first)))
                             --first;
                         shown.push_back({placed, first->at, until});
+                        StatusShown& added = shown.back();
+                        for (const StatusShown& status : byGroup) {
+                            if (status.placed != placed) continue;
+                            if (std::abs(status.start - added.start) <= StatusesReadApart) added.start = status.start;
+                            if (std::abs(status.until - added.until) <= StatusesReadApart) added.until = status.until;
+                        }
                     }
                     gone = first;
                 }
             }
+            std::erase_if(shown, [clock](const StatusShown& status) { return status.start > clock; });
+            return shown;
         }
 
         // The black fog a Midnight or an Omen's blackout hangs on whoever it blinds (TgDeploy_Midnight): it closes in from
@@ -310,11 +320,8 @@ namespace MatchLedger::Ui::Detail {
         void PlaceStatuses(const Snapshot& s, const Player& player, const PlayerStreams& own, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier& carrier) {
             const auto clock = static_cast<float>(picture.clock);
             std::vector<StatusShown> shown;
-            auto spans = StatusesAround(own.effectIndex.View(), own.effects.View(), clock);
-            const PlayerStateRecord* state = LastAt(own.state.View(), clock);
-            const bool told = state && state->conditions & ConditionsKept;
-            if (told) AddConditions(own.state.View(), clock, shown);
-            const std::size_t listed = told ? 0 : spans.size();
+            auto spans = StatusesOn(s, player, own, clock);
+            const std::size_t listed = spans.size();
             AddFiredStatuses(own, clock, spans);
             AddHitStatuses(s, player, clock, spans);
             const auto effects = ChampionAssets::ReadAbilityEffects(LookOf(player));
@@ -332,6 +339,7 @@ namespace MatchLedger::Ui::Detail {
                 if (each < listed) AddGroupStatuses(look, span.start, span.start + span.lasted, shown);
             }
 
+            if (const PlayerStateRecord* state = LastAt(own.state.View(), clock); state && state->conditions & ConditionsKept) shown = ConditionsShown(own.state.View(), shown, clock);
             for (const StatusShown& status : shown)
                 AddToLens(status.placed, clock - status.start, status.until - status.start, 1, seed ^ static_cast<std::uint32_t>(status.start * 100) * 40503u, picture, mayLoad, &carrier);
         }
