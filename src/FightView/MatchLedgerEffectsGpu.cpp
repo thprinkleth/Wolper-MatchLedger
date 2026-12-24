@@ -199,19 +199,6 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             out[2] = e.z;
         }
 
-        // A mesh particle's rows, moved nearer the eye by its camera offset as a sprite is.
-        void RowsSeenFrom(const Effects::MeshParticle& particle, const float (&eye)[3], float (&rows)[3][4]) {
-            std::memcpy(rows, particle.transform, sizeof(rows));
-            if (particle.towardEye == 0) return;
-            const Point at = Math::ToMap({rows[0][3], rows[1][3], rows[2][3]}), toEye = Point{eye[0], eye[1], eye[2]} - at;
-            const float away = std::sqrt(Dot(toEye, toEye)), by = particle.towardEye * MetresPerUnit;
-            if (away <= std::abs(by)) return;
-            float moved[3];
-            ToEngine(at + toEye * (by / away), moved);
-            for (int row = 0; row < 3; ++row)
-                rows[row][3] = moved[row];
-        }
-
         bool IsSolid(EffectLook::Blend blend) {
             return blend == EffectLook::Blend::Opaque || blend == EffectLook::Blend::Masked;
         }
@@ -557,14 +544,9 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
 
     void Renderer::AddSprite(const Effects::Sprite& sprite, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, bool game) {
         const Point eye{view.eye[0], view.eye[1], view.eye[2]}, cameraRight{view.right[0], view.right[1], view.right[2]}, cameraUp{view.up[0], view.up[1], view.up[2]};
-        Point center = ToMap(sprite.at);
+        const Point center = ToMap(sprite.at);
         const float halfWidth = sprite.width * MetresPerUnit * 0.5f, halfHeight = sprite.height * MetresPerUnit * 0.5f;
         if (halfWidth <= 0 || halfHeight <= 0) return;
-        if (sprite.towardEye != 0) {
-            const Point toEye = eye - center;
-            const float away = std::sqrt(Dot(toEye, toEye)), by = sprite.towardEye * MetresPerUnit;
-            if (away > std::abs(by)) center = center + toEye * (by / away);
-        }
 
         const float c = std::cos(sprite.rotation), s = std::sin(sprite.rotation);
         Point right = cameraRight, up = cameraUp;
@@ -766,7 +748,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         if (FAILED(context_->Map(meshInstances_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
         auto* out = static_cast<MeshInstance*>(mapped.pData);
         for (const auto& particle : std::span(frame.meshes).subspan(batch.first, batch.count)) {
-            RowsSeenFrom(particle, view.eye, out->rows);
+            std::memcpy(out->rows, particle.transform, sizeof(out->rows));
             const auto color = Effects::FallbackColor(*system, emitter, particle.color);
             std::copy(color.begin(), color.end(), out->color);
             ++out;
@@ -922,7 +904,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
                 if (FAILED(context_->Map(gameInstances_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
                 auto* out = static_cast<EffectLook::MeshInstance*>(mapped.pData);
                 for (const auto& particle : particles)
-                    RowsSeenFrom(particle, view.eye, (out++)->rows);
+                    std::memcpy((out++)->rows, particle.transform, sizeof(particle.transform));
                 context_->Unmap(gameInstances_.Get(), 0);
                 written = true;
             }

@@ -1882,17 +1882,8 @@ namespace MatchLedger::FightView {
                 eye.farPlane = HandsFarPlane;
             }
 
-            // An emitter with near or far culling of its own shows its particles by their distance from the eye, as the
-            // game does: the fire of Ash's rocket fades out from 300 units. The frame's eye is in the map's metres.
+            // The frame's eye is in the map's metres.
             const Effects::Vec3 eyeAt{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit};
-            const auto fadeByDistance = [&eyeAt](const Effects::Emitter& emitter, const Effects::Vec3& at, std::array<float, 4>& color) {
-                if (!emitter.nearCulled && !emitter.farCulled) return;
-                const float seen = Effects::SeenAt(emitter, std::hypot(at.x - eyeAt.x, at.y - eyeAt.y, at.z - eyeAt.z));
-                if (seen >= 1) return;
-                for (float& channel : color)
-                    channel *= seen;
-            };
-
             for (const auto& placement : effects) {
                 if (pass != (placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World)) continue;
                 const auto loaded = Effects::Read(placement.system);
@@ -1900,30 +1891,7 @@ namespace MatchLedger::FightView {
                 // Decals went onto the map with it (DrawLook).
                 if (!loaded.system || loaded.system->decal) continue;
                 const std::size_t before = effectFrame_.batches.size();
-                // The game checks an effect's particles against the map only within a distance of the eye.
-                Effects::Placement measured;
-                if (loaded.system->collides) {
-                    measured = placement;
-                    Position at{placement.at.x, placement.at.y, placement.at.z};
-                    if (placement.flight) at = ShotFlight::StateAt(*placement.flight, std::clamp(placement.age + placement.flightFrom, 0.0f, placement.flight->ends)).at;
-                    measured.fromEye = static_cast<float>(std::hypot(at.x - eyeAt.x, at.y - eyeAt.y, at.z - eyeAt.z));
-                }
-                Effects::Simulate(*loaded.system, loaded.system->collides ? measured : placement, &eyeAt, effectFrame_);
-                // A lens effect is made to be seen from close up.
-                for (std::size_t each = before; pass != EffectPass::Lens && each < effectFrame_.batches.size(); ++each) {
-                    const Effects::Batch& batch = effectFrame_.batches[each];
-                    const Effects::Emitter& emitter = loaded.system->emitters[static_cast<std::size_t>(batch.emitter)];
-                    for (std::uint32_t i = batch.first; i < batch.first + batch.count; ++i) {
-                        if (emitter.kind == Effects::Kind::Mesh) {
-                            auto& mesh = effectFrame_.meshes[i];
-                            fadeByDistance(emitter, {mesh.transform[0][3], mesh.transform[1][3], mesh.transform[2][3]}, mesh.color);
-                        } else if (emitter.kind == Effects::Kind::Sprite) {
-                            fadeByDistance(emitter, effectFrame_.sprites[i].at, effectFrame_.sprites[i].color);
-                        } else {
-                            fadeByDistance(emitter, effectFrame_.points[i].at, effectFrame_.points[i].color);
-                        }
-                    }
-                }
+                Effects::Simulate(*loaded.system, placement, &eyeAt, effectFrame_);
                 if (effectFrame_.batches.size() > before) {
                     // A lit material takes one colour for all the light around it: the sky's average and half the main light,
                     // as a surface facing it at an angle gets.

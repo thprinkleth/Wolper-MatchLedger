@@ -678,6 +678,7 @@ namespace MatchLedger::Effects::Detail {
                     emitter.startRotations.push_back(CurveIn(p, "startrotation"));
                 } else if (kind == "particlemodulecameraoffset") {
                     emitter.cameraOffset = CurveIn(p, "cameraoffset");
+                    emitter.cameraOffsetStays = Flag(Field(p, "bspawntimeonly"), false);
                 } else if (kind == "particlemodulerotationrate") {
                     emitter.rotationRates.push_back(CurveIn(p, "startrotationrate"));
                 } else if (kind == "particlemodulerotationratemultiplylife") {
@@ -902,8 +903,8 @@ namespace MatchLedger::Effects::Detail {
                 emitter.nearFade = Number(Field(required, "nearfadedistance"), 150);
                 emitter.farFade = Number(Field(required, "farfadedistance"), 2000);
                 emitter.farCull = Number(Field(required, "farculldistance"), 2100);
-                emitter.nearCulled = Flag(Field(required, "benablenearparticleculling"), false);
-                emitter.farCulled = Flag(Field(required, "benablefarparticleculling"), false);
+                emitter.nearCulled = emitter.kind == Kind::Sprite && Flag(Field(required, "benablenearparticleculling"), false);
+                emitter.farCulled = emitter.kind == Kind::Sprite && Flag(Field(required, "benablefarparticleculling"), false);
                 emitter.framesX = (std::max)(1, static_cast<int>(Number(Field(required, "subimages_horizontal"), 1)));
                 emitter.framesY = (std::max)(1, static_cast<int>(Number(Field(required, "subimages_vertical"), 1)));
                 emitter.randomFrame = Has(TextValue(Field(required, "interpolationmethod")), "random");

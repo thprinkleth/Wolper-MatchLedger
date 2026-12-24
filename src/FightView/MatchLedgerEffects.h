@@ -284,7 +284,10 @@ namespace MatchLedger::Effects {
         std::vector<Curve> lifetimes; // Seconds a particle lives.
         std::vector<Curve> startSizes, startRotations, rotationRates;
         Curve startColor, startAlpha, rotationRateLife;
-        Curve cameraOffset; // Engine units toward the eye, as ParticleModuleCameraOffset.
+        // Engine units toward the eye that a particle is drawn from where it is, over its life, or as it was born, which grows
+        // with an effect whose particles live in the world (ParticleModuleCameraOffset).
+        Curve cameraOffset;
+        bool cameraOffsetStays = false;
         std::vector<Step> steps;
 
         // What places a particle as it is born and sets it going, a module each. A local emitter's particles live in the
@@ -426,8 +429,8 @@ namespace MatchLedger::Effects {
         } meshTurn;
         // Its colour curves go well below zero: the material reads them as numbers of its own, not as a colour, so it draws in white.
         bool colorIsData = false;
-        // Distances from the eye its particles show between (ParticleModuleRequired's near and far culling): none nearer than
-        // nearCull, fading in until nearFade; fading out after farFade, none beyond farCull.
+        // Distances from the eye a sprite emitter's particles show between (ParticleModuleRequired's near and far culling): none
+        // nearer than nearCull, fading in until nearFade; fading out after farFade, none beyond farCull.
         bool nearCulled = false, farCulled = false;
         float nearCull = 0, nearFade = 0, farFade = 0, farCull = 0;
     };
@@ -569,9 +572,6 @@ namespace MatchLedger::Effects {
         Relation relation = Relation::Enemy;
         // Drawn over the world, as the engine's foreground group draws a camera lens effect (TgEmitter_CameraEffect).
         bool foreground = false;
-        // Engine units, for the emitters the game stops drawing far away and the collisions it checks only nearby. 0 draws
-        // them all and checks none.
-        float fromEye = 0;
         // What plays on the first-person weapon the game draws through that mesh's own lens (TgSpecialFx.AdjustEffectFOV),
         // narrower than the view's: `at` is where the hands show it, and its axes reach this many times as far across the
         // view, square to lensAhead (a unit vector). 1 for anything else.
@@ -587,7 +587,6 @@ namespace MatchLedger::Effects {
         Vec3 at;
         Vec3 axis; // How far it went in the game's last frame, or the locked axis; zero for none.
         float width = 0, height = 0, rotation = 0;
-        float towardEye = 0; // Engine units it is drawn nearer the eye than it stands, further when negative.
         std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
         std::uint16_t frame = 0, nextFrame = 0; // Of the image's framesX by framesY.
         float frameBlend = 0;                   // How far toward nextFrame.
@@ -603,7 +602,6 @@ namespace MatchLedger::Effects {
     struct MeshParticle {
         float transform[3][4]{}; // Engine units, rows.
         std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
-        float towardEye = 0; // As a sprite's: Ying's mirror ring sits just in front of the glass it is centred in.
     };
 
     std::array<float, 4> FallbackColor(const System& system, const Emitter& emitter, std::array<float, 4> color);
@@ -655,8 +653,8 @@ namespace MatchLedger::Effects {
         }
     };
 
-    // Adds what the effect shows at its age to an eye at `eye`, or to one that nothing of it turns to for null. The system
-    // must stay alive while the frame is used.
+    // Adds what the effect shows at its age to an eye there, or without one all it has, turned to nothing and meeting no map.
+    // The system must stay alive while the frame is used.
     void Simulate(const System& system, const Placement& placement, const Vec3* eye, Frame& frame);
     // Whether an effect of this system is over at this age, having stopped spawning after activeFor.
     bool Over(const System& system, float age, float activeFor);
@@ -664,6 +662,4 @@ namespace MatchLedger::Effects {
     bool RunsOut(const System& system);
     // Whether it has a beam that shows only between the effect and Placement::target.
     bool ReachesTarget(const System& system);
-    // The share of a particle that shows this far from the eye by its emitter's near and far culling: 1 without either.
-    float SeenAt(const Emitter& emitter, float distance);
 } // namespace MatchLedger::Effects

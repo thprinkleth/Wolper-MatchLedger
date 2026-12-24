@@ -467,6 +467,7 @@ namespace MatchLedger::Effects {
             std::uint16_t frame = 0, nextFrame = 0;
             float frameBlend = 0;
             Vec3 meshTurns;
+            float towardEye = 0; // Engine units it is drawn nearer the eye than it is, further when negative.
         };
 
         // A particle's size and colour, by its emitter's modules in their order. Without a size of its own it has none.
@@ -551,8 +552,8 @@ namespace MatchLedger::Effects {
             }
         }
 
-        // A particle at a moment of the effect, nothing when it isn't alive then.
-        std::optional<Particle> Evaluate(const Instance& instance, const Birth& birth, float at) {
+        // A particle at a moment of the effect, nothing when it isn't alive then or `eye`, unless null, is surely too far to see it.
+        std::optional<Particle> Evaluate(const Instance& instance, const Birth& birth, float at, const Vec3* eye) {
             const Emitter& emitter = instance.emitter;
             const Scene& scene = instance.scene;
             const Placement& placement = scene.placement;
@@ -575,6 +576,7 @@ namespace MatchLedger::Effects {
                 particle.at = particle.at + orbited;
                 particle.step = particle.step + orbited - axes.ToWorld(Turn(orbit, turns + rate * (age - GameFrame)));
             }
+            if (eye && emitter.farCulled && !emitter.cameraOffset.Present() && !placement.foreground && Length(*eye - particle.at) >= emitter.farCull) return std::nullopt;
 
             Shade(emitter, loopTime, random, particle);
             for (float& channel : particle.color)
@@ -587,6 +589,8 @@ namespace MatchLedger::Effects {
                 particle.meshTurns = emitter.meshTurn.by == Emitter::MeshTurn::By::Rotation ? Vec3{aboutEach, aboutEach, aboutEach} : random.Sum(emitter.meshRotations, loopTime) + Times(random.Sum(emitter.meshRotationRates, loopTime), RateSeconds(emitter.meshRotationRateLife, emitter.meshRotationLifeIntegral, emitter.endless, age, life));
             }
             if (emitter.dynamic) SetDynamic(emitter, loopTime, age, random, particle);
+            particle.towardEye = random.Float(emitter.cameraOffset, emitter.cameraOffsetStays ? 0 : particle.lived, 0);
+            if (emitter.cameraOffsetStays && !emitter.localSpace) particle.towardEye *= placement.scale * (std::max)({placement.stretch.x, placement.stretch.y, placement.stretch.z});
             return particle;
         }
 
@@ -617,12 +621,11 @@ namespace MatchLedger::Effects {
             return PlaceInWorld(instance.emitter, instance.scene.At(now), MotionAt(instance, birth, birth.born, random).at);
         }
 
-        // The map an emitter's particles meet, while its effect is known to be near enough the eye for the game to check them;
-        // else null.
+        // The map an emitter's particles meet, while its effect is near enough an eye for the game to check them; else null.
         const ShotFlight::Collision* CollidesWith(const Instance& instance) {
             const auto& collision = instance.emitter.collision;
-            const float fromEye = instance.scene.placement.fromEye;
-            return collision.on && fromEye > 0 && (collision.within <= 0 || fromEye <= collision.within) ? instance.scene.world : nullptr;
+            const Scene& scene = instance.scene;
+            return collision.on && scene.eye && (collision.within <= 0 || Length(*scene.eye - scene.now.at) <= collision.within) ? scene.world : nullptr;
         }
 
         // A particle that met the map on its way since its emitter's check began: false where that kills it, else it stays where
@@ -656,7 +659,7 @@ namespace MatchLedger::Effects {
             const float delay = instance.emitter.collision.delay;
             if (life <= delay) return std::nullopt;
             const float ends = birth.born + life;
-            const auto last = Evaluate(instance, birth, ends);
+            const auto last = Evaluate(instance, birth, ends, nullptr);
             if (!last) return std::nullopt;
             const Vec3 startedAt = StartedAt(instance, birth, ends);
             const Vec3 from = startedAt + (last->at - startedAt) * (delay / life);
@@ -1113,7 +1116,7 @@ namespace MatchLedger::Effects {
             Frame& frame = instance.scene.frame;
             const float now = instance.scene.placement.age;
             for (const Birth& birth : BirthsOf(instance)) {
-                const auto particle = Evaluate(instance, birth, now);
+                const auto particle = Evaluate(instance, birth, now, nullptr);
                 if (!particle) continue;
                 Random own = BeamRandom(instance, birth);
                 const auto [source, target] = BeamEndsAt(instance, birth, now, own);
@@ -1129,6 +1132,32 @@ namespace MatchLedger::Effects {
 
         // ---- What is drawn of them ----
 
+        // Takes a particle to where the eye sees it drawn, faded by how far away that is. False for one the eye sees nothing of.
+        bool SeenFrom(const Instance& instance, Vec3 eye, Particle& particle) {
+            const Emitter& emitter = instance.emitter;
+            if (particle.towardEye != 0) {
+                const Vec3 toEye = eye - particle.at;
+                const float away = Length(toEye);
+                // The engine throws what would reach the eye far out of sight.
+                if (away <= std::abs(particle.towardEye)) return false;
+                particle.at = particle.at + toEye * (particle.towardEye / away);
+            }
+
+            // A lens effect is made to be seen from close up.
+            if ((!emitter.nearCulled && !emitter.farCulled) || instance.scene.placement.foreground) return true;
+            // As the engine fades one: by the squares of its distances (UpdateParticleDistanceCulling).
+            constexpr float Least = 5.0f / 255;
+            const auto shareOf = [](float at, float none, float all) { return (at * at - none * none) / (all * all - none * none); };
+            const float away = Length(eye - particle.at);
+            float seen = 1;
+            if (emitter.nearCulled && away <= emitter.nearCull) return false;
+            if (emitter.farCulled && away >= emitter.farCull) return false;
+            if (emitter.nearCulled && away < emitter.nearFade) seen *= shareOf(away, emitter.nearCull, emitter.nearFade);
+            if (emitter.farCulled && away > emitter.farFade) seen *= shareOf(away, emitter.farCull, emitter.farFade);
+            particle.color[3] *= seen;
+            return seen >= Least;
+        }
+
         Sprite SpriteOf(const Instance& instance, const Particle& particle) {
             const Emitter& emitter = instance.emitter;
             const Basis& here = instance.scene.now;
@@ -1138,7 +1167,6 @@ namespace MatchLedger::Effects {
             sprite.width = size.x;
             sprite.height = emitter.rectangle ? size.y : size.x;
             sprite.rotation = particle.rotation;
-            sprite.towardEye = FloatAt(emitter.cameraOffset, 0, 0);
             sprite.color = particle.color;
             sprite.dynamic = particle.dynamic;
             sprite.frame = particle.frame;
@@ -1229,7 +1257,6 @@ namespace MatchLedger::Effects {
             }
             mesh.color = particle.color;
             mesh.dynamic = particle.dynamic;
-            mesh.towardEye = FloatAt(emitter.cameraOffset, 0, 0);
             return mesh;
         }
 
@@ -1362,13 +1389,6 @@ namespace MatchLedger::Effects {
         return (std::min)(needed, Longest);
     }
 
-    float SeenAt(const Emitter& emitter, float distance) {
-        float seen = 1;
-        if (emitter.nearCulled) seen *= emitter.nearFade > emitter.nearCull ? std::clamp((distance - emitter.nearCull) / (emitter.nearFade - emitter.nearCull), 0.0f, 1.0f) : distance < emitter.nearCull ? 0.0f : 1.0f;
-        if (emitter.farCulled) seen *= emitter.farCull > emitter.farFade ? std::clamp((emitter.farCull - distance) / (emitter.farCull - emitter.farFade), 0.0f, 1.0f) : distance > emitter.farCull ? 0.0f : 1.0f;
-        return seen;
-    }
-
     void Simulate(const System& system, const Placement& given, const Vec3* eye, Frame& frame) {
         // The emitters' clock runs ahead of the effect's age by the system's warm-up. Whatever is born before the effect
         // began is born where it began. The system's delay is each effect's own between the system's two.
@@ -1399,7 +1419,6 @@ namespace MatchLedger::Effects {
             const Instance instance = InstanceOf(scene, e);
             const Emitter& emitter = instance.emitter;
             if (emitter.unseen || !Shows(emitter, relation) || EndsNowhere(instance)) continue;
-            if (emitter.farCulled && placement.fromEye > emitter.farCull) continue;
             if (emitter.killOnDeactivate && now >= placement.activeFor) continue;
             Batch batch{&system, static_cast<int>(e), here.at};
             batch.age = now;
@@ -1412,11 +1431,14 @@ namespace MatchLedger::Effects {
             batch.first = drawn();
             const ShotFlight::Collision* meets = CollidesWith(instance);
             for (const Birth& birth : BirthsOf(instance)) {
-                auto particle = Evaluate(instance, birth, now);
+                auto particle = Evaluate(instance, birth, now, eye);
                 if (!particle || (meets && !Collide(instance, *meets, birth, now, *particle))) continue;
-                if (emitter.kind == Kind::Ribbon)
+                if (emitter.kind == Kind::Ribbon) {
                     frame.points.push_back({particle->at, particle->size.x * scale.x, 0, particle->color, particle->dynamic});
-                else if (emitter.kind == Kind::Mesh)
+                    continue;
+                }
+                if (eye && !SeenFrom(instance, *eye, *particle)) continue;
+                if (emitter.kind == Kind::Mesh)
                     frame.meshes.push_back(MeshOf(instance, *particle));
                 else
                     frame.sprites.push_back(SpriteOf(instance, *particle));

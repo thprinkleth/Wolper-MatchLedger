@@ -146,8 +146,8 @@ namespace MatchLedger::MapEffects {
             const Effects::Vec3 at{emitter.at[0], emitter.at[1], emitter.at[2]};
             const float distance = Distance(at, eye);
             const auto known = extents.find(each.system);
-            if (known != extents.end() && known->second.farthest > 0 && distance > known->second.farthest) continue;
             const float reach = (known != extents.end() ? known->second.reach : UnknownReach) * emitter.scale * *std::max_element(emitter.stretch.begin(), emitter.stretch.end());
+            if (known != extents.end() && known->second.farthest > 0 && distance - reach > known->second.farthest) continue;
             if (distance > reach) {
                 if (reach < distance * SmallestShare) continue;
                 const float along = ((at.x - eye.x) * forward.x + (at.y - eye.y) * forward.y + (at.z - eye.z) * forward.z) / distance;
@@ -175,7 +175,6 @@ namespace MatchLedger::MapEffects {
             const int team = run->team ? run->team : emitter.taskForce;
             placement.relation = team && viewersTeam > 0 && team != viewersTeam ? Effects::Relation::Enemy : Effects::Relation::Friendly;
             if (loaded.system && known == extents.end()) extents.emplace(each.system, ExtentOf(*loaded.system, placement));
-            placement.fromEye = distance;
             out.push_back(placement);
         }
     }
