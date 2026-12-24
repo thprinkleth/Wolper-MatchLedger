@@ -2208,15 +2208,15 @@ namespace MatchLedger::ChampionAssets {
                 return files;
             }
 
-            // A deployable's or projectile's skinned assembly with its anim set's clips, at the scale of the assembly and its
-            // tree's control, as Bomb King's Grumpy Bomb's 2.7, its origin at its feet.
+            // A deployable's or projectile's skinned assembly with its anim set's clips, or at rest without a set as the payload's
+            // ghost, at the scale of the assembly and its tree's control, as Bomb King's Grumpy Bomb's 2.7, its origin at its feet.
             ModelFiles ReadAssemblyModelFiles(const Call& call, int id, unsigned generation, const Limits& limits) {
                 const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", id);
                 // One dressed in an effect's material is drawn in it by an overlay (PieceLook::overlay) alone.
                 const auto mesh = !assembly.is_object() ? std::nullopt : DressedInEffect(call, assembly) ? FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh") : FindDressedMesh(call, assembly);
                 const Json sets = assembly.is_object() ? assembly.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array()) : Json::array();
                 const auto set = sets.empty() ? std::nullopt : FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
-                if (!mesh || !set) throw std::runtime_error("This model has no clips.");
+                if (!mesh || (!set && !sets.empty())) throw std::runtime_error("This model or its clips were not found.");
                 ModelFiles files;
                 files.model = std::make_shared<Model>();
                 files.model->scale = FloatOf(assembly, "SCALE", 1) * ReadTreeScale(call, IntOf(assembly, "ANIM_TREE_RES_ID"));
@@ -2224,11 +2224,12 @@ namespace MatchLedger::ChampionAssets {
                 files.model->radius = FloatOf(assembly, "COLLISION_RADIUS", 0);
                 files.mesh = *mesh;
                 files.assembly = true;
+                files.resting = !set;
                 files.arrival = ReadArrival(call, assembly);
                 if (!Has(bodies_, *mesh, generation, BodyKept(*mesh, limits))) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
-                if (!Has(clips_, std::pair(*mesh, std::optional<Found>{}), generation, ClipsKept(*mesh, std::nullopt, limits))) files.clips = ReadClips(call, *set, *mesh);
+                if (set && !Has(clips_, std::pair(*mesh, std::optional<Found>{}), generation, ClipsKept(*mesh, std::nullopt, limits))) files.clips = ReadClips(call, *set, *mesh);
                 call("package.close", {{"path", mesh->package}});
-                call("package.close", {{"path", set->package}});
+                if (set) call("package.close", {{"path", set->package}});
                 return files;
             }
 

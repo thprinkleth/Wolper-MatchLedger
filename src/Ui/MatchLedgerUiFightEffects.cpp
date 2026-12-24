@@ -2683,7 +2683,8 @@ namespace MatchLedger::Ui::Detail {
             const auto& clips = *loaded.model->clips;
             const int outro = clips.Find(look.outro);
             const bool goes = outro >= 0 && clock >= life.ends;
-            const ChampionModel::Pose played = goes ? IntroThenLoop(clips, outro, -1, clock - life.ends) : IntroThenLoop(clips, clips.Find(look.intro), clips.Find(look.loop), clock - life.born);
+            ChampionModel::Pose played = goes ? IntroThenLoop(clips, outro, -1, clock - life.ends) : IntroThenLoop(clips, clips.Find(look.intro), clips.Find(look.loop), clock - life.born);
+            if (look.intro.empty() && look.loop.empty()) played.Add({-1, 0});
             if (!played.count) return false;
 
             // Its mesh's origin is its feet. A model faces a quarter turn round from its mesh, as a pawn's does.
@@ -2794,7 +2795,9 @@ namespace MatchLedger::Ui::Detail {
             const auto relation = relationOf(team, entry.owner);
             const auto seed = static_cast<std::uint32_t>(entry.id);
             const bool onShape = look.effectOnShape && look.barrier;
-            Effects::Stand hung = life.actor;
+            // A stamp's hang from a socket at the foot of its skinned mesh, the others' from the actor.
+            const Effects::Stand origin = look.name == "TgDeploy_DeathStamp" ? Turned({life.at.x, life.at.y, life.at.z}, life.at.yaw, life.at.pitch, life.at.roll) : life.actor;
+            Effects::Stand hung = origin;
             if (onShape) {
                 constexpr int Up = 1;
                 hung.at.z += (look.barrier->low[Up] + look.barrier->high[Up]) / 2 * life.at.scale * UnitsPerMetre;
@@ -2846,7 +2849,7 @@ namespace MatchLedger::Ui::Detail {
                 if (group.empty() || clock < from) return;
                 const auto systems = overItsArea(group, look, entry.owner);
                 if (mayLoad) Effects::Request(systems, GameFiles::Priority::Urgent);
-                AddEffects(systems, life.actor, clock - from, Effects::PlaysOut, 1, seed ^ salt, relation, picture.effects);
+                AddEffects(systems, origin, clock - from, Effects::PlaysOut, 1, seed ^ salt, relation, picture.effects);
             };
 
             leave(look.blast, life.deployed - look.blastLead, 0xa54ff53au);
@@ -3506,9 +3509,13 @@ namespace MatchLedger::Ui::Detail {
             // at the champion's own size once that is read.
             const PlayerStreams* own = s.StreamsOf(id);
             if (!own || !effects) continue;
-            auto spans = StatusesOn(s, player, *own, clock);
-            AddFiredStatuses(*own, clock, spans);
-            AddHitStatuses(s, player, clock, spans);
+            // Through their own eyes nobody saw their statuses from outside, so none of those plays out over their body.
+            std::vector<StatusSpan> spans;
+            if (!died || id != picture.watching) {
+                spans = StatusesOn(s, player, *own, clock);
+                AddFiredStatuses(*own, clock, spans);
+                AddHitStatuses(s, player, clock, spans);
+            }
             for (const StatusSpan& span : spans) {
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
                 const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));

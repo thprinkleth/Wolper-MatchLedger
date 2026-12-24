@@ -15,6 +15,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "Support/MatchLedgerGlb.h"
@@ -937,16 +938,14 @@ namespace MatchLedger::ChampionAssets::Detail {
             const Json left = wornAssembly(destroyed);
             if (left.is_object()) ReadGroupEffects(call, left, {{"alwayson", &PieceLook::fading}, {"deployablefizzle", &PieceLook::fading}}, swaps, look);
         }
-        // A creature of an effect's material, as Mal'Damba's serpent, whose skinned mesh plays its tree's clips.
+        // A skinned mesh in an effect's material: Mal'Damba's serpent, which plays its tree's clips, or the payload's ghost.
         const bool ofEffect = DressedInEffect(call, assembly);
-        if (ofEffect)
-            if (const auto [intro, loop] = ReadIntroAndLoop(call, assembly); !intro.empty() || !loop.empty()) {
-                look.animated = IntOf(assembly, "ASM_ID");
-                look.intro = intro;
-                look.loop = loop;
-                look.overlay = Lowered(MaterialVersions(call, IntOf(assembly, "MATERIAL_RES_GROUP_ID"), {}));
-                return files;
-            }
+        if (ofEffect && FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh")) {
+            look.animated = IntOf(assembly, "ASM_ID");
+            std::tie(look.intro, look.loop) = ReadIntroAndLoop(call, assembly);
+            look.overlay = Lowered(MaterialVersions(call, IntOf(assembly, "MATERIAL_RES_GROUP_ID"), {}));
+            return files;
+        }
         // One in solid materials whose tree plays clips of its own arrives, stands and falls apart on them, as Grohk's totem
         // rises and Vivian's drones hover. Its mesh at rest stands in until the model is read.
         if (!ofEffect)

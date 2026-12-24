@@ -515,7 +515,8 @@ namespace MatchLedger::ChampionAssets {
         float firstFire = 0, refire = 0;
         // A skinned mesh that plays its tree's clips, drawn as the model AssemblyLook(animated) in its material group's
         // overlay, its intro once from its birth and then its loop, and its outro once it has ended; with no loop it holds the
-        // intro's end. Mal'Damba's serpent plays one clip once. 0 for none.
+        // intro's end. Mal'Damba's serpent plays one clip once, and the payload's ghost, which has none, stands at rest. 0 for
+        // none.
         int animated = 0;
         std::string intro, loop, outro;
         OverlayMaterials overlay;
