@@ -1138,8 +1138,6 @@ namespace MatchLedger::FightPose {
                 return going;
             }
 
-            constexpr unsigned EveryNode = ~0u; // Of the tree's slot nodes (SlotPlay::nodes).
-
             // Puts the clips of the device slots over what the body does on its own, each on the parts of it the tree gives it.
             class BodyPlays {
             public:

@@ -497,6 +497,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::vector<std::pair<std::string, ClipSettingNames>> ReadClipSettings(PackageFiles& files, const Found& set);
     // Those that change something on either mesh: the one the clips play on, and what goes along with it.
     std::vector<ClipSetting> FindClipSettings(const ChampionModel::Clips& clips, std::span<const std::pair<std::string, ClipSettingNames>> names, const ChampionModel::Body* own, const ChampionModel::Body* other);
+    // A bit for each slot of a device-slot node whose play a start of another slot of it is ignored over.
+    unsigned YieldsTo(PackageFile& file, int nodeIndex, std::size_t slot);
     ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands, const Outfit& worn);
     void AssignDeviceSlots(const Call& call, ChampionMoves::TreeSlots& slots);
 

@@ -1834,9 +1834,10 @@ namespace MatchLedger::FightView {
             // The frame's eye is in the map's metres.
             const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
             const EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height), clock_);
-            const auto inPicture = [frustum = Frustum(view.worldToClip)](const Effects::System& system, const Effects::Placement& placement) {
+            // The game's test has no near plane (FSceneView::Initialize).
+            const auto inPicture = [frustum = Frustum(view.worldToClip, false)](const Effects::System& system, const Effects::Placement& placement) {
                 const auto bounds = Effects::BoundsOf(system, placement);
-                return !bounds || frustum.Sees(Math::ToMap({bounds->center.x, bounds->center.y, bounds->center.z}), bounds->radius * MetresPerUnit);
+                return !bounds || frustum.Sees(Math::ToMap({bounds->center.x, bounds->center.y, bounds->center.z}), Math::ToMap({bounds->half.x, bounds->half.y, bounds->half.z}));
             };
             bool readsPicture = false;
             for (const auto& placement : effects) {

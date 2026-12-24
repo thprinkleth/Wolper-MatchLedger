@@ -1354,11 +1354,14 @@ namespace MatchLedger::Effects::Detail {
         system->delay = (std::max)(Number(Field(own, "delay"), 0), 0.0f);
         system->delayLow = Flag(Field(own, "busedelayrange"), false) ? std::clamp(Number(Field(own, "delaylow"), 0), 0.0f, system->delay) : system->delay;
         if (Flag(Field(own, "busefixedrelativeboundingbox"), false)) {
-            const auto corner = [&box = Members(Field(own, "fixedrelativeboundingbox"))](const char* name) {
-                const Json& at = Members(Field(box, name));
-                return Vec3{Number(Field(at, "x"), 0), Number(Field(at, "y"), 0), Number(Field(at, "z"), 0)};
-            };
-            system->box = System::Box{corner("min"), corner("max")};
+            // The tool writes the corners as it does a colour's channels, each a one-element list.
+            std::vector<Vec3> corners;
+            for (const auto& corner : Members(Field(own, "fixedrelativeboundingbox"))) {
+                const Json& elems = Child(corner, "elems");
+                const auto at = elems.is_array() && !elems.empty() ? ColorOf(&elems.front()) : std::nullopt;
+                if (at) corners.push_back({(*at)[0], (*at)[1], (*at)[2]});
+            }
+            if (corners.size() == 2) system->box = System::Box{corners[0], corners[1]};
         }
         for (const auto& emitter : system->emitters)
             system->longest = (std::max)(system->longest, OneOffSpawning(*system, emitter, system->delay) + LongestLife(emitter));

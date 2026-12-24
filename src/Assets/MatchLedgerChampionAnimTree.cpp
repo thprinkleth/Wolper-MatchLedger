@@ -1459,13 +1459,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 entry.nodeScale = inverted ? 1.0f : boneScale;
                 entry.nodeNames = file.NamesIn(Field(control.properties, "strengthanimnodenamelist"));
             }
-            if (FlagIn(Field(control.properties, "bapplytranslation"), false) && FlagIn(Field(control.properties, "baddtranslation"), false) && file.NameIn(Field(control.properties, "bonetranslationspace")) == "bcs_componentspace") {
-                // What a screen wider than 1.7 times its height adds, as every one is today.
-                const auto wide = VectorIn(Field(control.properties, "m_widescreenbonetranslationoffset"));
-                entry.move = VectorIn(Field(control.properties, "bonetranslation"));
-                for (std::size_t axis = 0; axis < wide.size(); ++axis)
-                    entry.move[axis] += wide[axis];
-            }
+            // Without the m_WideScreenBoneTranslationOffset of pictures wider than 1.7 times their height: 2.3 units, Kinessa's alone.
+            if (FlagIn(Field(control.properties, "bapplytranslation"), false) && FlagIn(Field(control.properties, "baddtranslation"), false) && file.NameIn(Field(control.properties, "bonetranslationspace")) == "bcs_componentspace") entry.move = VectorIn(Field(control.properties, "bonetranslation"));
             joints[name].push_back(std::move(entry));
         });
         return joints;
@@ -2118,6 +2113,18 @@ namespace MatchLedger::ChampionAssets::Detail {
         return found;
     }
 
+    unsigned YieldsTo(PackageFile& file, int nodeIndex, std::size_t slot) {
+        constexpr int Children = static_cast<int>(ChampionMoves::SlotPlay::Children);
+        const auto* node = file.At(nodeIndex);
+        if (!node || slot == 0) return 0;
+        const Members params = file.MembersOf(node->Element("m_childparams", static_cast<int>(slot) - 1));
+        // The listed slots are the exceptions either way: those it leaves alone, or the only ones it takes the node from.
+        unsigned listed = 0;
+        for (const int other : NumbersIn<int>(Field(params, "ninterruptexceptionsbychildindex")))
+            if (other > 0 && other < Children) listed |= 1u << other;
+        return FlagIn(Field(params, "binterruptotheranims"), true) ? listed : ~listed;
+    }
+
     // How a device-slot node plays one of its slots: its blend times from standing and the others and back, and the slot's
     // ChildAnimParameters, of which only what differs from the class's defaults is stored. By those defaults only the
     // weapon's own slot plays its clip in the time the game gives it, and every slot takes the node from any other.
@@ -2133,10 +2140,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         play.blendOut = blends.Between(static_cast<int>(slot), 0);
 
         const Members params = file.MembersOf(node->Element("m_childparams", static_cast<int>(slot) - 1));
-        // The listed slots are the exceptions either way: those it leaves alone, or the only ones it takes the node from.
-        for (const int other : NumbersIn<int>(Field(params, "ninterruptexceptionsbychildindex")))
-            if (other > 0 && other < static_cast<int>(play.blendOver.size())) play.yieldsTo |= 1u << other;
-        if (!FlagIn(Field(params, "binterruptotheranims"), true)) play.yieldsTo = ~play.yieldsTo;
+        play.yieldsTo = YieldsTo(file, nodeIndex, slot);
         play.goesOnUnder = FlagIn(Field(params, "baddtostackifotheraniminterrupted"), play.goesOnUnder);
         play.startsOnBuildUp = FlagIn(Field(params, "bblendinonbuildup"), play.startsOnBuildUp);
         play.startsOnAim = FlagIn(Field(params, "bblendinontargeting"), play.startsOnAim);
@@ -2911,7 +2915,12 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (reader.GivesWayToFall(own)) play.untilClipEnds = true;
                 play.postured = main >= 0 && holder != main && inPosture(holder);
                 for (std::size_t each = 0; each < nodes.size(); ++each) {
-                    if (childAt(nodes[each], slot) >= 0 && !isSplit(nodes[each])) play.nodes |= 1u << each;
+                    if (childAt(nodes[each], slot) >= 0 && !isSplit(nodes[each])) {
+                        play.nodes |= 1u << each;
+                        const unsigned yieldsTo = YieldsTo(file, nodes[each], slot);
+                        for (std::size_t other = 1; other < play.yieldsOn.size(); ++other)
+                            play.yieldsOn[other] |= ((yieldsTo >> other) & 1u) << each;
+                    }
                     if (own < 0 || nodes[each] == holder || !BranchHolds(file, own, nodes[each])) continue;
                     for (std::size_t inner = static_cast<std::size_t>(ChampionMoves::TreeSlot::Alt); inner < ChampionMoves::SlotPlay::Children; ++inner)
                         if (childAt(nodes[each], inner) >= 0) play.holds |= 1u << inner;

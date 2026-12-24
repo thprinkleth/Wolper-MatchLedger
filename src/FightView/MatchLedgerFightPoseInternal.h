@@ -377,6 +377,8 @@ namespace MatchLedger::FightPose::Detail {
         float stopped = FLT_MAX;
     };
 
+    constexpr unsigned EveryNode = ~0u; // Of the tree's slot nodes (SlotPlay::nodes).
+
     // The tree's device-slot node in one view: what each of its slots holds and which event of a device starts it. A start
     // takes the node from the slot that plays, whose clip is over for good, unless its own slot leaves that one alone and is
     // ignored.
@@ -395,8 +397,8 @@ namespace MatchLedger::FightPose::Detail {
         bool Has(int child) const {
             return slots_[child].play != nullptr;
         }
-        // As some of the tree's nodes that all hold the same slots have it (SlotPlay::nodes), where this one goes by the
-        // fullest node each slot is on.
+        // As some of the tree's nodes that all hold the same slots by the same rules have it (SlotPlay::nodes), where this one
+        // goes by the fullest node each slot is on.
         SlotNode On(unsigned nodes) const;
 
         // The first start of another slot by a moment that takes the node from a slot's play, which leaves by itself at `left`.
@@ -415,13 +417,14 @@ namespace MatchLedger::FightPose::Detail {
         };
 
         bool Starts(const FlashRecord& record, int child) const;
+        unsigned NodesOf(int child) const;
         bool SameNode(int child, int other) const;
         bool LeavesAlone(int child, int other) const;
 
         const ChampionMoves::TreePlays& tree_;
         const Doings& doings_;
         std::array<Slot, Children> slots_{};
-        unsigned nodes_ = ~0u;
+        unsigned nodes_ = EveryNode;
     };
 
     struct DroneLife {

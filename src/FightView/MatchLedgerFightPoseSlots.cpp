@@ -17,6 +17,11 @@ namespace MatchLedger::FightPose::Detail {
         bool AtOnce(float one, float other) {
             return std::abs(one - other) < SameMoment;
         }
+
+        // Of the tree's nodes by their bits (SlotPlay::nodes).
+        unsigned Fullest(unsigned nodes) {
+            return nodes & (0u - nodes);
+        }
     } // namespace
 
     bool LetGoByStart(const FlashRecord& shot, std::span<const FlashRecord> ring) {
@@ -62,18 +67,19 @@ namespace MatchLedger::FightPose::Detail {
         return (!play->needsAim && Is(record, EventCode::Start)) || (play->startsOnBuildUp && Is(record, EventCode::BuildUp));
     }
 
+    unsigned SlotNode::NodesOf(int child) const {
+        const unsigned all = slots_[child].play->nodes;
+        return all & nodes_ ? all & nodes_ : all;
+    }
+
     bool SlotNode::SameNode(int child, int other) const {
-        const auto nodesOf = [this](int slot) {
-            const unsigned all = slots_[slot].play->nodes;
-            return all & nodes_ ? all & nodes_ : all;
-        };
-        const unsigned own = nodesOf(child), others = nodesOf(other);
-        const unsigned fullest = own & (0u - own);
-        return !own || !others || (others & fullest);
+        const unsigned own = NodesOf(child), others = NodesOf(other);
+        return !own || !others || (others & Fullest(own));
     }
 
     bool SlotNode::LeavesAlone(int child, int other) const {
-        return (slots_[child].play->yieldsTo >> other) & 1u;
+        const SlotPlay& play = *slots_[child].play;
+        return nodes_ == EveryNode ? (play.yieldsTo >> other) & 1u : (play.yieldsOn[other] & Fullest(NodesOf(child))) != 0;
     }
 
     SlotNode::Takeover SlotNode::TakenFrom(int child, float started, float left, float until) const {

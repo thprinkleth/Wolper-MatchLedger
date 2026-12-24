@@ -568,8 +568,7 @@ namespace MatchLedger::ShotFlight {
             if (!stop) return Simulate(start, velocity, ballistics, spawn.at, world, {}, {});
             if (ballistics.bounces != 0) return Followed(start, velocity, BouncesOf(ring, spawn, *stop), *stop, ballistics, spawn.at, world, {});
             Flight flight = Simulate(start, velocity, ballistics, spawn.at, nullptr, {}, {});
-            // The game often sends both at once, so when the stop was read tells nothing.
-            EndNear(flight, {stop->x, stop->y, stop->z}, stop->player < StreamPlayers ? End::Player : End::World, std::nullopt);
+            EndNear(flight, {stop->x, stop->y, stop->z}, stop->player < StreamPlayers ? End::Player : End::World, stop->at - spawn.at);
             flight.struck = stop->player;
             flight.detonated = stop->type == ExplodedSpecial;
             return flight;

@@ -158,8 +158,12 @@ namespace MatchLedger::Ui::Detail {
                 const auto effects = ChampionAssets::ReadAbilityEffects(look);
                 if (!effects) return false;
                 if (std::ranges::all_of(effects->marks, &std::vector<ChampionAssets::AbilityMark>::empty)) return true;
-                const auto model = ChampionAssets::Read(look).model;
-                if (!model) return false;
+                const auto [status, model, error] = ChampionAssets::Read(look);
+                if (status == ChampionAssets::Status::Loading) {
+                    ChampionAssets::Request(std::span(&look, 1));
+                    return false;
+                }
+                if (!model) return true;
 
                 const auto doings = DoingsOf(s, player.id);
                 const double lead = ActionsLead(s, player.id);

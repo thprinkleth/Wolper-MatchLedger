@@ -4224,8 +4224,13 @@ namespace MatchLedger::Ui::Detail {
         picture.camera.viewersTeam = (std::max)(viewersTeam, 0);
         const bool enemiesShow = enemiesThroughWalls.load(std::memory_order_relaxed);
         // A stealthed opponent the eyes can't see isn't there for them: no body, outline, bar or effect on it.
-        const auto unseenAt = [&](int id, const Position& at, double when) { return viewer && StealthSeenBy(s, KnownPlayer(s, id), viewer, viewersTeam, viewerEye, at, when).hidden; };
-        std::erase_if(picture.walkers, [&](const auto& entry) { return unseenAt(entry.first, entry.second.at, bodyClock(entry.first)); });
+        const auto unseenFrom = [&](const Position& eye, int id, const Position& at, double when) { return viewer && StealthSeenBy(s, KnownPlayer(s, id), viewer, viewersTeam, eye, at, when).hidden; };
+        std::erase_if(picture.walkers, [&](const auto& entry) { return unseenFrom(viewerEye, entry.first, entry.second.at, bodyClock(entry.first)); });
+        // Asked of a moment gone by, whose answer may not change as the eyes move on.
+        const auto unseenAt = [&](int id, const Position& at, double when) {
+            const auto eyes = viewer ? EyesAt(tracks, *viewer, when) : std::nullopt;
+            return unseenFrom(eyes ? eyes->at : viewerEye, id, at, when);
+        };
         TakeSights(s, picture, fades, viewersTeam, sideOf);
         Outlines outlines(s, picture, viewTarget, viewersTeam, enemiesShow, fades);
         // What pawns players possess show and the shadows under everyone, kept until the shots' effects are in the picture.

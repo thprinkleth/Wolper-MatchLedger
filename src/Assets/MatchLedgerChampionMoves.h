@@ -353,6 +353,9 @@ namespace MatchLedger::ChampionMoves {
         // this one is ignored over.
         std::array<float, Children> blendOver{};
         unsigned yieldsTo = 0;
+        // The same by the other slot's child, with a bit for each of the tree's nodes (as `nodes`): Omen's left arm makes the
+        // gesture of an ability that his right arm ignores over a shot.
+        std::array<unsigned, Children> yieldsOn{};
         // Its play goes on under another's that takes the node from it, where any other's is over for good (Viktor's Hustle).
         bool goesOnUnder = false;
         // A bit for each of the tree's device-slot nodes that holds the slot. Those of different nodes play side by side.
@@ -779,7 +782,7 @@ namespace MatchLedger::ChampionMoves {
         // The clips of one direction node, which keep one time, share a number. -1 for a clip of its own.
         int set = -1;
         bool withRun = false; // A run of the slot's own under it, in step with the usual one.
-        unsigned nodes = 0;   // Of the slot nodes that play it (SlotPlay::nodes), with all that hold the same slots.
+        unsigned nodes = 0;   // Of the slot nodes that play it (SlotPlay::nodes), with all that hold the same slots by the same rules.
         // For each way the body goes, all the places it plays at (into TreeSlots::places), -1 for none.
         std::array<int, ChampionModel::BodyWay::Count> at{};
         bool operator==(const BodyClipNames&) const = default;

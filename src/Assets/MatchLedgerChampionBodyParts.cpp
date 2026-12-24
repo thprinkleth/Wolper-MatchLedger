@@ -84,10 +84,14 @@ namespace MatchLedger::ChampionAssets::Detail {
                 CollectChildren(root_, children_, passed);
                 children_.erase(Emote);
                 children_.erase(PutAway);
+                const auto alikeIn = [&](int node, int other, int child) {
+                    if (HoldsChild(node, child) != HoldsChild(other, child)) return false;
+                    return !HoldsChild(node, child) || YieldsTo(file_, node, static_cast<std::size_t>(child)) == YieldsTo(file_, other, static_cast<std::size_t>(child));
+                };
                 for (const int node : slotNodes) {
                     unsigned alike = 0;
                     for (std::size_t other = 0; other < slotNodes.size(); ++other)
-                        if (std::ranges::all_of(children_, [&](int child) { return HoldsChild(node, child) == HoldsChild(slotNodes[other], child); })) alike |= 1u << other;
+                        if (std::ranges::all_of(children_, [&](int child) { return alikeIn(node, slotNodes[other], child); })) alike |= 1u << other;
                     slotNodes_.emplace_back(node, alike);
                 }
             }
@@ -470,7 +474,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             int root_;
             ChampionMoves::TreeSlots& slots_;
             std::set<int> children_;
-            std::vector<std::pair<int, unsigned>> slotNodes_; // Each with those that hold the same slots, by SlotPlay::nodes.
+            std::vector<std::pair<int, unsigned>> slotNodes_; // Each with those that hold the same slots by the same rules, by SlotPlay::nodes.
             std::map<int, TreeNode> nodes_;
             std::map<std::string, int> sets_;
             std::map<std::vector<BlendSides>, int> placeNumbers_;

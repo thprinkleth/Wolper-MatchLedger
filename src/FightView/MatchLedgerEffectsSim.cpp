@@ -1642,14 +1642,14 @@ namespace MatchLedger::Effects {
         return true;
     }
 
-    std::optional<Sphere> BoundsOf(const System& system, const Placement& placement) {
+    std::optional<Bounds> BoundsOf(const System& system, const Placement& placement) {
         if (!system.box) return std::nullopt;
         const Basis here = BasisAt(placement, placement.age);
         const auto [low, high] = *system.box;
-        const Vec3 half = (high - low) * 0.5f;
+        // Some of the game's boxes have an axis the wrong way round.
+        const Vec3 half{std::abs(high.x - low.x) / 2, std::abs(high.y - low.y) / 2, std::abs(high.z - low.z) / 2};
         const auto reach = [&half](float x, float y, float z) { return std::abs(x) * half.x + std::abs(y) * half.y + std::abs(z) * half.z; };
-        const Vec3 extent{reach(here.x.x, here.y.x, here.z.x), reach(here.x.y, here.y.y, here.z.y), reach(here.x.z, here.y.z, here.z.z)};
-        return Sphere{here.at + here.ToWorld((low + high) * 0.5f), Length(extent)};
+        return Bounds{here.at + here.ToWorld((low + high) * 0.5f), {reach(here.x.x, here.y.x, here.z.x), reach(here.x.y, here.y.y, here.z.y), reach(here.x.z, here.y.z, here.z.z)}};
     }
 
     bool HasOwnersSide(const System& system) {

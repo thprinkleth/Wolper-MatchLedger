@@ -2884,6 +2884,9 @@ namespace MatchLedger::Ui::Detail {
             const ChampionAssets::PieceLook& look = *life.look;
             if (look.struck.empty() || !look.barrier) return;
             if (mayLoad) Effects::Request(look.struck, GameFiles::Priority::Urgent);
+            const Player* owner = ownerOf(life.entry->owner);
+            const auto holder = owner ? tracks.find(owner->id) : tracks.end();
+            std::optional<Effects::Vec3> onHolder;
             const auto combat = streams.Combat().View();
             for (const CombatRecord& hit : Window(combat, (std::max)(clock - FlashesFor, life.born), (std::min)(clock, life.ends + EndsBeforeFrame))) {
                 if (hit.target != NoStreamPlayer || !(hit.flags & CombatShieldHit) || !HitCode(hit)) continue;
@@ -2899,11 +2902,13 @@ namespace MatchLedger::Ui::Detail {
                 const std::size_t before = picture.effects.size();
                 AddEffects(look.struck, {{hit.x, hit.y, hit.z}, faceAt(*look.barrier, at, place, from)}, clock - hit.at, Effects::PlaysOut, 1, static_cast<std::uint32_t>(&hit - combat.data()) * 2654435761u, relation, picture.effects);
                 // What Terminus's field takes in lights up on his hand (TgDeploy_AbsorptionField.GetParticleParams).
-                const Player* owner = ownerOf(life.entry->owner);
-                const auto holder = owner ? tracks.find(owner->id) : tracks.end();
                 if (holder == tracks.end()) continue;
-                for (Effects::Placement& flash : std::span(picture.effects).subspan(before))
-                    if (const auto loaded = Effects::Read(flash.system); loaded.system && loaded.system->onActor) flash.target = PlaceOnBody(s, picture, *owner, holder->second, *loaded.system->onActor);
+                for (Effects::Placement& flash : std::span(picture.effects).subspan(before)) {
+                    const auto loaded = Effects::Read(flash.system);
+                    if (!loaded.system || !loaded.system->onActor || Effects::Over(*loaded.system, flash.age, flash.activeFor)) continue;
+                    if (!onHolder) onHolder = PlaceOnBody(s, picture, *owner, holder->second, *loaded.system->onActor);
+                    flash.target = *onHolder;
+                }
             }
         };
 
@@ -3373,10 +3378,11 @@ namespace MatchLedger::Ui::Detail {
                 const auto dance = FightPose::EmoteAt(doings, moment + lead);
                 return dance && dance->emote ? ChampionAssets::ReadEmote(look, dance->emote) : nullptr;
             };
+            const auto ownMount = ChampionAssets::ReadMount(look, player.mountSkin);
             const auto socketAt = [&](const ChampionAssets::MeshSocket& socket, float moment) -> std::optional<Effects::Stand> {
                 const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
                 if (!stood) return std::nullopt;
-                if (const auto riding = body->mount ? FightPose::Ride(*body->mount, *ownTrack, moment) : std::nullopt) return SocketOnRider(*body->mount, riding->rider, riding->mount, stood->at, riding->yaw, model->Feet(), socket);
+                if (const auto riding = ownMount ? FightPose::Ride(*ownMount, *ownTrack, moment) : std::nullopt) return SocketOnRider(*ownMount, riding->rider, riding->mount, stood->at, riding->yaw, model->Feet(), socket);
                 const auto dance = danceAt(moment);
                 const auto stand = FightPose::Choose(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, dance.get(), lead);
                 const auto& clips = stand.danced ? *dance->clips : stand.inUltimateForm ? *model->ultimateForm->clips : *model->clips;
@@ -3630,8 +3636,9 @@ namespace MatchLedger::Ui::Detail {
             if (body && body->mount && ownTrack) {
                 PlaceMountEffects(*body, *model, *ownTrack, id, shownAt, mayLoad, relation, picture.effects);
                 if (const auto since = effects ? FightPose::MountedSince(*ownTrack, shownAt) : std::nullopt) {
-                    if (mayLoad && Effects::Read(effects->mounted.system).status == Effects::Status::Loading) Effects::Request(std::span(&effects->mounted, 1));
-                    AddEffects(std::span(&effects->mounted, 1), {EffectVector(walker.at), forward}, shownAt - *since, Effects::PlaysOut, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*since * 1000) ^ 0x6700u, relation, picture.effects, &carrier);
+                    const auto loaded = Effects::Read(effects->mounted.system);
+                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effects->mounted, 1));
+                    if (loaded.system && !Effects::Over(*loaded.system, shownAt - *since, Effects::PlaysOut)) AddEffects(std::span(&effects->mounted, 1), {EffectVector(walker.at), forward}, shownAt - *since, Effects::PlaysOut, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*since * 1000) ^ 0x6700u, relation, picture.effects, &carrier);
                 }
             }
             // What the effects on them show while they last, from the recorded list: stuns, burning, curses, marks, glows,

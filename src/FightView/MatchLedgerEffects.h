@@ -834,13 +834,13 @@ namespace MatchLedger::Effects {
     // The system must stay alive while the frame is used.
     void Simulate(const System& system, const Placement& placement, const Eye* eye, Frame& frame);
 
-    struct Sphere {
-        Vec3 center;
-        float radius = 0;
+    // A box along the world's axes.
+    struct Bounds {
+        Vec3 center, half;
     };
 
     // Round the system's box: while that is out of the picture the game draws none of the effect, not even a trail in full view.
-    std::optional<Sphere> BoundsOf(const System& system, const Placement& placement);
+    std::optional<Bounds> BoundsOf(const System& system, const Placement& placement);
     // Whether it has anything that only its owner sees, who is shown one side or the other of it without.
     bool HasOwnersSide(const System& system);
     // Whether an effect of this system is over at this age, having stopped spawning after activeFor.
