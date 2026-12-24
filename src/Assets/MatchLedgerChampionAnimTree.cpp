@@ -632,6 +632,17 @@ namespace MatchLedger::ChampionAssets::Detail {
                     collect(childAt(child), each);
                 }
                 collect(childAt(IntegerIn(Field(node->properties, "m_ndefaultchild"), 0)), when);
+            } else if (type == "tganimblendbyrecoiltime") {
+                constexpr float ClassBlend = 0.2f;
+                const std::size_t first = shots.clips.size();
+                collect(childAt(0), when);
+                ChampionMoves::ShotNames held;
+                const float seconds = NumberIn(Field(node->properties, "m_fmaxrecoiltime"), 0);
+                if (seconds > 0) CollectShots(childAt(1), when, depth + 1, held);
+                if (held.clips.empty()) return found;
+                const bool eased = file_.NameIn(Field(node->properties, "blendtype")) == "abt_easeinoutexponent2";
+                for (std::size_t each = first; each < shots.clips.size(); ++each)
+                    shots.clips[each].held = {held.clips.front().clip, seconds, NumberIn(Field(node->properties, "m_fblendtime"), ClassBlend), eased};
             } else if (type.find("firemode") != std::string::npos) {
                 for (std::size_t mode = 0; mode < children.size(); ++mode) {
                     auto each = when;
@@ -2961,6 +2972,21 @@ namespace MatchLedger::ChampionAssets::Detail {
                     if (which == ChampionMoves::TreeSlot::Reload) reader.Reload(own, split.reload);
                     if (which == ChampionMoves::TreeSlot::Retrieve) reader.Reload(own, split.draw);
                 }
+                slots.splits.push_back(std::move(split));
+            }
+            // Joints that go over into the held shot at a pace of their own, as Koga's left gun, play all else as the hands do.
+            for (const int blend : hands ? reader.NodesLike(fire, "tganimblendperbone") : std::vector<int>()) {
+                const auto parts = reader.Children(blend);
+                if (parts.size() < 2 || reader.FindNode(parts[0].index, "tganimblendbyrecoiltime") < 0 || reader.FindNode(parts[1].index, "tganimblendbyrecoiltime") < 0) continue;
+                const auto& properties = file.At(blend)->properties;
+                ChampionMoves::SplitNames split{file.NamesIn(Field(properties, "branchstartbonename"))};
+                split.inPlace = FlagIn(Field(properties, "bforcelocalspaceblend"), false);
+                for (std::size_t slot = 1; slot < split.plays.size(); ++slot) {
+                    if (holderOf(static_cast<ChampionMoves::TreeSlot>(slot)).second < 0) continue;
+                    split.slots |= 1u << slot;
+                    split.plays[slot] = slot < slots.plays.size() ? slots.plays[slot] : playOf(main, slot);
+                }
+                split.shots = reader.Shots(parts[1].index);
                 slots.splits.push_back(std::move(split));
             }
             if (reader.HasToggle(idle) || reader.HasToggle(fire) || reader.HasToggle(reload)) {

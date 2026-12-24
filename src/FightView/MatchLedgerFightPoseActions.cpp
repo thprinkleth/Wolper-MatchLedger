@@ -244,6 +244,17 @@ namespace MatchLedger::FightPose {
                 return start == before.rend() ? nullptr : &*start;
             }
 
+            // How far a shot's clip has gone over into its held one, for a weapon firing since `from` and stopped at `stopped`, that
+            // stood at `share` then. Each tick aims for the part of the seconds fired so far, a blend's time away, so it trails
+            // that by an exponential; a stop leaves it the way to where it was aiming (UTgAnimBlendByRecoilTime::TickAnim).
+            float HeldShareAt(const ChampionMoves::Shots::Held& held, float share, float from, float stopped, float clock) {
+                const auto kept = [&held](float seconds) { return held.blend > 0 ? std::exp(-seconds / held.blend) : 0.0f; };
+                const float fired = (std::max)((std::min)(clock, stopped) - from, 0.0f), climbed = (std::min)(fired, held.seconds);
+                share = share * kept(climbed) + (climbed - held.blend * (1 - kept(climbed))) / held.seconds;
+                if (fired > climbed) share = 1 - (1 - share) * kept(fired - climbed);
+                return clock > stopped ? std::lerp(share, climbed / held.seconds, Blended(held.blend, clock - stopped)) : share;
+            }
+
             // The weapon's shots as the tree's device-slot node plays them. With a tree that was read, each of the weapon's
             // Start events plays the slot's clip (or each shot, for a slot that waits for the shot), from its beginning if the
             // slot replays and otherwise only once the clip before it is over; the clip takes the refire time the event
@@ -271,8 +282,8 @@ namespace MatchLedger::FightPose {
                 length = (std::max)(length, SecondsOf(clips, clip));
             if (byTree)
                 for (const auto* each : {byTree, &tree.toggled.shots})
-                    for (const auto& [clip, when] : each->clips)
-                        length = (std::max)(length, SecondsOf(clips, clip));
+                    for (const auto& shot : each->clips)
+                        length = (std::max)(length, SecondsOf(clips, shot.clip));
             if (length <= 0) return fire;
             const ChampionMoves::SlotPlay& play = tree.read ? tree.fire : UnreadFirePlay;
             const float gapEndsBurst = tree.read ? (std::max)(length, LongestGapInBurst) : length;
@@ -430,6 +441,11 @@ namespace MatchLedger::FightPose {
                 started.at = toggle.from;
                 return playFrom(started, turn);
             };
+            const auto heldOf = [&] {
+                const auto* shot = treeShot(started, turn, toggledAt(started.at));
+                return shot && shot->held ? &*shot->held : nullptr;
+            };
+            float heldFrom = started.at, heldShare = 0;
             for (std::size_t each = 1; each < count; ++each) {
                 const Shot& next = shots[each];
                 const float gap = next.at - last;
@@ -441,6 +457,12 @@ namespace MatchLedger::FightPose {
                 const bool taken = node && node->TakenFrom(static_cast<int>(ChampionMoves::TreeSlot::Fire), last, left, std::nextafter(next.at, -FLT_MAX)).child;
                 if (taken) first = next.at, again = true;
                 if (taken || next.at >= left) took = next.at;
+                if (const auto* held = heldOf()) {
+                    if (const float stopped = WeaponStopAfter(doings, last); stopped <= next.at) {
+                        heldShare = next.at >= left + play.blendOut ? 0 : HeldShareAt(*held, heldShare, heldFrom, stopped, next.at);
+                        heldFrom = next.at;
+                    }
+                }
                 if (again) {
                     keep(started.at, playing.loops ? next.at : (std::min)(next.at, started.at + playing.seconds), playing);
                     turn = turnAfter(started, turn, next, next.at >= left + play.blendOut);
@@ -460,6 +482,11 @@ namespace MatchLedger::FightPose {
             fire.blendIn = play.blendIn;
             fire.blendOut = play.blendOut;
             fire.burst = Burst{first, last, start, stopped, started.refire};
+            if (const auto* held = heldOf()) {
+                fire.held = held->clip;
+                fire.heldShare = HeldShareAt(*held, heldShare, heldFrom, stopped, clock);
+                if (held->eased) fire.heldShare = fire.heldShare < 0.5f ? 2 * fire.heldShare * fire.heldShare : 1 - 2 * (1 - fire.heldShare) * (1 - fire.heldShare);
+            }
             // When the cycle that holds the last shot of a clip looping from the start comes to its end.
             const float cycleEnd = start + playing.seconds * (std::floor((std::max)(last - start, 0.0f) / playing.seconds) + 1);
             const bool untilStopped = tree.read && (play.untilStopped || playing.channel) && fire.burst->stopped < FLT_MAX;
@@ -508,6 +535,11 @@ namespace MatchLedger::FightPose {
                 shown.shotWeight = Blended(before.blend, clock - shown.began);
                 shown.clip = before.clip;
                 shown.time = before.loops ? Looped(length, at) : (std::min)(at, LastFrame(length));
+            } else if (action.held >= 0) {
+                const float length = SecondsOf(clips, action.held);
+                shown.shot = action.held;
+                shown.shotTime = action.loops ? Looped(length, into) : (std::min)(into, LastFrame(length));
+                shown.shotWeight = action.heldShare;
             }
             return shown;
         }

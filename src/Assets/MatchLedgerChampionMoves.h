@@ -289,9 +289,18 @@ namespace MatchLedger::ChampionMoves {
     // The clips of a weapon's single shots, of which each shot plays the first that takes it.
     template<typename Clip>
     struct ShotsOf {
+        // What a shot's clip goes over into the longer the weapon fires without a stop (TgAnimBlendByRecoilTime), as Koga's guns
+        // push away from him: whole after `seconds`, followed over `blend`, by a curve where eased.
+        struct Held {
+            Clip clip{};
+            float seconds = 0, blend = 0;
+            bool eased = false;
+        };
+
         struct Shot {
             Clip clip{};
             ShotWhen when;
+            std::optional<Held> held;
         };
 
         std::vector<Shot> clips;

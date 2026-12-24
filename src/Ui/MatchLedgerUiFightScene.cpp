@@ -1910,7 +1910,9 @@ namespace MatchLedger::Ui::Detail {
                         // turns by the shot's place in the recording.
                         const auto& turn = style.turnSockets;
                         const std::size_t starts = turn.empty() || !style.bothAtOnce ? 1 : turn.size();
-                        const bool hitShows = PastMuzzle(*aim, aim->end, [&](const std::string& socket) { return socketAt(socket, firedAt, true); });
+                        // The game asks before the shot's own clip has moved the weapon.
+                        constexpr double BeforeKick = 0.01;
+                        const bool hitShows = PastMuzzle(*aim, aim->end, [&](const std::string& socket) { return socketAt(socket, firedAt - BeforeKick, true); });
                         const bool tracerShows = hitShows && RoleShows(effects, Effects::Role::Tracer, age);
                         for (std::size_t each = 0; each < starts && (muzzleShows || tracerShows); ++each) {
                             const std::string& tracerSocket = turn.empty() ? sockets.tracer : turn[(index + each) % turn.size()];

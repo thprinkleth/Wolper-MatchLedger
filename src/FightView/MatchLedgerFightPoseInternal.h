@@ -290,6 +290,9 @@ namespace MatchLedger::FightPose::Detail {
             bool loops = false;
             float blend = 0;
         } before;
+        // The clip it goes over into as the weapon keeps firing (ShotsOf::Held), and how far it has. -1 for none.
+        int held = -1;
+        float heldShare = 0;
     };
 
     // A play of a fire clip from its start, at a rate, until it ended or the next play took over.

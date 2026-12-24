@@ -363,7 +363,7 @@ namespace MatchLedger::FightPose {
                 playOf(own, TreeSlot::Retrieve) = DrawShown(clips, split.tree, toggle, motion, doings, doingsClock);
             }
             const auto ownOrder = settle(ownNode, split, own);
-            const auto shown = [](const ChainClip& play) { return play.weight > 0 ? std::tuple(play.clip, play.time, play.weight) : std::tuple(-1, 0.0f, 0.0f); };
+            const auto shown = [](const ChainClip& play) { return play.weight > 0 ? std::tuple(play.clip, play.time, play.weight, play.shotWeight) : std::tuple(-1, 0.0f, 0.0f, 0.0f); };
             if (split.stands.clips.empty() && std::ranges::equal(own, plays, {}, shown, shown)) continue;
             Pose apart;
             if (!split.overHands && split.stands.clips.empty()) std::for_each_n(pose.layers.begin(), standingLayers, [&apart](const ChampionModel::PoseLayer& layer) { apart.Add(layer); });
