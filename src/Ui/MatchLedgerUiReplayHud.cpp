@@ -8,6 +8,7 @@
 #include <functional>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <utility>
@@ -1572,7 +1573,13 @@ namespace MatchLedger::Ui::Detail {
         });
         if (!hud.statusSigns.empty()) HudPart(shown, 1, {}, [&] { StatusSigns(stage, hud.statusSigns); });
         if (!hud.healFeed.portraits.empty()) HudPart(shown, 1, {}, [&] { HealFeedOver(s, hud.healFeed, stage, picture.clock); });
-        HudPart(shown, 1, {-60 * k, 0}, [&] { HealthPanelOver(s, *player, hud, stage, picture.clock); });
+        // The panel and the items come back as the death screen goes, the ability bar at once.
+        const auto returning = [&](const auto& part) {
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * (picture.deathScreen ? 1 - picture.deathScreen->shown : 1));
+            part();
+            ImGui::PopStyleVar();
+        };
+        HudPart(shown, 1, {-60 * k, 0}, [&] { returning([&] { HealthPanelOver(s, *player, hud, stage, picture.clock); }); });
         if (hud.state && hud.ammoRecorded) HudPart(shown, 2, {40 * k, 0}, [&] { RoundsOver(hud, *player, stage); });
         const float rounding = Metrics::ControlRounding * k;
         HudPart(shown, 2, {0, 70 * k}, [&] {
@@ -1634,7 +1641,9 @@ namespace MatchLedger::Ui::Detail {
         });
         if (hud.loadout)
             HudPart(shown, 3, {-60 * k, 0}, [&] {
-                if (ItemsArt(stage, *hud.loadout, hud.credits)) return;
+                bool drawn = false;
+                returning([&] { drawn = ItemsArt(stage, *hud.loadout, hud.credits); });
+                if (drawn) return;
                 const float alpha = ImGui::GetStyle().Alpha;
                 const float pixels = label(14), chipWidth = std::round(84 * k), chipHeight = std::round((std::max)(34 * k, pixels + 14)), pip = std::round((std::max)(5 * k, 3.0f));
                 float x = stage.Left(124);
@@ -1664,21 +1673,57 @@ namespace MatchLedger::Ui::Detail {
         draw->AddRect({at.x + 0.5f, at.y + 0.5f}, {end.x - 0.5f, end.y - 0.5f}, UiColor::ScaleAlpha(Palette::Rim, alpha), Metrics::ControlRounding);
     }
 
-    void DeadLabel(const FightPicture& picture, ImVec2 at, ImVec2 size) {
-        if (!picture.watching || !picture.watchedDead) return;
-        constexpr float TextScale = 1.15f;
-        const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale;
-        const auto label = [&](const std::string& text, float x, float y, bool centred) {
-            const float width = TextWidth(text, true, TextScale) + 2;
-            const ImVec2 box(width + font * 1.6f, line + font * 0.8f);
-            const ImVec2 from(std::round(centred ? x - box.x * 0.5f : x), std::round(y));
-            PictureLabel(from, box);
-            TextAt({from.x + font * 0.8f, std::round(from.y + (box.y - line) * 0.5f)}, width, text, Palette::Text, true, TextScale);
-        };
+    namespace {
+        constexpr ImU32 DeathName = IM_COL32(218, 245, 255, 255);
 
-        const float k = HudScale(size);
-        label(picture.respawnIn >= 0 ? "Respawning in " + std::to_string(static_cast<int>(std::ceil(picture.respawnIn))) : "Dead", at.x + 82 * k, at.y + size.y - 150 * k, false);
-        if (!picture.spectating.empty()) label("Spectating " + picture.spectating, at.x + size.x * 0.5f, at.y + 190 * k, true);
+        void DeathCardOver(const HudStage& stage, const Player& killer) {
+            const HudArt::DeathCard card = HudArt::DeathCardOf(killer.deathCard);
+            HudPicture(card.art, {stage.Right(1408), stage.Bottom(1080 - card.art.height)}, {stage.Right(1920), stage.Bottom(1080)});
+
+            const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
+            const ImVec2 from(stage.Right(1490), stage.Bottom(936)), to(stage.Right(1570), stage.Bottom(991));
+            auto* draw = ImGui::GetWindowDrawList();
+            if (const ImTextureID portrait = ChampionPortraits::Get(killer.champion)) draw->AddImage(portrait, from, to, {0, 12.5f / 80}, {1, 67.5f / 80}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
+            draw->AddRect(from, to, UiColor::ScaleAlpha(IM_COL32(51, 51, 51, 255), alpha), 0, ImDrawFlags_None, 2 * k);
+
+            std::string champion = killer.champion;
+            std::transform(champion.begin(), champion.end(), champion.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            HudTextOn(stage.Right(1579), stage.Bottom(956.6f), 20 * k, PlayerName(killer), DeathName);
+            HudTextOn(stage.Right(1579), stage.Bottom(986), 20 * k, champion, IM_COL32(55, 175, 191, 255), 1, HudFace::Regular);
+
+            float baseline = 1016.2f;
+            for (const auto line : std::views::split(card.saying, '|')) {
+                HudFieldText(stage.Right(1422), stage.Right(1898), stage.Bottom(baseline), 18 * k, HudAlign::Center, std::string(line.begin(), line.end()), IM_COL32(190, 190, 190, 255), 1, HudFace::Regular);
+                baseline += 21.3f;
+            }
+        }
+    } // namespace
+
+    void DeathScreenOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot) {
+        if (!picture.deathScreen) return;
+        constexpr float TopHeight = 120, BottomTop = 919;
+        constexpr ImU32 Band = IM_COL32(0, 0, 0, 63), BandRim = IM_COL32(51, 51, 51, 127);
+        const FightPicture::DeathScreen& death = *picture.deathScreen;
+        const ImVec2 stageSize(size.x, size.y - foot), end(at.x + size.x, at.y + size.y);
+        const HudStage stage{at, stageSize, HudScale(stageSize)};
+        const float k = stage.scale;
+
+        auto* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(at, end, true);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * death.shown);
+        const auto band = [&](float from, float to, float rim) {
+            draw->AddRectFilled({at.x, from}, {end.x, to}, UiColor::ScaleAlpha(Band, ImGui::GetStyle().Alpha));
+            draw->AddRectFilled({at.x, rim}, {end.x, rim + (std::max)(1.0f, k)}, UiColor::ScaleAlpha(BandRim, ImGui::GetStyle().Alpha));
+        };
+        const float topEnd = std::round(stage.Top(TopHeight * death.topShown)), bottomFrom = std::round(stage.Bottom(BottomTop));
+        band(at.y, topEnd, topEnd);
+        band(bottomFrom, end.y, bottomFrom);
+
+        if (death.respawnIn >= 0) HudTextOn(stage.Left(82), stage.Bottom(938 + MovieAscent(HudFace::SemiBold) * 32), 32 * k, "RESPAWNING IN " + std::to_string(death.respawnIn), IM_COL32(142, 229, 252, 255));
+        if (const Player* killer = PlayerById(s, death.killer)) DeathCardOver(stage, *killer);
+        if (!picture.spectating.empty()) HudFieldText(stage.Middle(660), stage.Middle(1260), stage.Top(202 + MovieAscent(HudFace::SemiBold) * 24), 24 * k, HudAlign::Center, "Spectating " + picture.spectating, DeathName);
+        ImGui::PopStyleVar();
+        draw->PopClipRect();
     }
 
     std::vector<ImRect> NumberKeepOut(const FightPicture& picture, ImVec2 at, ImVec2 size, float foot, bool topBar) {
@@ -1751,7 +1796,7 @@ namespace MatchLedger::Ui::Detail {
         });
         FightHudOver(s, fightPicture, at, size, hudFoot);
         KillRewardsOver(s, fightPicture, at, size, hudFoot);
-        DeadLabel(fightPicture, at, size);
+        DeathScreenOver(s, fightPicture, at, size, hudFoot);
         const ImVec2 middle(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
         if (fightPicture.watching && !fightPicture.watchedDead) HudPart(hud, 0, {}, [&] { FightCrosshair(middle); }, middle, CrosshairGrown);
     }

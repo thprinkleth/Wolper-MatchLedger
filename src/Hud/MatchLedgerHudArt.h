@@ -126,6 +126,7 @@ namespace MatchLedger::HudArt {
         CombatTrack,
         CombatFill,
         CombatSign, // White, for a colour of its own.
+        PlainDeathCard,
         KillCross,
         Count
     };
@@ -147,6 +148,9 @@ namespace MatchLedger::HudArt {
 
     // Any thread. Queues reading the DeadPortrait of each champion, given with their name.
     void RequestDeadPortraits(std::span<const std::pair<int, std::string>> champions);
+
+    // Any thread. Queues reading these death cards, by their items.
+    void RequestDeathCards(std::span<const int> items);
 
     // Any thread. Queues reading the art of talents, cards and shop items, from where the loadout catalogue names it.
     void RequestLoadoutArt(std::span<const int> devices);
@@ -175,6 +179,13 @@ namespace MatchLedger::HudArt {
     Picture ItemIcon(int item);
     // The grey portrait the game shows of a champion who is dead.
     Picture DeadPortrait(int champion);
+    // What the game shows somebody of the card their killer picked: the plain one for item 0 and until it is read.
+    struct DeathCard {
+        Picture art;
+        std::string saying; // Up to three lines, with '|' between them.
+    };
+
+    DeathCard DeathCardOf(int item);
     // The art at its own aspect, with any letterboxing cut off.
     Picture LoadoutArt(int device);
     Picture MapPicture(int picture, MapCut cut);

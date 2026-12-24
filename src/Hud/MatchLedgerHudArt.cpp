@@ -159,6 +159,7 @@ namespace MatchLedger::HudArt {
             {"hud.hud_i55a", 297, 19},
             {"hud.hud_i55d", 295, 17},
             {"hud.hud_i55f", 21, 20, true},
+            {"deathcards.deathcards_default_i1", 512, 252},
             {"hud.hud_i13d", 50, 24.25f},
         }};
 
@@ -267,7 +268,8 @@ namespace MatchLedger::HudArt {
             Loadout,
             MapBand,
             MapWhole,
-            DeadPortrait
+            DeadPortrait,
+            DeathCard
         };
 
         Kind MapKind(MapCut cut) {
@@ -295,6 +297,7 @@ namespace MatchLedger::HudArt {
             std::mutex mutex;
             std::map<Key, Entry> entries;
             std::map<int, ChampionDevices> champions;
+            std::map<int, std::string> deathCardSayings;
             bool piecesAsked = false;
             std::array<bool, ArtCount> artAsked{};
             std::array<std::optional<std::vector<MovieLayer>>, ArtCount> art;
@@ -324,8 +327,8 @@ namespace MatchLedger::HudArt {
         }
 
         // Unwraps the [rowIndex, fields] tuple from UpkQuery::RowWhere into the fields object.
-        Json RowFields(const Call& call, const char* table, const char* key, int value) {
-            const Json row = UpkQuery::RowWhere(call, table, key, value);
+        Json RowFields(const Call& call, const char* table, const char* key, int value, const char* doc = nullptr) {
+            const Json row = UpkQuery::RowWhere(call, table, key, value, doc);
             if (row.is_array() && row.size() >= 2 && row[1].is_object()) return row[1];
             return row;
         }
@@ -550,6 +553,29 @@ namespace MatchLedger::HudArt {
                 }
             }
             ReadIcons(call, icons);
+        }
+
+        // A death card's item names a movie, "..\DeathCards\DeathCards_Ship.swf", whose one picture is the card.
+        void ReadDeathCard(const Call& call, int item) {
+            std::optional<Decoded> art;
+            try {
+                const Json row = RowFields(call, "DATA_SET_ITEMS", "ITEM_ID", item);
+                const Json icon = RowFields(call, "DATA_SET_ICONS", "ICON_ID", UpkQuery::IntOf(row, "ICON_ID"));
+                const Json movie = RowFields(call, "DATA_SET_RESOURCES", "RES_ID", UpkQuery::IntOf(icon, "TEXTURE_RES_ID"));
+                const Json saying = RowFields(call, "DATA_SET", "MSG_ID", UpkQuery::IntOf(row, "SHORT_DESC_MSG_ID"), "INT");
+
+                std::string name = Text::Lower(movie.at("NAME").get<std::string>());
+                name = name.substr(name.rfind('\\') + 1);
+                const std::string texture = "deathcards." + name.substr(0, name.find('.')) + "_i1";
+                auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / HudPackage, {&texture, 1});
+                if (const auto image = images.find(texture); image != images.end()) art = WithLevels(std::move(image->second), 0, 0);
+
+                State& state = Shared();
+                std::scoped_lock lock(state.mutex);
+                state.deathCardSayings[item] = saying.at("MESSAGE").get<std::string>();
+            } catch (const std::exception&) {
+            }
+            Finish({Kind::DeathCard, item}, std::move(art));
         }
 
         // A few cards sit letterboxed in a taller texture, between rows of opaque black.
@@ -856,6 +882,35 @@ namespace MatchLedger::HudArt {
 
     Picture DeadPortrait(int champion) {
         return Find({Kind::DeadPortrait, champion});
+    }
+
+    void RequestDeathCards(std::span<const int> items) {
+        State& state = Shared();
+        std::vector<int> wanted;
+        {
+            std::scoped_lock lock(state.mutex);
+            for (const int item : items)
+                if (item > 0 && state.entries.try_emplace({Kind::DeathCard, item}).second) wanted.push_back(item);
+        }
+
+        if (wanted.empty()) return;
+        GameFiles::Run(
+            [wanted = std::move(wanted)](const Call& call) {
+                UpkQuery::OpenTables(call);
+                for (const int item : wanted)
+                    ReadDeathCard(call, item);
+            },
+            GameFiles::Priority::Normal, "Loading HUD icons");
+    }
+
+    DeathCard DeathCardOf(int item) {
+        if (item > 0)
+            if (const Picture art = Find({Kind::DeathCard, item})) {
+                State& state = Shared();
+                std::scoped_lock lock(state.mutex);
+                return {art, state.deathCardSayings[item]};
+            }
+        return {Get(Piece::PlainDeathCard), "You Died"};
     }
 
     Picture LoadoutArt(int device) {

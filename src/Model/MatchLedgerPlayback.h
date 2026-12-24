@@ -127,8 +127,6 @@ namespace MatchLedger::Playback {
         for (const auto& record : recent) {
             runTo(record.at);
             goal = sharesOf(record);
-            if (last->health == 0) shown = goal;
-            last = &record;
         }
         runTo(clock);
 

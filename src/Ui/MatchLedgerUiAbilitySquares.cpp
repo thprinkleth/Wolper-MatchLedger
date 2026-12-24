@@ -143,7 +143,7 @@ namespace MatchLedger::Ui::Detail {
             struct Moment {
                 std::array<Use, Equips.size()> uses{};
                 std::uint8_t locks = 0;
-                bool mounted = false, charged = false, empty = false;
+                bool dead = false, mounted = false, charged = false, empty = false;
             };
 
             // The ultimate's own flash follows its charge alone (FightHud::ultAge).
@@ -185,6 +185,7 @@ namespace MatchLedger::Ui::Detail {
                 }
 
                 if (const auto* state = LastAt(streams_.state.View(), at - lead_)) {
+                    moment.dead = (state->flags & StateDead) != 0;
                     moment.mounted = state->mount != 0;
                     moment.charged = UltReady(*state);
                 }
@@ -208,7 +209,7 @@ namespace MatchLedger::Ui::Detail {
 
             bool Locked(std::size_t square, const Moment& moment, float at) const {
                 const DeviceView& device = views_[square];
-                if (moment.mounted || moment.uses[Mount].running || at < moment.uses[Mount].stopped + MountLockPast || (moment.locks & ChampionAssets::LocksAll)) return true;
+                if (moment.dead || moment.mounted || moment.uses[Mount].running || at < moment.uses[Mount].stopped + MountLockPast || (moment.locks & ChampionAssets::LocksAll)) return true;
                 if ((moment.locks & ChampionAssets::LocksAbilities) && square != Weapon) return true;
                 if ((moment.locks & ChampionAssets::LocksMovement) && device.kind == DeviceView::Movement) return true;
                 if (square == Weapon && (moment.empty || (moment.locks & ChampionAssets::LocksWeapon))) return true;

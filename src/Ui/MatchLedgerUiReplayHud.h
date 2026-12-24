@@ -158,7 +158,7 @@ namespace MatchLedger::Ui::Detail {
     void PictureLabel(ImVec2 at, ImVec2 size);
     // The game's frames a second, as the overlay counts them, inset from `at`: a picture's top left corner.
     void FrameRateLabel(ImVec2 at);
-    void DeadLabel(const FightPicture& picture, ImVec2 at, ImVec2 size);
+    void DeathScreenOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot = 0);
     std::vector<ImRect> NumberKeepOut(const FightPicture& picture, ImVec2 at, ImVec2 size, float foot, bool topBar);
     std::pair<ImVec2, ImVec2> PictureCrop(ImVec2 rendered, ImVec2 size);
     std::optional<ImVec2> OnPicture(const FightView::Camera& camera, ImVec2 rendered, ImVec2 at, ImVec2 size, const Position& where);

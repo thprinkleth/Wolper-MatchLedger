@@ -2834,8 +2834,10 @@ namespace MatchLedger::Ui::Detail {
 
         std::vector<int> devices = cache.loadoutDevices;
         std::vector<std::pair<int, std::string>> portraits;
+        std::vector<int> deathCards;
         for (const auto& [id, player] : s.players) {
             champions.push_back(player.profile);
+            deathCards.push_back(player.deathCard);
             portraits.emplace_back(player.profile, player.champion);
             const PlayerStreams* streams = s.streams ? s.StreamsOf(id) : nullptr;
             if (!streams) continue;
@@ -2845,6 +2847,7 @@ namespace MatchLedger::Ui::Detail {
 
         HudArt::Request(champions, devices, cache.loadoutItems);
         HudArt::RequestDeadPortraits(portraits);
+        HudArt::RequestDeathCards(deathCards);
         HudArt::RequestMovieArt(MovieArt::Art::SkillStates);
         HudFonts::Request();
     }
@@ -3556,6 +3559,21 @@ namespace MatchLedger::Ui::Detail {
             return at;
         }
 
+        std::optional<FightPicture::DeathScreen> DeathScreenAt(const Snapshot& s, const Player& player, double clock, bool dead) {
+            constexpr double ComesIn = 0.05, TopComesIn = 0.5, GoesOut = 0.25;
+            const auto life = std::find_if(player.lives.rbegin(), player.lives.rend(), [clock](const Life& each) { return each.end <= clock; });
+            if (life == player.lives.rend()) return std::nullopt;
+            if (!dead) {
+                const double since = life == player.lives.rbegin() ? GoesOut : clock - std::prev(life)->start;
+                if (since >= GoesOut) return std::nullopt;
+                return FightPicture::DeathScreen{static_cast<float>(1 - since / GoesOut), 1, 0, 0};
+            }
+
+            const double since = clock - life->end;
+            const float respawnIn = RespawnIn(s, player, clock);
+            return FightPicture::DeathScreen{static_cast<float>((std::min)(since / ComesIn, 1.0)), Playback::EaseOut(static_cast<float>((std::min)(since / TopComesIn, 1.0))), respawnIn < 0 ? -1 : static_cast<int>(respawnIn), life->killer == player.id ? 0 : life->killer};
+        }
+
         // Through dead eyes (TgPlayerController's state Dead). The camera stays where the kill left it and turns to the killer,
         // then goes behind a teammate (TgCameraModule_Dead), whom this returns. Off the edge of the map it stays for good
         // (TgCameraModule_FallOutOfWorld): it turns after the player's own fall first, then to the teammate.
@@ -3926,12 +3944,12 @@ namespace MatchLedger::Ui::Detail {
                 const double acting = clock + ActionsLead(s, watching);
                 picture.watching = watching;
                 picture.watchedDead = eyes->held && std::none_of(player.lives.begin(), player.lives.end(), [clock](const Life& life) { return life.start <= clock && clock <= life.end; });
+                picture.deathScreen = DeathScreenAt(s, player, clock, picture.watchedDead);
                 // Read ahead of their first use, so the camera knows at once where to stand.
                 if (const PlayerStreams* streams = mayLoad ? s.StreamsOf(watching) : nullptr)
                     if (const auto* loadout = LastAt(streams->loadout.View(), static_cast<float>(clock))) ChampionAssets::RequestDeviceViews(loadout->devices);
                 auto recorded = RecordedViewAt(s, tracks, player, clock);
                 if (picture.watchedDead) {
-                    picture.respawnIn = RespawnIn(s, player, clock);
                     const Player* mate = TakeDeadView(s, tracks, dead, player, clock, mayLoad, picture);
                     if (recorded) {
                         const Player& target = KnownPlayer(s, recorded->target);

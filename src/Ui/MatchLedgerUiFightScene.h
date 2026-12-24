@@ -360,10 +360,17 @@ namespace MatchLedger::Ui::Detail {
         std::vector<Effects::Placement> effects;
         std::vector<FightView::PointState> points;
         std::vector<FightView::MoverState> movers;
-        // Whose eyes these are, or 0, whether that player is dead at this moment, and the seconds to their respawn, negative when unknown.
+        // Whose eyes these are, or 0, and whether that player is dead at this moment.
         int watching = 0;
         bool watchedDead = false;
-        float respawnIn = -1;
+        // What the game lays over the view of a dead player. It goes as the rest of the HUD comes back with the respawn.
+        struct DeathScreen {
+            float shown = 1, topShown = 1; // The bands, 0 to 1. The upper one slides in.
+            int respawnIn = -1;            // Whole seconds, negative when unknown.
+            int killer = 0;
+        };
+
+        std::optional<DeathScreen> deathScreen;
         // How much earlier than the clock everyone but the watched player is shown, as that player's game had them.
         double othersEarlier = 0;
         // The camera stands behind the watched player, or is on its way there or back, as the game's does for some abilities, emotes and mounts.

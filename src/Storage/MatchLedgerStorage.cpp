@@ -848,6 +848,10 @@ namespace MatchLedger::Storage {
                 b.Raw(",\"deathStamp\":");
                 b.IntVal(p.deathStamp);
             }
+            if (p.deathCard > 0) {
+                b.Raw(",\"deathCard\":");
+                b.IntVal(p.deathCard);
+            }
             if (p.voicePref > 0) {
                 b.Raw(",\"voicePref\":");
                 b.IntVal(p.voicePref);
@@ -1187,6 +1191,7 @@ namespace MatchLedger::Storage {
             p.weaponSkin = Integer(item, "weaponSkin");
             p.mountSkin = Integer(item, "mountSkin");
             p.deathStamp = Integer(item, "deathStamp");
+            p.deathCard = Integer(item, "deathCard");
             p.voicePref = Integer(item, "voicePref");
             p.title = Integer(item, "title");
             p.level = Integer(item, "level");

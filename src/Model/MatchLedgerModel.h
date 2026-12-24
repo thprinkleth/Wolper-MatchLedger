@@ -313,6 +313,7 @@ namespace MatchLedger {
         int weaponSkin = 0;
         int mountSkin = 0;
         int deathStamp = 0; // The skin of the stamp the game leaves where they kill someone, 0 when not recorded.
+        int deathCard = 0;  // The item of the card shown to whoever they kill, 0 when not recorded.
         int voicePref = 0;
         int title = 0;
         int level = 0;

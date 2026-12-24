@@ -348,7 +348,7 @@ namespace MatchLedger::Ui {
                     // The death recap, drawn after this, sat above the killcam's ability row last frame.
                     const ImGuiWindow* recapCard = ImGui::FindWindowByName("Death recap###WolperLedgerDeathRecap");
                     KillRewardsOver(s, picture, area.Min, size, 0, recapCard && recapCard->WasActive ? recapCard->Pos.y - ImGui::GetFontSize() * 0.5f : FLT_MAX);
-                    DeadLabel(picture, area.Min, size);
+                    DeathScreenOver(s, picture, area.Min, size);
                     ImmersiveRim(area);
                     if (picture.watching && !picture.watchedDead) FightCrosshair({area.Min.x + size.x * 0.5f, area.Min.y + size.y * 0.5f});
                     // The view covers the game's own top bar, and with it the teams, the objective and the respawn timers. Whose
