@@ -3059,6 +3059,12 @@ namespace MatchLedger::ChampionAssets::Detail {
                 for (const int index : file.Inside(found->index, "blendbyintroduction"))
                     for (const auto& child : reader.Children(index))
                         if (child.name == "introduction" && child.index >= 0 && slots.introduction.empty()) slots.introduction = reader.FirstClip(child.index).first;
+                for (const int index : file.Inside(found->index, "blendbybuffmonsterintro"))
+                    for (const auto& child : reader.Children(index))
+                        if (child.name == "spawn" && child.index >= 0 && slots.introduction.empty()) slots.introduction = reader.FirstClip(child.index).first;
+                if (const int movement = holderOf(ChampionMoves::TreeSlot::F).second; movement >= 0 && file.At(movement)->className == "tganimnodetogglewithtransition")
+                    for (const auto& child : reader.Children(movement))
+                        if (child.name == "active" && child.index >= 0) slots.movementSwitched = reader.FirstClip(child.index).first;
                 slots.roll = ReadRoll(file, *found);
                 slots.turn = ReadTurnInPlace(file, *found, reader);
                 slots.calm.turn = ReadCalmTurn(file, *found, reader);

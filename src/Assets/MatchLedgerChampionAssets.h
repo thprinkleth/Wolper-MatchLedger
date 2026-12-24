@@ -512,6 +512,14 @@ namespace MatchLedger::ChampionAssets {
         float opponentsOutlineWithin = 0;
         // A bomb that lies where it stuck until its owner presses the key of this slot (ShotFlight::SetOffAt), 0 for any other.
         std::uint8_t setOffBySlot = 0;
+        // A pet its owner sends at an opponent, as Io her Luna (TgDevice_GuardianStunRush): the device whose hit ends the rush,
+        // 0 for any other pet, the seconds it gathers itself first (Fire Pre-Hit Delay) and the engine units a second it then
+        // goes (its class's m_fSeekingSpeedFeetPerSec).
+        int rushDevice = 0;
+        float rushGathers = 0;
+        float rushSpeed = 0;
+        // What it is instead of its body while it is on its way to where it should stand (its IoFoxWispForm group).
+        std::vector<Effects::Placed> wisp;
 
         // Nothing is known of some of the table's rows.
         bool Empty() const {

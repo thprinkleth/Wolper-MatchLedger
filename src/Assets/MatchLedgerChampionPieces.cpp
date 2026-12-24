@@ -901,6 +901,22 @@ namespace MatchLedger::ChampionAssets::Detail {
         return withClips(IntOf(bot, "BODY_ASM_ID"));
     }
 
+    void ReadRush(const Call& call, const Json& bot, PieceLook& look) {
+        constexpr int MovementSlot = 199, PreHitDelay = 1016;
+        constexpr float UnitsPerTableUnit = 16;
+        const float speed = NumberIn(ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"m_fseekingspeedfeetpersec"}), "m_fseekingspeedfeetpersec", 0);
+        if (!(speed > 0)) return;
+        for (const auto& entry : bot.value("DATA_SET_BOT_DEVICES", Json::array())) {
+            if (IntOf(entry, "SLOT_USED_VALUE_ID") != MovementSlot) continue;
+            const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", IntOf(entry, "DEVICE_ID"));
+            const Json modes = device.is_object() ? device.value("DATA_SET_DEVICE_MODES", Json::array()) : Json::array();
+            if (modes.empty()) return;
+            look.rushDevice = IntOf(entry, "DEVICE_ID");
+            look.rushGathers = (std::max)(ModeValue(modes.front(), PreHitDelay), 0.0f);
+            look.rushSpeed = speed * UnitsPerTableUnit;
+        }
+    }
+
     PieceFiles ReadPetFiles(const Call& call, const WornPiece& pet) {
         OpenTables(call);
         PieceFiles files;
@@ -919,7 +935,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         Look worn;
         worn.skin = pet.skin;
         // The payload's team ring round it (PushObjective Prox Active), and a body-only pet's own glow, as Luna's.
-        ReadGroupEffects(call, assembly, {{"alwayson", &PieceLook::always}}, SkinEffectSwaps(call, worn), look);
+        ReadGroupEffects(call, assembly, {{"alwayson", &PieceLook::always}, {"iofoxwispform", &PieceLook::wisp}}, SkinEffectSwaps(call, worn), look);
+        ReadRush(call, row, look);
         if (const auto mesh = FindDressedMesh(call, assembly)) files.body = ReadPieceMesh(call, *mesh, true);
         return files;
     }

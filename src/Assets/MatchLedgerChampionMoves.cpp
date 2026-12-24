@@ -631,6 +631,7 @@ namespace MatchLedger::ChampionMoves {
             for (const auto& [speed, name] : slots.stanceBySpeed)
                 if (const int clip = find(name); clip >= 0) plays.stanceBySpeed.emplace_back(speed, clip);
             plays.introduction = find(slots.introduction);
+            plays.movementSwitched = find(slots.movementSwitched);
             plays.destroyed = find(slots.destroyed);
             plays.pawnFire = find(slots.pawnFire);
             plays.pawnFireRate = slots.pawnFireRate;

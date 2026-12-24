@@ -623,6 +623,8 @@ namespace MatchLedger::Ui::Detail {
         std::function<std::optional<Effects::Stand>(const ChampionAssets::MeshSocket& socket, float moment)> socketAt;
         std::shared_ptr<const Effects::Way> way; // Null while it stands still.
         float reaches = 0;                       // Seconds back that `way` was worked out for.
+        // The way of a body that has no track, as a pet's.
+        std::function<std::shared_ptr<const Effects::Way>(float reach)> wayOver;
     };
 
     // Socket is the one of the carrier's that `stand` is of, if it is one.

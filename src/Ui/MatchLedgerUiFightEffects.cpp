@@ -1,6 +1,7 @@
 #include "Ui/MatchLedgerUiFightScene.h"
 #include "Ui/MatchLedgerUiFightDeaths.h"
 #include "Ui/MatchLedgerUiOutlines.h"
+#include "Ui/MatchLedgerUiPets.h"
 #include "Ui/MatchLedgerUiOwnActions.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
 #include "Ui/MatchLedgerUiScreenEffects.h"
@@ -1470,12 +1471,12 @@ namespace MatchLedger::Ui::Detail {
             placement.up = stand.up;
             if (loaded.system && loaded.system->decal) {
                 Decals::LayUnder(placement);
-            } else if (const float reach = carrier && carrier->track && loaded.system ? Effects::WayNeeded(*loaded.system) : 0; reach > 0) {
+            } else if (const float reach = carrier && (carrier->track || carrier->wayOver) && loaded.system ? Effects::WayNeeded(*loaded.system) : 0; reach > 0) {
                 if (socket && carrier->socketAt) {
                     placement.carriedBy = SocketWayOf(*carrier, *socket, stand, std::clamp(age, 0.0f, reach));
                 } else {
                     if (reach > carrier->reaches) {
-                        carrier->way = WayOf(*carrier->track, carrier->clock, reach);
+                        carrier->way = carrier->wayOver ? carrier->wayOver(reach) : WayOf(*carrier->track, carrier->clock, reach);
                         carrier->reaches = reach;
                     }
                     placement.carriedBy = carrier->way;
@@ -1616,6 +1617,21 @@ namespace MatchLedger::Ui::Detail {
                 const auto placed = socket != mount.sockets.end() ? socketNow(socket->second) : std::nullopt;
                 AddEffects(std::span(&effect.placed, 1), placed.value_or(Effects::Stand{EffectVector(rider.where), Facing(rider.yaw, 0)}), clock - *since, arriving ? Effects::PlaysOut : UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(*since * 1000) ^ static_cast<std::uint32_t>(0x6800 + each), relation, out, &carrier, placed ? &socket->second : nullptr);
             }
+        }
+
+        // What a pet's clips started on its sockets, as those stand now.
+        void PlacePetClipEffects(const ChampionAssets::Model& model, const PetMoment& moment, const ChampionModel::Pose& pose, bool mayLoad, std::uint32_t seed, Effects::Relation relation, Carrier& carrier, std::vector<Effects::Placement>& out) {
+            for (const auto& play : moment.plays)
+                for (std::size_t each = 0; each < model.clipEffects.size(); ++each) {
+                    const auto& effect = model.clipEffects[each];
+                    const auto socket = model.sockets.find(effect.effect.socket);
+                    if (effect.clip != play.clip || socket == model.sockets.end()) continue;
+                    const std::span placed(&effect.effect.placed, 1);
+                    if (mayLoad) Effects::Request(placed);
+                    EachNotified(play, effect.at, carrier.clock, Effects::Read(effect.effect.placed.system).system.get(), [&](float started, float activeFor) {
+                        if (const auto stand = SocketOnModel(model, *model.clips, pose, moment.where, moment.yaw, socket->second)) AddEffects(placed, *stand, carrier.clock - started, activeFor, 1, seed ^ static_cast<std::uint32_t>(started * 1000) ^ static_cast<std::uint32_t>(0x4000 + each), relation, out, &carrier);
+                    });
+                }
         }
 
         void PlaceTalentMarker(const Snapshot& s, int id, const ChampionAssets::AbilityEffects& effects, const FightPose::Doings& doings, const std::map<int, FightPose::Track>& tracks, float clock, bool mayLoad, Effects::Relation relation, std::vector<Effects::Placement>& out) {
@@ -2792,28 +2808,25 @@ namespace MatchLedger::Ui::Detail {
         // where a hit landed plays its tree's fire clip from it: the pawn's fire node's own, or the stance's shots in turn
         // while one volley goes on, as the fire slot's chain plays them.
         const auto combat = streams.Combat().View();
-        const auto firing = [&](const PieceRecord& pet, const ChampionAssets::Model& model) {
+        const auto fire = [&](const PieceRecord& pet, const ChampionAssets::PieceLook& look, const ChampionAssets::Model& model, PetMoment& moment) {
             constexpr float LookBack = 6, NextVolleyAfter = 2, SameShot = 0.05f;
-            ChampionModel::Pose pose;
             const auto& tree = model.moves.tree;
             const auto& stance = model.moves.stance;
             const int shots = tree.pawnFire >= 0 ? 1 : stance.fires;
-            if (shots <= 0) return pose;
+            if (shots <= 0) return;
             const auto away = [](const PieceRecord& from, const CombatRecord& hit) { return std::hypot(hit.x - from.x, hit.y - from.y, hit.z - from.z); };
             int inVolley = 0;
             float last = -FLT_MAX;
             for (const CombatRecord& hit : Window(combat, (std::max)(clock - LookBack, pet.bornAt), clock)) {
                 if (!HitCode(hit) || hit.source != pet.owner || SummonOf(hit) != pet.bot || hit.at - last < SameShot) continue;
+                if (look.rushDevice && hit.device == look.rushDevice) continue;
                 const bool nearest = std::none_of(pets.begin(), pets.end(), [&](const PieceRecord* other) { return other->id != pet.id && other->kind == pet.kind && other->bot == pet.bot && other->owner == pet.owner && !(other->flags & PieceDead) && away(*other, hit) < away(pet, hit); });
                 if (!nearest) continue;
                 inVolley = hit.at - last > NextVolleyAfter ? 0 : inVolley + 1;
                 last = hit.at;
+                const int clip = tree.pawnFire >= 0 ? tree.pawnFire : stance.fire[static_cast<std::size_t>(inVolley % shots)];
+                moment.Play(*model.clips, clip, hit.at, tree.pawnFire >= 0 ? tree.pawnFireRate : 1.0f);
             }
-            const int clip = tree.pawnFire >= 0 ? tree.pawnFire : stance.fire[static_cast<std::size_t>(inVolley % shots)];
-            if (last == -FLT_MAX || clip < 0) return pose;
-            const float into = (clock - last) * (tree.pawnFire >= 0 ? tree.pawnFireRate : 1.0f);
-            if (into < model.clips->all[static_cast<std::size_t>(clip)].seconds) pose.Add({clip, into});
-            return pose;
         };
 
         for (const PieceRecord* each : pets) {
@@ -2824,54 +2837,68 @@ namespace MatchLedger::Ui::Detail {
             if (mayLoad) ask(askedPets, worn);
             const auto look = ChampionAssets::ReadPet(worn);
             const ImU32 color = TeamColorOf(s, team, viewersTeam);
-            // Destroyed, a pet whose tree has a clip for that plays it once where it stood and is gone, as Barik's turret
-            // folds up; any other is gone at once.
-            ChampionModel::Pose destroyed;
-            float deadFor = -1;
+            const ChampionAssets::Look petLook{pet.bot, pet.skin, 0, {}};
+            const auto model = look && look->champion ? ChampionAssets::Read(petLook).model : nullptr;
+            // Destroyed, a pet with a clip for that plays it once where it stood and is gone, as Barik's turret folds up and
+            // Luna dissolves; any other is gone at once.
+            float diedAt = pet.at;
+            int dying = -1;
             if (pet.flags & PieceDead) {
                 constexpr int MostFramesBack = 16;
-                const auto model = look && look->champion ? ChampionAssets::Read({pet.bot, pet.skin, 0, {}}).model : nullptr;
-                const int clip = model ? model->moves.tree.destroyed : -1;
-                if (clip < 0) continue;
-                float diedAt = pet.at;
+                if (model) dying = model->moves.tree.destroyed >= 0 ? model->moves.tree.destroyed : model->moves.stance.death;
+                if (dying < 0) continue;
+                // A dead one out of sight for a while is recorded again later, and hasn't died a second time.
+                bool sawAlive = false;
                 auto earlier = frameBefore(PieceFrameAt(pieces, pet.at));
-                for (int step = 0; step < MostFramesBack && !earlier.empty(); ++step, earlier = frameBefore(earlier)) {
+                for (int step = 0; step < MostFramesBack && !earlier.empty() && !sawAlive; ++step, earlier = frameBefore(earlier)) {
                     const auto same = std::find_if(earlier.begin(), earlier.end(), samePet(pet));
-                    if (same == earlier.end() || !(same->flags & PieceDead)) break;
-                    diedAt = same->at;
+                    if (same == earlier.end()) continue;
+                    if (same->flags & PieceDead)
+                        diedAt = same->at;
+                    else
+                        sawAlive = true;
                 }
-                deadFor = clock - diedAt;
-                if (deadFor >= model->clips->all[static_cast<std::size_t>(clip)].seconds) continue;
-                destroyed.Add({clip, deadFor});
+                if (!sawAlive || clock - diedAt >= model->clips->all[static_cast<std::size_t>(dying)].seconds) continue;
             }
             if (look && look->champion) {
-                // Between frames it walks on to where the next one has it, running as Io's Luna does when it moves.
-                constexpr float RunsFaster = 50;
-                Position where{pet.x, pet.y, pet.z};
-                float yaw = static_cast<float>(pet.yaw), speed = 0;
-                const auto next = std::find_if(piecesAfter.begin(), piecesAfter.end(), samePet(pet));
-                if (next != piecesAfter.end() && &*next != &pet && next->at > pet.at && next->at - pet.at <= LongestStep) {
-                    const float span = next->at - pet.at, share = std::clamp((clock - pet.at) / span, 0.0f, 1.0f);
-                    where = {pet.x + (next->x - pet.x) * share, pet.y + (next->y - pet.y) * share, pet.z + (next->z - pet.z) * share};
-                    yaw += share * std::remainder(static_cast<float>(next->yaw - pet.yaw), 360.0f);
-                    speed = static_cast<float>(std::hypot(next->x - pet.x, next->y - pet.y)) / span;
-                }
+                // Between frames it goes on to where the next one has it.
+                PetMoment moment = PetAt(pieces, combat, pet, look.get(), model.get(), clock);
+                if (model && dying >= 0) moment.Play(*model->clips, dying, diedAt);
+                if (model && dying < 0) fire(pet, *look, *model, moment);
+                const auto relation = relationOf(team, pet.owner);
+                const auto seed = static_cast<std::uint32_t>(pet.id) ^ 0x2545f491u;
+                const auto standOf = [](const PetMoment& at) { return Effects::Stand{EffectVector(at.where), Facing(at.yaw, 0)}; };
+                const Effects::Stand stands = standOf(moment);
+                Carrier carrier{.clock = clock, .wayOver = [&](float reach) {
+                                    constexpr float Step = 1.0f / 30;
+                                    constexpr int CountedEvery = 60;
+                                    if (clock - moment.arrives > reach) return std::shared_ptr<const Effects::Way>();
+                                    return WayThrough(clock, reach, Step, CountedEvery, stands, [&](long long step) -> std::optional<Effects::Stand> {
+                                        const float then = Step * static_cast<float>(step);
+                                        const auto frame = PieceFrameAt(pieces, then);
+                                        const auto there = std::find_if(frame.begin(), frame.end(), samePet(pet));
+                                        return there != frame.end() ? std::optional(standOf(PetAt(pieces, combat, *there, look.get(), model.get(), then))) : std::nullopt;
+                                    });
+                                }};
                 // A pet with no skeleton of its own wears its body's always-on effects, as Luna's glow.
-                if (!look->always.empty() && !destroyed.count) {
-                    if (mayLoad) Effects::Request(look->always);
-                    AddEffects(look->always, {EffectVector(where), Facing(yaw, 0)}, clock - pet.bornAt, UntilItGoes, 1, static_cast<std::uint32_t>(pet.id) ^ 0x2545f491u, relationOf(team, pet.owner), picture.effects);
-                }
-                const ChampionAssets::Look petLook{pet.bot, pet.skin, 0, {}};
+                const auto wear = [&](const std::vector<Effects::Placed>& systems, float since, float until) {
+                    constexpr float LivesOn = 2;
+                    if (systems.empty() || clock > until + LivesOn) return;
+                    if (mayLoad) Effects::Request(systems);
+                    AddEffects(systems, stands, clock - since, until == FLT_MAX ? UntilItGoes : until - since, 1, seed ^ static_cast<std::uint32_t>(since * 1000), relation, picture.effects, &carrier);
+                };
+                if (dying < 0) wear(look->always, pet.bornAt, FLT_MAX);
+                if (moment.wispSince) wear(look->wisp, *moment.wispSince, moment.arrives);
                 // A body with no collision height of its own (Luna's) has its feet put a capsule's half below the middle;
                 // its recorded mesh says where they really are.
-                if (const auto model = ChampionAssets::Read(petLook).model; model && !(model->halfHeight > 0) && hasMesh(&pet)) where.z += pet.mesh.z + model->Feet() - pet.z;
-                FightView::Actor actor{where, yaw, static_cast<float>(pet.pitch), color, petLook};
-                actor.outline = outlines.OfPet(pet.id, team, where, look.get(), deadFor);
-                const auto petModel = destroyed.count ? nullptr : ChampionAssets::Read(petLook).model;
-                const ChampionModel::Pose shooting = petModel && petModel->clips ? firing(pet, *petModel) : ChampionModel::Pose{};
-                actor.pose = destroyed.count ? destroyed : shooting.count ? shooting : IdlePose(actor.look, clock - pet.bornAt, speed >= RunsFaster);
-                if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
-                picture.actors.push_back(std::move(actor));
+                if (model && !(model->halfHeight > 0) && hasMesh(&pet)) moment.where.z += pet.mesh.z + model->Feet() - pet.z;
+                FightView::Actor actor{moment.where, moment.yaw, static_cast<float>(pet.pitch), color, petLook};
+                actor.outline = outlines.OfPet(pet.id, team, moment.where, look.get(), dying >= 0 ? clock - diedAt : -1);
+                if (model) actor.pose = moment.PoseAt(*model->clips, clock);
+                if (!actor.pose.count) actor.pose = IdlePose(petLook, clock - pet.bornAt, moment.runs);
+                if (model) PlacePetClipEffects(*model, moment, actor.pose, mayLoad, seed, relation, carrier, picture.effects);
+                if (ChampionAssets::Read(petLook).status == ChampionAssets::Status::Loading) notLoaded.push_back(petLook);
+                if (!moment.wispSince || clock >= moment.arrives) picture.actors.push_back(std::move(actor));
                 continue;
             }
             MeshPlace at = hasMesh(&pet) ? pet.mesh : MeshPlace{pet.x, pet.y, pet.z, look ? look->scale : 1.0f, pet.yaw, 0, 0, 0};

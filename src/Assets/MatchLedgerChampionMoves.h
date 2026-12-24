@@ -826,9 +826,13 @@ namespace MatchLedger::ChampionMoves {
         std::map<std::string, IdleBreakNames> idleBreaks;
         // Third person only: what the idle slot's speed node plays where its children are plain loops (AnimNodeBlendBySpeed),
         // each with the speed along the floor it plays whole at, as Imani's dragon flies slower and faster. And the clip
-        // of the tree's introduction node (TgAnimNodeBlendByIntroduction), which a pawn plays once as it arrives.
+        // of the tree's introduction node (TgAnimNodeBlendByIntroduction, or TgAnimBlendByBuffMonsterIntro as Io's Luna has
+        // one), which a pawn plays once as it arrives.
         std::vector<std::pair<float, std::string>> stanceBySpeed;
         std::string introduction;
+        // What the movement ability's switch plays once it is on: Luna's end of a rush that hit someone
+        // (TgDevice_GuardianStunRush.ForwardedPawnTouch). Empty for a slot that is no such switch.
+        std::string movementSwitched;
         // What the tree's root plays once its pawn is destroyed (AnimNodeBlendByProperty on m_bInDestroyedState), as
         // Barik's turret folds up. Empty without such a node.
         std::string destroyed;
@@ -1079,6 +1083,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<std::pair<int, float>> rates;         // As TreeSlots's.
         std::vector<std::pair<float, int>> stanceBySpeed; // As TreeSlots's.
         int introduction = -1;                            // As TreeSlots's.
+        int movementSwitched = -1;                        // As TreeSlots's.
         int destroyed = -1;                               // As TreeSlots's.
         int pawnFire = -1;                                // As TreeSlots's.
         float pawnFireRate = 1;
