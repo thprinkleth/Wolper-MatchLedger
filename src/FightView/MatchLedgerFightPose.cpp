@@ -1398,10 +1398,11 @@ namespace MatchLedger::FightPose {
         }
 
         std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength) {
-            const float half = Looped(360, degrees) * std::numbers::pi_v<float> / 360;
-            const float sr = std::sin(half * axis[0]), cr = std::cos(half * axis[0]);
-            const float sp = std::sin(half * axis[1]), cp = std::cos(half * axis[1]);
-            const float sy = std::sin(half * axis[2]), cy = std::cos(half * axis[2]);
+            const auto halfOf = [&](int about) { return Looped(360, degrees * axis[static_cast<std::size_t>(about)]) * std::numbers::pi_v<float> / 360; };
+            const float roll = halfOf(0), pitch = halfOf(1), yaw = halfOf(2);
+            const float sr = std::sin(roll), cr = std::cos(roll);
+            const float sp = std::sin(pitch), cp = std::cos(pitch);
+            const float sy = std::sin(yaw), cy = std::cos(yaw);
             const float x = cr * sp * sy - sr * cp * cy, y = -cr * sp * cy - sr * cp * sy, z = cr * cp * sy - sr * sp * cy, w = cr * cp * cy + sr * sp * sy;
             const float side = w < 0 ? -strength : strength;
             const std::array<float, 4> turn{-x * side, -z * side, -y * side, 1 - strength + w * side};
