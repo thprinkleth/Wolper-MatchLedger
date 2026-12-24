@@ -240,6 +240,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     constexpr std::string_view PlainWallGroup = "projectileexplosionhitwall_b";
     constexpr std::string_view FireSpitGroup = "loogie_impact";
     constexpr std::string_view PyromaniaGroup = "imanipyromaniaexplosion";
+    constexpr std::string_view ChargedHammerGroup = "azaanprojimpactcharged";
     constexpr std::string_view GenericGroup = "generic1";
 
     // The particle systems an assembly shows, by role, from its effect rows' display groups. Of several rows for one
@@ -263,6 +264,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                                                                                 {"loogie_impact", Effects::Role::Extra},
                                                                                 {"loogie_explosion", Effects::Role::Detonated},
                                                                                 {"imanipyromaniaexplosion", Effects::Role::TalentBurst},
+                                                                                {"azaanprojimpactcharged", Effects::Role::TalentBurst},
+                                                                                {"azaanprojectilecharged", Effects::Role::Charged},
                                                                                 {"tracerbeam", Effects::Role::Tracer},
                                                                                 {"tracer", Effects::Role::Tracer},
                                                                                 {"fire", Effects::Role::Muzzle},
@@ -270,7 +273,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                                                                                 {"whilefiring", Effects::Role::Loop}};
         static const std::map<std::string, Effects::Role, std::less<>> PlainImpactRoles = {{"projectileexplosionhitwall_b", Effects::Role::Impact}, {"projectileexplosionhittarget_b", Effects::Role::Hit}};
         constexpr std::string_view Lettered = "tracerbeam", Numbered = "firemode";
-        constexpr std::array MarkGroups = {WallGroup, PlainWallGroup, FireSpitGroup, PyromaniaGroup, GenericGroup};
+        constexpr std::array MarkGroups = {WallGroup, PlainWallGroup, FireSpitGroup, PyromaniaGroup, ChargedHammerGroup, GenericGroup};
         AssemblyEffects found;
         const Json row = AssemblyWithEffects(call, assembly);
         if (!row.is_object()) return found;
@@ -403,7 +406,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             const auto& rows = plain ? from.plainImpacts : from.roles;
             const auto found = rows.find(role);
             if (found == rows.end()) return nullptr;
-            effects->roles[static_cast<std::size_t>(role)] = impact ? sized(found->second.systems) : found->second.systems;
+            effects->roles[static_cast<std::size_t>(role)] = impact || role == Effects::Role::TalentBurst ? sized(found->second.systems) : found->second.systems;
             return &found->second;
         };
 
@@ -443,8 +446,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
 
         const AssemblyEffects::Row* tracer = nullptr;
-        for (const auto role : {Effects::Role::Flight, Effects::Role::Impact, Effects::Role::Hit, Effects::Role::Fizzle, Effects::Role::InAir, Effects::Role::Bounce, Effects::Role::Fuse, Effects::Role::Extra, Effects::Role::Detonated, Effects::Role::TalentBurst, Effects::Role::Tracer}) {
-            const bool projectileOnly = role == Effects::Role::Flight || role == Effects::Role::InAir || role == Effects::Role::Bounce || role == Effects::Role::Fuse || role == Effects::Role::Extra || role == Effects::Role::Detonated || role == Effects::Role::TalentBurst;
+        for (const auto role : {Effects::Role::Flight, Effects::Role::Impact, Effects::Role::Hit, Effects::Role::Fizzle, Effects::Role::InAir, Effects::Role::Bounce, Effects::Role::Fuse, Effects::Role::Extra, Effects::Role::Detonated, Effects::Role::TalentBurst, Effects::Role::Charged, Effects::Role::Tracer}) {
+            const bool projectileOnly = role != Effects::Role::Impact && role != Effects::Role::Hit && role != Effects::Role::Fizzle && role != Effects::Role::Tracer;
             if (projectileOnly && !flies) continue;
             if (role == Effects::Role::Tracer && flies) continue;
             const auto* taken = role == Effects::Role::Flight ? takeWhole(projectile, role, 0) : take(flies ? projectile : weapon, role);
@@ -489,7 +492,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             constexpr Laying AlongTheWay{5};
             takeMarks(projectile, classRows.plainImpacts ? PlainWallGroup : WallGroup, classRows.setOff ? Effects::Role::Detonated : Effects::Role::Impact, AnyWay);
             takeMarks(projectile, FireSpitGroup, Effects::Role::Extra, AnyWay);
-            takeMarks(projectile, PyromaniaGroup, Effects::Role::TalentBurst, AnyWay);
+            for (const auto group : {PyromaniaGroup, ChargedHammerGroup})
+                takeMarks(projectile, group, Effects::Role::TalentBurst, AnyWay);
             if (classRows.genericMarks) takeMarks(projectile, GenericGroup, Effects::Role::Impact, AlongTheWay);
             if (classRows.setOff) takeMarks(projectile, GenericGroup, Effects::Role::Detonated, AnyWay);
             effects->roles[static_cast<std::size_t>(Effects::Role::Shadow)] = std::move(classRows.shadow);
@@ -855,6 +859,10 @@ namespace MatchLedger::ChampionAssets::Detail {
                 classRows.stuckAssembly = leavesProp ? VatuStuckBomb : 0;
                 if (const int shadow = static_cast<int>(NumberIn(projectileClass, "m_nshadowfxid", 0))) classRows.shadow = DecalsOf(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", shadow));
                 style.shadowReach = NumberIn(projectileClass, "m_fmaxdecalheight", 0);
+                if (OfClass(projectileClass, "tgproj_azaanhammer")) {
+                    const ClassValues azaan = ReadDefaultsOfClass(call, "TgPawn_Azaan", {"m_fmaxire", "m_firethreshold"});
+                    style.chargedFrom = NumberIn(azaan, "m_fmaxire", 0) * NumberIn(azaan, "m_firethreshold", 0);
+                }
                 style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb") || classRows.setOff || leavesProp;
                 style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
                 lookOf(style, true, projectile, styles.size(), classRows, {});

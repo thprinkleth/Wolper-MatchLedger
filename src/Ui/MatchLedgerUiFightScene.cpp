@@ -882,6 +882,14 @@ namespace MatchLedger::Ui::Detail {
             return !held.empty() && std::ranges::find(style.blastlessTalents, held.back().talent) != style.blastlessTalents.end();
         }
 
+        // Whether a projectile shows its TalentBurst wherever it goes off.
+        bool ThrownWithBurst(const Snapshot& s, const Player& player, std::uint8_t shooter, const ChampionAssets::ShotStyle& style, float firedAt) {
+            if (!style.effects || style.effects->Of(Effects::Role::TalentBurst).empty()) return false;
+            if (!(style.chargedFrom > 0)) return TookTalent(s, player, shooter, &ChampionAssets::AbilityEffects::burstTalent);
+            const MeterRecord* meter = LastAt(s.streams->Of(shooter).meters.View(), firedAt);
+            return meter && meter->meter >= style.chargedFrom;
+        }
+
         constexpr double EffectTailSeconds = 2.5;
 
         // What a shot plays on the weapon in the watched player's hands.
@@ -1792,6 +1800,7 @@ namespace MatchLedger::Ui::Detail {
             ImU32 color;
             Effects::Relation relation;
             std::uint32_t seed;
+            bool withBurst; // ThrownWithBurst.
         };
 
         void PlaceFlightEffects(const FlownShot& shot, std::vector<Effects::Placement>& out) {
@@ -1806,6 +1815,7 @@ namespace MatchLedger::Ui::Detail {
             placed.age = shot.since - flight.shows;
             placed.activeFor = (std::max)((shot.style.flightEndsOnLanding && flight.landed >= 0 ? flight.landed : shot.ends) - flight.shows, 0.0f);
             PlaceEffects(shot.effects, Effects::Role::Flight, placed, out);
+            if (shot.style.chargedFrom > 0 && shot.withBurst) PlaceEffects(shot.effects, Effects::Role::Charged, placed, out);
             if (shot.since >= shot.ends) return;
             PlaceGrenadeEffects(shot.effects, flight, shot.ends, shot.since, shot.style.bounceEffectSpeed, placed, out);
             PlaceShotShadow(shot.effects, ShotFlight::StateAt(flight, shot.since).at, shot.style.shadowReach, placed, out);
@@ -1874,7 +1884,7 @@ namespace MatchLedger::Ui::Detail {
                 if (goesOff) stopped.forward = style.ballistics.burstAlongFlight ? ahead : Effects::Vec3{1, 0, 0};
             }
             if (sticks) stopped.forward = ahead;
-            if (role != Effects::Role::Fizzle && shows(Effects::Role::TalentBurst) && TookTalent(s, shot.thrower, shot.slot, &ChampionAssets::AbilityEffects::burstTalent)) role = Effects::Role::TalentBurst;
+            if (role != Effects::Role::Fizzle && shot.withBurst && shows(Effects::Role::TalentBurst)) role = Effects::Role::TalentBurst;
             PlaceEffects(effects, role, stopped, out);
             if (role == Effects::Role::Hit || role == Effects::Role::Impact) {
                 stopped.forward = ahead;
@@ -2157,7 +2167,7 @@ namespace MatchLedger::Ui::Detail {
                         if (since < flight->shows) continue;
                         // A support device's fire shows only through its flight effects.
                         if (SupportEquip(shot.slot) && (!flownEffects || flownEffects->Of(Effects::Role::Flight).empty())) continue;
-                        const FlownShot flying{*player, shooter, flown, flownEffects, flight, launch, thrown.along, since, ends, color, relation, placed.seed};
+                        const FlownShot flying{*player, shooter, flown, flownEffects, flight, launch, thrown.along, since, ends, color, relation, placed.seed, ThrownWithBurst(s, *player, shooter, flown, shot.at)};
                         PlaceFlightEffects(flying, result.effects);
                         // The chain's own head is what flies; its other end stays in the hand, also where Makoa's first-person
                         // pull swings that hand back past the eyes.
@@ -2181,7 +2191,7 @@ namespace MatchLedger::Ui::Detail {
                 if (!flight) continue;
                 const float since = static_cast<float>(clock) - shot.at, ends = GoneAfter(*flight, style->ballistics);
                 const Position& launch = flight->legs.front().from;
-                const FlownShot flying{*owner, shot.owner, *style, style->effects.get(), flight, launch, WayInFlight(*flight, 0, launch), since, ends, ViewTeamColor(s, *owner, viewersTeam), relationOf(*owner), static_cast<std::uint32_t>(shot.index) * 2654435761u};
+                const FlownShot flying{*owner, shot.owner, *style, style->effects.get(), flight, launch, WayInFlight(*flight, 0, launch), since, ends, ViewTeamColor(s, *owner, viewersTeam), relationOf(*owner), static_cast<std::uint32_t>(shot.index) * 2654435761u, ThrownWithBurst(s, *owner, shot.owner, *style, shot.at)};
                 PlaceFlightEffects(flying, result.effects);
                 if (since < ends) {
                     AddFlying(flying, outlines, result);
@@ -2312,12 +2322,13 @@ namespace MatchLedger::Ui::Detail {
                 auto surface = SurfaceNear(touched ? touched->from : flight.stop, way);
                 if (surface && touched) surface->at = flight.stop;
 
+                const auto firedAt = static_cast<float>(hit.at + lead);
                 hit.at += gone;
                 hit.effects = hit.ownEffects = effects;
                 if (setOff) hit.role = Effects::Role::Detonated;
                 if (!effects->Of(Effects::Role::TalentBurst).empty()) {
                     if (!ChampionAssets::ReadAbilityEffects(look)) found.known = false;
-                    if (TookTalent(s, player, shooter, &ChampionAssets::AbilityEffects::burstTalent)) hit.role = Effects::Role::TalentBurst;
+                    if (ThrownWithBurst(s, player, shooter, flown, firedAt)) hit.role = Effects::Role::TalentBurst;
                 }
                 Add(std::move(hit), surface, way, eyes);
             }

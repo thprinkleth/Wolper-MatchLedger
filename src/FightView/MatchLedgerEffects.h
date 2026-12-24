@@ -73,9 +73,11 @@ namespace MatchLedger::Effects {
         // In place of its hit or wall effect where something else set it off (the server's special explosion): Fire Spit's
         // burst as Drogoz's rocket meets it (TgProj_Loogie.HideProjectile's Loogie_Explosion). Or its owner: Bomb King's bombs.
         Detonated,
-        // In place of its hit, wall and in-air effects where its owner's talent asks for it: Pyromania's
-        // (TgProj_Pyreball's ImaniPyromaniaExplosion while r_bIsDragonsFire).
+        // In place of its hit, wall and in-air effects where its owner's talent asks for it, Pyromania's
+        // (TgProj_Pyreball's ImaniPyromaniaExplosion while r_bIsDragonsFire), or where it was thrown charged.
         TalentBurst,
+        // Besides its Flight on one thrown charged: Azaan's hammer (TgProj_AzaanHammer.m_FxForChargedHammer).
+        Charged,
         Tracer, // An instant shot's beam from the muzzle to where it hit.
         Muzzle, // At the muzzle as it fires.
         Loop,   // On the weapon for as long as it keeps firing, as Fernando's flames.
