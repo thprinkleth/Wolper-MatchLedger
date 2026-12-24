@@ -23,6 +23,12 @@ namespace MatchLedger::FightPose {
                 return record.player == doings.slot && record.slot == WeaponSlot;
             }
 
+            // The recorder closes what a death left running a moment after the respawn, also a use that began by then.
+            bool ClosedByRespawn(const AbilityRecord& record, float started) {
+                constexpr float ClosedLate = 0.05f;
+                return record.code == 0 && record.at - started <= ClosedLate;
+            }
+
             // When the weapon stopped firing after a start, FLT_MAX when no event says so soon after: it then goes on. A stop
             // with the next start right behind it is a trigger pulled again at once, which the firing goes on through.
             float WeaponStopAfter(const Doings& doings, float start) {
@@ -915,14 +921,14 @@ namespace MatchLedger::FightPose {
                             from = at;
                         }
                         stopped = false;
-                    } else if (from < inUse.size() && !active(inUse[at])) {
+                    } else if (from < inUse.size() && !active(inUse[at]) && !ClosedByRespawn(inUse[at], inUse[from].at)) {
                         stopped = true;
                     }
                 }
                 if (from == inUse.size()) return use;
                 Use play{restarted ? inUse[from].at : use.start, use.end};
                 for (std::size_t at = from + 1; at < inUse.size(); ++at)
-                    if (!active(inUse[at])) {
+                    if (!active(inUse[at]) && !ClosedByRespawn(inUse[at], inUse[from].at)) {
                         play.end = inUse[at].at;
                         break;
                     }
@@ -1553,12 +1559,9 @@ namespace MatchLedger::FightPose {
         // The device fires until a record says it doesn't, a Stop or Interrupt or a respawn, however short its refire time:
         // Viktor's sprint refires in 0.15 s and runs for 5. A recording that ends while it fires leaves it going.
         Use use{record(at).at, FLT_MAX};
-        // The recorder closes what a death left running a moment after the respawn, also a use that began by then.
-        constexpr float ClosedLate = 0.05f;
-        const auto closedByRespawn = [&](std::ptrdiff_t stop) { return record(stop).code == 0 && record(stop).at - use.start <= ClosedLate; };
         std::ptrdiff_t next = at + 1;
         for (; next < count && next - at <= LongestWalk; ++next) {
-            if (resumes(next) || closedByRespawn(next)) continue;
+            if (resumes(next) || ClosedByRespawn(record(next), use.start)) continue;
             if (!active(next) || (isStart(next) && !refires(next))) {
                 use.end = record(next).at;
                 break;
