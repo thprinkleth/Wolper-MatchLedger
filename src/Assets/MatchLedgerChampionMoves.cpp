@@ -692,8 +692,10 @@ namespace MatchLedger::ChampionMoves {
                 if (found == breaks.end()) continue;
                 const IdleBreakNames& names = found->second;
                 stance->breaks = {{}, names.soonest, names.latest, names.blendIn, names.blendOut};
-                for (const auto& choice : names.choices)
-                    if (const int clip = clips.Find(choice.clip); clip >= 0) stance->breaks.choices.push_back({clip, clips.Find(choice.loop), choice.chance});
+                for (int child = 0; const auto& choice : names.choices) {
+                    if (const int clip = clips.Find(choice.clip); clip >= 0) stance->breaks.choices.push_back({clip, clips.Find(choice.loop), choice.chance, child});
+                    ++child;
+                }
             }
         }
     } // namespace

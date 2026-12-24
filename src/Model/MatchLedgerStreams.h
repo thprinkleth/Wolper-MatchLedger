@@ -833,8 +833,8 @@ namespace MatchLedger {
         static constexpr std::uint8_t None = 0xff;
 
         float at;
-        std::uint8_t move; // Counted as the tree's children are.
-        std::uint8_t firstPerson;
+        std::uint8_t move;        // Counted as the tree's children are.
+        std::uint8_t firstPerson; // The hands' idle, the recording player's alone.
         std::uint8_t reserved[2];
     };
 

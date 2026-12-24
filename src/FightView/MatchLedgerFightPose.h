@@ -68,6 +68,7 @@ namespace MatchLedger::FightPose {
         std::span<const ShotRecord> shots; // The player's own, for the fire mode they shoot in.
         std::span<const EmotesRecord> emotes;
         std::span<const PlayerStateRecord> states; // For the mount state, which says when a mount is being summoned.
+        std::span<const IdleMoveRecord> idleMoves; // The breaks of their idle. Empty where the recording doesn't have them.
         // Everyone's deployables lists, for the drones Vivian's ultimate puts out.
         std::span<const ListIndexRecord> deployableIndex;
         std::span<const DeployableRecord> deployables;

@@ -56,6 +56,7 @@ namespace MatchLedger::ChampionMoves {
             Clip clip{};
             Clip loop{}; // Goes on after it for as long as they stand. Empty, or -1, for the idle again.
             float chance = 1;
+            int child = 0; // Of the node that picks, as IdleMoveRecord counts them.
         };
         std::vector<Choice> choices; // Never the same twice in a row where there are several.
         float soonest = 0;           // All times in seconds.

@@ -536,6 +536,7 @@ namespace MatchLedger::Ui::Detail {
         doings.shots = streams->shots.View();
         doings.emotes = streams->emotes.View();
         doings.states = streams->state.View();
+        doings.idleMoves = streams->idleMoves.View();
         doings.deployableIndex = s.streams->DeployableIndex().View();
         doings.deployables = s.streams->Deployables().View();
         doings.points = streams->tracks.View();

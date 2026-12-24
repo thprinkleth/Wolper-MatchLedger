@@ -13,6 +13,7 @@
 #include "Audio/MatchLedgerSoundCapture.h"
 #include "Capture/MatchLedgerFireModes.h"
 #include "Capture/MatchLedgerGameReads.h"
+#include "Capture/MatchLedgerIdleCapture.h"
 #include "Capture/MatchLedgerOwnCapture.h"
 #include "Model/MatchLedgerAim.h"
 #include "Model/MatchLedgerCombat.h"
@@ -288,6 +289,7 @@ namespace MatchLedger::Runtime {
         std::vector<QueueStep> queueSteps;
         std::vector<QueueStep> polledSteps;
         OwnCapture ownCapture;
+        IdleCapture idleCapture;
 
         GameReads::ExtraReads extraReads;
         SoundCapture::Filer soundFiler;
@@ -827,6 +829,7 @@ namespace MatchLedger::Runtime {
             polledSteps.clear();
             polledSteps.reserve(MostQueueSteps);
             ownCapture.Reset();
+            idleCapture.Reset();
             needSession = false;
             startTime = time;
             lastNames = 0;
@@ -1331,6 +1334,7 @@ namespace MatchLedger::Runtime {
                         next.heldTicks = before->heldTicks;
                     }
                     watched[watchedCount++] = next;
+                    idleCapture.Watch(model, entry.id, i, pawn, local);
                 }
 
                 eventsRead += ProcessPlayerRing(pawn, player, sample, range, baselines, dropped, local, time, sinceLastPoll, polled, targetsSpan, arrival);

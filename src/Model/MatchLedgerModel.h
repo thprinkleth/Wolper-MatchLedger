@@ -570,7 +570,8 @@ namespace MatchLedger {
         void AddAim(int player, AimRecord aim);
         void AddOwnCamera(OwnCameraRecord view);
         void AddOwnAction(OwnActionRecord action);
-        void AddIdleMove(int player, IdleMoveRecord move);
+        // As IdleMoveRecord's move, each time it is looked at.
+        void SetIdleMove(int player, bool firstPerson, std::uint8_t move);
 
         bool PawnReadDue(int player);
         bool InfoReadDue(int player);

@@ -715,10 +715,13 @@ namespace MatchLedger {
         if (data_.active) PushMonotonic(streams_->OwnActions(), action);
     }
 
-    void Model::AddIdleMove(int player, IdleMoveRecord move) {
-        if (!data_.active) return;
-        const int slot = streams_->SlotOf(player);
-        if (slot >= 0) PushMonotonic(streams_->Of(slot).idleMoves, move);
+    void Model::SetIdleMove(int player, bool firstPerson, std::uint8_t move) {
+        const int slot = data_.active ? streams_->SlotOf(player) : -1;
+        if (slot < 0) return;
+        auto& moves = streams_->Of(slot).idleMoves;
+        const auto kept = moves.View();
+        const auto last = std::find_if(kept.rbegin(), kept.rend(), [firstPerson](const IdleMoveRecord& each) { return (each.firstPerson != 0) == firstPerson; });
+        if (last == kept.rend() || last->move != move) PushMonotonic(moves, IdleMoveRecord{static_cast<float>(data_.seconds), move, firstPerson});
     }
 
     void Model::FileNewShots() {

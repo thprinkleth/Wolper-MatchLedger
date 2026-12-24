@@ -830,6 +830,26 @@ namespace MatchLedger::FightPose {
                 return next;
             }
 
+            // The break of the idle the recording has them in, or the one they came out of last, with the idle begun anew.
+            Standing AsRecorded(const Walker& walker, const ChampionMoves::IdleBreaks& breaks, const Standing& idle, float since, float clock) {
+                const auto moves = Window(walker.doings.idleMoves, since, clock);
+                const auto ofBody = [](const IdleMoveRecord& move) { return !move.firstPerson; };
+                const auto last = std::find_if(moves.rbegin(), moves.rend(), ofBody);
+                const bool over = last != moves.rend() && last->move == IdleMoveRecord::None;
+                const auto began = over ? std::find_if(std::next(last), moves.rend(), ofBody) : last;
+                if (began == moves.rend()) return idle;
+                const auto choice = std::ranges::find(breaks.choices, int{began->move}, &ChampionMoves::IdleBreaks::Choice::child);
+                if (choice == breaks.choices.end()) return over ? Standing{clock - last->at} : idle;
+
+                const float seconds = SecondsOf(walker.clips, choice->clip), into = clock - began->at;
+                const bool goesOn = into >= seconds && choice->loop >= 0;
+                const float time = goesOn ? Looped(SecondsOf(walker.clips, choice->loop), into - seconds) : (std::min)(into, seconds);
+                // The game may not move the tree of a pawn out of sight, so a break can be on record for longer than it lasts.
+                const float out = over ? last->at : choice->loop < 0 ? began->at + seconds : FLT_MAX;
+                const bool leaves = clock >= out;
+                return {leaves ? clock - out : idle.idle, goesOn ? choice->loop : choice->clip, time, leaves ? 1 - Blended(breaks.blendOut, clock - out) : Blended(breaks.blendIn, into)};
+            }
+
             // What a stance that came into the tree at `since` shows standing. Its break node waits for as many whole rounds of the
             // idle as last the time it drew as it came in.
             Standing StandingSince(const Walker& walker, const Stance& stance, float since, float clock) {
@@ -837,7 +857,9 @@ namespace MatchLedger::FightPose {
                 Standing standing{clock - since - SettlingSeconds(clips, stance)};
                 const ChampionMoves::IdleBreaks& breaks = stance.breaks;
                 const float round = SecondsOf(clips, stance.idle);
-                if (breaks.choices.empty() || round <= 0 || standing.idle < round) return standing;
+                if (breaks.choices.empty() || round <= 0) return standing;
+                if (!walker.doings.idleMoves.empty()) return AsRecorded(walker, breaks, standing, since, clock);
+                if (standing.idle < round) return standing;
 
                 Playback::Random random((static_cast<std::uint64_t>(walker.player) << 32) ^ std::bit_cast<std::uint32_t>(since));
                 const float drawn = breaks.soonest + (breaks.latest - breaks.soonest) * random.Unit();
@@ -845,7 +867,7 @@ namespace MatchLedger::FightPose {
                 auto choice = static_cast<std::size_t>(random.Below(static_cast<int>(breaks.choices.size())));
                 while (standing.idle >= idles) {
                     choice = NextBreak(breaks, choice, random);
-                    const auto& [clip, loop, chance] = breaks.choices[choice];
+                    const auto& [clip, loop, chance, child] = breaks.choices[choice];
                     const float seconds = SecondsOf(clips, clip), into = standing.idle - idles;
                     if (into >= seconds && loop < 0) {
                         standing = {into - seconds, clip, into, 1 - Blended(breaks.blendOut, into - seconds)};
