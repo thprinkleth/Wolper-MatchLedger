@@ -5,7 +5,9 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include "Hud/MatchLedgerMovieArt.h"
 #include "ext/imgui/imgui.h"
@@ -48,7 +50,14 @@ namespace MatchLedger::HudArt {
         ItemTrack,
         TeamHealthBlue,
         TeamHealthRed,
-        DeadMark,
+        TeamPlateBlue,
+        TeamPlateRed,
+        TeamHealthTipBlue,
+        TeamHealthTipRed,
+        UltReadyBlue,
+        UltReadyRed,
+        UltReadyRing,
+        UltReadyGlow,
         ScoreWings,
         ScoreShade,
         CaptureTrack,
@@ -106,6 +115,9 @@ namespace MatchLedger::HudArt {
     // Any thread. All zeros until loaded or if unknown.
     ChampionDevices DevicesOf(int champion);
 
+    // Any thread. Queues reading the DeadPortrait of each champion, given with their name.
+    void RequestDeadPortraits(std::span<const std::pair<int, std::string>> champions);
+
     // Any thread. Queues reading the art of talents, cards and shop items, from where the loadout catalogue names it.
     void RequestLoadoutArt(std::span<const int> devices);
 
@@ -131,6 +143,8 @@ namespace MatchLedger::HudArt {
     Picture Get(Piece piece);
     Picture DeviceIcon(int device);
     Picture ItemIcon(int item);
+    // The grey portrait the game shows of a champion who is dead.
+    Picture DeadPortrait(int champion);
     // The art at its own aspect, with any letterboxing cut off.
     Picture LoadoutArt(int device);
     Picture MapPicture(int picture, MapCut cut);

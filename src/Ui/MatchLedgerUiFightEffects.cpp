@@ -909,10 +909,14 @@ namespace MatchLedger::Ui::Detail {
                 if (!tile.hidden) {
                     const PlayerStreams* streams = s.StreamsOf(p->id);
                     const auto states = streams ? streams->state.View() : std::span<const PlayerStateRecord>{};
-                    if (const auto* vitals = streams ? Playback::HealthAt(streams->vitals.View(), clock) : nullptr) tile.vitals = *vitals;
+                    if (const auto* vitals = streams ? Playback::HealthAt(streams->vitals.View(), clock) : nullptr) {
+                        tile.vitals = *vitals;
+                        tile.health = Playback::CardHealthAt(streams->vitals.View(), clock);
+                    }
                     if (LastAt(states, clock)) {
                         tile.dead = Playback::DeadAt(states, clock);
                         tile.ult = Playback::UltShareAt(states, clock);
+                        tile.ultSince = Playback::UltSince(states, clock);
                         tile.respawnIn = Playback::RespawnInAt(states, clock);
                         tile.streak = Playback::StreakAt(states, clock);
                     } else {

@@ -97,6 +97,12 @@ namespace MatchLedger::Playback {
         return std::clamp((1 - distance / Far) * (1 - Smallest) + Smallest, Smallest, 1.0f);
     }
 
+    // Pixels to a unit of the overlay's stage, never so few that it can't be read.
+    inline float OverlayScale(float distance, float hudScale) {
+        constexpr float Smallest = 0.5f;
+        return (std::max)(hudScale * DistanceScale(distance), Smallest);
+    }
+
     inline float DistanceOpacity(float distance) {
         constexpr float Far = 4744, FarOpacity = 0.75f, PerUnit = 0.000211f;
         return distance > Far ? FarOpacity : FarOpacity + (1 - FarOpacity) * (1 - distance * PerUnit);
@@ -259,9 +265,42 @@ namespace MatchLedger::Playback {
         return state && (state->flags & StateDead) && state->respawnAt > clock ? state->respawnAt - clock : -1;
     }
 
+    // The first record of the life or death a player is in.
+    inline float DeadOrAliveSince(std::span<const PlayerStateRecord> states, float clock) {
+        const auto* state = LastAt(states, clock);
+        if (!state) return 0;
+        const auto dead = state->flags & StateDead;
+        while (state != states.data() && (state[-1].flags & StateDead) == dead)
+            --state;
+        return state->at;
+    }
+
     // How the HUD's own animations slow to a stop (UIScene.Animate's eQuad).
     inline float EaseOut(float share) {
         return share * (2 - share);
+    }
+
+    // The share of a team card's health bar that is filled. It runs to each new value over a hundredth of a second for
+    // every pixel of the card's 78 (UIHudTeam).
+    inline float CardHealthAt(std::span<const VitalsRecord> vitals, float clock) {
+        constexpr float SecondsAcross = 0.78f, SettledAfter = 1.5f;
+        const auto share = [](const VitalsRecord& record) { return record.maxHealth > 0 ? std::clamp(static_cast<float>(record.health) / static_cast<float>(record.maxHealth), 0.0f, 1.0f) : 0.0f; };
+        const auto recent = Window(vitals, clock - SettledAfter, clock);
+        const auto* before = LastAt(vitals, clock - SettledAfter);
+        if (!before && recent.empty()) return 0;
+        float from = share(before ? *before : recent.front()), to = from, since = clock - SettledAfter;
+        const auto shownAt = [&](float at) {
+            const float takes = std::abs(to - from) * SecondsAcross;
+            return at - since < takes ? from + (to - from) * EaseOut((at - since) / takes) : to;
+        };
+
+        for (const auto& record : recent) {
+            if (share(record) == to) continue;
+            from = shownAt(record.at);
+            to = share(record);
+            since = record.at;
+        }
+        return shownAt(clock);
     }
 
     // A kill streak as the HUD marks it (UIHudTeam, UIWorldOverlay): from five kills in one life.

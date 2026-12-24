@@ -184,7 +184,7 @@ namespace MatchLedger::Ui {
                 if (!anchor) return;
                 constexpr ImU32 Gold = IM_COL32(0xf5, 0xbe, 0x46, 255);
                 constexpr float StageEm = 30;
-                const BarPlace place = PlaceBar(*bar, *anchor, size.y);
+                const BarPlace place = PlaceBar(*bar, *anchor, HudScale(size));
                 const float alpha = bar->shown * Playback::DistanceOpacity(bar->distance), pixels = FontPixels(StageEm * MovieEm * place.scale);
                 const float arrowHalf = std::round(pixels * 0.22f), arrowHeight = std::round(pixels * 0.16f), gap = std::round(pixels * 0.12f);
                 const float arrowBottom = place.nameTop - gap, arrowTop = arrowBottom - arrowHeight, middle = std::round(anchor->x);
@@ -228,7 +228,7 @@ namespace MatchLedger::Ui {
             void KillcamUnderInterface(const Snapshot& s, const FightPicture& picture, ImTextureID texture) {
                 UnderInterface("Killcam###WolperLedgerKillcam", texture, killcam.presence, true, [&](ImVec2 display) {
                     const auto screen = [&](const Position& where) { return FightView::Project(picture.camera, display, where); };
-                    FightBars(s, picture.bars, {0, 0}, display, screen, picture.watching);
+                    FightBars(s, picture, {0, 0}, display, screen);
                     EyeOverlays(picture, {0, 0}, display);
                     YouMarker(s, picture.bars, display, screen);
                     FightNumbers(picture.numbers, {0, 0}, display, screen, {});
@@ -339,7 +339,7 @@ namespace MatchLedger::Ui {
                     ImGui::GetWindowDrawList()->AddRectFilled({0, 0}, ImGui::GetIO().DisplaySize, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0x8c), ImGui::GetStyle().Alpha));
                     ImGui::GetWindowDrawList()->AddImageRounded(frame.texture, area.Min, area.Max, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, ImGui::GetStyle().Alpha), Metrics::WindowRounding);
                     const auto screen = ProjectToRect(picture.camera, size, area.Min);
-                    FightBars(s, picture.bars, area.Min, size, screen, picture.watching);
+                    FightBars(s, picture, area.Min, size, screen);
                     LockedHeadsOver(picture, screen);
                     TargetMarksOver(picture, screen, HudScale(size));
                     FightNumbers(picture.numbers, area.Min, size, screen, NumberKeepOut(picture, area.Min, size, 0, true));

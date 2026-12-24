@@ -437,11 +437,10 @@ namespace MatchLedger::Ui::Detail {
         return bar == bars.end() ? nullptr : std::to_address(bar);
     }
 
-    BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float viewHeight) {
-        constexpr float StageHeight = 1080, SmallestScale = 0.5f, SmallestName = 11;
-        constexpr float StageWidth = 120, StageBarHeight = 9, StageAbove = 37, StageArmorHeight = 3, StageNamePixels = 14, StageGap = 3;
+    BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float hudScale) {
+        constexpr float StageWidth = 120, StageBarHeight = 9, StageAbove = 37, StageArmorHeight = 3, StageNamePixels = 14, StageGap = 3, SmallestName = 11;
         BarPlace place;
-        place.scale = (std::max)(viewHeight / StageHeight * Playback::DistanceScale(bar.distance), SmallestScale);
+        place.scale = Playback::OverlayScale(bar.distance, hudScale);
         place.width = std::round(StageWidth * place.scale);
         place.height = (std::max)(4.0f, std::round(StageBarHeight * place.scale));
         place.left = std::round(anchor.x - place.width * 0.5f);
@@ -2165,8 +2164,9 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        constexpr double OverlayAnchorHeight = 60;
+
         void TakeBars(const Snapshot& s, FightPicture& picture, BarFades& fades, bool enemiesShow, int viewersTeam) {
-            constexpr double AnchorHeight = 60;
             constexpr float FadeInSeconds = 0.15f, FadeOutSeconds = 0.5f;
             const auto clock = static_cast<float>(picture.clock);
             const Position eye = FightView::EyeOf(picture.camera);
@@ -2191,10 +2191,27 @@ namespace MatchLedger::Ui::Detail {
                 const auto distance = static_cast<float>(std::hypot(walker.at.x - eye.x, walker.at.y - eye.y));
                 const bool throughWalls = viewersTeam < 0 || ally || enemiesShow;
                 const Playback::BarShape shape = BarOf(player, *vitals, Playback::TrailAt(streams->vitals.View(), clock));
-                picture.bars.push_back({id, {walker.at.x, walker.at.y, walker.at.z + AnchorHeight}, distance, shape, shown, throughWalls, Playback::StreakAt(streams->state.View(), clock)});
+                picture.bars.push_back({id, {walker.at.x, walker.at.y, walker.at.z + OverlayAnchorHeight}, distance, shape, shown, throughWalls, Playback::StreakAt(streams->state.View(), clock)});
             }
 
             std::sort(picture.bars.begin(), picture.bars.end(), [](const FightBar& a, const FightBar& b) { return a.distance > b.distance; });
+        }
+
+        void TakeDeadMarks(const Snapshot& s, const std::map<int, FightPose::Track>& dead, FightPicture& picture, int viewersTeam) {
+            constexpr float FadeInSeconds = 0.25f;
+            const auto clock = static_cast<float>(picture.clock);
+            const Position eye = FightView::EyeOf(picture.camera);
+            for (const auto& [id, track] : dead) {
+                const PlayerStreams* streams = s.StreamsOf(id);
+                if (id == picture.watching || KnownPlayer(s, id).team != viewersTeam || !streams) continue;
+                const auto states = streams->state.View();
+                if (!Playback::DeadAt(states, clock)) continue;
+                // It stays where they were last alive, however far the body falls.
+                const Position& at = track.fall->from;
+                const float since = Playback::DeadOrAliveSince(states, clock), left = Playback::RespawnInAt(states, clock);
+                const auto distance = static_cast<float>(std::hypot(at.x - eye.x, at.y - eye.y));
+                picture.deadMarks.push_back({id, {at.x, at.y, at.z + OverlayAnchorHeight}, distance, left > 0 ? left / (clock + left - since) : 0, (std::min)((clock - since) / FadeInSeconds, 1.0f)});
+            }
         }
 
     } // namespace
@@ -2229,8 +2246,6 @@ namespace MatchLedger::Ui::Detail {
             const VitalsRecord* before = target ? LastAt(target->vitals.View(), std::nextafter(record.at, -FLT_MAX)) : nullptr;
             return before && before->shield > 0 ? NumberLook::Shield : NumberLook::Damage;
         }
-
-        constexpr double OverlayAnchorHeight = 60;
 
         void TakeNumbers(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture) {
             if (!s.streams || !picture.watching) return;
@@ -2671,8 +2686,10 @@ namespace MatchLedger::Ui::Detail {
         }
 
         std::vector<int> devices = cache.loadoutDevices;
+        std::vector<std::pair<int, std::string>> portraits;
         for (const auto& [id, player] : s.players) {
             champions.push_back(player.profile);
+            portraits.emplace_back(player.profile, player.champion);
             const PlayerStreams* streams = s.streams ? s.StreamsOf(id) : nullptr;
             if (!streams) continue;
             for (const auto& stream : streams->abilities)
@@ -2680,6 +2697,7 @@ namespace MatchLedger::Ui::Detail {
         }
 
         HudArt::Request(champions, devices, cache.loadoutItems);
+        HudArt::RequestDeadPortraits(portraits);
         HudArt::RequestMovieArt(MovieArt::Art::SkillStates);
         HudFonts::Request();
     }
@@ -3966,6 +3984,7 @@ namespace MatchLedger::Ui::Detail {
         if (viewer && !picture.watchedDead) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
         TakePieces(s, fight, tracks, dead, picture, viewersTeam, outlines, mayLoad, notLoaded);
         TakeBars(s, picture, fades, enemiesShow, viewersTeam);
+        if (picture.watching) TakeDeadMarks(s, dead, picture, viewersTeam);
         TakeNumbers(s, fight, tracks, picture);
         TakeHud(s, fight, tracks, picture);
         picture.top = TakeTop(s, fight, clock);

@@ -128,7 +128,8 @@ namespace MatchLedger::Ui::Detail {
         ImGui::PopStyleVar(2);
     }
 
-    void FightBars(const Snapshot& s, std::span<const FightBar> bars, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen, int watching);
+    // The bars over everyone, and the portraits over dead teammates.
+    void FightBars(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen);
     void LockedHeadsOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen);
     // K is the HUD's scale, which bounds the targeters' size.
     void TargetMarksOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen, float k);

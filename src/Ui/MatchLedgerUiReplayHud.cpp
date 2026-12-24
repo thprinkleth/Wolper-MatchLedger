@@ -39,13 +39,13 @@ namespace MatchLedger::Ui::Detail {
                 const float raise = headHeight > 0 ? std::round(font * 1.25f) * 0.5f + 2 : 0;
                 if (const auto spot = screen({walker.at.x, walker.at.y, walker.at.z + headHeight})) standing[id] = {spot->x, spot->y - raise};
                 if (const auto anchor = bar && bar->shown > 0.5f && !throughEyes ? screen(bar->anchor) : std::nullopt) {
-                    const BarPlace place = PlaceBar(*bar, *anchor, size.y);
+                    const BarPlace place = PlaceBar(*bar, *anchor, HudScale(size));
                     constexpr float IconGapToBar = 4;
                     standing[id] = {place.left - std::round(font * 1.25f) * 0.5f - IconGapToBar, std::round((place.nameTop + place.top + place.height) * 0.5f)};
                 }
             }
 
-            // Kills that have happened stay as crosses; a fresh one flashes from its killer.
+            // From outside, kills that have happened stay as crosses; a fresh one flashes from its killer.
             constexpr double FlashSeconds = 1.2;
             for (const auto& event : events) {
                 if (event.at > clock) break;
@@ -56,7 +56,7 @@ namespace MatchLedger::Ui::Detail {
                     if (const auto where = standing.find(event.player); where != standing.end() && fresh > 0) draw->AddCircle(where->second, font * 1.1f, UiColor::ScaleAlpha(Palette::Warning, alpha * fresh), 0, 2);
                     continue;
                 }
-                if (event.kind != FightEventKind::Kill || victim == s.players.end() || !KnownSpot(event.where)) continue;
+                if (throughEyes || event.kind != FightEventKind::Kill || victim == s.players.end() || !KnownSpot(event.where)) continue;
                 const auto projected = screen(event.where);
                 if (!projected) continue;
                 const ImVec2 spot = *projected;
@@ -107,7 +107,7 @@ namespace MatchLedger::Ui::Detail {
                 if (const auto* bar = BarOfPlayer(bars, id)) {
                     const auto anchor = marks && bar->shown > 0.5f ? screen(bar->anchor) : std::nullopt;
                     if (anchor) {
-                        const BarPlace place = PlaceBar(*bar, *anchor, size.y);
+                        const BarPlace place = PlaceBar(*bar, *anchor, HudScale(size));
                         marks->push_back({{{place.left, place.nameTop}, {place.left + place.width, place.top + place.height}}, id});
                     }
                     continue;
@@ -176,16 +176,41 @@ namespace MatchLedger::Ui::Detail {
             if (bar.streak.kills) BarStreak(place, bar.streak, alpha);
         }
 
+        // The world overlay's Player.Icon, half as large again as the bars: the grey portrait in a teal ring, in a track
+        // on which what is left of the wait runs back to the top.
+        void DrawDeadMark(const DeadMark& mark, const Player& player, ImVec2 anchor, float overlayScale) {
+            constexpr float Larger = 1.5f, Above = 89.3f, PortraitHalf = 27.9f, RingRadius = 27.2f, WaitRadius = 34.3f, WaitThickness = 4;
+            constexpr float FullTurn = 2 * IM_PI, Top = -IM_PI / 2;
+            const float k = overlayScale * Larger, alpha = mark.shown * Playback::DistanceOpacity(mark.distance) * ImGui::GetStyle().Alpha;
+            const ImVec2 middle(anchor.x, anchor.y - Above * overlayScale);
+            auto* draw = ImGui::GetWindowDrawList();
+            if (const auto portrait = HudArt::DeadPortrait(player.profile)) {
+                constexpr float Trim = (1 - RingRadius / PortraitHalf) * 0.5f;
+                const float radius = RingRadius * k;
+                draw->AddImageRounded(portrait.texture, {middle.x - radius, middle.y - radius}, {middle.x + radius, middle.y + radius}, {Trim, Trim}, {1 - Trim, 1 - Trim}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), radius);
+            }
+
+            draw->AddCircle(middle, RingRadius * k, UiColor::ScaleAlpha(IM_COL32(0, 121, 121, 0xff), alpha), 0, 3 * k);
+            draw->AddCircle(middle, RingRadius * k, UiColor::ScaleAlpha(IM_COL32(0, 153, 153, 0xff), alpha), 0, 2 * k);
+            draw->AddCircle(middle, WaitRadius * k, UiColor::ScaleAlpha(IM_COL32(0xcc, 0xcc, 0xcc, 0x7f), alpha), 0, WaitThickness * k);
+            if (mark.waitLeft <= 0) return;
+            draw->PathArcTo(middle, WaitRadius * k, Top, Top + FullTurn * mark.waitLeft);
+            draw->PathStroke(UiColor::ScaleAlpha(IM_COL32(0xf0, 0xf0, 0xf0, 0xff), alpha), ImDrawFlags_None, WaitThickness * k);
+        }
+
     } // namespace
 
-    void FightBars(const Snapshot& s, std::span<const FightBar> bars, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen, int watching) {
+    void FightBars(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen) {
         auto* draw = ImGui::GetWindowDrawList();
         draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
-        const Player* eyes = PlayerById(s, watching);
+        const Player* eyes = PlayerById(s, picture.watching);
         const int viewersTeam = eyes ? eyes->team : -1;
-        for (const auto& bar : bars) {
+        const float scale = HudScale(size);
+        for (const auto& mark : picture.deadMarks)
+            if (const auto anchor = screen(mark.anchor)) DrawDeadMark(mark, KnownPlayer(s, mark.player), *anchor, Playback::OverlayScale(mark.distance, scale));
+        for (const auto& bar : picture.bars) {
             const Player& player = KnownPlayer(s, bar.player);
-            if (const auto anchor = bar.shown > 0 ? screen(bar.anchor) : std::nullopt) DrawFightBar(bar, player, ViewTeamColor(s, player, viewersTeam), PlaceBar(bar, *anchor, size.y));
+            if (const auto anchor = bar.shown > 0 ? screen(bar.anchor) : std::nullopt) DrawFightBar(bar, player, ViewTeamColor(s, player, viewersTeam), PlaceBar(bar, *anchor, scale));
         }
 
         draw->PopClipRect();
@@ -419,10 +444,6 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        void Diamond(ImVec2 middle, float half, ImU32 color) {
-            ImGui::GetWindowDrawList()->AddQuadFilled({middle.x, middle.y - half}, {middle.x + half, middle.y}, {middle.x, middle.y + half}, {middle.x - half, middle.y}, color);
-        }
-
         struct NumberStyle {
             float fieldX = 0, fieldY = 0, fieldWidth = 200; // Where the field's text starts and how wide it is.
             bool centred = true;
@@ -478,7 +499,6 @@ namespace MatchLedger::Ui::Detail {
     } // namespace
 
     void FightNumbers(std::span<const FightNumber> numbers, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen, std::span<const ImRect> keepOut) {
-        constexpr float StageHeight = 1080, SmallestScale = 0.5f;
         auto* draw = ImGui::GetWindowDrawList();
         draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
         const float styleAlpha = ImGui::GetStyle().Alpha;
@@ -488,7 +508,7 @@ namespace MatchLedger::Ui::Detail {
             const auto spot = alpha > 0 && number.motion.scale > 0 ? screen(number.at) : std::nullopt;
             if (!spot) continue;
             const NumberStyle style = StyleOf(number.look);
-            const float place = (std::max)(size.y / StageHeight * Playback::DistanceScale(number.distance), SmallestScale);
+            const float place = Playback::OverlayScale(number.distance, HudScale(size));
             const ImVec2 middle(spot->x + number.motion.screenX * place, spot->y + number.motion.screenY * place);
             const float unit = number.motion.scale * place, em = FontPixels(style.em * unit);
             const ImRect box({middle.x - em * 2, middle.y - em * 0.67f}, {middle.x + em * 2, middle.y + em * 0.67f});
@@ -1582,7 +1602,7 @@ namespace MatchLedger::Ui::Detail {
         const auto screen = [&](const Position& where) { return OnPicture(fightPicture.camera, rendered, at, size, where); };
         const float hud = fightPicture.hudShown;
         // Bars show from outside the eyes too, so they stay as the camera goes into them.
-        FightBars(s, fightPicture.bars, at, size, screen, fightPicture.watching);
+        FightBars(s, fightPicture, at, size, screen);
         HudPart(hud, HudLastPart, {}, [&] {
             LockedHeadsOver(fightPicture, screen);
             TargetMarksOver(fightPicture, screen, HudScale(size));
@@ -1691,7 +1711,7 @@ namespace MatchLedger::Ui::Detail {
             if (tile.dead) {
                 draw->AddRectFilled(icon, iconEnd, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.7f), PortraitRounding(p));
                 if (tile.respawnIn >= 0) {
-                    const std::string seconds = std::to_string(static_cast<int>(std::ceil(tile.respawnIn)));
+                    const std::string seconds = std::to_string(static_cast<int>(tile.respawnIn));
                     CenterText(icon.x, p, std::round(icon.y + (p - line * 1.2f) * 0.5f), seconds, Palette::Text, true, 1.2f);
                 }
             }
@@ -1818,18 +1838,43 @@ namespace MatchLedger::Ui::Detail {
             return at.y + height;
         }
 
+        // A hexagon in the team's colour, and over it, once the ultimate is ready, UIHudTeam's UltReady clip: a gem in a
+        // golden ring that comes in a quarter larger.
+        void UltMark(ImVec2 middle, float k, ImU32 color, const TeamTile& tile, bool blue, double clock) {
+            using HudArt::Piece;
+            constexpr float HalfWidth = 6.4f, HalfHeight = 7.3f, TurnSeconds = 0.25f, ClipScale = 0.7f, Larger = 0.25f;
+            const ImVec2 half(HalfWidth * k, HalfHeight * k);
+            const std::array<ImVec2, 6> hexagon{{{middle.x, middle.y - half.y}, {middle.x + half.x, middle.y - half.y * 0.5f}, {middle.x + half.x, middle.y + half.y * 0.5f}, {middle.x, middle.y + half.y}, {middle.x - half.x, middle.y + half.y * 0.5f}, {middle.x - half.x, middle.y - half.y * 0.5f}}};
+            ImGui::GetWindowDrawList()->AddConvexPolyFilled(hexagon.data(), static_cast<int>(hexagon.size()), UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha));
+            const bool ready = tile.ult >= 1;
+            const float turned = Playback::EaseOut((std::min)((static_cast<float>(clock) - tile.ultSince) / TurnSeconds, 1.0f)), shown = ready ? turned : 1 - turned;
+            const float scale = k * ClipScale * (ready ? 1 + Larger * (1 - turned) : 1);
+            if (shown <= 0) return;
+            const auto part = [&](Piece piece, float left, float top) {
+                const auto art = HudArt::Get(piece);
+                const ImVec2 from(middle.x + left * scale, middle.y + top * scale);
+                HudPicture(art, from, {from.x + art.width * scale, from.y + art.height * scale}, shown);
+            };
+
+            part(blue ? Piece::UltReadyBlue : Piece::UltReadyRed, -16.35f, -19.75f);
+            part(Piece::UltReadyRing, -15.35f, -17.8f);
+            part(Piece::UltReadyGlow, -22.5f, -23.5f);
+        }
+
     } // namespace
 
     void TeamCardsArt(const Snapshot& s, const FightPicture& picture, const HudStage& stage, std::size_t side, bool keys) {
         using HudArt::Piece;
         const auto& tiles = picture.top.sides[side];
+        if (tiles.empty()) return;
         const bool left = side == 0;
-        const ImU32 box = IM_COL32(0x19, 0x21, 0x28, 0xff), well = left ? IM_COL32(0x03, 0x1f, 0x38, 0xd9) : IM_COL32(0x2b, 0x00, 0x00, 0xd9);
-        const auto health = HudArt::Get(left ? Piece::TeamHealthBlue : Piece::TeamHealthRed), crossed = HudArt::Get(Piece::DeadMark);
+        const ImU32 box = left ? IM_COL32(13, 37, 103, 0xff) : IM_COL32(115, 26, 26, 0xff), well = left ? IM_COL32(0x00, 0x00, 0x33, 0xd8) : IM_COL32(0x2b, 0x00, 0x00, 0xd8), ultMark = left ? IM_COL32(26, 29, 202, 0xff) : box;
+        const auto health = HudArt::Get(left ? Piece::TeamHealthBlue : Piece::TeamHealthRed), healthTip = HudArt::Get(left ? Piece::TeamHealthTipBlue : Piece::TeamHealthTipRed);
         auto* draw = ImGui::GetWindowDrawList();
-        const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
+        const float k = stage.scale, alpha = ImGui::GetStyle().Alpha, ascent = MovieAscent(HudFace::SemiBold);
         constexpr std::size_t KeysPerSide = 5;
-        constexpr ImU32 UltReadyGold = IM_COL32(0xe6, 0xc4, 0x6a, 0xff);
+        const float plateLeft = left ? stage.Left(0) : stage.Right(1375);
+        HudPicture(HudArt::Get(left ? Piece::TeamPlateBlue : Piece::TeamPlateRed), {plateLeft, stage.Top(5)}, {plateLeft + 545 * k, stage.Top(95)});
         for (std::size_t index = 0; index < tiles.size(); ++index) {
             const TeamTile& tile = tiles[index];
             const Player* player = PlayerById(s, tile.player);
@@ -1839,11 +1884,11 @@ namespace MatchLedger::Ui::Detail {
             const ImVec2 boxFrom = at(0, 7), boxTo = at(80, 57), portraitFrom = at(1, 8), portraitTo = at(79, 56);
             draw->AddRectFilled(boxFrom, boxTo, UiColor::ScaleAlpha(box, alpha));
             // The square portrait is placed 78 high from y -7, and its box shows the band from 8 to 56.
-            if (const ImTextureID portrait = ChampionPortraits::Get(player->champion)) draw->AddImage(portrait, portraitFrom, portraitTo, {0, 15.0f / 78}, {1, 63.0f / 78}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
+            const auto grey = tile.dead ? HudArt::DeadPortrait(player->profile) : HudArt::Picture{};
+            if (const ImTextureID portrait = grey ? grey.texture : ChampionPortraits::Get(player->champion)) draw->AddImage(portrait, portraitFrom, portraitTo, {0, 15.0f / 78}, {1, 63.0f / 78}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
             if (tile.dead) {
-                draw->AddRectFilled(portraitFrom, portraitTo, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0x8c), alpha));
-                HudPicture(crossed, at(22.8f, 18), at(57.2f, 52), tile.respawnIn >= 0 ? 0.6f : 1.0f);
-                if (tile.respawnIn >= 0) HudTextCentered((boxFrom.x + boxTo.x) * 0.5f, stage.Top(36), 22.5f * k, std::to_string(static_cast<int>(std::ceil(tile.respawnIn))), HudWhite);
+                draw->AddRectFilled(portraitFrom, portraitTo, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0x7f), alpha));
+                if (tile.respawnIn >= 0) HudFieldText(at(3, 0).x, at(77, 0).x, stage.Top(15.4f + ascent * 30), 30 * k, HudAlign::Center, std::to_string(static_cast<int>(tile.respawnIn)), HudWhite);
             }
             if (tile.player == picture.watching) draw->AddRect(boxFrom, boxTo, UiColor::ScaleAlpha(Palette::Accent, alpha), 0, ImDrawFlags_None, 2);
             if (keys) fightCards.push_back({ImRect(boxFrom, at(80, 70)), tile.player});
@@ -1857,19 +1902,16 @@ namespace MatchLedger::Ui::Detail {
             draw->AddRectFilled(at(0, 57), at(80, 70), UiColor::ScaleAlpha(box, alpha));
             draw->AddRectFilled(at(1, 58), at(79, 69), UiColor::ScaleAlpha(well, alpha));
             // The movie's bar is flipped about its left end, so it fills from the left, stretching its picture.
-            if (tile.vitals && tile.vitals->maxHealth > 0) {
-                const float share = std::clamp(static_cast<float>(tile.vitals->health) / static_cast<float>(tile.vitals->maxHealth), 0.0f, 1.0f);
-                HudPicture(health, at(1, 58), at(1 + 78 * share, 69), 1, true);
+            if (const float filled = 78 * tile.health; filled > 0) {
+                HudPicture(health, at(1, 58), at(1 + filled, 69), 1, true);
+                draw->AddCallback(HudArt::AddBlend, nullptr);
+                HudPicture(healthTip, at(filled - 16.5f, 48), at(filled + 14.5f, 78), 1, false, ImRect(at(-9, 45.5f), at(89, 85.5f)));
+                draw->AddCallback(HudArt::EndAddBlend, nullptr);
             }
 
-            // The ult mark is a diamond in the team's colour; once ready the movie lays its gold diamond over it and
-            // the charge turns gold. The text is as big as measured on the game's cards, 15.8 pixels of em.
             if (tile.ult >= 0) {
-                const bool ready = tile.ult >= 1;
-                const ImVec2 markMiddle(std::round(left ? stage.Left(edge + 9.6f) : stage.Right(edge + 9.6f)), std::round(stage.Top(81.8f)));
-                Diamond(markMiddle, (ready ? 7.2f : 5.5f) * k, UiColor::ScaleAlpha(ready ? UltReadyGold : SideColor(side), alpha));
-                const float em = (std::max)(9.0f, 15.8f * k);
-                HudTextOn(at(18, 0).x, stage.Top(81.8f) + 0.28f * em, em, std::to_string(static_cast<int>(std::floor(tile.ult * 100))) + "%", ready ? UltReadyGold : HudWhite);
+                UltMark(at(9.6f, 81.8f), k, ultMark, tile, left, picture.clock);
+                HudFieldText(at(21.2f, 0).x, at(74, 0).x, stage.Top(71.6f + ascent * 16), (std::max)(9.0f, 16 * k), HudAlign::Left, std::to_string(static_cast<int>(tile.ult * 100)) + "%", HudWhite);
             }
             if (tile.streak.kills) StreakBadge(at(70, 20), 0.7f * k, tile, picture.clock);
         }

@@ -25,6 +25,7 @@
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerText.h"
 #include "Support/MatchLedgerUpkQuery.h"
+#include "src/Game/ChampionNames.h"
 #include "src/Game/GamePackage.h"
 #include "src/Game/LoadoutCatalogue.h"
 #include "src/Game/MapPictures.h"
@@ -78,7 +79,14 @@ namespace MatchLedger::HudArt {
             {"hud.hud_i6f7", 108, 9},
             {"hud.hud_i1cc", 4, 11},
             {"hud.hud_i1a9", 4, 11},
-            {"hud.hud_i1a4", 69, 68},
+            {"hud.hud_i19f", 545, 90},
+            {"hud.hud_i19c", 545, 90},
+            {"hud.hud_i1d0", 31, 30},
+            {"hud.hud_i1ae", 31, 30},
+            {"hud.hud_i1d7", 33, 39},
+            {"hud.hud_i1b8", 33, 39},
+            {"hud.hud_i1b7", 31, 35},
+            {"hud.hud_i1ba", 45, 47},
             {"hud.hud_i328", 385, 63},
             {"hud.hud_i325", 128, 32},
             {"hud.hud_i33b", 188, 38},
@@ -224,7 +232,8 @@ namespace MatchLedger::HudArt {
             MoviePart,
             Loadout,
             MapBand,
-            MapWhole
+            MapWhole,
+            DeadPortrait
         };
 
         Kind MapKind(MapCut cut) {
@@ -783,6 +792,33 @@ namespace MatchLedger::HudArt {
 
     Picture ItemIcon(int item) {
         return item > 0 ? Find({Kind::Item, item}) : Picture{};
+    }
+
+    void RequestDeadPortraits(std::span<const std::pair<int, std::string>> champions) {
+        State& state = Shared();
+        std::vector<Key> wanted;
+        std::vector<std::string> textures;
+        {
+            std::scoped_lock lock(state.mutex);
+            for (const auto& [champion, name] : champions) {
+                if (!state.entries.try_emplace({Kind::DeadPortrait, champion}).second) continue;
+                wanted.push_back({Kind::DeadPortrait, champion});
+                textures.push_back("championicons." + ChampionNames::PortraitTexture(name) + "_locked");
+            }
+        }
+
+        if (wanted.empty()) return;
+        GameFiles::RunAside([wanted = std::move(wanted), textures = std::move(textures)] {
+            const auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / HudPackage, textures);
+            for (std::size_t each = 0; each < wanted.size(); ++each) {
+                const auto image = images.find(textures[each]);
+                Finish(wanted[each], image == images.end() ? std::nullopt : WithLevels(image->second, 0, 0, IconWidest));
+            }
+        });
+    }
+
+    Picture DeadPortrait(int champion) {
+        return Find({Kind::DeadPortrait, champion});
     }
 
     Picture LoadoutArt(int device) {

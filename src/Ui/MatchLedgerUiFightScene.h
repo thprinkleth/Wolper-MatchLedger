@@ -112,6 +112,15 @@ namespace MatchLedger::Ui::Detail {
         Playback::StreakShown streak;
     };
 
+    // The portrait the game puts over a teammate's body until they are back.
+    struct DeadMark {
+        int player = 0;
+        Position anchor;
+        float distance = 0; // Along the floor, from the eye.
+        float waitLeft = 0; // The share of their wait still ahead of them.
+        float shown = 0;
+    };
+
     struct BarPlace {
         float scale = 1, left = 0, top = 0, width = 0, height = 0, nameTop = 0, namePixels = 0, armorTop = 0, armorHeight = 0;
     };
@@ -242,7 +251,9 @@ namespace MatchLedger::Ui::Detail {
         int player = 0;
         bool hidden = false, dead = false;
         std::optional<VitalsRecord> vitals;
+        float health = 0; // The share of the card's bar that is filled, which runs behind the vitals.
         float ult = -1, respawnIn = -1;
+        float ultSince = 0; // When the ultimate became ready, or not ready.
         Playback::StreakShown streak;
     };
 
@@ -333,6 +344,7 @@ namespace MatchLedger::Ui::Detail {
         // Every living player whose health is recorded, farthest first, and which of them to ask the map about.
         std::vector<FightBar> bars;
         std::vector<FightView::Sight> sights;
+        std::vector<DeadMark> deadMarks;
         // Oldest first, so the newest lie on top.
         std::vector<FightNumber> numbers;
         // Through living eyes only.
@@ -481,7 +493,7 @@ namespace MatchLedger::Ui::Detail {
     // Lillith's armour is her blood (TgPawn_Vampire's UIHBAT_BloodHealth).
     Playback::BarShape BarOf(const Player& player, const VitalsRecord& vitals, float trail);
     const FightBar* BarOfPlayer(std::span<const FightBar> bars, int player);
-    BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float viewHeight);
+    BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float hudScale);
     bool FightHasHeight(const Snapshot& s, const Fight& fight);
     void AimCameraAtFight(const Snapshot& s, const Fight& fight, const std::vector<FightEvent>& events, float aspect);
     int FightMarkAt(ImVec2 point);

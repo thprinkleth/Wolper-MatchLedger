@@ -1988,7 +1988,7 @@ namespace MatchLedger::Ui::Detail {
                 // starts.
                 constexpr double BarsComing = 0.3;
                 ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * static_cast<float>(std::clamp((potg.shown - potg.IntroSeconds()) / BarsComing, 0.0, 1.0)));
-                FightBars(s, picture.bars, area.Min, size, screen, picture.watching);
+                FightBars(s, picture, area.Min, size, screen);
                 ImGui::PopStyleVar();
                 HudPart(shown, HudLastPart, {}, [&] { FightNumbers(picture.numbers, area.Min, size, screen, NumberKeepOut(picture, area.Min, size, 0, true)); });
                 if (const Player* player = picture.hud ? PlayerById(s, picture.watching) : nullptr) HudPart(shown, 1, {-60 * HudScale(size), 0}, [&] { HealthPanelOver(s, *player, *picture.hud, {area.Min, size, HudScale(size)}, picture.clock); });
