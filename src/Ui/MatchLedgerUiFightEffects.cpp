@@ -2797,6 +2797,19 @@ namespace MatchLedger::Ui::Detail {
             return pose ? (std::max)(life.born, pose->bornAt) : life.born;
         };
 
+        // Since when it has had less than half its health, FLT_MAX while it has more.
+        const auto hurtSince = [&](const Life& life) {
+            const auto isHurt = [&](const ListIndexRecord* list) {
+                const DeployableRecord* then = findIn(listOf(list), life.entry->id);
+                return then && then->health * 2 < then->maxHealth;
+            };
+            const ListIndexRecord* since = LastAt(index, clock);
+            if (!since || !isHurt(since)) return FLT_MAX;
+            while (since != index.data() && isHurt(since - 1))
+                --since;
+            return since->at;
+        };
+
         // When it first fires, FLT_MAX for never. A mine's hits are recorded as coming from where it lies, and a trap that goes
         // off is gone with whoever ran into it still beside it.
         const auto firstShotOf = [&](const Life& life) {
@@ -2927,6 +2940,8 @@ namespace MatchLedger::Ui::Detail {
                 hang(look.alone, size, life.born, (std::min)(connected, life.ends), meshShows, 0x5be0cd19u);
                 hang(look.paired, size, connected, life.ends, meshShows, 0xcbbb9d5du);
             }
+
+            if (!look.hurt.empty()) hang(look.hurt, size, hurtSince(life), life.ends, meshShows, 0x243185beu);
 
             const auto leave = [&](const std::vector<Effects::Placed>& group, float from, std::uint32_t salt) {
                 if (group.empty() || clock < from) return;

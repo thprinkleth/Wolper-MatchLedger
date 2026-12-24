@@ -426,6 +426,9 @@ namespace MatchLedger::ChampionAssets::Detail {
             groups["inactive"] = &PieceLook::alone;
             groups["active"] = &PieceLook::paired;
         }
+        // The fire where Tyra's bomb broke. The spots it spreads to from there are the server's dice, which aren't recorded.
+        if (name == "TgDeploy_Molotov") groups["generic4"] = &PieceLook::deployed;
+        if (name == "TgDeploy_ChurchillTurret") groups["lowhealth"] = &PieceLook::hurt;
         if (name == "TgDeploy_CommanderUlt") groups["octaviault_partb"] = &PieceLook::second;
         if (name == "TgDeploy_OmenUlt") groups["omenultbeamstart"] = &PieceLook::second;
         return groups;

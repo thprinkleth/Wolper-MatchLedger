@@ -506,6 +506,8 @@ namespace MatchLedger::ChampionAssets {
         bool secondInstead = false;
         // While the other one of a pair its owner set down stands (`paired`) or doesn't (`alone`), as Dredge's portals.
         std::vector<Effects::Placed> paired, alone;
+        // While it has less than half its health (LowHealth), as Vivian's drones.
+        std::vector<Effects::Placed> hurt;
         // As it fires (Fire), `shots` times, one each refire, and where something hits it (TakeHit). It fires firstFire after it
         // has deployed, or as what it does first hurts somebody, or as it ends with an opponent within trapReach engine units.
         std::vector<Effects::Placed> fired, struck;
@@ -563,8 +565,8 @@ namespace MatchLedger::ChampionAssets {
             return name.empty() && !body && !barrier && !ShowsEffects();
         }
 
-        std::array<std::span<const Effects::Placed>, 12> WhileThere() const {
-            return {always, alive, deployed, deploying, blast, second, paired, alone, fired, struck, withTalent.alive, withTalent.deployed};
+        std::array<std::span<const Effects::Placed>, 13> WhileThere() const {
+            return {always, alive, deployed, deploying, blast, second, paired, alone, hurt, fired, struck, withTalent.alive, withTalent.deployed};
         }
 
         std::array<std::span<const Effects::Placed>, 5> AtEnd() const {
