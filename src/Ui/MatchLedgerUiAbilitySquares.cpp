@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <vector>
 
 namespace MatchLedger::Ui::Detail {
@@ -27,6 +29,25 @@ namespace MatchLedger::Ui::Detail {
 
         bool Stops(const FlashRecord& record) {
             return Is(record, EventCode::Stop) || Is(record, EventCode::Interrupt) || Is(record, EventCode::InterruptAlternate);
+        }
+
+        struct WeaponReload {
+            float at = 0, length = 0, until = 0;
+        };
+
+        // The newest one begun by a moment. Nothing says when one is cut short but the next shot.
+        std::optional<WeaponReload> LastReload(const FightPose::Doings& doings, float clock) {
+            constexpr float LongestReload = 5;
+            const auto recent = Window(doings.flash, clock - LongestReload, clock);
+            float cut = FLT_MAX;
+            for (auto event = recent.rbegin(); event != recent.rend(); ++event) {
+                if (event->player != doings.slot) continue;
+                if (Is(*event, EventCode::Start) && event->slot == Equips[Weapon]) cut = event->at;
+                if (!Is(*event, EventCode::Reload)) continue;
+                if (event->value <= 0 || event->value >= LongestReload) return std::nullopt;
+                return WeaponReload{event->at, event->value, (std::min)(cut, event->at + event->value)};
+            }
+            return std::nullopt;
         }
 
         std::size_t SquareOf(const FlashRecord& record) {
@@ -71,7 +92,7 @@ namespace MatchLedger::Ui::Detail {
 
         class Squares {
         public:
-            Squares(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, int magazine, float acting, float lead) : streams_(streams), doings_(doings), magazine_(magazine), acting_(acting), lead_(lead) {
+            Squares(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, float acting, float lead) : streams_(streams), doings_(doings), magazine_(hud.magazine), acting_(acting), lead_(lead) {
                 constexpr float LongestUse = 30;
                 const HudArt::ChampionDevices table = HudArt::DevicesOf(champion);
                 const std::array<int, 5> known{hud.weapon, hud.abilities[0].device, hud.abilities[1].device, hud.abilities[2].device, hud.abilities[3].device};
@@ -170,7 +191,8 @@ namespace MatchLedger::Ui::Detail {
                 constexpr std::int32_t Active = 1 << 25;
                 for (const EffectRecord& effect : ListAt(streams_.effectIndex.View(), streams_.effects.View(), at - lead_))
                     if (effect.extra & Active) moment.locks |= ChampionAssets::KindOfStatus(effect.group).locks;
-                moment.empty = ReloadAt(doings_, at) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].ammoPerShot) == 0);
+                const auto reload = LastReload(doings_, at);
+                moment.empty = (reload && at < reload->until) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].ammoPerShot) == 0);
                 return moment;
             }
 
@@ -265,21 +287,17 @@ namespace MatchLedger::Ui::Detail {
         };
     } // namespace
 
-    std::optional<ReloadUnderway> ReloadAt(const FightPose::Doings& doings, float clock) {
-        constexpr float LongestReload = 5;
-        const auto recent = Window(doings.flash, clock - LongestReload, clock);
-        for (auto event = recent.rbegin(); event != recent.rend(); ++event) {
-            if (event->player != doings.slot) continue;
-            if (Is(*event, EventCode::Start) && event->slot == Equips[Weapon]) return std::nullopt;
-            if (!Is(*event, EventCode::Reload)) continue;
-            if (event->value <= 0 || event->value >= LongestReload || clock >= event->at + event->value) return std::nullopt;
-            return ReloadUnderway{event->at, event->value};
-        }
-        return std::nullopt;
+    FightHud::Reload ReloadShownAt(const FightPose::Doings& doings, float clock) {
+        constexpr float RingFade = 0.25f, RoundsFade = 0.05f;
+        const auto reload = LastReload(doings, clock);
+        if (!reload) return {};
+        const bool over = clock >= reload->until;
+        const float since = clock - (over ? reload->until : reload->at), ring = (std::min)(since / RingFade, 1.0f), rounds = (std::min)(since / RoundsFade, 1.0f);
+        return {((std::min)(clock, reload->until) - reload->at) / reload->length, over ? 1 - ring : ring, over ? 1 + ring : 1, over ? rounds : 1 - rounds};
     }
 
-    std::array<FightHud::Square, 5> AbilitySquaresAt(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, int magazine, float acting, float lead) {
-        return Squares(streams, doings, hud, champion, magazine, acting, lead).Read();
+    std::array<FightHud::Square, 5> AbilitySquaresAt(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, float acting, float lead) {
+        return Squares(streams, doings, hud, champion, acting, lead).Read();
     }
 
 } // namespace MatchLedger::Ui::Detail

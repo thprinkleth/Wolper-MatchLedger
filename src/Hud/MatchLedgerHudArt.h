@@ -112,6 +112,9 @@ namespace MatchLedger::HudArt {
         BanishedSign,
         NotifyGlowBlue,
         NotifyGlowRed,
+        KillMark,
+        HitBearing, // By Playback::HitBearingKind::mark.
+        HitBearingLast = HitBearing + 4,
         Count
     };
 

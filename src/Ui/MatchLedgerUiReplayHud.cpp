@@ -618,6 +618,15 @@ namespace MatchLedger::Ui::Detail {
             draw->PopTexture();
         }
 
+        // What a movie's clip of the "add" blend shows.
+        template<class Draw>
+        void Added(Draw&& clip) {
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->AddCallback(HudArt::AddBlend, nullptr);
+            clip();
+            draw->AddCallback(HudArt::EndAddBlend, nullptr);
+        }
+
         void HudTextCentered(float middleX, float middleY, float em, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold) {
             HudTextOn(middleX - HudTextWidth(em, text, face) * 0.5f, middleY + 0.28f * em, em, text, color, alpha, face);
         }
@@ -1328,24 +1337,76 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        constexpr ImU32 HudEdge = IM_COL32(17, 17, 17, 127);
+
+        // Needles on the diagonals, longer the more damage they stand for, golden for a headshot.
+        void HitMarkerOver(const FightHud::HitMarker& hit, ImVec2 middle, float k) {
+            constexpr float Seconds = 0.5f, From = 14 * 1.41421356f, Half = 1.75f, Shortest = 17.35f, Longer = 81.6f, Edge = 2, FullDamage = 5000;
+            constexpr ImU32 HeadshotGold = IM_COL32(252, 220, 92, 255);
+            const float alpha = ImGui::GetStyle().Alpha * (1 - hit.age / Seconds), length = Shortest + Longer * std::clamp(hit.damage / FullDamage, 0.0f, 1.0f);
+            auto* draw = ImGui::GetWindowDrawList();
+            for (const ImVec2 way : {ImVec2(1, 1), ImVec2(-1, 1), ImVec2(-1, -1), ImVec2(1, -1)}) {
+                const auto point = [&](float out, float across) {
+                    constexpr float Diagonal = 0.70710678f;
+                    return ImVec2(middle.x + (way.x * out - way.y * across) * Diagonal * k, middle.y + (way.y * out + way.x * across) * Diagonal * k);
+                };
+
+                const std::array needle{point(From, -Half), point(From + length, 0), point(From, Half)};
+                draw->AddPolyline(needle.data(), static_cast<int>(needle.size()), UiColor::ScaleAlpha(HudEdge, alpha), ImDrawFlags_Closed, Edge * k);
+                draw->AddTriangleFilled(needle[0], needle[1], needle[2], UiColor::ScaleAlpha(hit.headshot ? HeadshotGold : HudWhite, alpha));
+            }
+        }
+
+        void HitBearingOver(const FightHud::HitBearing& bearing, ImVec2 middle, float k) {
+            constexpr float Size = 0.818f, Top = -171, Alpha = 0.85f;
+            const auto picture = HudArt::Get(static_cast<HudArt::Piece>(static_cast<int>(HudArt::Piece::HitBearing) + bearing.kind.mark));
+            const auto motion = Playback::HitBearingAt(bearing.age, bearing.kind.life);
+            const float unit = Size * k, out = (Top + picture.height * 0.5f + motion.down) * unit, across = std::cos(bearing.angle), down = std::sin(bearing.angle);
+            const ImVec2 at(middle.x - out * down, middle.y + out * across), half(picture.width * 0.5f * motion.scale * unit, picture.height * 0.5f * motion.scale * unit);
+            const auto corner = [&](float x, float y) { return ImVec2(at.x + x * half.x * across - y * half.y * down, at.y + x * half.x * down + y * half.y * across); };
+            const std::array corners{corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)};
+            const auto draw = [&] { HudPictureWithin(picture, corners, {at.x - half.x, at.y - half.y}, {at.x + half.x, at.y + half.y}, Alpha * motion.alpha, bearing.angle); };
+            draw();
+            Added(draw);
+        }
+
+        // The rounds left and how many it holds, beside the crosshair, in red from a quarter down. Fernando and Grohk see an arc.
+        void RoundsOver(const FightHud& hud, const Player& player, const HudStage& stage) {
+            constexpr ImU32 LowRed = IM_COL32(255, 64, 64, 255);
+            const int left = (std::max)(0, static_cast<int>(hud.state->ammo)), holds = (std::max)(hud.magazine, left);
+            const float share = hud.magazine > 0 ? static_cast<float>(left) / static_cast<float>(holds) : 1, shown = hud.reload.rounds;
+            if (player.champion == "Fernando" || player.champion == "Grohk") {
+                constexpr float Radius = 90.2f, From = 1.1118f, To = 0.459f, Full = 0.7505f, Empty = 1.1519f, Width = 8;
+                const float k = stage.scale, alpha = shown * ImGui::GetStyle().Alpha, end = (std::max)(To, Empty - Full * share);
+                const ImVec2 middle(stage.Middle(960), stage.Center(540));
+                auto* draw = ImGui::GetWindowDrawList();
+                draw->PathArcTo(middle, Radius * k, From + 0.01f, To - 0.01f, 24);
+                draw->PathStroke(UiColor::ScaleAlpha(HudEdge, alpha), ImDrawFlags_None, (Width + 2) * k);
+                if (end >= From) return;
+                draw->PathArcTo(middle, Radius * k, From, end, 24);
+                draw->PathStroke(UiColor::ScaleAlpha(HudWhite, alpha), ImDrawFlags_None, Width * k);
+                return;
+            }
+
+            const float ascent = MovieAscent(HudFace::SemiBold), em = 32 * stage.scale, holdsEm = 18 * stage.scale;
+            HudFieldText(stage.Middle(960), stage.Middle(1058), stage.Center(582 + ascent * 32), em, HudAlign::Right, std::to_string(left), share <= 0.25f ? LowRed : HudWhite, shown);
+            if (hud.magazine > 0) HudTextOn(stage.Middle(1062), stage.Center(594 + ascent * 18), holdsEm, "/ " + std::to_string(holds), HudWhite, shown);
+        }
+
         // The game's rings about the crosshair: a reload's fills counterclockwise from the top, and a held charge's
-        // circle shrinks as the charge builds, to a lit dot in the middle once it is full. Each over a dark edge, as the
-        // crosshair's arms are.
+        // circle shrinks as the charge builds, to a lit dot in the middle once it is full.
         void CrosshairRings(const FightHud& hud, ImVec2 middle, float k, bool scoped) {
             constexpr float Pi = 3.14159265f, Top = -Pi / 2, EdgeAlpha = 0.6f;
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha, thickness = (std::max)(2.0f, std::round(3 * k));
             const ImU32 edge = UiColor::ScaleAlpha(Palette::WindowBg, alpha * EdgeAlpha);
-            if (hud.reloadLength > 0) {
-                constexpr int WholeRing = 64;
-                const float radius = std::round(26 * k), done = std::clamp(1 - hud.reloadLeft / hud.reloadLength, 0.0f, 1.0f);
-                draw->AddCircle(middle, radius, edge, WholeRing, thickness + 2);
-                if (done > 0) {
-                    const int segments = (std::max)(2, static_cast<int>(std::ceil(WholeRing * done)));
-                    draw->PathArcTo(middle, radius, Top, Top - 2 * Pi * done, segments);
-                    draw->PathStroke(UiColor::ScaleAlpha(Palette::Text, alpha), ImDrawFlags_None, thickness);
-                }
+            if (const auto& reload = hud.reload; reload.ring > 0 && reload.done > 0) {
+                constexpr float Radius = 26, Width = 3, WholeRing = 64, Alpha = 216.0f / 255;
+                const float scale = reload.ringScale * k;
+                draw->PathArcTo(middle, Radius * scale, Top, Top - 2 * Pi * reload.done, (std::max)(2, static_cast<int>(std::ceil(WholeRing * reload.done))));
+                draw->PathStroke(UiColor::ScaleAlpha(HudWhite, alpha * reload.ring * Alpha), ImDrawFlags_None, (std::max)(1.5f, Width * scale));
             }
+
             if (hud.charge >= 0 && !scoped) {
                 // Inside the ammo count at its widest; the dot fits the gap between the crosshair's arms.
                 const float widest = 60 * k, dot = (std::max)(2.0f, std::round(3 * k));
@@ -1416,38 +1477,16 @@ namespace MatchLedger::Ui::Detail {
         auto* draw = ImGui::GetWindowDrawList();
         draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
         const ImVec2 middle(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
-        // The game's sizes split at 350 and 700 damage.
-        constexpr float DirectionSeconds = 1, HitMarkerSeconds = 0.25f, HalfPi = 1.5707963f;
         HudPart(shown, 0, {}, [&] {
-            const float alpha = ImGui::GetStyle().Alpha;
-            for (const auto& direction : hud.directions) {
-                const float severity = direction.amount < 350 ? 0 : direction.amount < 700 ? 1 : 2;
-                const float span = 0.3f + 0.12f * severity, thickness = (4 + 2 * severity) * k, angle = direction.angle - HalfPi;
-                draw->PathArcTo(middle, 140 * k, angle - span * 0.5f, angle + span * 0.5f, 16);
-                draw->PathStroke(UiColor::ScaleAlpha(Palette::Danger, alpha * (1 - direction.age / DirectionSeconds)), ImDrawFlags_None, thickness);
-            }
-            if (hud.hitAge >= 0) {
-                const ImU32 color = UiColor::ScaleAlpha(hud.hitKilled ? Palette::Danger : Palette::Text, alpha * (1 - hud.hitAge / HitMarkerSeconds));
-                for (int corner = 0; corner < 4; ++corner) {
-                    const float angle = HalfPi * 0.5f + HalfPi * static_cast<float>(corner), x = std::cos(angle), y = std::sin(angle);
-                    draw->AddLine({middle.x + x * 10 * k, middle.y + y * 10 * k}, {middle.x + x * 22 * k, middle.y + y * 22 * k}, color, (std::max)(1.5f, 2.5f * k));
-                }
-            }
+            for (const auto& bearing : hud.bearings)
+                HitBearingOver(bearing, middle, k);
+            if (hud.hit) HitMarkerOver(*hud.hit, middle, k);
             CrosshairRings(hud, middle, k, static_cast<bool>(picture.scope));
         });
         if (!hud.statusSigns.empty()) HudPart(shown, 1, {}, [&] { StatusSigns(stage, hud.statusSigns); });
         if (!hud.healFeed.portraits.empty()) HudPart(shown, 1, {}, [&] { HealFeedOver(s, hud.healFeed, stage, picture.clock); });
         HudPart(shown, 1, {-60 * k, 0}, [&] { HealthPanelOver(s, *player, hud, stage, picture.clock); });
-        if (hud.state && hud.ammoRecorded)
-            HudPart(shown, 2, {40 * k, 0}, [&] {
-                const float alpha = ImGui::GetStyle().Alpha;
-                // The game doesn't send the magazine's size: the tables' is the base, which cards and items can raise.
-                const int left = (std::max)(0, static_cast<int>(hud.state->ammo)), clip = hud.state->maxAmmo > 0 ? hud.state->maxAmmo : hud.clip;
-                const std::string ammo = std::to_string(left);
-                const float ammoEm = 25.5f * k, mostEm = 15 * k, x = stage.Middle(1008), y = stage.Center(590);
-                HudText({x, y}, ammoEm, ammo, left <= 0 ? Palette::Danger : Palette::Text);
-                if (clip > 0 && left <= clip) HudText({x + HudTextWidth(ammoEm, ammo) + 3 * k, y + (ammoEm - mostEm) * MovieEm - 2 * k}, mostEm, "/" + std::to_string(clip), Palette::TextMuted);
-            });
+        if (hud.state && hud.ammoRecorded) HudPart(shown, 2, {40 * k, 0}, [&] { RoundsOver(hud, *player, stage); });
         const float rounding = Metrics::ControlRounding * k;
         HudPart(shown, 2, {0, 70 * k}, [&] {
             const float alpha = ImGui::GetStyle().Alpha;
@@ -1489,6 +1528,7 @@ namespace MatchLedger::Ui::Detail {
             if (flatAbilities && hud.state) {
                 const PlayerStateRecord& state = *hud.state;
                 const ImVec2 center(stage.Middle(960), stage.Bottom(925));
+                constexpr float HalfPi = 1.5707963f;
                 const float radius = std::round(44 * k);
                 const float share = state.ultRequired > 0 ? std::clamp(static_cast<float>(state.ult) / static_cast<float>(state.ultRequired), 0.0f, 1.0f) : 0;
                 const bool ready = UltReady(state);
@@ -1947,15 +1987,6 @@ namespace MatchLedger::Ui::Detail {
             HudPicture(art, clip.At(left, top), clip.At(left + art.width, top + art.height), alpha, mirrored);
         }
 
-        // What a movie's clip of the "add" blend shows.
-        template<class Draw>
-        void Added(Draw&& clip) {
-            auto* draw = ImGui::GetWindowDrawList();
-            draw->AddCallback(HudArt::AddBlend, nullptr);
-            clip();
-            draw->AddCallback(HudArt::EndAddBlend, nullptr);
-        }
-
         // Whole seconds alone below a limit, minutes and seconds from there on.
         std::string HudTime(float seconds, int minutesFrom) {
             return seconds < static_cast<float>(minutesFrom) ? std::to_string(static_cast<int>(seconds)) : Duration(seconds);
@@ -2335,6 +2366,15 @@ namespace MatchLedger::Ui::Detail {
             draw(0, UiColor::ScaleAlpha(IM_COL32_WHITE, shown));
         }
 
+        // It grows out of the crosshair as it goes.
+        void KillMarkOver(const HudStage& stage, float age) {
+            constexpr float GrowSeconds = 0.5f, FadeAfter = 0.4f, FadeSeconds = 0.25f, Smallest = 0.1f, Largest = 0.85f, X = 958, Y = 539, Left = -16.3f, Top = -21.6f;
+            const float scale = Smallest + (Largest - Smallest) * (std::min)(age / GrowSeconds, 1.0f), alpha = Largest * std::clamp(1 - (age - FadeAfter) / FadeSeconds, 0.0f, 1.0f);
+            if (alpha <= 0) return;
+            const auto mark = HudArt::Get(HudArt::Piece::KillMark);
+            HudPicture(mark, {stage.Middle(X + Left * scale), stage.Center(Y + Top * scale)}, {stage.Middle(X + (Left + mark.width) * scale), stage.Center(Y + (Top + mark.height) * scale)}, alpha);
+        }
+
     } // namespace
 
     void KillRewardsOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot, float lowest) {
@@ -2372,6 +2412,7 @@ namespace MatchLedger::Ui::Detail {
             write(amount, HudTextWidth(em, amount), IM_COL32_WHITE);
             CreditsMark({x - (Gap - MarkGap) * unit, top + MarkTop * unit}, unit, line.alpha);
         }
+        if (notices.killAge) KillMarkOver(stage, *notices.killAge);
         if (const auto& notify = notices.notify; notify && notify->alpha > 0) {
             constexpr float ClipY = 320, TextTop = -45.9f;
             const NumberStyle style{.color = IM_COL32(0xee, 0xee, 0xee, 0xff), .glow = notify->opponents ? 0 : IM_COL32(80, 219, 239, 0xff)};

@@ -643,6 +643,32 @@ namespace MatchLedger::Playback {
         std::stable_sort(steps.begin(), steps.end(), [](const Tween& a, const Tween& b) { return a.at < b.at; });
     }
 
+    // The red marks round the crosshair that point to where damage came from (UIHudCenter): three by how hard the hit was,
+    // then two of an explosion's.
+    struct HitBearingKind {
+        int mark = 0;
+        float life = 0; // Seconds.
+    };
+
+    inline HitBearingKind HitBearingOf(float damage, bool explosion) {
+        constexpr std::array<float, 5> Lives{1.25f, 2, 2.75f, 2, 2.75f};
+        const int mark = explosion ? (damage < 500 ? 3 : 4) : damage < 350 ? 0 : damage < 700 ? 1 : 2;
+        return {mark, Lives[static_cast<std::size_t>(mark)]};
+    }
+
+    struct HitBearingMotion {
+        float down = 0, scale = 1, alpha = 0;
+    };
+
+    inline HitBearingMotion HitBearingAt(float age, float life) {
+        constexpr float In = 0.067f, Settle = 0.1f;
+        const float held = life * 0.267f;
+        const std::array down{Tween{0, -40, In}, Tween{In, 20, Settle}, Tween{In + Settle, 0, Settle}};
+        const std::array scale{Tween{0, 1.2f, In}, Tween{In, 0.8f, Settle}, Tween{In + Settle, 1, Settle}};
+        const std::array alpha{Tween{0, 1, In}, Tween{held, 0, life - held}};
+        return {TweenedAt(-80, down, age), TweenedAt(1.25f, scale, age), TweenedAt(0, alpha, age)};
+    }
+
     // A kill or an assist as the HUD tells it, by player ID, 0 for no player. Combo is the killer's multi-kill count
     // with this one, 0 where the recording doesn't hold it.
     struct KillNote {

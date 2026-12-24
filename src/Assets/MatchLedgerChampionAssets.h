@@ -597,6 +597,8 @@ namespace MatchLedger::ChampionAssets {
         // Whoever it kills is held in the pose they are in (its damage is TgDamageType_PaladinsExecute), or is gone at once
         // (the script of Moji's and Yagorath's ultimates sets r_eDeathReason).
         bool executes = false;
+        // What it does to several at once, as TgDamageType_PaladinsExplosive and _PaladinsIce mean it.
+        bool explodes = false;
         bool eats = false;
         float scopeFieldOfView = 0, setupTime = 0;
         // The seconds this weapon takes to charge behind its scope, 0 for one that doesn't: Kinessa's, the custom value 1 of

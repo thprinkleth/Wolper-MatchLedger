@@ -978,7 +978,9 @@ namespace MatchLedger::ChampionAssets::Detail {
                 view.charges = view.inHand ? 0 : static_cast<int>(held);
                 view.chargeSeconds = cooldown;
             }
-            if (Lower(ResourceName(call, IntOf(mode, "DAMAGE_CLASS_RES_ID"))).ends_with("tgdamagetype_paladinsexecute")) view.executes = true;
+            const std::string damage = Lower(ResourceName(call, IntOf(mode, "DAMAGE_CLASS_RES_ID")));
+            if (damage.ends_with("tgdamagetype_paladinsexecute")) view.executes = true;
+            if (damage.find("tgdamagetype_paladinsexplosive") != std::string::npos || damage.ends_with("tgdamagetype_paladinsice")) view.explodes = true;
         }
 
         const auto inChain = [&chain](std::string_view name) { return std::find(chain.begin(), chain.end(), name) != chain.end(); };

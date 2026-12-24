@@ -1191,8 +1191,11 @@ namespace MatchLedger::Ui::Detail {
             notices.feed.push_back({feed[row.kill].killer, feed[row.kill].victim, row.y, row.alpha});
         if (!eyes) return notices;
         const auto rewards = RewardsOf(s, *eyes, notes, clock);
-        for (const auto& shown : Playback::RewardsAt(rewards, clock))
-            notices.rewards.push_back({rewards[shown.note], shown.y, shown.scale, shown.alpha});
+        for (const auto& shown : Playback::RewardsAt(rewards, clock)) {
+            const Playback::RewardNote& note = rewards[shown.note];
+            notices.rewards.push_back({note, shown.y, shown.scale, shown.alpha});
+            if (note.victim) notices.killAge = clock - note.at;
+        }
         return notices;
     }
 

@@ -177,20 +177,32 @@ namespace MatchLedger::Ui::Detail {
         int ultFrom = 0;
         // Only some players' ammo reaches the recording client; the rest read 0 throughout.
         bool ammoRecorded = false;
-        // The weapon by the device its shots carry, 0 before any, and its magazine from the tables, 0 until read.
-        int weapon = 0, clip = 0;
-        float reloadLeft = 0, reloadLength = 0;
-        // How far the charge the weapon is held at has got, 0 to 1, negative while none is held.
-        float charge = -1;
-        // Since the newest hit the player landed on someone, negative for none lately.
-        float hitAge = -1;
-        bool hitKilled = false;
-        // Where damage came from: the angle from straight ahead, clockwise in radians.
-        struct Direction {
-            float angle = 0, age = 0, amount = 0;
+        // The weapon by the device its shots carry, 0 before any, and the rounds it holds, 0 when unknown.
+        int weapon = 0, magazine = 0;
+        // The rounds give way to a reload's ring, which grows as it goes.
+        struct Reload {
+            float done = 0; // 0 to 1.
+            float ring = 0, ringScale = 1;
+            float rounds = 1;
         };
 
-        std::vector<Direction> directions;
+        Reload reload;
+        // How far the charge the weapon is held at has got, 0 to 1, negative while none is held.
+        float charge = -1;
+        // The needles round the crosshair of the hits the player landed lately, all their damage together.
+        struct HitMarker {
+            float age = 0, damage = 0;
+            bool headshot = false;
+        };
+
+        std::optional<HitMarker> hit;
+        // Where damage came from: the angle from straight ahead, clockwise in radians.
+        struct HitBearing {
+            float angle = 0, age = 0;
+            Playback::HitBearingKind kind;
+        };
+
+        std::vector<HitBearing> bearings;
         // The timer bars over the ability row, the lowest first and three at most, as the game stacks them: whose
         // name each carries and how much of it is filled.
         struct CastBar {
@@ -315,6 +327,8 @@ namespace MatchLedger::Ui::Detail {
         std::vector<FeedLine> feed;
         std::vector<RewardLine> rewards;
         std::optional<NotifyLine> notify;
+        // Seconds since the newest kill or elimination of the watched player's, whose mark flashes over the crosshair.
+        std::optional<float> killAge;
         // Whose side the colours take: the watched player's, else the recording player's.
         int viewersTeam = -1;
     };

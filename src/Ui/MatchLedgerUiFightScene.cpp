@@ -2607,6 +2607,40 @@ namespace MatchLedger::Ui::Detail {
             return Playback::HealFeedAt(heals, clock);
         }
 
+        // What shows round the crosshair of the hits the player in this slot landed and took.
+        void TakeHits(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const FightPicture& picture, int slot, FightHud& hud) {
+            constexpr float LongestShown = 2.75f, MarkerSeconds = 0.5f, SameHit = 0.1f, Pi = 3.14159265f, SameWay = 3 * Pi / 180;
+            constexpr std::uint8_t Headshot = 2;
+            const auto clock = static_cast<float>(picture.clock);
+            const Position eye = FightView::EyeOf(picture.camera);
+            const auto combat = s.streams->Combat().View();
+            for (const CombatRecord& record : Window(combat, clock - LongestShown, clock)) {
+                // A summon's hits show nothing on its owner's screen, and their direction would be the summon's, not the owner's.
+                if (!HitCode(record) || record.source == record.target || SummonOf(record)) continue;
+                const float age = clock - record.at;
+                if (record.source == slot && record.target != NoStreamPlayer && age < MarkerSeconds) hud.hit = FightHud::HitMarker{age, record.amount + (hud.hit ? hud.hit->damage : 0), (record.flags & Headshot) != 0};
+                if (record.target != slot || record.source == NoStreamPlayer) continue;
+                const auto view = ChampionAssets::ReadDeviceView(record.device);
+                if (!view.known) ChampionAssets::RequestDeviceViews({&record.device, 1});
+                const auto kind = Playback::HitBearingOf(record.amount, view.explodes);
+                if (age >= kind.life) continue;
+                const Player* attacker = PlayerById(s, PlayerOfSlot(s, record.source));
+                const auto track = attacker && !HiddenWhileFightRuns(s, fight, *attacker) ? tracks.find(attacker->id) : tracks.end();
+                const auto where = track != tracks.end() ? StandingAt(track->second, record.at) : std::nullopt;
+                if (!where) continue;
+                auto angle = static_cast<float>(std::remainder(std::atan2(where->y - eye.y, where->x - eye.x) - picture.camera.yaw, 2.0 * Pi));
+                // The lighter ones are thrown a little off, by up to 12, 6 and 3 degrees.
+                if (!view.explodes) {
+                    Playback::Random random(static_cast<std::uint64_t>(&record - combat.data()));
+                    const float roll = random.Unit(), off = (1 + 0.5f * roll) * roll * 8 * Pi / 180 / static_cast<float>(1 << kind.mark);
+                    angle += random.Below(2) ? off : -off;
+                }
+
+                const bool shown = std::any_of(hud.bearings.begin(), hud.bearings.end(), [&](const FightHud::HitBearing& other) { return other.kind.mark == kind.mark && other.age - age < SameHit && std::abs(std::remainder(other.angle - angle, 2 * Pi)) < SameWay; });
+                if (!shown) hud.bearings.push_back({angle, age, kind});
+            }
+        }
+
         void TakeHud(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture) {
             const PlayerStreams* streams = picture.watching && !picture.watchedDead && s.streams ? s.StreamsOf(picture.watching) : nullptr;
             if (!streams) return;
@@ -2630,16 +2664,15 @@ namespace MatchLedger::Ui::Detail {
             if (const auto* state = LastAt(states, ultSince)) hud.ultFrom = state->ult;
             hud.streak = Playback::PanelStreakAt(states, clock);
             hud.weapon = WeaponAt(streams->shots.View(), acting);
-            if (hud.weapon) hud.clip = ChampionAssets::ReadShotStyle(hud.weapon, 0)->clip;
             // Shots and reloads say the rounds as they happen, where the recorded count comes about once a second, if at all.
             // What the tables say it holds grows with cards, talents and items: the most it held lately says how far.
-            int magazine = hud.state && hud.state->maxAmmo > 0 ? hud.state->maxAmmo : hud.clip;
+            hud.magazine = hud.state && hud.state->maxAmmo > 0 ? hud.state->maxAmmo : hud.weapon ? ChampionAssets::ReadShotStyle(hud.weapon, 0)->clip : 0;
             constexpr float Lately = 120;
-            if (magazine > 0)
+            if (hud.magazine > 0)
                 for (const PlayerStateRecord& state : Window(states, clock - Lately, clock))
-                    magazine = (std::max<int>)(magazine, state.ammo);
+                    hud.magazine = (std::max<int>)(hud.magazine, state.ammo);
             const FightPose::Doings doings = DoingsOf(s, picture.watching);
-            if (const auto ammo = hud.state && magazine > 0 ? FightPose::AmmoAt(doings, acting, magazine, ChampionAssets::ReadDeviceView(hud.weapon).ammoPerShot) : std::nullopt) {
+            if (const auto ammo = hud.state && hud.magazine > 0 ? FightPose::AmmoAt(doings, acting, hud.magazine, ChampionAssets::ReadDeviceView(hud.weapon).ammoPerShot) : std::nullopt) {
                 hud.state->ammo = static_cast<std::int16_t>(*ammo);
                 hud.ammoRecorded = true;
             }
@@ -2647,12 +2680,9 @@ namespace MatchLedger::Ui::Detail {
             constexpr std::array<unsigned, 4> Slots{16, 2, 3, 4};
             for (std::size_t index = 0; index < Slots.size(); ++index)
                 hud.abilities[index] = Playback::AbilityShownAt(streams->abilities[static_cast<std::size_t>(AbilityIndex(Slots[index]))].View(), acting, acting - clock);
-            if (const auto reload = ReloadAt(doings, acting)) {
-                hud.reloadLeft = reload->at + reload->length - acting;
-                hud.reloadLength = reload->length;
-            }
+            hud.reload = ReloadShownAt(doings, acting);
             if (const Player* watched = PlayerById(s, picture.watching)) {
-                hud.squares = AbilitySquaresAt(*streams, doings, hud, watched->profile, magazine, acting, acting - clock);
+                hud.squares = AbilitySquaresAt(*streams, doings, hud, watched->profile, acting, acting - clock);
                 hud.castBars = CastBarsAt(s, *streams, slot, hud, watched->profile, acting);
                 // Sha Lin's, Atlas's and Imani's weapons charge while held (as ChampionMoves::TreePlays::chargeSeconds says).
                 if (const auto model = ChampionAssets::Read(LookOf(*watched)).model) {
@@ -2665,26 +2695,7 @@ namespace MatchLedger::Ui::Detail {
             }
             hud.statusSigns = FadedStatusSigns(*streams, clock);
             hud.healFeed = HealFeedOf(s, slot, clock);
-            constexpr float HitMarkerSeconds = 0.25f, DirectionSeconds = 1;
-            const Position eye = FightView::EyeOf(picture.camera);
-            const auto combat = Window(s.streams->Combat().View(), clock - DirectionSeconds, clock);
-            for (auto record = combat.rbegin(); record != combat.rend(); ++record) {
-                // A summon's hits show nothing on its owner's screen, and their direction would be the summon's, not the owner's.
-                if (!HitCode(*record) || record->source == record->target || SummonOf(*record)) continue;
-                const float age = clock - record->at;
-                if (record->source == slot && record->target != NoStreamPlayer && hud.hitAge < 0 && age <= HitMarkerSeconds) {
-                    constexpr std::uint8_t KillingBlow = 4;
-                    hud.hitAge = age;
-                    hud.hitKilled = record->flags & KillingBlow;
-                }
-                if (record->target != slot || record->source == NoStreamPlayer) continue;
-                const Player* attacker = PlayerById(s, PlayerOfSlot(s, record->source));
-                const auto track = attacker && !HiddenWhileFightRuns(s, fight, *attacker) ? tracks.find(attacker->id) : tracks.end();
-                const auto where = track != tracks.end() ? StandingAt(track->second, record->at) : std::nullopt;
-                if (!where) continue;
-                const auto angle = static_cast<float>(std::remainder(std::atan2(where->y - eye.y, where->x - eye.x) - picture.camera.yaw, 2 * 3.14159265358979));
-                hud.directions.push_back({angle, age, record->amount});
-            }
+            TakeHits(s, fight, tracks, picture, slot, hud);
             picture.hud = std::move(hud);
         }
 
