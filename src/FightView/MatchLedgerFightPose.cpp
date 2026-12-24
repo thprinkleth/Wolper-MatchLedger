@@ -717,9 +717,6 @@ namespace MatchLedger::FightPose {
                 standUp(FLT_MAX);
             }
 
-            // How far back is looked for when a stand or a run began, in seconds.
-            constexpr float LongestLook = 120;
-
             // When the standing or the run going on came into the tree, where what its chain plays first starts over: as the
             // player took it up after the other for long enough that it had faded out, landed or left another posture. None for
             // longer ago than is looked.
@@ -767,12 +764,11 @@ namespace MatchLedger::FightPose {
                 std::span<const TrackRecord> points;
                 const Doings& doings;
                 float lead = 0;
-                int player = 0;
             };
 
-            // How long the body shows what an event of the player's starts or ends. None for one it doesn't show.
-            std::optional<float> ShownFor(const Walker& walker, const Stance& stance, const FlashRecord& event) {
-                const auto secondsOf = [&](int clip) { return clip < 0 ? 0.0f : SecondsOf(walker.clips, clip); };
+            // How long the body or the hands show what an event of the player's starts or ends. None for one they don't show.
+            std::optional<float> ShownFor(const Clips& clips, const auto& moves, const Stance& stance, const FlashRecord& event) {
+                const auto secondsOf = [&](int clip) { return clip < 0 ? 0.0f : SecondsOf(clips, clip); };
                 if (Is(event, EventCode::Reload)) return event.value > 0 ? event.value : secondsOf(stance.reload);
                 const bool starts = Is(event, EventCode::Start) || IsFire(event);
                 if (!starts && !Is(event, EventCode::Stop) && !Is(event, EventCode::Interrupt)) return std::nullopt;
@@ -780,28 +776,10 @@ namespace MatchLedger::FightPose {
 
                 const auto shownOf = [&](const ChampionMoves::AbilityClips& chain) { return chain.Any() ? std::optional(secondsOf(starts ? chain.start : chain.end)) : std::nullopt; };
                 const auto& equips = ChampionMoves::AbilityEquipSlotOf;
-                if (const auto ability = std::ranges::find(equips, event.slot); ability != equips.end()) return shownOf(walker.moves.abilities[static_cast<std::size_t>(ability - equips.begin())]);
-                if (event.slot == ChampionMoves::SupportEquipSlot) return shownOf(walker.moves.support);
-                const auto own = std::ranges::find(walker.moves.deviceSlots, event.slot, &ChampionMoves::DeviceSlot::equip);
-                return own == walker.moves.deviceSlots.end() ? std::nullopt : shownOf(own->chain);
-            }
-
-            // When the newest of what the player did from one moment to another left their body, as near as its clips' lengths
-            // tell. -FLT_MAX for nothing.
-            float DoneBy(const Walker& walker, const Stance& stance, float from, float clock) {
-                // By then what they do has covered what stood before.
-                constexpr float Covered = 0.3f;
-                // Longer than the clips a use begins with.
-                constexpr float LongestClip = 4;
-                float newest = -FLT_MAX, done = -FLT_MAX;
-                const auto events = Window(walker.doings.flash, from, clock - Covered);
-                for (auto event = events.rbegin(); event != events.rend() && newest - event->at <= LongestClip; ++event) {
-                    const auto shown = event->player == walker.doings.slot ? ShownFor(walker, stance, *event) : std::nullopt;
-                    if (!shown) continue;
-                    newest = (std::max)(newest, event->at);
-                    done = (std::max)(done, event->at + *shown);
-                }
-                return done;
+                if (const auto ability = std::ranges::find(equips, event.slot); ability != equips.end()) return shownOf(moves.abilities[static_cast<std::size_t>(ability - equips.begin())]);
+                if (event.slot == ChampionMoves::SupportEquipSlot) return shownOf(moves.support);
+                const auto own = std::ranges::find(moves.deviceSlots, event.slot, &ChampionMoves::DeviceSlot::equip);
+                return own == moves.deviceSlots.end() ? std::nullopt : shownOf(own->chain);
             }
 
             // Since when what a player stands or runs in has been in the tree, not before `since`. What they do on the spot takes
@@ -810,7 +788,7 @@ namespace MatchLedger::FightPose {
                 const auto began = CameIn(walker.clips, FallNode(stance, walker.moves.fallBlends), stance.gait, walker.points, index, clock, running);
                 if (began) since = (std::max)(since, *began);
                 if (running) return since;
-                return (std::max)(since, DoneBy(walker, stance, (std::max)(since, clock - LongestLook) + walker.lead, clock + walker.lead) - walker.lead);
+                return (std::max)(since, DoneBy(walker.clips, walker.moves, stance, walker.doings, (std::max)(since, clock - LongestLook) + walker.lead, clock + walker.lead) - walker.lead);
             }
 
             // One of the choices by its chance, other than the one before (AnimNodeRandom).
@@ -830,61 +808,30 @@ namespace MatchLedger::FightPose {
                 return next;
             }
 
-            // The break of the idle the recording has them in, or the one they came out of last, with the idle begun anew.
-            Standing AsRecorded(const Walker& walker, const ChampionMoves::IdleBreaks& breaks, const Standing& idle, float since, float clock) {
-                const auto moves = Window(walker.doings.idleMoves, since, clock);
-                const auto ofBody = [](const IdleMoveRecord& move) { return !move.firstPerson; };
-                const auto last = std::find_if(moves.rbegin(), moves.rend(), ofBody);
+            // The break of the idle that the moves recorded since it came in have it in, or the one it came out of last, with the
+            // idle begun anew. `ofTree` tells those of the tree it is in.
+            Standing AsRecorded(const Clips& clips, const ChampionMoves::IdleBreaks& breaks, const Standing& idle, std::span<const IdleMoveRecord> moves, const auto& ofTree, float clock) {
+                const auto last = std::find_if(moves.rbegin(), moves.rend(), ofTree);
                 const bool over = last != moves.rend() && last->move == IdleMoveRecord::None;
-                const auto began = over ? std::find_if(std::next(last), moves.rend(), ofBody) : last;
+                const auto began = over ? std::find_if(std::next(last), moves.rend(), ofTree) : last;
                 if (began == moves.rend()) return idle;
                 const auto choice = std::ranges::find(breaks.choices, int{began->move}, &ChampionMoves::IdleBreaks::Choice::child);
                 if (choice == breaks.choices.end()) return over ? Standing{clock - last->at} : idle;
 
-                const float seconds = SecondsOf(walker.clips, choice->clip), into = clock - began->at;
+                const float seconds = SecondsOf(clips, choice->clip), into = clock - began->at;
                 const bool goesOn = into >= seconds && choice->loop >= 0;
-                const float time = goesOn ? Looped(SecondsOf(walker.clips, choice->loop), into - seconds) : (std::min)(into, seconds);
+                const float time = goesOn ? Looped(SecondsOf(clips, choice->loop), into - seconds) : (std::min)(into, seconds);
                 // The game may not move the tree of a pawn out of sight, so a break can be on record for longer than it lasts.
                 const float out = over ? last->at : choice->loop < 0 ? began->at + seconds : FLT_MAX;
                 const bool leaves = clock >= out;
                 return {leaves ? clock - out : idle.idle, goesOn ? choice->loop : choice->clip, time, leaves ? 1 - Blended(breaks.blendOut, clock - out) : Blended(breaks.blendIn, into)};
             }
 
-            // What a stance that came into the tree at `since` shows standing. Its break node waits for as many whole rounds of the
-            // idle as last the time it drew as it came in.
-            Standing StandingSince(const Walker& walker, const Stance& stance, float since, float clock) {
-                const Clips& clips = walker.clips;
-                Standing standing{clock - since - SettlingSeconds(clips, stance)};
-                const ChampionMoves::IdleBreaks& breaks = stance.breaks;
-                const float round = SecondsOf(clips, stance.idle);
-                if (breaks.choices.empty() || round <= 0) return standing;
-                if (!walker.doings.idleMoves.empty()) return AsRecorded(walker, breaks, standing, since, clock);
-                if (standing.idle < round) return standing;
-
-                Playback::Random random((static_cast<std::uint64_t>(walker.player) << 32) ^ std::bit_cast<std::uint32_t>(since));
-                const float drawn = breaks.soonest + (breaks.latest - breaks.soonest) * random.Unit();
-                const float idles = round * (std::max)(1.0f, std::ceil(drawn / round));
-                auto choice = static_cast<std::size_t>(random.Below(static_cast<int>(breaks.choices.size())));
-                while (standing.idle >= idles) {
-                    choice = NextBreak(breaks, choice, random);
-                    const auto& [clip, loop, chance, child] = breaks.choices[choice];
-                    const float seconds = SecondsOf(clips, clip), into = standing.idle - idles;
-                    if (into >= seconds && loop < 0) {
-                        standing = {into - seconds, clip, into, 1 - Blended(breaks.blendOut, into - seconds)};
-                        continue;
-                    }
-
-                    const bool goesOn = into >= seconds;
-                    return {standing.idle, goesOn ? loop : clip, goesOn ? Looped(SecondsOf(clips, loop), into - seconds) : into, Blended(breaks.blendIn, into)};
-                }
-                return standing;
-            }
-
             // `usual` is the time of what plays all along, and nothing came into the tree before `since`.
             LegTimes LegTimesAt(const Walker& walker, const Stance& stance, int index, float clock, float usual, float since = -FLT_MAX) {
                 LegTimes times{{usual}, usual};
                 const bool standsAnew = !stance.settling.clips.empty() || (!stance.breaks.choices.empty() && HasEvents(walker.doings));
-                if (const float stood = standsAnew ? InTreeSince(walker, stance, index, clock, false, since) : -FLT_MAX; stood > -FLT_MAX) times.standing = StandingSince(walker, stance, stood, clock);
+                if (const float stood = standsAnew ? InTreeSince(walker, stance, index, clock, false, since) : -FLT_MAX; stood > -FLT_MAX) times.standing = StandingSince(walker.clips, stance, walker.doings, false, stood, clock);
 
                 const float ran = stance.leadIn.run[0] < 0 ? -FLT_MAX : InTreeSince(walker, stance, index, clock, true, since);
                 if (ran == -FLT_MAX) return times;
@@ -933,10 +880,64 @@ namespace MatchLedger::FightPose {
                 if (!walker.moves.calm.settlesOnce) return LegTimesAt(walker, stance, index, clock, usual, shown.since);
                 LegTimes times{{usual}, shown.since == -FLT_MAX ? usual : clock - shown.since - LeadInSeconds(walker.clips, stance)};
                 const float stood = InTreeSince(walker, stance, index, clock, false, shown.since);
-                if (stood > -FLT_MAX) times.standing = StandingSince(walker, stance, (std::max)(shown.since, stood - SettlingSeconds(walker.clips, stance)), clock);
+                if (stood > -FLT_MAX) times.standing = StandingSince(walker.clips, stance, walker.doings, false, (std::max)(shown.since, stood - SettlingSeconds(walker.clips, stance)), clock);
                 return times;
             }
         } // namespace
+
+        template<typename AnyMoves>
+        float DoneBy(const Clips& clips, const AnyMoves& moves, const Stance& stance, const Doings& doings, float from, float clock) {
+            // By then what they do has covered what stood before.
+            constexpr float Covered = 0.3f;
+            // Longer than the clips a use begins with.
+            constexpr float LongestClip = 4;
+            float newest = -FLT_MAX, done = -FLT_MAX;
+            const auto events = Window(doings.flash, from, clock - Covered);
+            for (auto event = events.rbegin(); event != events.rend() && newest - event->at <= LongestClip; ++event) {
+                const auto shown = event->player == doings.slot ? ShownFor(clips, moves, stance, *event) : std::nullopt;
+                if (!shown) continue;
+                newest = (std::max)(newest, event->at);
+                done = (std::max)(done, event->at + *shown);
+            }
+            return done;
+        }
+
+        template float DoneBy(const Clips&, const ChampionMoves::HandMoves&, const Stance&, const Doings&, float, float);
+
+        Standing StandingSince(const Clips& clips, const Stance& stance, const Doings& doings, bool firstPerson, float since, float clock) {
+            Standing standing{clock - since - SettlingSeconds(clips, stance)};
+            const ChampionMoves::IdleBreaks& breaks = stance.breaks;
+            const float round = SecondsOf(clips, stance.idle);
+            if (breaks.choices.empty() || round <= 0) return standing;
+            // Only the recording player's hands are on record, and those from their first moment.
+            const auto ofTree = [firstPerson](const IdleMoveRecord& move) { return (move.firstPerson != 0) == firstPerson; };
+            if (std::ranges::any_of(doings.idleMoves, ofTree)) return AsRecorded(clips, breaks, standing, Window(doings.idleMoves, since, clock), ofTree, clock);
+
+            Playback::Random random((std::uint64_t{doings.slot} << 32) ^ std::bit_cast<std::uint32_t>(since));
+            const float drawn = breaks.soonest + (breaks.latest - breaks.soonest) * random.Unit();
+            // How long the idle goes on before the next break.
+            const auto idlesFor = [&] {
+                if (breaks.eachRound <= 0) return breaks.endsRound ? round * (std::max)(1.0f, std::ceil(drawn / round)) : drawn;
+                float seconds = round;
+                while (seconds <= standing.idle && random.Unit() > breaks.eachRound)
+                    seconds += round;
+                return seconds;
+            };
+            auto choice = static_cast<std::size_t>(random.Below(static_cast<int>(breaks.choices.size())));
+            for (float idles = idlesFor(); standing.idle >= idles; idles = idlesFor()) {
+                choice = NextBreak(breaks, choice, random);
+                const auto& [clip, loop, chance, child] = breaks.choices[choice];
+                const float seconds = SecondsOf(clips, clip), into = standing.idle - idles;
+                if (into >= seconds && loop < 0) {
+                    standing = {into - seconds, clip, into, 1 - Blended(breaks.blendOut, into - seconds)};
+                    continue;
+                }
+
+                const bool goesOn = into >= seconds;
+                return {standing.idle, goesOn ? loop : clip, goesOn ? Looped(SecondsOf(clips, loop), into - seconds) : into, Blended(breaks.blendIn, into)};
+            }
+            return standing;
+        }
 
         void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock) {
             if (!chain || !chain->GoesByDirection(play.clip)) {
@@ -1709,7 +1710,7 @@ namespace MatchLedger::FightPose {
         const float idleTime = clock + (player % DifferentIds) * IdleOffsetPerId;
         const auto* inTree = held < 0 ? TreePosture(moves.treePostures, *now) : left ? TreePosture(moves.treePostures, *left) : nullptr;
         const Stance& moving = posture >= 0 ? moves.postures[static_cast<std::size_t>(posture)] : inTree ? inTree->stance : stance;
-        const Walker walker{clips, moves, points, doings, static_cast<float>(lead), player};
+        const Walker walker{clips, moves, points, doings, static_cast<float>(lead)};
         const LegTimes times = LegTimesAt(walker, moving, index, clock, idleTime);
         const CalmShown calm = &moving == &moves.stance ? CalmAt(moves.calm, doings.states, clock) : CalmShown{};
         const LegTimes calmTimes = calm.share > 0 ? CalmTimesAt(walker, calm, index, clock, idleTime) : LegTimes{};

@@ -439,6 +439,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             ChampionMoves::IdleBreakNames breaks;
             breaks.soonest = NumberIn(Field(properties, "minimumidletimebeforefidgeting"), ClassWait);
             breaks.latest = NumberIn(Field(properties, "maximumidletimebeforefidgeting"), ClassWait);
+            breaks.endsRound = FlagIn(Field(properties, "allowidleanimtocomplete"), true);
+            if (file_.NameIn(Field(properties, "fidgettype")) == "ft_chanceonidlecompletes") breaks.eachRound = NumberIn(Field(properties, "chancetofidgetwhenidlecompletes"), 1);
             breaks.blendIn = NumberIn(Field(properties, "blendtofidgetduration"), ClassBlend);
             breaks.blendOut = NumberIn(Field(properties, "blendfromfidgetduration"), ClassBlend);
 
@@ -2678,10 +2680,10 @@ namespace MatchLedger::ChampionAssets::Detail {
                 CollectGaits(file, idle, {}, 0, seen, slots.gaits);
                 for (const int speeds : file.Inside(found->index, "blendbyspeed"))
                     CollectGaits(file, speeds, {}, 0, seen, slots.gaits);
-                for (const int node : file.Inside(found->index, "tganimnodefidget"))
-                    slots.idleBreaks.try_emplace(reader.FirstClip(node).first, reader.Breaks(node));
                 ReadClipAims(file, *found, slots);
             }
+            for (const int node : file.Inside(found->index, "tganimnodefidget"))
+                slots.idleBreaks.try_emplace(reader.FirstClip(node).first, reader.Breaks(node));
             if (reload >= 0) reader.Reload(reload, slots.reload);
             if (hands && !nodes.empty()) {
                 reader.Reload(holderOf(ChampionMoves::TreeSlot::Retrieve).second, slots.draw);

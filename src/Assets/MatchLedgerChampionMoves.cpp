@@ -686,16 +686,14 @@ namespace MatchLedger::ChampionMoves {
                 take(posture.stance);
         }
 
-        void TakeIdleBreaks(Moves& moves, const ChampionModel::Clips& clips, const std::map<std::string, IdleBreakNames>& breaks) {
-            for (Stance* stance : {&moves.stance, &moves.swapped, &moves.calm.stance, &moves.tree.toggled.stance}) {
-                const auto found = stance->idle < 0 ? breaks.end() : breaks.find(clips.all[static_cast<std::size_t>(stance->idle)].name);
-                if (found == breaks.end()) continue;
-                const IdleBreakNames& names = found->second;
-                stance->breaks = {{}, names.soonest, names.latest, names.blendIn, names.blendOut};
-                for (int child = 0; const auto& choice : names.choices) {
-                    if (const int clip = clips.Find(choice.clip); clip >= 0) stance->breaks.choices.push_back({clip, clips.Find(choice.loop), choice.chance, child});
-                    ++child;
-                }
+        void TakeIdleBreaks(Stance& stance, const ChampionModel::Clips& clips, const std::map<std::string, IdleBreakNames>& breaks) {
+            const auto found = stance.idle < 0 ? breaks.end() : breaks.find(clips.all[static_cast<std::size_t>(stance.idle)].name);
+            if (found == breaks.end()) return;
+            const IdleBreakNames& names = found->second;
+            stance.breaks = {{}, names.soonest, names.latest, names.endsRound, names.eachRound, names.blendIn, names.blendOut};
+            for (int child = 0; const auto& choice : names.choices) {
+                if (const int clip = clips.Find(choice.clip); clip >= 0) stance.breaks.choices.push_back({clip, clips.Find(choice.loop), choice.chance, child});
+                ++child;
             }
         }
     } // namespace
@@ -818,7 +816,8 @@ namespace MatchLedger::ChampionMoves {
         ShootByTree(moves.stance, moves.tree);
         moves.calm = ReadCalm(clips, slots.calm, moves.stance);
         TakeGaits(moves, clips, slots.gaits);
-        TakeIdleBreaks(moves, clips, slots.idleBreaks);
+        for (Stance* each : {&moves.stance, &moves.swapped, &moves.calm.stance, &moves.tree.toggled.stance})
+            TakeIdleBreaks(*each, clips, slots.idleBreaks);
         moves.fallBlends = slots.fallBlends;
         moves.roll = {slots.roll.joint.empty() ? -1 : clips.FindJoint(slots.roll.joint), slots.roll.axis, slots.roll.degreesPerSecond};
         for (const std::string& name : slots.roll.clips)
@@ -969,7 +968,10 @@ namespace MatchLedger::ChampionMoves {
             if (run.run[0] >= 0) moves.abilityRuns.push_back(run);
         }
 
+        for (PostureStance& posture : moves.treePostures)
+            TakeIdleBreaks(posture.stance, clips, slots.idleBreaks);
         for (Stance* each : {&moves.stance, &moves.swapped, &moves.tree.toggled.stance}) {
+            TakeIdleBreaks(*each, clips, slots.idleBreaks);
             if (each->run[0] < 0) continue;
             const auto gait = slots.gaits.find("add_" + clips.all[static_cast<std::size_t>(each->run[0])].name);
             each->gait = gait != slots.gaits.end() ? gait->second : moves.stance.gait;

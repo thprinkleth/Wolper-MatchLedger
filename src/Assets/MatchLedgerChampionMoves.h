@@ -61,6 +61,8 @@ namespace MatchLedger::ChampionMoves {
         std::vector<Choice> choices; // Never the same twice in a row where there are several.
         float soonest = 0;           // All times in seconds.
         float latest = 0;
+        bool endsRound = true; // Not before the idle comes round, though the time is over.
+        float eachRound = 0;   // The chance of a break every time the idle comes round, instead of after a time. 0 for by time.
         float blendIn = 0;
         float blendOut = 0;
     };

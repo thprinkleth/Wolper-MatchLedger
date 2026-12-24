@@ -64,6 +64,19 @@ namespace MatchLedger::FightPose {
             return Polymorphed(point) || ((point.flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
         }
 
+        // Since when the idle of the hands' stance has been in the tree, not before `since`: what they did last, a posture and
+        // the view from outside all took it out. -FLT_MAX for longer ago than is looked.
+        float IdleSince(const ChampionAssets::Hands& hands, const Stance& stance, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, float lead, float since) {
+            const float from = clock - LongestLook;
+            since = (std::max)(since, DoneBy(*hands.clips, hands.moves, stance, doings, from + lead, clock + lead) - lead);
+            const auto postureOf = [](const TrackRecord& point) { return (point.flags >> TrackPostureShift) & TrackPostureMask; };
+            int first = index;
+            while (first > 0 && points[first].at > (std::max)(since, from) && points[first].at - points[first - 1].at <= LongestTrackGap && !SeenFromOutside(points[first - 1]) && postureOf(points[first - 1]) == postureOf(points[index]))
+                --first;
+            since = (std::max)(since, points[first].at);
+            return since > from ? since : -FLT_MAX;
+        }
+
         // The tree adds these over whatever the hands are doing, as a difference from `standing`, the idle of the stance the
         // runs are of (the set's add_run_f is run_f less that idle's first frame).
         void AddHandRun(Pose& pose, const Clips& clips, const Stance& stance, int standing, const Running& running, float clock, float weight) {
@@ -242,10 +255,15 @@ namespace MatchLedger::FightPose {
         const bool postured = posture && posture->stance.idle >= 0;
         // The climb takes the idle's place, under the shots and abilities, with no run or jump over it.
         const bool climbing = Climbing(*now) && stance.climb >= 0;
-        if (climbing)
+        const Stance& stands = postured ? posture->stance : stance;
+        if (climbing) {
             AddLooped(pose, clips, stance.climb, clock - ClimbStart(points, index));
-        else
-            AddLooped(pose, clips, !postured ? stance.idle : posture->moving >= 0 && motion.speed >= StillSpeed ? posture->moving : posture->stance.idle, clock);
+        } else if (postured && posture->moving >= 0 && motion.speed >= StillSpeed) {
+            AddLooped(pose, clips, posture->moving, clock);
+        } else {
+            const float since = stands.breaks.choices.empty() || !HasEvents(doings) ? -FLT_MAX : IdleSince(hands, stands, doings, points, index, clock, static_cast<float>(lead), clock - toggle.since);
+            AddLocomotion(pose, clips, stands, {}, since > -FLT_MAX ? StandingSince(clips, stands, doings, true, since, clock) : Standing{clock}, 0);
+        }
         if (!climbing && postured && posture->idleAlternate >= 0) AddSecondStance(pose, clips, *posture, doings, doingsClock);
         // The posture node is the tree's outermost: a stun blending in or out goes over everything else, at the end.
         const bool stunShows = helpless.share >= FaintestLayer || (Helpless(*now) && stance.stunned >= 0);

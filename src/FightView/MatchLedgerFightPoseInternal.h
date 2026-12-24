@@ -433,6 +433,15 @@ namespace MatchLedger::FightPose::Detail {
     // The run's time counts from the end of its lead-in, where it has one. Share is how far the stance has taken over from
     // what the pose holds. `faster` holds how far the player is up to each of the stance's faster runs.
     void AddLocomotion(Pose& pose, const Clips& clips, const Stance& stance, const Running& running, const Standing& standing, float runTime, float share = 1, std::span<const Running> faster = {});
+    // How far back is looked for when a stand or a run began, in seconds.
+    inline constexpr float LongestLook = 120;
+    // When the newest of what the player did from one moment to another left their body, by Moves, or their hands, by
+    // HandMoves, as near as the clips' lengths tell. -FLT_MAX for nothing.
+    template<typename AnyMoves>
+    float DoneBy(const Clips& clips, const AnyMoves& moves, const Stance& stance, const Doings& doings, float from, float clock);
+    // What a stance that came into either viewpoint's tree at `since` shows standing: with the breaks the recording has, or
+    // some drawn as the stance's node draws them.
+    Standing StandingSince(const Clips& clips, const Stance& stance, const Doings& doings, bool firstPerson, float since, float clock);
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity. A dash that moves as in
     // flight leaves the player falling, on the ground as well (TgPawn.EndPhysCharge). There a halting one is a fall for a
     // moment; one that goes on at a part of its speed comes down before the tree looks again.
