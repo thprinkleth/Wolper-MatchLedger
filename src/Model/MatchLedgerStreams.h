@@ -838,6 +838,14 @@ namespace MatchLedger {
         std::uint8_t reserved[2];
     };
 
+    // The uses each ability has left, by AbilityIndex (r_PlayerDeviceAmmo). 0 too for one that holds a single one.
+    constexpr std::size_t ChargeSlots = 4;
+
+    struct ChargesRecord {
+        float at;
+        std::array<std::uint8_t, ChargeSlots> left;
+    };
+
     // Wwise audio call log. source numbers the game emitter within the match.
     enum class SoundKind : std::uint8_t {
         Post = 1,       // id = Wwise event hash, value = playing ID.
@@ -888,7 +896,7 @@ namespace MatchLedger {
 
     static_assert(sizeof(ListIndexRecord) == 12 && sizeof(VitalsRecord) == 16 && sizeof(PlayerStateRecord) == 32 && sizeof(AbilityRecord) == 28 && sizeof(FlashRecord) == 16 && sizeof(CombatRecord) == 32 && sizeof(EffectRecord) == 20 && sizeof(ScoresRecord) == 124 && sizeof(LoadoutRecord) == 76 && sizeof(MeterRecord) == 28 && sizeof(MarksRecord) == 52 && sizeof(SightRecord) == 12 &&
                   sizeof(DeployableRecord) == 40 && sizeof(TeamObjectiveRecord) == 24 && sizeof(CapturePointRecord) == 8 && sizeof(ObjectiveRecord) == 188 && sizeof(ProjectileRecord) == 72 && sizeof(KillRecord) == 12 && sizeof(NoteRecord) == 24 && sizeof(EmotesRecord) == 20 && sizeof(SoundRecord) == 32 && sizeof(SoundSideRecord) == 16 && sizeof(MeshPlace) == 24 && sizeof(PieceRecord) == 68 &&
-                  sizeof(IdleMoveRecord) == 8);
+                  sizeof(IdleMoveRecord) == 8 && sizeof(ChargesRecord) == 8);
 
     // Equip slots with dedicated ability streams: ultimate, Q, F, alt-fire, five cards, and talent.
     constexpr std::array<std::uint8_t, 10> AbilityEquipSlots = {2, 3, 4, 16, 5, 19, 20, 21, 22, 26};
@@ -933,7 +941,8 @@ namespace MatchLedger {
         BombBags = 38,
         OwnCamera = 39,
         OwnActions = 40,
-        IdleMoves = 41
+        IdleMoves = 41,
+        Charges = 42
     };
 
     static_assert(static_cast<std::size_t>(StreamKind::FirstAbility) + AbilityEquipSlots.size() <= static_cast<std::size_t>(StreamKind::DeployableIndex));
@@ -964,6 +973,7 @@ namespace MatchLedger {
         Stream<PelletRecord> pellets;
         Stream<SightRecord> sight;
         Stream<IdleMoveRecord> idleMoves;
+        Stream<ChargesRecord> charges;
     };
 
     class Streams {
@@ -1305,6 +1315,7 @@ namespace MatchLedger {
             visit(StreamKind::Pellets, slot, player.pellets);
             visit(StreamKind::Sight, slot, player.sight);
             visit(StreamKind::IdleMoves, slot, player.idleMoves);
+            visit(StreamKind::Charges, slot, player.charges);
         }
 
         void OpenPlayer(std::size_t slot) {

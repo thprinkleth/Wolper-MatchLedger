@@ -33,9 +33,9 @@ namespace MatchLedger::Ui::Detail {
             return static_cast<std::size_t>(std::find(Equips.begin(), Equips.end(), record.slot) - Equips.begin());
         }
 
-        // The uses an ability has left, 0 for one that holds a single one. Only its starts are recorded with their number, so
-        // in between one is gone from its fire on, and those that came back until the next start did so one after another,
-        // chargeSeconds apart at most.
+        // The uses an ability has left in a recording without ChargesRecords, 0 for one that holds a single one. Only its starts
+        // are recorded with their number, so in between one is gone from its fire on, and those that came back until the next
+        // start did so one after another, chargeSeconds apart at most.
         int ChargesAt(std::span<const AbilityRecord> stream, const DeviceView& device, float acting, float lead) {
             constexpr float Around = 60;
             const auto starts = [](const AbilityRecord& record) { return Is(record, EventCode::Start); };
@@ -93,7 +93,7 @@ namespace MatchLedger::Ui::Detail {
                 for (std::size_t square = 0; square < squares.size(); ++square) {
                     squares[square].state = StateOf(square, now, acting_);
                     // Io's heal holds her Moonlight that way, which her crescent shows, not a count.
-                    if (square != Weapon && square != Ult && !views_[square].moonlight) squares[square].charges = ChargesAt(AbilityOf(square), views_[square], acting_, lead_);
+                    if (square != Weapon && square != Ult && !views_[square].moonlight) squares[square].charges = ChargesOf(square);
                     waiting += Flashes(square, squares[square]);
                 }
                 if (!waiting) return squares;
@@ -132,6 +132,11 @@ namespace MatchLedger::Ui::Detail {
 
             std::span<const AbilityRecord> AbilityOf(std::size_t square) const {
                 return streams_.abilities[static_cast<std::size_t>(AbilityIndex(Equips[square]))].View();
+            }
+
+            int ChargesOf(std::size_t square) const {
+                const ChargesRecord* told = LastAt(streams_.charges.View(), acting_ - lead_);
+                return told ? told->left[static_cast<std::size_t>(AbilityIndex(Equips[square]))] : ChargesAt(AbilityOf(square), views_[square], acting_, lead_);
             }
 
             Moment At(float at) const {

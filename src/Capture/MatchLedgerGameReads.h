@@ -276,6 +276,7 @@ namespace MatchLedger::GameReads {
     float ReadRoundSetupTimer(const UUIGameMoviePlayer* movie, ClassName& scoreScene) noexcept;
     bool ReadPawn(const ATgPawn_Character* pawn, PawnReading& reading) noexcept;
     bool ReadInfo(const ATgRepInfo_Player* info, InfoReading& reading) noexcept;
+    bool ReadCharges(const ATgRepInfo_Player* info, std::array<std::uint8_t, ChargeSlots>& left) noexcept;
     bool ReadVisualRecoil(const ATgPawn* pawn, VisualRecoil& kick) noexcept;
     bool ReadFast(const ATgPawn* pawn, int objectIndex, bool own, const AController* controller, FastReading& reading) noexcept;
     bool SampleRecoilCurve(UTgGameplayCurvesSet_RecoilVisual* curves, UFunction* getDistributionValue, std::int16_t (&samples)[RecoilCurveSamples]) noexcept;

@@ -709,6 +709,16 @@ namespace MatchLedger::GameReads {
         }
     }
 
+    bool ReadCharges(const ATgRepInfo_Player* info, std::array<std::uint8_t, ChargeSlots>& left) noexcept {
+        __try {
+            for (std::size_t index = 0; index < ChargeSlots; ++index)
+                left[index] = static_cast<std::uint8_t>(std::clamp(info->r_PlayerDeviceAmmo[AbilityEquipSlots[index]], 0, 255));
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
     bool ReadVisualRecoil(const ATgPawn* pawn, VisualRecoil& kick) noexcept {
         __try {
             kick.curves = pawn->m_VisualRecoilApplied;

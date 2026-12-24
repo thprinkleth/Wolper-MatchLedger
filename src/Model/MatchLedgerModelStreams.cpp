@@ -724,6 +724,14 @@ namespace MatchLedger {
         if (last == kept.rend() || last->move != move) PushMonotonic(moves, IdleMoveRecord{static_cast<float>(data_.seconds), move, firstPerson});
     }
 
+    void Model::SetCharges(int player, const std::array<std::uint8_t, ChargeSlots>& left) {
+        const int slot = data_.active ? streams_->SlotOf(player) : -1;
+        if (slot < 0) return;
+        auto& charges = streams_->Of(slot).charges;
+        const auto kept = charges.View();
+        if (kept.empty() || kept.back().left != left) PushMonotonic(charges, ChargesRecord{static_cast<float>(data_.seconds), left});
+    }
+
     void Model::FileNewShots() {
         if (newShots_.empty()) return;
         std::stable_sort(newShots_.begin(), newShots_.end(), [](const PendingShot& a, const PendingShot& b) { return a.shot.at != b.shot.at ? a.shot.at < b.shot.at : a.shot.player < b.shot.player; });

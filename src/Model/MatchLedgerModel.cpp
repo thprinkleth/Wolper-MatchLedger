@@ -56,6 +56,7 @@ namespace MatchLedger {
         constexpr std::size_t MaximumOwnCamera = 60 * 3600;
         constexpr std::size_t MaximumOwnActions = 36000;
         constexpr std::size_t MaximumPlayerIdleMoves = 2000;
+        constexpr std::size_t MaximumPlayerCharges = 8000;
         constexpr std::size_t MaximumSounds = 400000;
         constexpr std::size_t MaximumSoundSides = 100000;
         constexpr std::size_t MaximumEventsInPoll = MaximumPlayers * RingSize;
@@ -126,6 +127,8 @@ namespace MatchLedger {
                     return MaximumOwnActions;
                 case StreamKind::IdleMoves:
                     return MaximumPlayerIdleMoves;
+                case StreamKind::Charges:
+                    return MaximumPlayerCharges;
                 case StreamKind::Sounds:
                     return MaximumSounds;
                 case StreamKind::SoundSides:

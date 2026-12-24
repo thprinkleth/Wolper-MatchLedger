@@ -961,6 +961,8 @@ namespace MatchLedger::Runtime {
                     InfoReading info;
                     if (GameReads::ReadInfo(pri, info)) model.SetInfoReading(player->id, info);
                 }
+                std::array<std::uint8_t, ChargeSlots> charges{};
+                if (model.KeepsStreams() && GameReads::ReadCharges(pri, charges)) model.SetCharges(player->id, charges);
             }
             return true;
         }

@@ -572,6 +572,7 @@ namespace MatchLedger {
         void AddOwnAction(OwnActionRecord action);
         // As IdleMoveRecord's move, each time it is looked at.
         void SetIdleMove(int player, bool firstPerson, std::uint8_t move);
+        void SetCharges(int player, const std::array<std::uint8_t, ChargeSlots>& left);
 
         bool PawnReadDue(int player);
         bool InfoReadDue(int player);
