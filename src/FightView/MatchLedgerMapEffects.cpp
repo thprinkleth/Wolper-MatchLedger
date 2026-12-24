@@ -79,7 +79,7 @@ namespace MatchLedger::MapEffects {
             for (const float moment : Moments) {
                 placement.age = SettledFor + moment;
                 frame.Clear();
-                Effects::Simulate(system, placement, frame);
+                Effects::Simulate(system, placement, nullptr, frame);
                 for (const auto& batch : frame.batches) {
                     const Effects::Emitter& emitter = system.emitters[static_cast<std::size_t>(batch.emitter)];
                     for (std::uint32_t i = batch.first; i < batch.first + batch.count; ++i) {

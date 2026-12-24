@@ -118,6 +118,11 @@ namespace MatchLedger::Effects {
         }
     };
 
+    struct Vec3 {
+        float x = 0, y = 0, z = 0;
+        bool operator==(const Vec3&) const = default;
+    };
+
     // Where in the ranges of a random curve its axes lie, each in [0, 1).
     using Numbers = std::array<float, 3>;
 
@@ -402,7 +407,23 @@ namespace MatchLedger::Effects {
         } noise;
         float tileDistance = 0; // Ribbons and beams: units per repeat of the image along them, 0 for once.
         int trailLimit = 0;     // A ribbon's most particles, 0 for no limit of its own.
-        bool meshFacesVelocity = false;
+        // How the meshes of a mesh emitter are turned (FDynamicMeshEmitterData::Render).
+        struct MeshTurn {
+            enum class By : std::uint8_t {
+                Rotation, // As much about each of its axes as a sprite turns, for an emitter without the modules of the next.
+                Modules,  // By its mesh rotation modules.
+                Way,      // Its x along where it moves.
+                Axis,     // Its x along `axis`.
+                // The rest turn with the eye, the mesh's own `top` to it where x is given to something else.
+                Eye,        // Its x to the eye.
+                EyeUpright, // Its x to the eye and its `top` up.
+                AxisToEye,  // Its x along `axis`.
+                WayToEye    // Its x along where it moves.
+            } by = By::Rotation;
+            Vec3 axis{1, 0, 0};
+            Vec3 top{0, 0, 1};
+            bool rolls = false; // Its rotation turns it about its x, not about the way to the eye.
+        } meshTurn;
         // Its colour curves go well below zero: the material reads them as numbers of its own, not as a colour, so it draws in white.
         bool colorIsData = false;
         // Distances from the eye its particles show between (ParticleModuleRequired's near and far culling): none nearer than
@@ -498,11 +519,6 @@ namespace MatchLedger::Effects {
         Owner,
         Friendly,
         Enemy
-    };
-
-    struct Vec3 {
-        float x = 0, y = 0, z = 0;
-        bool operator==(const Vec3&) const = default;
     };
 
     // Where something stands, where its x points and where its z leans, square to that.
@@ -639,8 +655,9 @@ namespace MatchLedger::Effects {
         }
     };
 
-    // Adds what the effect shows at its age. The system must stay alive while the frame is used.
-    void Simulate(const System& system, const Placement& placement, Frame& frame);
+    // Adds what the effect shows at its age to an eye at `eye`, or to one that nothing of it turns to for null. The system
+    // must stay alive while the frame is used.
+    void Simulate(const System& system, const Placement& placement, const Vec3* eye, Frame& frame);
     // Whether an effect of this system is over at this age, having stopped spawning after activeFor.
     bool Over(const System& system, float age, float activeFor);
     // Whether every effect of it comes to an end with nothing to stop it.

@@ -798,6 +798,27 @@ namespace MatchLedger::Effects::Detail {
                 }
             }
 
+            // The type data of a mesh emitter says what turns its meshes before its alignment does, and that before its modules.
+            static Emitter::MeshTurn MeshTurnOf(const Json& data, bool alongWay, bool hasModules) {
+                using By = Emitter::MeshTurn::By;
+                Emitter::MeshTurn turn;
+                turn.by = alongWay ? By::Way : hasModules ? By::Modules : By::Rotation;
+                const std::string lock = TextValue(Field(data, "axislockoption"));
+                if (!lock.empty() && !Has(lock, "none") && !Has(lock, "rotate")) {
+                    const float sign = Has(lock, "negative") ? -1.0f : 1.0f;
+                    turn.axis = Has(lock, "_x") ? Vec3{sign, 0, 0} : Has(lock, "_y") ? Vec3{0, sign, 0} : Vec3{0, 0, sign};
+                    turn.by = By::Axis;
+                }
+                if (!Flag(Field(data, "bcamerafacing"), false)) return turn;
+
+                const std::string option = TextValue(Field(data, "camerafacingoption"));
+                const float sign = Has(option, "negative") ? -1.0f : 1.0f;
+                turn.top = Has(option, "yup") || Has(option, "yaxis") ? Vec3{0, sign, 0} : Vec3{0, 0, sign};
+                turn.by = Has(option, "velocity") ? By::WayToEye : Has(option, "lockedaxis") ? By::AxisToEye : option.empty() || Has(option, "noup") ? By::Eye : By::EyeUpright;
+                turn.rolls = Flag(Field(data, "bapplyparticlerotationasspin"), false);
+                return turn;
+            }
+
             // Each section of an emitter's mesh in the material the engine gives it (FDynamicMeshEmitterData::FLODInfo): the
             // mesh material module's, else `overriding`, else the mesh's own. False where none of it can be drawn.
             bool GiveSectionMaterials(Emitter& emitter, const std::string& overriding) {
@@ -889,7 +910,6 @@ namespace MatchLedger::Effects::Detail {
                 const std::string alignment = TextValue(Field(required, "screenalignment"));
                 emitter.facing = Has(alignment, "velocity") ? Facing::Velocity : Has(alignment, "rectangle") ? Facing::Rectangle : Facing::Camera;
                 emitter.rectangle = emitter.facing != Facing::Camera;
-                emitter.meshFacesVelocity = emitter.facing == Facing::Velocity;
                 const Json& spawn = Properties(Child(lod, "spawn"));
                 emitter.rate = CurveIn(spawn, "rate");
                 if (!emitter.rate.Present()) emitter.rate = CurveIn(required, "spawnrate");
@@ -914,6 +934,7 @@ namespace MatchLedger::Effects::Detail {
                 if (Has(TextValue(Field(data, "beammethod")), "distance")) emitter.reaches = Emitter::Reaches::Ahead;
                 const std::string material = TextValue(Field(required, "material"));
                 if (emitter.kind == Kind::Mesh) {
+                    emitter.meshTurn = MeshTurnOf(data, Has(alignment, "velocity"), !emitter.meshRotations.empty() || !emitter.meshRotationRates.empty());
                     emitter.unseen = emitter.mesh < 0 || !GiveSectionMaterials(emitter, Flag(Field(data, "boverridematerial"), false) ? material : std::string());
                 } else {
                     emitter.material = MaterialOf(material);

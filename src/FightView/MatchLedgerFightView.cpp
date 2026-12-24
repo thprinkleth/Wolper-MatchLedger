@@ -1908,7 +1908,7 @@ namespace MatchLedger::FightView {
                     if (placement.flight) at = ShotFlight::StateAt(*placement.flight, std::clamp(placement.age + placement.flightFrom, 0.0f, placement.flight->ends)).at;
                     measured.fromEye = static_cast<float>(std::hypot(at.x - eyeAt.x, at.y - eyeAt.y, at.z - eyeAt.z));
                 }
-                Effects::Simulate(*loaded.system, loaded.system->collides ? measured : placement, effectFrame_);
+                Effects::Simulate(*loaded.system, loaded.system->collides ? measured : placement, &eyeAt, effectFrame_);
                 // A lens effect is made to be seen from close up.
                 for (std::size_t each = before; pass != EffectPass::Lens && each < effectFrame_.batches.size(); ++each) {
                     const Effects::Batch& batch = effectFrame_.batches[each];

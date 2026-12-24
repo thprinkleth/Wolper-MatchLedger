@@ -219,6 +219,7 @@ namespace MatchLedger::Effects {
         struct Scene {
             const System& system;
             const Placement& placement;
+            const Vec3* eye; // Null for none.
             Frame& frame;
             Relation relation = Relation::Enemy; // Whose emitters it runs.
             float systemDelay = 0;
@@ -581,7 +582,10 @@ namespace MatchLedger::Effects {
             const float turned = RateSeconds(emitter.rotationRateLife, emitter.rotationLifeIntegral, emitter.endless, age, life).x;
             particle.rotation = (random.Sum(emitter.startRotations, loopTime).x + random.Sum(emitter.rotationRates, loopTime).x * turned) * Tau;
             PickFrame(emitter, age, random, particle);
-            if (emitter.kind == Kind::Mesh) particle.meshTurns = random.Sum(emitter.meshRotations, loopTime) + Times(random.Sum(emitter.meshRotationRates, loopTime), RateSeconds(emitter.meshRotationRateLife, emitter.meshRotationLifeIntegral, emitter.endless, age, life));
+            if (emitter.kind == Kind::Mesh) {
+                const float aboutEach = particle.rotation / Tau;
+                particle.meshTurns = emitter.meshTurn.by == Emitter::MeshTurn::By::Rotation ? Vec3{aboutEach, aboutEach, aboutEach} : random.Sum(emitter.meshRotations, loopTime) + Times(random.Sum(emitter.meshRotationRates, loopTime), RateSeconds(emitter.meshRotationRateLife, emitter.meshRotationLifeIntegral, emitter.endless, age, life));
+            }
             if (emitter.dynamic) SetDynamic(emitter, loopTime, age, random, particle);
             return particle;
         }
@@ -1150,29 +1154,73 @@ namespace MatchLedger::Effects {
             return sprite;
         }
 
-        MeshParticle MeshOf(const Instance& instance, const Birth& birth, const Particle& particle) {
-            const Emitter& emitter = instance.emitter;
+        // A turn about an axis of a unit.
+        struct Spin {
+            Vec3 axis{1, 0, 0};
+            float cosine = 1, sine = 0;
+            Vec3 operator()(Vec3 v) const {
+                return v * cosine + Cross(axis, v) * sine + axis * (Dot(axis, v) * (1 - cosine));
+            }
+        };
+
+        // The shortest turn from one direction to another (FQuatFindBetween), none to or from nowhere.
+        Spin Between(Vec3 from, Vec3 to) {
+            constexpr float Least = 1e-4f;
+            const Vec3 across = Cross(from, to);
+            const float sine = Length(across), cosine = Dot(from, to);
+            if (sine >= Least) return {across * (1 / sine), cosine, sine};
+            if (cosine > -Least) return {};
+            const Vec3 beside = std::abs(to.z) > (std::max)(std::abs(to.x), std::abs(to.y)) ? Vec3{1, 0, 0} : Vec3{0, 0, 1};
+            return {Normal(beside - to * Dot(beside, to), {}), -1, 0};
+        }
+
+        // The axes of a particle's mesh as its emitter turns it: the world's where `inWorld`, else those of its emitter's space.
+        std::array<Vec3, 3> MeshAxes(const Instance& instance, const Particle& particle, bool inWorld) {
+            using By = Emitter::MeshTurn::By;
+            constexpr Vec3 X{1, 0, 0}, Up{0, 0, 1};
+            const Emitter::MeshTurn& turn = instance.emitter.meshTurn;
             const Scene& scene = instance.scene;
-            const bool faces = emitter.meshFacesVelocity && Length(particle.velocity) > 1;
-            const Basis along = faces ? Along({}, particle.velocity) : Basis{};
-            Basis stands;
-            Vec3 size = particle.size;
-            if (emitter.localSpace) {
-                // Its axes make it as large as the effect.
-                stands = scene.now;
-            } else {
-                if (!faces) {
-                    const Basis born = scene.At(birth.born);
-                    stands.x = Normal(born.x, stands.x);
-                    stands.y = Normal(born.y, stands.y);
-                    stands.z = Normal(born.z, stands.z);
-                }
-                // The engine leaves one in the world out of a lens, and of the effect's size with it.
-                if (scene.placement.lens == 1) size = Times(size, scene.scale);
+            std::array<Vec3, 3> axes{X, Vec3{0, 1, 0}, Up};
+            const auto apply = [&axes](const auto& by) {
+                for (Vec3& axis : axes)
+                    axis = by(axis);
+            };
+
+            if (turn.by == By::Rotation || turn.by == By::Modules) {
+                apply([&](Vec3 axis) { return Turn(axis, particle.meshTurns); });
+                return axes;
             }
 
-            const auto columnOf = [&](Vec3 axis, float length) { return stands.ToWorld(along.ToWorld(Turn(axis, particle.meshTurns))) * length; };
-            const Vec3 columns[4] = {columnOf({1, 0, 0}, size.x), columnOf({0, 1, 0}, size.y), columnOf({0, 0, 1}, size.z), particle.at};
+            const Vec3 toEye = scene.eye ? Normal(*scene.eye - particle.at, X) : X;
+            Vec3 ahead = toEye;
+            if (turn.by == By::Axis || turn.by == By::AxisToEye)
+                ahead = turn.axis;
+            else if (turn.by == By::Way || turn.by == By::WayToEye)
+                ahead = Normal(inWorld && instance.emitter.localSpace ? scene.now.ToWorld(particle.velocity) : particle.velocity, {});
+            const Spin pointed = Between(X, ahead);
+            apply(pointed);
+            if (turn.by == By::Way) return axes;
+            if (turn.by == By::EyeUpright || turn.by == By::AxisToEye || turn.by == By::WayToEye) {
+                const Vec3 wanted = turn.by == By::EyeUpright ? Up : toEye;
+                apply(Between(pointed(turn.top), Normal(wanted - ahead * Dot(wanted, ahead), {})));
+            }
+            const Vec3 about = turn.by == By::Axis || turn.rolls ? ahead : toEye;
+            if (about != Vec3{}) apply(Spin{about, std::cos(particle.rotation), std::sin(particle.rotation)});
+            return axes;
+        }
+
+        MeshParticle MeshOf(const Instance& instance, const Particle& particle) {
+            using By = Emitter::MeshTurn::By;
+            const Emitter& emitter = instance.emitter;
+            const Scene& scene = instance.scene;
+            const By by = emitter.meshTurn.by;
+            // The engine takes one that looks to the eye out of the effect's axes, and so out of its size. It leaves any in the
+            // world out of a lens, and of the effect's size with it.
+            const bool inWorld = !emitter.localSpace || by == By::Eye || by == By::EyeUpright || by == By::WayToEye;
+            const Vec3 size = !emitter.localSpace && scene.placement.lens == 1 ? Times(particle.size, scene.scale) : particle.size;
+            const std::array<Vec3, 3> axes = MeshAxes(instance, particle, inWorld);
+            const auto columnOf = [&](Vec3 axis, float length) { return (inWorld ? axis : scene.now.ToWorld(axis)) * length; };
+            const Vec3 columns[4] = {columnOf(axes[0], size.x), columnOf(axes[1], size.y), columnOf(axes[2], size.z), particle.at};
             MeshParticle mesh;
             for (int column = 0; column < 4; ++column) {
                 mesh.transform[0][column] = columns[column].x;
@@ -1321,7 +1369,7 @@ namespace MatchLedger::Effects {
         return seen;
     }
 
-    void Simulate(const System& system, const Placement& given, Frame& frame) {
+    void Simulate(const System& system, const Placement& given, const Vec3* eye, Frame& frame) {
         // The emitters' clock runs ahead of the effect's age by the system's warm-up. Whatever is born before the effect
         // began is born where it began. The system's delay is each effect's own between the system's two.
         Placement started;
@@ -1341,7 +1389,7 @@ namespace MatchLedger::Effects {
         const auto world = system.collides ? ShotFlight::WorldCollision() : nullptr;
         const Basis here = BasisAt(placement, now);
         const Vec3 scale = placement.lens == 1 ? placement.stretch * placement.scale : Vec3{Length(here.x), Length(here.y), Length(here.z)} * placement.scale;
-        const Scene scene{system, placement, frame, relation, systemDelay, world.get(), here, scale};
+        const Scene scene{system, placement, eye, frame, relation, systemDelay, world.get(), here, scale};
 
         if (frame.made.size() < system.emitters.size()) frame.made.resize(system.emitters.size());
         for (Frame::Made& made : frame.made)
@@ -1369,10 +1417,12 @@ namespace MatchLedger::Effects {
                 if (emitter.kind == Kind::Ribbon)
                     frame.points.push_back({particle->at, particle->size.x * scale.x, 0, particle->color, particle->dynamic});
                 else if (emitter.kind == Kind::Mesh)
-                    frame.meshes.push_back(MeshOf(instance, birth, *particle));
+                    frame.meshes.push_back(MeshOf(instance, *particle));
                 else
                     frame.sprites.push_back(SpriteOf(instance, *particle));
             }
+            // The engine draws an emitter's meshes from its last particle to its first.
+            if (emitter.kind == Kind::Mesh) std::reverse(frame.meshes.begin() + batch.first, frame.meshes.end());
             if (emitter.kind == Kind::Ribbon && !FinishRibbon(instance, batch.first)) continue;
             batch.count = drawn() - batch.first;
             if (batch.count) frame.batches.push_back(batch);
