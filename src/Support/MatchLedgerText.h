@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cwchar>
+#include <cwctype>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -21,6 +22,17 @@ namespace MatchLedger::Text {
 
     inline std::string Lower(std::string_view text) {
         return Lower(std::string(text));
+    }
+
+    // Of a letter in any alphabet, itself where it has none.
+    inline std::uint32_t Capital(std::uint32_t letter) {
+        if (letter > 0xFFFF) return letter;
+#ifdef _WIN32
+        // The runtime's towupper knows only a to z here, and CharUpperW takes a single letter in place of a pointer.
+        return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(CharUpperW(reinterpret_cast<LPWSTR>(static_cast<std::uintptr_t>(letter)))));
+#else
+        return static_cast<std::uint32_t>(std::towupper(static_cast<std::wint_t>(letter)));
+#endif
     }
 
     inline bool SameName(std::string_view a, std::string_view b) {

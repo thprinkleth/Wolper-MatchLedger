@@ -16,6 +16,7 @@
 
 #include "Anticheat/DeviceCatalogue.h"
 #include "Product/MatchLedgerRuntime.h"
+#include "Support/MatchLedgerText.h"
 #include "src/Overlay/ChampionPortraits.h"
 #include "src/State/StreamerMode.h"
 
@@ -131,10 +132,15 @@ namespace MatchLedger::Ui::Detail {
 
         // Names are in capitals all over the game's HUD.
         std::string HudName(const Player& player) {
-            std::string name = StreamerMode::PlayerName(player.name, player.local);
-            for (char& letter : name)
-                if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
-            return name;
+            const std::string name = StreamerMode::PlayerName(player.name, player.local);
+            std::string capitals;
+            for (const char *at = name.data(), *end = at + name.size(); at < end;) {
+                unsigned int letter = 0;
+                at += ImTextCharFromUtf8(&letter, at, end);
+                char bytes[5];
+                capitals.append(bytes, static_cast<std::size_t>(ImTextCharToUtf8(bytes, Text::Capital(letter))));
+            }
+            return capitals;
         }
 
         void BarStreak(const BarPlace& place, const Playback::StreakShown& streak, float alpha);
