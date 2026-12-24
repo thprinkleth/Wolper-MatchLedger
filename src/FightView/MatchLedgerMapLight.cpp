@@ -30,17 +30,10 @@ namespace MatchLedger::MapLight {
         // A sample reaching further than this many cells is far-reaching: what is left where the ordinary ones end.
         constexpr float WidestCells = 2;
         constexpr std::size_t MostSamples = 4u << 20, SampleBytes = 33;
-        // As far as a map's own buildings and cliffs stand, and short of its sky dome and far backdrop, which are
-        // drawn solid but stop no light in the game: those start at about 12,500 units on the maps that have them.
-        constexpr double SunDistance = 10000;
+        constexpr double SunDistance = 100000; // The light environment's TraceDistance.
         // With less of a map than this in the sun, something that isn't a shadow caster is taken to be in the way,
         // and the sun shines everywhere, as it does before the trace.
         constexpr float LeastSunlitShare = 0.05f;
-        // A lamp weaker than this at a sample, in its brightest colour, isn't looked for from there.
-        constexpr float FaintestLamp = 0.004f;
-        // A lamp sits in a fitting the game leaves out of its trace and the map's surfaces include, so the look
-        // towards it stops this far short.
-        constexpr float LampFitting = 48;
         // The light environment's MaxModulatedShadowColor, and the sine of its MinShadowAngle of 25 degrees.
         constexpr float MostLeftInShadow = 0.5f, LowestShadowLight = 0.42261826f;
         // How far inside the reach of its ordinary samples a place is, added up over them, from which the engine's
@@ -77,9 +70,9 @@ namespace MatchLedger::MapLight {
         }
 
         // The share of a lamp's light that arrives at a place, as the engine's point and spot lights fall off, with
-        // the way to the lamp and how far it is. Nothing past its reach or outside its cone.
+        // the way to the lamp. Nothing past its reach or outside its cone.
         struct Arriving {
-            float share = 0, distance = 0;
+            float share = 0;
             std::array<float, 3> from{};
         };
 
@@ -89,8 +82,8 @@ namespace MatchLedger::MapLight {
             const float inside = 1 - distanceSquared / (lamp.radius * lamp.radius);
             if (inside <= 0 || distanceSquared < 1e-4f) return {};
             Arriving arriving;
-            arriving.distance = std::sqrt(distanceSquared);
-            arriving.from = {away[0] / arriving.distance, away[1] / arriving.distance, away[2] / arriving.distance};
+            const float distance = std::sqrt(distanceSquared);
+            arriving.from = {away[0] / distance, away[1] / distance, away[2] / distance};
             if (lamp.outerCosine >= -1) {
                 const float along = -(arriving.from[0] * lamp.along[0] + arriving.from[1] * lamp.along[1] + arriving.from[2] * lamp.along[2]);
                 const float cone = std::clamp((along - lamp.outerCosine) / (lamp.innerCosine - lamp.outerCosine), 0.0f, 1.0f);
@@ -119,7 +112,7 @@ namespace MatchLedger::MapLight {
             for (const float height : Heights) {
                 const Position from{where[0], where[1], where[2] + height};
                 const Position to{from.x + toSun[0] * SunDistance, from.y + toSun[1] * SunDistance, from.z + toSun[2] * SunDistance};
-                if (!world.Trace(from, to)) seen += 1.0f / static_cast<float>(std::size(Heights));
+                if (!world.Trace(from, to, ShotFlight::Collision::Light)) seen += 1.0f / static_cast<float>(std::size(Heights));
             }
             return seen;
         }
@@ -189,12 +182,6 @@ namespace MatchLedger::MapLight {
     }
 
     Field::Field(std::vector<Sample> samples, std::vector<Sun> suns, std::vector<Sky> skies, std::vector<Lamp> lamps, const Settings& settings) : samples_(std::move(samples)), suns_(std::move(suns)), skies_(std::move(skies)), lamps_(std::move(lamps)), settings_(settings) {
-        if (lamps_.size() > MostLamps) {
-            const auto reach = [](const Lamp& lamp) { return lamp.radius * (std::max)({lamp.color[0], lamp.color[1], lamp.color[2]}); };
-            std::partial_sort(lamps_.begin(), lamps_.begin() + MostLamps, lamps_.end(), [&reach](const Lamp& a, const Lamp& b) { return reach(a) > reach(b); });
-            lamps_.resize(MostLamps);
-        }
-
         // Far enough for any map; a reach beyond the last grid still finds every place through its few cells there.
         constexpr std::size_t MostGrids = 12;
         directional_.resize(samples_.size());
@@ -258,14 +245,6 @@ namespace MatchLedger::MapLight {
         std::array<float, MostSuns> seen{};
         const std::size_t suns = (std::min)(suns_.size(), MostSuns);
         const auto traced = [this](std::size_t sun) { return suns_[sun].castsShadows && !suns_[sun].seen.empty(); };
-        // How much of each lamp is in sight, as the samples around tell it: at one place, and over all of them.
-        const std::size_t lamps = lampStarts_.empty() ? 0 : lamps_.size();
-        std::array<float, MostLamps> lampAll{};
-        std::array<float, MostLamps> lampWide{};
-        std::array<float, MostLamps> lampSeen{};
-        std::array<std::uint8_t, MostLamps> lampsNear{};
-        for (auto* each : {&lampAll, &lampWide, &lampSeen})
-            std::fill_n(each->begin(), lamps, 0.0f);
         // A character leaps out of the map's ordinary samples, which lie near its floors, in a blink. Its light is
         // taken down to its feet as well as at its middle, so that the change is spread over its own height.
         const int places = character ? UprightPlaces : receiver == Receiver::Placed ? 1 : 0;
@@ -280,7 +259,6 @@ namespace MatchLedger::MapLight {
                 std::array<float, MostSuns> seen{};
             } all, wide;
             float covered = 0;
-            std::size_t nearCount = 0;
             Near(at, [&](std::uint32_t index, float weight) {
                 const Sample& sample = samples_[index];
                 // A character takes less of the map's light than the map does, and more of it from a direction.
@@ -300,13 +278,6 @@ namespace MatchLedger::MapLight {
                     into->total += weight;
                     for (std::size_t sun = 0; sun < suns; ++sun)
                         if (!suns_[sun].seen.empty()) into->seen[sun] += weight * suns_[sun].seen[index];
-                }
-                if (!lamps) return;
-                for (std::uint32_t listed = lampStarts_[index]; listed < lampStarts_[index + 1]; ++listed) {
-                    const std::uint8_t lamp = lampsSeen_[listed];
-                    if (lampAll[lamp] == 0) lampsNear[nearCount++] = lamp;
-                    lampAll[lamp] += weight;
-                    if (farReaching) lampWide[lamp] += weight;
                 }
             });
             // The engine's answer wherever an ordinary sample is well in reach. Its weights let the last of them go
@@ -330,25 +301,16 @@ namespace MatchLedger::MapLight {
                 const auto of = [sun](const Gathered& gathered) { return gathered.total > 0 ? gathered.seen[sun] / gathered.total : 1.0f; };
                 if (traced(sun)) seen[sun] += (of(all) * share + of(wide) * (1 - share)) * part;
             }
-
-            // Unlike a sun, a lamp no sample tells of is out of sight.
-            for (std::size_t listed = 0; listed < nearCount; ++listed) {
-                const std::uint8_t lamp = lampsNear[listed];
-                const float ofWide = wide.total > 0 ? lampWide[lamp] / wide.total : 0;
-                lampSeen[lamp] += (lampAll[lamp] / all.total * share + ofWide * (1 - share)) * part;
-                lampAll[lamp] = lampWide[lamp] = 0;
-            }
         }
         const bool skyOnly = receiver == Receiver::ThrownUnderSky;
         for (std::size_t sun = 0; sun < suns && !skyOnly; ++sun) {
             if (seenHere && places && traced(sun) && suns_[sun].traced) seen[sun] = (*seenHere)[sun];
             AddFrom(light, suns_[sun].toLight, suns_[sun].color, traced(sun) && places ? seen[sun] : 1);
         }
-        for (std::size_t lamp = 0; lamp < lamps; ++lamp) {
-            if (lampSeen[lamp] <= 0) continue;
-            const Arriving arriving = ArrivingFrom(lamps_[lamp], where);
-            if (arriving.share > 0) AddFrom(light, arriving.from, lamps_[lamp].color, arriving.share * lampSeen[lamp]);
-        }
+        // Walls stop none of a lamp's light: films of bots in the shade show them all.
+        if (places)
+            for (const Lamp& lamp : lamps_)
+                if (const Arriving arriving = ArrivingFrom(lamp, where); arriving.share > 0) AddFrom(light, arriving.from, lamp.color, arriving.share);
         for (const Sky& sky : skies_)
             AddSky(light, sky.upper, sky.lower, 1);
 
@@ -398,8 +360,7 @@ namespace MatchLedger::MapLight {
     }
 
     bool Field::WantsShadows() const {
-        if (samples_.empty()) return false;
-        return (!lamps_.empty() && lampStarts_.empty()) || std::any_of(suns_.begin(), suns_.end(), [](const Sun& sun) { return sun.castsShadows && sun.seen.empty(); });
+        return !samples_.empty() && std::any_of(suns_.begin(), suns_.end(), [](const Sun& sun) { return sun.castsShadows && sun.seen.empty(); });
     }
 
     std::shared_ptr<const Field> Field::WithShadows(const ShotFlight::Collision& world) const {
@@ -412,38 +373,18 @@ namespace MatchLedger::MapLight {
                 const auto& where = samples_[index].where;
                 const Position from{where[0], where[1], where[2]};
                 const Position to{from.x + sun.toLight[0] * SunDistance, from.y + sun.toLight[1] * SunDistance, from.z + sun.toLight[2] * SunDistance};
-                const bool seen = !world.Trace(from, to);
+                const bool seen = !world.Trace(from, to, ShotFlight::Collision::Light);
                 sun.seen[index] = seen ? 1.0f : 0.0f;
                 sunlit += seen;
             }
             sun.traced = static_cast<float>(sunlit) >= LeastSunlitShare * static_cast<float>(samples_.size());
             if (!sun.traced) std::fill(sun.seen.begin(), sun.seen.end(), 1.0f);
         }
-        if (lamps_.empty()) return shadowed;
-        // The engine looks from a character to the lamp itself. Here each sample the lamp reaches looks for it once.
-        shadowed->lampStarts_.reserve(samples_.size() + 1);
-        for (const Sample& sample : samples_) {
-            shadowed->lampStarts_.push_back(static_cast<std::uint32_t>(shadowed->lampsSeen_.size()));
-            for (std::size_t lamp = 0; lamp < lamps_.size(); ++lamp) {
-                const Lamp& lit = lamps_[lamp];
-                const Arriving arriving = ArrivingFrom(lit, sample.where);
-                if (arriving.share * (std::max)({lit.color[0], lit.color[1], lit.color[2]}) < FaintestLamp) continue;
-                if (lit.castsShadows) {
-                    const double length = arriving.distance - (std::min)(LampFitting, arriving.distance * 0.5f);
-                    const Position from{sample.where[0], sample.where[1], sample.where[2]};
-                    if (world.Trace(from, {from.x + arriving.from[0] * length, from.y + arriving.from[1] * length, from.z + arriving.from[2] * length})) continue;
-                }
-                shadowed->lampsSeen_.push_back(static_cast<std::uint8_t>(lamp));
-            }
-        }
-
-        shadowed->lampStarts_.push_back(static_cast<std::uint32_t>(shadowed->lampsSeen_.size()));
-        shadowed->lampsSeen_.shrink_to_fit();
         return shadowed;
     }
 
     std::size_t Field::Bytes() const {
-        std::size_t bytes = samples_.size() * sizeof(Sample) + directional_.size() * sizeof(directional_[0]) + lamps_.size() * sizeof(Lamp) + lampStarts_.size() * sizeof(std::uint32_t) + lampsSeen_.size();
+        std::size_t bytes = samples_.size() * sizeof(Sample) + directional_.size() * sizeof(directional_[0]) + lamps_.size() * sizeof(Lamp);
         for (const Grid& grid : grids_)
             bytes += grid.cells.size() * sizeof(grid.cells[0]);
         for (const Sun& sun : suns_)
@@ -529,13 +470,6 @@ namespace MatchLedger::MapLight {
             float radius = 1024, falloff = 2, innerCone = 0, outerCone = 44;
             std::array<std::uint8_t, 4> color{255, 255, 255, 0}, lowerColor{255, 255, 255, 0};
             bool enabled = true, composited = true, compositeChannel = true, castShadows = true, castStaticShadows = true;
-            // The light environment's trace hands the light to the line check, so only what the light lights stops it. The
-            // map's meshes are in the static channel alone: a light kept out of it, as most maps' character sun, reaches
-            // characters behind walls.
-            bool staticChannel = true;
-            bool ShadowedByMap() const {
-                return castShadows && castStaticShadows && staticChannel;
-            }
         };
 
         std::optional<LightFacts> ReadLight(const GamePackage::Package& package, const GamePackage::Export& entry, const Bytes& data, bool sky) {
@@ -559,7 +493,6 @@ namespace MatchLedger::MapLight {
                 GamePackage::Reader members(property.value);
                 PackageObjects::ReadProperties(package, members, [&facts](const PackageObjects::Property& member) {
                     if (member.name == "compositedynamic") facts.compositeChannel = member.flag;
-                    if (member.name == "static") facts.staticChannel = member.flag;
                 });
             });
             if (!read) return std::nullopt;
@@ -608,7 +541,6 @@ namespace MatchLedger::MapLight {
             lamp.color = Linear(facts.color, facts.brightness);
             lamp.radius = facts.radius;
             lamp.falloff = facts.falloff;
-            lamp.castsShadows = facts.ShadowedByMap();
             if (spot) {
                 const float inner = std::clamp(facts.innerCone, 0.0f, WidestCone) * Degrees;
                 lamp.innerCosine = std::cos(inner);
@@ -678,7 +610,8 @@ namespace MatchLedger::MapLight {
                             } else if (lamp) {
                                 if (const auto placed = LampFrom(part.value("matrix", Json()), *facts, kind == "spot")) lamps.push_back(*placed);
                             } else if (const auto toLight = TowardsLight(part.value("matrix", Json()))) {
-                                suns.push_back({*toLight, Linear(facts->color, facts->brightness), facts->ShadowedByMap(), {}});
+                                // Its lighting channels don't matter: a sun meant for characters alone stays behind the walls as well.
+                                suns.push_back({*toLight, Linear(facts->color, facts->brightness), facts->castShadows && facts->castStaticShadows, {}});
                             }
                         }
                     }

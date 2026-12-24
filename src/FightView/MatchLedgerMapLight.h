@@ -70,17 +70,13 @@ namespace MatchLedger::MapLight {
             std::array<float, 3> upper{}, lower{};
         };
 
-        // A lamp or spotlight placed in the map, which lights what stands in its reach and, when it casts shadows,
-        // in its sight.
+        // A lamp or spotlight placed in the map, which lights what stands in its reach, through walls as well.
         struct Lamp {
             std::array<float, 3> where{}, along{}, color{};
             float radius = 0, falloff = 2;
             float innerCosine = 1, outerCosine = -2; // Of a spotlight's cone. Below -1 for a lamp that shines all round.
-            bool castsShadows = false;
         };
 
-        // More than a map composites by far; a lamp's number fits a byte.
-        static constexpr std::size_t MostLamps = 256;
         struct Settings {
             float litBrightness = 1, litContrast = 1, shadowedBrightness = 1, shadowedContrast = 1, lightingContrast = 1.5f;
             std::array<float, 3> environment{}; // Where no sample reaches.
@@ -98,10 +94,9 @@ namespace MatchLedger::MapLight {
         [[nodiscard]] Light At(const std::array<float, 3>& where, Receiver receiver, const SunsSeen* seenHere = nullptr) const;
         // Nothing while no sun's shadow could be traced, as before WithShadows or where the map seems to block every sun.
         [[nodiscard]] std::optional<SunsSeen> SunsSeenFrom(const ShotFlight::Collision& world, const std::array<float, 3>& where) const;
-        // Whether any sun's or lamp's reach is still to be worked out, which needs the map's solid surfaces.
+        // Whether any sun's reach is still to be worked out, which needs the map's surfaces.
         [[nodiscard]] bool WantsShadows() const;
-        // The same field with each shadow-casting sun traced from every sample against the map, and each lamp from
-        // the samples it reaches. Until then no lamp shines.
+        // The same field with each shadow-casting sun traced from every sample against the map.
         [[nodiscard]] std::shared_ptr<const Field> WithShadows(const ShotFlight::Collision& world) const;
 
         [[nodiscard]] std::size_t Samples() const {
@@ -140,10 +135,6 @@ namespace MatchLedger::MapLight {
         std::vector<Sun> suns_;
         std::vector<Sky> skies_;
         std::vector<Lamp> lamps_;
-        // Per sample, the lamps that shine on it: where each sample's begin in the list, with one more for the end.
-        // Empty until worked out.
-        std::vector<std::uint32_t> lampStarts_;
-        std::vector<std::uint8_t> lampsSeen_;
         Settings settings_;
         // Samples by the cells they reach into, sorted by cell. Each grid's cells are twice as wide as the one before,
         // and a sample sits in the first grid whose cells are at least half its reach, so it spans a few cells at most.

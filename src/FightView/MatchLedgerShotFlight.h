@@ -145,17 +145,23 @@ namespace MatchLedger::ShotFlight {
     // Where it is at this many seconds after launch, held at its stop after that.
     State StateAt(const Flight& flight, float since);
 
-    // A map's solid triangles, found along a segment or a box's way.
+    // A map's triangles, found along a segment or a box's way.
     class Collision {
     public:
-        // Triangles as three corners each, in engine units.
-        explicit Collision(std::vector<std::array<float, 9>> triangles);
+        // What a triangle stops: shots and whatever else is solid, the light that falls on a character, or both.
+        enum Stops : std::uint32_t {
+            Shots = 1,
+            Light = 2
+        };
+
+        // Triangles as three corners each, in engine units, with the Stops of each. Without a list all of them stop shots.
+        explicit Collision(std::vector<std::array<float, 9>> triangles, std::span<const std::uint32_t> stops = {});
         struct Hit {
             float fraction = 0;
             std::array<float, 3> normal{};
         };
 
-        std::optional<Hit> Trace(const Position& from, const Position& to) const;
+        std::optional<Hit> Trace(const Position& from, const Position& to, Stops what = Shots) const;
         // The share of the way a box with sides along the axes, halfSize from its centre, goes before it touches the map.
         // What it touches from the start doesn't stop it.
         double SweepBox(const Position& from, const Position& to, double halfSize) const;
@@ -175,6 +181,7 @@ namespace MatchLedger::ShotFlight {
 
         struct Triangle {
             float corner[3], edge1[3], edge2[3];
+            std::uint32_t stops = Shots;
         };
 
         // Visits the triangles whose nodes, grown by `reach` along each axis, the segment enters before `nearest`, nearer
@@ -186,8 +193,9 @@ namespace MatchLedger::ShotFlight {
         std::vector<Triangle> triangles_;
     };
 
-    // What draws solid, so no leaves, glass or water, which the game's shots mostly pass. What stops a shot in the
-    // game isn't read, so a few props stop one that passes them there, and the reverse.
+    // Shots are stopped by what draws solid, so by no leaves, glass or water, which the game's shots mostly pass. What stops
+    // a shot in the game isn't read, so a few props stop one that passes them there, and the reverse. Light is stopped by what
+    // the engine takes to shade a character (MapLook::Draw::stopsLight), or by the same where only the plain look was read.
     std::shared_ptr<const Collision> CollisionOf(const MapLook::Scene& scene);
     std::shared_ptr<const Collision> CollisionOf(const MapScene::Scene& scene);
 

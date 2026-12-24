@@ -768,7 +768,7 @@ namespace MatchLedger::ShotFlight {
         return StateOnLeg(current, since - current.start);
     }
 
-    Collision::Collision(std::vector<std::array<float, 9>> input) {
+    Collision::Collision(std::vector<std::array<float, 9>> input, std::span<const std::uint32_t> stops) {
         constexpr std::uint32_t LeafSize = 4;
         const std::size_t count = input.size();
         std::vector<std::uint32_t> order(count);
@@ -826,7 +826,7 @@ namespace MatchLedger::ShotFlight {
         triangles_.reserve(count);
         for (const std::uint32_t index : order) {
             const auto& t = input[index];
-            triangles_.push_back({{t[0], t[1], t[2]}, {t[3] - t[0], t[4] - t[1], t[5] - t[2]}, {t[6] - t[0], t[7] - t[1], t[8] - t[2]}});
+            triangles_.push_back({{t[0], t[1], t[2]}, {t[3] - t[0], t[4] - t[1], t[5] - t[2]}, {t[6] - t[0], t[7] - t[1], t[8] - t[2]}, stops.empty() ? Shots : stops[index]});
         }
     }
 
@@ -879,12 +879,13 @@ namespace MatchLedger::ShotFlight {
         }
     }
 
-    std::optional<Collision::Hit> Collision::Trace(const Position& from, const Position& to) const {
+    std::optional<Collision::Hit> Collision::Trace(const Position& from, const Position& to, Stops what) const {
         const float origin[3] = {static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)};
         const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
         float nearest = 1;
         const Triangle* nearestTriangle = nullptr;
         Walk(origin, direction, {0, 0, 0}, nearest, [&](const Triangle& t) {
+            if (!(t.stops & what)) return;
             const float p[3] = {direction[1] * t.edge2[2] - direction[2] * t.edge2[1], direction[2] * t.edge2[0] - direction[0] * t.edge2[2], direction[0] * t.edge2[1] - direction[1] * t.edge2[0]};
             const float determinant = t.edge1[0] * p[0] + t.edge1[1] * p[1] + t.edge1[2] * p[2];
             if (std::abs(determinant) < 1e-12f) return;
@@ -926,6 +927,7 @@ namespace MatchLedger::ShotFlight {
         // Box and triangle touch while they overlap along every axis that could part them, so the last to overlap is the one
         // they meet along.
         Walk(origin, direction, grown, nearest, [&](const Triangle& t) {
+            if (!(t.stops & Shots)) return;
             const Vector corner{t.corner[0] - from.x, t.corner[1] - from.y, t.corner[2] - from.z};
             const Vector edge1{t.edge1[0], t.edge1[1], t.edge1[2]}, edge2{t.edge2[0], t.edge2[1], t.edge2[2]}, edge3 = {edge2[0] - edge1[0], edge2[1] - edge1[1], edge2[2] - edge1[2]};
             double enter = 0, leave = nearest;
@@ -957,12 +959,18 @@ namespace MatchLedger::ShotFlight {
     }
 
     std::shared_ptr<const Collision> CollisionOf(const MapLook::Scene& scene) {
-        std::vector<std::array<float, 9>> triangles;
-        for (const auto& draw : scene.draws) {
-            if (draw.material < 0 || static_cast<std::size_t>(draw.material) >= scene.materials.size()) continue;
-            // Leaves are drawn from both sides, and shots go through them.
+        // Leaves are drawn from both sides, and shots go through them.
+        const auto solid = [&scene](const MapLook::Draw& draw) {
+            if (draw.material < 0 || static_cast<std::size_t>(draw.material) >= scene.materials.size()) return false;
             const auto& material = scene.materials[draw.material];
-            if (material.blend != MapLook::Blend::Opaque || material.twoSided) continue;
+            return material.blend == MapLook::Blend::Opaque && !material.twoSided;
+        };
+
+        std::vector<std::array<float, 9>> triangles;
+        std::vector<std::uint32_t> stops;
+        for (const auto& draw : scene.draws) {
+            const std::uint32_t stopped = (solid(draw) ? Collision::Shots : 0) | (draw.stopsLight ? Collision::Light : 0);
+            if (!stopped) continue;
             for (std::uint32_t i = 0; i + 2 < draw.indexCount; i += 3) {
                 std::array<float, 9> triangle{};
                 bool inside = true;
@@ -974,10 +982,12 @@ namespace MatchLedger::ShotFlight {
                     }
                     std::copy_n(scene.vertices[static_cast<std::size_t>(vertex)].position, 3, triangle.begin() + corner * 3);
                 }
-                if (inside) triangles.push_back(triangle);
+                if (!inside) continue;
+                triangles.push_back(triangle);
+                stops.push_back(stopped);
             }
         }
-        return std::make_shared<const Collision>(std::move(triangles));
+        return std::make_shared<const Collision>(std::move(triangles), stops);
     }
 
     std::shared_ptr<const Collision> CollisionOf(const MapScene::Scene& scene) {
@@ -997,7 +1007,8 @@ namespace MatchLedger::ShotFlight {
                 triangles.push_back(triangle);
             }
         }
-        return std::make_shared<const Collision>(std::move(triangles));
+        const std::vector<std::uint32_t> stops(triangles.size(), Collision::Shots | Collision::Light);
+        return std::make_shared<const Collision>(std::move(triangles), stops);
     }
 
     Flight Simulate(const Position& from, const std::array<double, 3>& velocity, const Ballistics& ballistics, float launchAt, const Collision* world, std::span<const int> targets, const PlayerAt& playerAt) {

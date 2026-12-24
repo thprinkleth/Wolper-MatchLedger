@@ -111,6 +111,7 @@ namespace MatchLedger::MapLook {
         int constants = -1;                  // In Scene::constantBlocks. -1 for a fallback.
         bool flipped = false;                // The placement mirrors its mesh, so its front face changes side.
         bool takesDecals = false;            // Never set with Limits::decals off.
+        bool stopsLight = false;             // Shades what a light environment lights.
         // A sphere around the placement, in game units.
         std::array<float, 3> center{};
         float radius = 0;

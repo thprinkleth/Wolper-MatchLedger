@@ -157,7 +157,7 @@ namespace MatchLedger::MapLook {
             std::array<float, 4> bounds{}; // The engine's sphere for it: middle and radius.
             Recolour recolour;
             int mover = -1; // In Scene::movers.
-            bool takesDecals = false;
+            bool takesDecals = false, stopsLight = false;
         };
 
         class Loader {
@@ -633,16 +633,17 @@ namespace MatchLedger::MapLook {
                 return detailMode;
             }
 
-            // Whether the engine's decals can lie on a placed mesh. It looks for what one touches among what players collide
-            // with, and by their classes the still meshes do, but for the grass.
-            static bool TakesDecals(LevelPackage& level, const Json& actor, std::size_t component) {
+            // Whether the engine finds a placed mesh as it looks for what a decal touches or what shades a character: both ask
+            // among what players collide with, and by their classes the still meshes do, but for the grass. Then the component
+            // needs these settings, all of them on by default.
+            static bool FoundInWorld(LevelPackage& level, const Json& actor, std::size_t component, std::initializer_list<std::string_view> settings) {
                 const std::string kind = actor.value("class", std::string());
                 bool collides = Text::ContainsAny(kind, {"staticmesh"}) && kind != "tgstaticmeshactorgrass";
                 bool takes = true;
                 const auto& exports = level.package.exports;
                 if (const auto data = level.package.ExportData(component))
-                    Objects::ReadComponentProperties(level.package, exports[component], *data, [&takes](const Objects::Property& property) {
-                        if (property.name == "collideactors" || property.name == "bacceptsdynamicdecals") takes = takes && property.flag;
+                    Objects::ReadComponentProperties(level.package, exports[component], *data, [&](const Objects::Property& property) {
+                        if (property.name == "collideactors" || std::ranges::find(settings, property.name) != settings.end()) takes = takes && property.flag;
                     });
                 const std::size_t owner = actor.value("export", exports.size());
                 if (owner < exports.size() && owner != component)
@@ -683,7 +684,8 @@ namespace MatchLedger::MapLook {
                 PlacedPart& added = placedParts_.back();
                 added.recolour = recolour;
                 added.mover = mover;
-                added.takesDecals = limits_.decals && !loaded->skeletal && mover < 0 && TakesDecals(level, actor, added.componentIndex);
+                added.takesDecals = limits_.decals && !loaded->skeletal && mover < 0 && FoundInWorld(level, actor, added.componentIndex, {"bacceptsdynamicdecals"});
+                added.stopsLight = !loaded->skeletal && FoundInWorld(level, actor, added.componentIndex, {"castshadow", "buseprecomputedshadows", "bacceptslights"});
                 float squared = 0;
                 for (int c = 0; c < 3; ++c) {
                     added.center[static_cast<std::size_t>(c)] = (low[c] + high[c]) * 0.5f;
@@ -745,6 +747,7 @@ namespace MatchLedger::MapLook {
                     pending.draw.baseVertex = baseVertex;
                     pending.draw.flipped = placement.flipped;
                     pending.draw.takesDecals = placed.takesDecals && section.collides && (!resolved || resolved->blend <= Blend::Masked);
+                    pending.draw.stopsLight = placed.stopsLight && section.collides;
                     pending.draw.center = placed.center;
                     pending.draw.radius = placed.radius;
                     pending.draw.mover = placed.mover;
