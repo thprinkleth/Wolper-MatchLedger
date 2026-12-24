@@ -820,17 +820,20 @@ namespace MatchLedger::Effects::Detail {
                     for (const auto moment : {Emitter::Moment::Birth, Emitter::Moment::Death, Emitter::Moment::Contact})
                         if (!type || *type == moment) emitter.answers.push_back({EventNamed(TextValue(Field(p, "eventname"))), moment, CurveIn(p, "spawncount"), velocityShare});
                 } else if (kind == "particlemodulecollision") {
-                    // Unwritten values are the class's defaults (Engine.upk's Default__ParticleModuleCollision): killed at the
-                    // contact, a reach of 3.5 sizes, checked within 1000 units of the eye. One that only stops checking goes on
-                    // through the map after its bounces.
+                    // Unwritten values are the class's defaults (Engine.upk's Default__ParticleModuleCollision).
+                    using Last = Emitter::Collision::Last;
                     const std::string completion = TextValue(Field(p, "collisioncompletionoption"));
-                    if (!Flag(Field(p, "bcollidewithworld"), true) || emitter.kind == Kind::Beam || Has(completion, "halt")) return;
+                    if (!Flag(Field(p, "bcollidewithworld"), true) || emitter.kind == Kind::Beam) return;
                     auto& collision = emitter.collision;
                     collision.on = true;
-                    collision.kills = completion.empty() || Has(completion, "kill");
-                    collision.reach = Number(Field(p, "dirscalar"), 3.5f);
+                    collision.floorsCount = Flag(Field(p, "bonlyverticalnormalsdecrementcount"), false);
+                    collision.last = completion.empty() || Has(completion, "kill") ? Last::Ends : Has(completion, "halt") ? Last::LetsThrough : Last::Holds;
+                    collision.ahead = 1 / Number(Field(p, "dirscalar"), 3.5f);
                     collision.delay = FloatAt(CurveIn(p, "delayamount"), 0, 0);
                     collision.within = Number(Field(p, "maxcollisiondistance"), 1000);
+                    collision.times = CurveIn(p, "maxcollisions");
+                    collision.keeps = CurveIn(p, "dampingfactor");
+                    collision.sizedBy = static_cast<std::uint32_t>(emitter.steps.size());
                 } else if (kind == "particlemoduleorbit") {
                     const auto part = [&](const char* amount, const char* options) {
                         const Json& when = Members(Field(p, options));

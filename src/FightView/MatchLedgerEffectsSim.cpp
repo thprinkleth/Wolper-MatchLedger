@@ -336,7 +336,7 @@ namespace MatchLedger::Effects {
                 const std::vector<Birth>& births = BirthsOf(other);
                 // The game works through an effect's emitters in their order: those before this one have made theirs of that moment.
                 const bool before = other.index < instance.index;
-                const auto alive = [&](const Birth& each) { return (before ? each.born <= birth.born : each.born < birth.born) && birth.born < each.born + each.life; };
+                const auto alive = [&](const Birth& each) { return (before ? each.born <= birth.born : each.born < birth.born) && birth.born < each.DiesAt(); };
                 const auto count = std::count_if(births.begin(), births.end(), alive);
                 if (!count) return;
                 auto left = on.inTurn ? (birth.index & CountedBits) % count : (std::min)(static_cast<std::ptrdiff_t>(random.Next() * static_cast<float>(count)), count - 1);
@@ -440,6 +440,34 @@ namespace MatchLedger::Effects {
             return {motion.at + added.at, motion.velocity + added.velocity};
         }
 
+        // How far a speed of one and a pull of one have carried a particle, and what is left of its speed, by the multiplier over
+        // its life. The engine turns that, too, as if it were a speed: its axes trade places as the effect turns.
+        struct Carried {
+            Vec3 bySpeed, byPull, left{1, 1, 1}, turnedOnes{1, 1, 1};
+        };
+
+        Carried CarriedAt(const Emitter& emitter, const Birth& birth, const Basis& axes, float age) {
+            const float squared = age * age / 2, lived = emitter.endless ? 0 : age / birth.life;
+            if (!emitter.velocityLife.Present()) return {{age, age, age}, {squared, squared, squared}};
+            const auto turned = [&](Vec3 by) { return InSpace(emitter, axes, by, emitter.velocityLifeInWorld); };
+            Carried carried;
+            carried.left = turned(VectorAt(emitter.velocityLife, lived, {1, 1, 1}));
+            carried.bySpeed = emitter.endless ? carried.left * age : turned(IntegralAt(emitter.velocityLifeIntegral, lived)) * birth.life;
+            carried.byPull = emitter.endless ? carried.left * squared : turned(IntegralAt(emitter.accelerationReach, lived)) * (birth.life * birth.life);
+            carried.turnedOnes = turned(carried.turnedOnes);
+            return carried;
+        }
+
+        // Puts a particle that goes its own way by `motion` where its meetings with the map up to an age have brought it.
+        Motion Met(const Instance& instance, const Birth& birth, const Basis& axes, float age, Motion motion) {
+            const auto meetings = std::span(instance.scene.frame.made[instance.index].meetings).subspan(birth.firstMeeting, birth.meetings);
+            const auto last = std::find_if(meetings.rbegin(), meetings.rend(), [age](const Meeting& meeting) { return meeting.at <= age; });
+            if (last == meetings.rend()) return motion;
+            if (last->lies) return {last->off, {}};
+            const Carried carried = CarriedAt(instance.emitter, birth, axes, age);
+            return {motion.at + last->off + Times(last->push, carried.bySpeed - last->since), motion.velocity + Times(last->push, carried.left)};
+        }
+
         // Where a particle is at a moment and how fast it goes, by its random numbers' first: what the engine's modules add up to
         // over its frames. Without what orbits add, which only its drawing knows of.
         Motion MotionAt(const Instance& instance, const Birth& birth, float at, Random& random) {
@@ -475,30 +503,21 @@ namespace MatchLedger::Effects {
                 pull = pull + pulled(random.Vector(acceleration.by, birth.loopTime, {}), acceleration.inWorld);
 
             const auto own = [&](float age) {
-                // How far a speed of one and a pull of one have carried it, and what is left of its speed, by the multiplier over
-                // its life. The engine turns that, too, as if it were a speed: its axes trade places as the effect turns.
-                const float squared = age * age / 2, lived = emitter.endless ? 0 : age / birth.life;
-                Vec3 bySpeed{age, age, age}, byPull{squared, squared, squared}, left{1, 1, 1}, turnedOnes{1, 1, 1};
-                if (emitter.velocityLife.Present()) {
-                    const auto turned = [&](Vec3 by) { return InSpace(emitter, axes, by, emitter.velocityLifeInWorld); };
-                    left = turned(VectorAt(emitter.velocityLife, lived, {1, 1, 1}));
-                    bySpeed = emitter.endless ? left * age : turned(IntegralAt(emitter.velocityLifeIntegral, lived)) * birth.life;
-                    byPull = emitter.endless ? left * squared : turned(IntegralAt(emitter.accelerationReach, lived)) * (birth.life * birth.life);
-                    turnedOnes = turned(turnedOnes);
-                }
-
-                Motion motion{start.at + Times(start.velocity, bySpeed) + Times(pull, byPull), start.velocity + pull * age};
+                const Carried carried = CarriedAt(emitter, birth, axes, age);
+                Motion motion{start.at + Times(start.velocity, carried.bySpeed) + Times(pull, carried.byPull), start.velocity + pull * age};
                 if (emitter.accelerationLife.Present()) {
+                    const float lived = emitter.endless ? 0 : age / birth.life;
                     const Vec3 first = VectorAt(emitter.accelerationLife, 0, {});
                     const Vec3 gained = emitter.endless ? first * age : IntegralAt(emitter.accelerationLifeSpeed, lived) * birth.life;
-                    const Vec3 reached = emitter.endless ? Times(first, byPull) : Times(IntegralAt(emitter.accelerationLifeReach, lived), turnedOnes) * (birth.life * birth.life);
+                    const Vec3 reached = emitter.endless ? Times(first, carried.byPull) : Times(IntegralAt(emitter.accelerationLifeReach, lived), carried.turnedOnes) * (birth.life * birth.life);
                     motion.velocity = motion.velocity + pulled(gained, emitter.accelerationLifeInWorld);
                     motion.at = motion.at + pulled(reached, emitter.accelerationLifeInWorld);
                 }
-                motion.velocity = Times(motion.velocity, left);
+                motion.velocity = Times(motion.velocity, carried.left);
                 return motion;
             };
-            return emitter.attractors.empty() ? own(age) : Attracted(instance, birth, age, own);
+            const Motion motion = emitter.attractors.empty() ? own(age) : Attracted(instance, birth, age, own);
+            return birth.meetings ? Met(instance, birth, axes, age, motion) : motion;
         }
 
         // ---- Particles as they are drawn ----
@@ -517,8 +536,9 @@ namespace MatchLedger::Effects {
             float towardEye = 0; // Engine units it is drawn nearer the eye than it is, further when negative.
         };
 
-        // A particle's size and colour, by its emitter's modules in their order. Without a size of its own it has none.
-        void Shade(const Emitter& emitter, float loopTime, float age, float told, Random& random, Particle& particle) {
+        // A particle's size and colour, by `steps`, those of its emitter's modules in their order. Without a size of its own it
+        // has none.
+        void Shade(const Emitter& emitter, std::span<const Step> steps, float loopTime, float age, float told, Random& random, Particle& particle) {
             const float lived = particle.lived;
             Vec3 base = random.Sum(emitter.startSizes, loopTime);
             // A ribbon keeps the size its points have once their modules spawned them, SizeMultiplyLife's first value in it, and
@@ -529,7 +549,7 @@ namespace MatchLedger::Effects {
             Vec3 size = base;
             Vec3 color = random.Vector(emitter.startColor, loopTime, {1, 1, 1});
             float alpha = random.Float(emitter.startAlpha, loopTime, 1);
-            for (const Step& step : emitter.steps) {
+            for (const Step& step : steps) {
                 switch (step.what) {
                     case Step::What::SizeScaleByTime:
                     case Step::What::SizeMultiplyLife: {
@@ -682,7 +702,7 @@ namespace MatchLedger::Effects {
             const Scene& scene = instance.scene;
             const Placement& placement = scene.placement;
             const float age = at - birth.born, life = birth.life, loopTime = birth.loopTime;
-            if (age < 0 || life <= 0 || age >= life || (LivesUntilStopped(emitter, placement) && at >= placement.activeFor)) return std::nullopt;
+            if (age < 0 || life <= 0 || at >= birth.DiesAt() || (LivesUntilStopped(emitter, placement) && at >= placement.activeFor)) return std::nullopt;
             Random random = RandomOf(instance, birth);
             Particle particle;
             particle.lived = emitter.endless ? 0 : age / life;
@@ -709,7 +729,7 @@ namespace MatchLedger::Effects {
             }
             if (eye && emitter.farCulled && !emitter.cameraOffset.Present() && !placement.foreground && Length(eye->at - particle.at) >= emitter.farCull) return std::nullopt;
 
-            Shade(emitter, loopTime, age, placement.told, random, particle);
+            Shade(emitter, emitter.steps, loopTime, age, placement.told, random, particle);
             for (float& channel : particle.color)
                 channel *= placement.fade;
             const float turned = RateSeconds(emitter.rotationRateLife, emitter.rotationLifeIntegral, emitter.endless, age, life).x;
@@ -732,21 +752,6 @@ namespace MatchLedger::Effects {
             return {v.x, v.y, v.z};
         }
 
-        // Where a particle that went straight from `from` to `to` first met the map, as a share of that way: the engine's
-        // check runs `reach` units ahead of the particle, along where it moves.
-        std::optional<float> ContactShare(const ShotFlight::Collision& world, Vec3 from, Vec3 to, float reach) {
-            const Vec3 way = to - from;
-            const float length = Length(way);
-            if (length < 0.01f) return std::nullopt;
-            const auto hit = world.Trace(PositionOf(from), PositionOf(to + way * (reach / length)));
-            if (!hit) return std::nullopt;
-            return std::clamp((hit->fraction * (length + reach) - reach) / length, 0.0f, 1.0f);
-        }
-
-        float CollisionReach(const Instance& instance, const Particle& particle) {
-            return instance.emitter.collision.reach * particle.size.x * instance.scene.scale.x;
-        }
-
         // The map an emitter's particles meet, while its effect is near enough an eye for the game to check them; else null.
         const ShotFlight::Collision* CollidesWith(const Instance& instance) {
             const auto& collision = instance.emitter.collision;
@@ -754,20 +759,102 @@ namespace MatchLedger::Effects {
             return collision.on && scene.eye && (collision.within <= 0 || Length(scene.eye->at - scene.now.at) <= collision.within) ? scene.world : nullptr;
         }
 
-        // A particle that met the map on its way since its emitter's check began: false where that kills it, else it stays where
-        // it met it.
-        bool Collide(const Instance& instance, const ShotFlight::Collision& world, const Birth& birth, float now, Particle& particle) {
-            const Emitter::Collision& collision = instance.emitter.collision;
-            const float age = now - birth.born;
-            if (age <= collision.delay) return true;
-            const Vec3 startedAt = StartedAt(instance, birth, now);
-            const Vec3 from = startedAt + (particle.at - startedAt) * (collision.delay / age);
-            const auto share = ContactShare(world, from, particle.at, CollisionReach(instance, particle));
-            if (!share) return true;
-            if (collision.kills) return false;
-            particle.at = from + (particle.at - from) * *share;
-            particle.velocity = {};
-            return true;
+        // What the map makes of a particle that meets it as `met`, whose size is the share of it that reaches ahead: thrown back
+        // with what it keeps of its speed, or, the last time, put that share off the point, whichever way that faces.
+        Meeting MeetingOf(const Instance& instance, const Birth& birth, float age, const Particle& met, Vec3 point, Vec3 normal, Vec3 keeps, bool last) {
+            const Emitter& emitter = instance.emitter;
+            const Carried carried = CarriedAt(emitter, birth, instance.scene.At(birth.born), age);
+            const Basis axes = instance.scene.At(birth.born + age);
+            Meeting meeting{age, point};
+            meeting.since = carried.bySpeed;
+            if (birth.meetings) {
+                const Meeting& before = instance.scene.frame.made[instance.index].meetings.back();
+                meeting.off = before.off + Times(before.push, carried.bySpeed - before.since);
+                meeting.push = before.push;
+            }
+
+            if (last) {
+                const auto placed = [&](Vec3 at) { return emitter.localSpace ? axes.ToLocal(at - axes.at) : at; };
+                meeting.lies = emitter.collision.last == Emitter::Collision::Last::Holds;
+                meeting.off = placed(point + met.size) + (meeting.lies ? Vec3{} : meeting.off - placed(met.at));
+                return meeting;
+            }
+
+            const auto whole = [](float speed, float left) { return left != 0 ? speed / left : 0; };
+            const Vec3 speed{whole(met.velocity.x, carried.left.x), whole(met.velocity.y, carried.left.y), whole(met.velocity.z, carried.left.z)};
+            const Vec3 came = emitter.localSpace ? axes.ToWorld(speed) : speed;
+            meeting.push = meeting.push + InSpace(emitter, axes, Times(came - normal * (2 * Dot(came, normal)), keeps), true) - speed;
+            return meeting;
+        }
+
+        // Follows a particle up to now and keeps its meetings with the map, as the engine finds them each frame
+        // (UParticleModuleCollision::Update): by a ray from it that reaches ahead by a share of its size. In pieces of its life,
+        // so the same at every moment it is asked.
+        void MeetMap(const Instance& instance, const ShotFlight::Collision& world, Birth& birth) {
+            constexpr int BentPieces = 8, MostPieces = 16, Halvings = 8;
+            constexpr float Level = 0.9f;
+            const Emitter& emitter = instance.emitter;
+            const Emitter::Collision& collision = emitter.collision;
+            const Scene& scene = instance.scene;
+            const float life = (std::min)(birth.life, EndlessLife);
+            const float until = (std::min)(scene.placement.age - birth.born, life);
+            if (until <= collision.delay) return;
+
+            const auto particleAt = [&](float age) {
+                Random own = RandomOf(instance, birth);
+                Particle particle;
+                particle.lived = emitter.endless ? 0 : age / birth.life;
+                const Motion motion = MotionAt(instance, birth, birth.born + age, own);
+                particle.at = PlaceInWorld(emitter, scene.At(birth.born + age), motion.at);
+                particle.velocity = motion.velocity;
+                Shade(emitter, std::span(emitter.steps).first(collision.sizedBy), birth.loopTime, age, scene.placement.told, own, particle);
+                particle.size = Times(particle.size, scene.scale) * collision.ahead;
+                return particle;
+            };
+
+            Random random(scene.placement.seed ^ 0x510e527fu, instance.index, birth.index);
+            auto left = std::lround(random.Float(collision.times, birth.loopTime, 0));
+            const Vec3 keeps = random.Vector(collision.keeps, birth.loopTime, {});
+            const bool straight = emitter.accelerations.empty() && !emitter.accelerationLife.Present() && emitter.attractors.empty();
+            const float piece = (life - collision.delay) / static_cast<float>(straight ? 1 : BentPieces);
+            std::vector<Meeting>& meetings = scene.frame.made[instance.index].meetings;
+            birth.firstMeeting = static_cast<std::uint32_t>(meetings.size());
+            float from = collision.delay;
+            Vec3 start = particleAt(from).at;
+            for (int i = 0; i < MostPieces && from < until; ++i) {
+                float to = (std::min)(from + piece, life);
+                const Particle there = particleAt(to);
+                const float length = Length(there.at - start);
+                const Vec3 along = Normal(there.at - start, {});
+                const Vec3 square = Times(along, along);
+                const float reach = length + Dot(square, there.size);
+                const auto hit = length > 0.01f ? world.Trace(PositionOf(start), PositionOf(start + along * reach)) : std::nullopt;
+                if (!hit) {
+                    from = to;
+                    start = there.at;
+                    continue;
+                }
+
+                // It turns back from where it last stood short of the map.
+                const float room = hit->fraction * reach;
+                for (int halving = 0; halving < Halvings; ++halving) {
+                    const float middle = (from + to) / 2;
+                    const Particle then = particleAt(middle);
+                    (Length(then.at - start) + Dot(square, then.size) < room ? from : to) = middle;
+                }
+                if (from > until) return;
+                const Particle met = particleAt(from);
+                const Vec3 normal{hit->normal[0], hit->normal[1], hit->normal[2]};
+                if (!collision.floorsCount || std::abs(normal.z) >= Level) --left;
+                const bool last = left < 1;
+                meetings.push_back(MeetingOf(instance, birth, from, met, start + along * room, normal, keeps, last));
+                ++birth.meetings;
+                if (last) {
+                    if (collision.last == Emitter::Collision::Last::Ends) birth.ends = from;
+                    return;
+                }
+                start = met.at;
+            }
         }
 
         // When something that events tell of happened to a particle, and where it was then and how fast it went, as the engine
@@ -777,33 +864,19 @@ namespace MatchLedger::Effects {
             Motion motion;
         };
 
-        // When and where a particle first meets the map over its whole life, for what answers its collision event: on the
-        // straight way from where its emitter's check begins to where its life ends, so the same at every moment it is asked.
-        std::optional<Happened> ContactOf(const Instance& instance, const Birth& birth, const ShotFlight::Collision& world) {
-            constexpr float JustBeforeEnd = 0.999f;
-            const float life = (instance.emitter.endless ? EndlessLife : birth.life) * JustBeforeEnd;
-            const float delay = instance.emitter.collision.delay;
-            if (life <= delay) return std::nullopt;
-            const float ends = birth.born + life;
-            const auto last = Evaluate(instance, birth, ends, nullptr);
-            if (!last) return std::nullopt;
-            const Vec3 startedAt = StartedAt(instance, birth, ends);
-            const Vec3 from = startedAt + (last->at - startedAt) * (delay / life);
-            const auto share = ContactShare(world, from, last->at, CollisionReach(instance, *last));
-            if (!share) return std::nullopt;
-            return Happened{birth.born + delay + (life - delay) * *share, {from + (last->at - from) * *share, last->velocity}};
-        }
-
         std::optional<Happened> HappenedTo(const Instance& instance, const Birth& birth, Emitter::Moment moment, float now) {
             constexpr float JustBefore = 0.001f;
-            if (moment == Emitter::Moment::Contact) {
-                const ShotFlight::Collision* world = CollidesWith(instance);
-                return world ? ContactOf(instance, birth, *world) : std::nullopt;
-            }
+            const auto before = [&](float at) { return SourceAt(instance, birth, (std::max)(birth.born, at - JustBefore)); };
             if (moment == Emitter::Moment::Birth) return Happened{birth.born, SourceAt(instance, birth, birth.born)};
-            const float dies = birth.born + birth.life;
-            if (instance.emitter.endless || dies > now) return std::nullopt;
-            return Happened{dies, SourceAt(instance, birth, (std::max)(birth.born, dies - JustBefore))};
+            if (moment == Emitter::Moment::Contact) {
+                if (!birth.meetings) return std::nullopt;
+                const Meeting& first = instance.scene.frame.made[instance.index].meetings[birth.firstMeeting];
+                const float at = birth.born + first.at;
+                return Happened{at, {first.point, before(at).velocity}};
+            }
+            const float dies = birth.DiesAt();
+            if ((instance.emitter.endless && !birth.ends) || dies > now) return std::nullopt;
+            return Happened{dies, before(dies)};
         }
 
         // ---- When particles are born ----
@@ -1158,13 +1231,14 @@ namespace MatchLedger::Effects {
                 auto leader = std::find_if(leaders.begin(), leaders.end(), [&](const Birth& each) { return each.index == birth.index; });
                 if (leader == leaders.end()) {
                     auto left = before;
-                    leader = std::find_if(leaders.begin(), leaders.end(), [&](const Birth& each) { return each.born + each.life > now && left-- == 0; });
+                    leader = std::find_if(leaders.begin(), leaders.end(), [&](const Birth& each) { return each.DiesAt() > now && left-- == 0; });
                 }
                 ++before;
                 if (leader == leaders.end()) continue;
                 birth.leader = static_cast<int>(leader - leaders.begin());
                 birth.born = leader->born;
                 birth.life = leader->life;
+                birth.ends = leader->ends;
             }
         }
 
@@ -1174,6 +1248,7 @@ namespace MatchLedger::Effects {
             // Known from here on, so that emitters which answer each other come to an end.
             made.known = true;
             made.births.clear();
+            made.meetings.clear();
             if (!Shows(instance.emitter, instance.scene.relation) || EndsNowhere(instance)) return made.births;
             if (instance.emitter.kind == Kind::Beam)
                 AddBeamBirths(instance, made.births);
@@ -1182,6 +1257,9 @@ namespace MatchLedger::Effects {
             for (const Emitter::Answered& answered : instance.emitter.answers)
                 AddAnswers(instance, answered, made.births);
             if (instance.emitter.follows >= 0) FollowLeaders(instance, made.births);
+            if (const auto* world = CollidesWith(instance))
+                for (Birth& birth : made.births)
+                    if (birth.leader < 0) MeetMap(instance, *world, birth);
             return made.births;
         }
 
@@ -1626,13 +1704,12 @@ namespace MatchLedger::Effects {
 
             const auto drawn = [&frame, &emitter] { return static_cast<std::uint32_t>(emitter.kind == Kind::Mesh ? frame.meshes.size() : emitter.kind == Kind::Ribbon ? frame.points.size() : frame.sprites.size()); };
             batch.first = drawn();
-            const ShotFlight::Collision* meets = CollidesWith(instance);
             const bool ordered = eye && emitter.kind == Kind::Sprite && emitter.order != Emitter::Order::Born;
             frame.placing.clear();
             for (const Birth& birth : BirthsOf(instance)) {
                 if (emitter.shareDrawn < 1 && !IsDrawn(emitter, birth)) continue;
                 auto particle = Evaluate(instance, birth, now, eye);
-                if (!particle || (meets && !Collide(instance, *meets, birth, now, *particle))) continue;
+                if (!particle) continue;
                 if (emitter.kind == Kind::Ribbon) {
                     const Vec3 up = emitter.spreads == Emitter::Spreads::ByEffect ? scene.At(birth.born).z : emitter.spreads == Emitter::Spreads::Upright ? Vec3{0, 0, 1} : Vec3{};
                     frame.points.push_back({particle->at, particle->size.x * scale.x, 0, particle->color, particle->dynamic, up});
