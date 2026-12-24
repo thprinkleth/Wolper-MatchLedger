@@ -2437,8 +2437,8 @@ namespace MatchLedger::Ui::Detail {
         }
 
         bool ActiveHarm(const EffectRecord& status) {
-            constexpr std::int32_t Buff = 1 << 24, Active = 1 << 25;
-            return !(status.extra & Buff) && (status.extra & Active);
+            constexpr std::int32_t Active = 1 << 25;
+            return !(status.extra & EffectFromFriend) && (status.extra & Active);
         }
 
         // The share left of a status that runs out. Extra counts up when it starts over, which its recorded end may have missed.
