@@ -87,6 +87,7 @@ namespace MatchLedger::EffectLook {
         std::vector<TextureSlot> textures;
         std::uint32_t samplers = 0; // Declared sampler slots.
         bool readsFrameDepth = false;
+        std::uint8_t sceneColorSlot = 0;             // Where it reads the picture behind it, 0 for nowhere.
         bool readsGlobals = false;                   // Constant buffer 2: the screen, depth, colour override and time.
         std::vector<std::array<float, 4>> constants; // Buffer 0 at age zero.
         std::vector<Moving> moving;

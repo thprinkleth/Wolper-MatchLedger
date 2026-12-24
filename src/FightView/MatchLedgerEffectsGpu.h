@@ -45,6 +45,9 @@ namespace MatchLedger::EffectsGpu {
         ID3D11ShaderResourceView* floatCopyView = nullptr;
         ID3D11RenderTargetView* frameDepthTarget = nullptr;
         ID3D11ShaderResourceView* frameDepth = nullptr;
+        // The picture as it was before, in one sample and read decoded, for the materials that read it; null leaves it grey.
+        ID3D11ShaderResourceView* sceneColor = nullptr;
+        bool overScene = false; // Drawn over the whole scene, whose depth is read and then cleared.
     };
 
     class Renderer {

@@ -222,6 +222,7 @@ Out main(In input) {
             const Shaders::MaterialMap* shaders = nullptr;
             Blend blend = Blend::Opaque;
             bool twoSided = false;
+            bool usesSceneColor = false, usesSceneDepth = false;
             // The base material's name, lowercase, when every object up to it was read and one has a compiled resource.
             std::string base;
             std::string chain; // The objects walked, for notes.
@@ -526,6 +527,8 @@ Out main(In input) {
                             if (!in || !in->maps) continue;
                             if (const auto map = in->maps->find(object->permutation); map != in->maps->end()) {
                                 result.shaders = &map->second;
+                                result.usesSceneColor = object->usesSceneColor;
+                                result.usesSceneDepth = object->usesSceneDepth;
                                 if (object->blendOverride >= 0) blend = BlendOfNumber(object->blendOverride);
                                 for (const std::int32_t index : object->uniformTextures)
                                     result.uniformTextures.push_back(At(*at.opened, index, true));
@@ -637,8 +640,13 @@ Out main(In input) {
                     bound2d |= 1u << texture.base;
                 }
                 Shading shading;
-                shading.readsFrameDepth = declared->textures2d == (bound2d | FrameDepthSlot) && !(bound2d & FrameDepthSlot);
-                if (bound2d != declared->textures2d && !shading.readsFrameDepth) return -1;
+                // What is behind it comes before its own textures: the depth, the colour, or the one and then the other.
+                const std::uint32_t behind = declared->textures2d & ~bound2d;
+                const bool both = behind == (FrameDepthSlot | FrameDepthSlot << 1) && resolved.usesSceneColor;
+                if (bound2d & ~declared->textures2d || (behind && behind != FrameDepthSlot && !both)) return -1;
+                const bool colorAlone = behind == FrameDepthSlot && resolved.usesSceneColor && !resolved.usesSceneDepth;
+                shading.readsFrameDepth = behind && !colorAlone;
+                shading.sceneColorSlot = both ? 2 : colorAlone ? 1 : 0;
                 for (std::size_t i = 1; i < declared->inputs.size(); ++i)
                     if (declared->inputs[i].reg == declared->inputs[i - 1].reg) return -1;
                 shading.readsGlobals = (declared->constantBuffers & GlobalsBuffer) != 0;

@@ -1350,10 +1350,7 @@ namespace MatchLedger::FightView {
             const bool focuses = camera.focus > 0 && camera.aperture > 0;
             const bool depthReused = foreground || drawsHands;
             if (focuses && depthReused) FocusBehind(camera, width, height);
-            if (foreground) {
-                context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH, 1, 0);
-                DrawEffects(camera, effects, width, height, EffectPass::Lens);
-            }
+            if (foreground) DrawEffects(camera, effects, width, height, EffectPass::Lens);
 
             StageProbe::Mark(context_.Get(), "hands");
             if (drawsHands) {
@@ -1890,6 +1887,7 @@ namespace MatchLedger::FightView {
 
             // The frame's eye is in the map's metres.
             const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
+            bool readsPicture = false;
             for (const auto& placement : effects) {
                 if (pass != (placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World)) continue;
                 const auto loaded = Effects::Read(placement.system);
@@ -1908,14 +1906,21 @@ namespace MatchLedger::FightView {
                         ambient[c] = light.harmonics[0][c] * SkyAverage + light.color[c] * MainShare;
                     for (std::size_t batch = before; batch < effectFrame_.batches.size(); ++batch)
                         effectFrame_.batches[batch].ambient = ambient;
+                    if (const auto& look = loaded.system->look; look && behind_) readsPicture = readsPicture || std::any_of(look->shadings.begin(), look->shadings.end(), [](const EffectLook::Shading& shading) { return shading.sceneColorSlot != 0; });
                 }
                 if (std::find(effectSystems_.begin(), effectSystems_.end(), loaded.system) == effectSystems_.end()) effectSystems_.push_back(loaded.system);
             }
             if (effectFrame_.batches.empty()) return;
             StageProbe::Mark(context_.Get(), "effects-draw");
             const EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height));
+            EffectsGpu::Targets targets = EffectsTargets(width, height);
+            targets.overScene = pass == EffectPass::Lens;
+            if (readsPicture) {
+                CopyPicture();
+                targets.sceneColor = behindLinearView_.Get();
+            }
             EffectsGpu::Renderer& renderer = EffectsRenderer();
-            renderer.Draw(effectFrame_, effectSystems_, view, EffectsTargets(width, height));
+            renderer.Draw(effectFrame_, effectSystems_, view, targets);
             modelDraws_ += renderer.DrawsLastTime();
             modelTriangles_ += renderer.QuadsLastTime() * 2;
         }

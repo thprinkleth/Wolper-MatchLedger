@@ -857,15 +857,19 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             claimedSamplers |= 1u << slot.sampler;
         }
 
-        // The one declared sampler no texture claims is the frame depth's, when the shader reads it.
+        // The declared samplers no texture claims are those of what is behind, when the shader reads it.
         for (std::uint32_t slot = 0; slot < SamplerSlots; ++slot) {
             if (!((own.samplers >> slot) & 1) || ((claimedSamplers >> slot) & 1)) continue;
-            ID3D11SamplerState* sampler = own.readsFrameDepth ? pointClamp_.Get() : samplers_[0].Get();
+            ID3D11SamplerState* sampler = own.readsFrameDepth || own.sceneColorSlot ? pointClamp_.Get() : samplers_[0].Get();
             context_->PSSetSamplers(slot, 1, &sampler);
         }
         if (own.readsFrameDepth) {
             ID3D11ShaderResourceView* depth = depthForFrame_ ? depthForFrame_ : farDepth_.Get();
             context_->PSSetShaderResources(1, 1, &depth);
+        }
+        if (own.sceneColorSlot) {
+            ID3D11ShaderResourceView* color = targets_ && targets_->sceneColor ? targets_->sceneColor : grey_.Get();
+            context_->PSSetShaderResources(own.sceneColorSlot, 1, &color);
         }
         if (own.readsGlobals) {
             if (seconds != globalsAge_) {
@@ -1205,6 +1209,11 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         if (floatCopy_) blended.encoded = blended.linear = targets.floatCopy;
         targets_ = &blended;
         boundTarget_ = -1;
+        const auto resolveDepth = [&] { return depthWanted && onScreen && ResolveFrameDepth(targets, within) ? targets.frameDepth : nullptr; };
+        if (targets.overScene) {
+            depthForFrame_ = resolveDepth();
+            context_->ClearDepthStencilView(targets.depth, D3D11_CLEAR_DEPTH, 1, 0);
+        }
         context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
         StageProbe::Mark(context_.Get(), "effects-blend");
@@ -1224,7 +1233,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
 
         // After the solid meshes, as the game's depth holds them: Betty's bag outline shows only where the scene behind its
         // shell is farther than the bag inside it.
-        if (depthWanted && onScreen && ResolveFrameDepth(targets, within)) depthForFrame_ = targets.frameDepth;
+        if (!targets.overScene) depthForFrame_ = resolveDepth();
         for (const Step& step : steps_) {
             const auto& batch = frame.batches[step.batch];
             switch (step.what) {
