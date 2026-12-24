@@ -974,7 +974,9 @@ namespace MatchLedger::Ui::Detail {
         }
         if (!HasObjective(s)) return top;
         const auto records = s.streams->Objective().View();
-        if (const auto* objective = LastAt(records, clock)) {
+        // A deathmatch's scores run down from the kills that win, and its recording begins before the game has sent them.
+        const auto scored = std::ranges::find_if(records, [](const ObjectiveRecord& record) { return !Playback::DeathmatchMode(record) || (record.teams[0].score > 0 && record.teams[1].score > 0); });
+        if (const auto* objective = LastAt(records, scored == records.end() ? clock : (std::max)(clock, scored->at))) {
             const auto payload = Playback::PayloadAt(records, clock);
             top.objective = Playback::WithTimersHeld(records, *objective);
             top.payload = payload ? payload->share : Playback::TrackShare(objective->payload);

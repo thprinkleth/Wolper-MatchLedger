@@ -516,6 +516,11 @@ namespace MatchLedger::Playback {
         return record.gameType == Payload || record.gameType == PayloadPractice;
     }
 
+    inline bool DeathmatchMode(const ObjectiveRecord& record) {
+        constexpr int TeamDeathmatch = 38;
+        return record.gameType == TeamDeathmatch;
+    }
+
     // From this phase on (EGameTimerState) the main timer runs down over the match; before it, until the match starts.
     constexpr std::uint8_t MatchRuns = 3;
 

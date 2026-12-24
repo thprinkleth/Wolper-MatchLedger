@@ -2287,7 +2287,6 @@ namespace MatchLedger::Ui::Detail {
 
         void TopCenterArt(const FightPicture& picture, const HudStage& stage) {
             using HudArt::Piece;
-            constexpr int TeamDeathmatch = 38; // TgObject.TG_GAME_TYPE.
             constexpr ImU32 Title = IM_COL32(164, 255, 250, 0xff);
             const TopBar& bar = picture.top;
             const ObjectiveRecord* objective = bar.objective ? &*bar.objective : nullptr;
@@ -2305,7 +2304,7 @@ namespace MatchLedger::Ui::Detail {
                 line(2, 24, pushes ? "PAYLOAD SPAWNING IN" : "MATCH STARTING IN");
                 line(22, 72, std::to_string(bar.setupSeconds));
             }
-            if (objective && objective->gameType == TeamDeathmatch) {
+            if (objective && Playback::DeathmatchMode(*objective)) {
                 KillsBoxes(stage, bar);
                 ClipText(clip, -148, 148, 5.8f, 14, HudAlign::Center, "TIME REMAINING", Title);
                 ClipText(clip, -48, 48, 27.1f, 32, HudAlign::Center, HudTime(Playback::SecondTimerLeft(*objective, clock), 60));
