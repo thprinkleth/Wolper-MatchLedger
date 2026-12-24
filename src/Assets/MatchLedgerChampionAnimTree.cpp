@@ -311,6 +311,24 @@ namespace MatchLedger::ChampionAssets::Detail {
             return {FirstClip(children[1].index).first, AlternateReset(node)};
         }
 
+        // What a node was saved blending away from, and the seconds its blend still takes: a new tree runs it out. Playing the
+        // node takes the stances under it on to their second.
+        std::pair<std::string, float> SavedBlend(int index) {
+            const auto* node = index >= 0 ? file_.At(index) : nullptr;
+            const float left = node ? NumberIn(Field(node->properties, "blendtimetogo"), 0) : 0;
+            if (left <= 0) return {};
+            const auto goal = NumbersIn<float>(Field(node->properties, "targetweight"));
+            int from = -1;
+            std::size_t each = 0;
+            file_.ForEachStruct(Field(node->properties, "children"), [&](const Members& child) {
+                if (NumberIn(Field(child, "weight"), 0) >= 1 && each < goal.size() && goal[each] <= 0) from = ExportIn(Field(child, "anim"));
+                ++each;
+            });
+            if (from < 0) return {};
+            const std::string second = SecondStance(from).first;
+            return {second.empty() ? FirstClip(from).first : second, left};
+        }
+
         // Whether the first stance transitioner under a node goes from its second stance to the first as it plays, which
         // changes the stance of every other in the tree with it: Bomb King throws with his right hand after each reload.
         bool GoesToFirstStance(int index) {
@@ -2735,7 +2753,9 @@ namespace MatchLedger::ChampionAssets::Detail {
                 slots.idleBreaks.try_emplace(reader.FirstClip(node).first, reader.Breaks(node));
             if (reload >= 0) reader.Reload(reload, slots.reload);
             if (hands && !nodes.empty()) {
-                reader.Reload(holderOf(ChampionMoves::TreeSlot::Retrieve).second, slots.draw);
+                const int draw = holderOf(ChampionMoves::TreeSlot::Retrieve).second;
+                reader.Reload(draw, slots.draw);
+                slots.drawnFrom = reader.SavedBlend(draw);
                 for (const OwnDrawRule& rule : OwnDrawRules) {
                     if (file.At(nodes.front())->className != rule.nodeClass) continue;
                     const auto [holder, child] = holderOf(rule.child);

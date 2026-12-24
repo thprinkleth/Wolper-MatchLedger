@@ -773,6 +773,9 @@ namespace MatchLedger::ChampionMoves {
         // with its share of a full charge, in the node's order. The same for the support device, as Imani's fire stance.
         std::vector<std::pair<float, std::string>> fireByCharge, supportByCharge;
         // What the support device's plays in a row show where its slot steps through stances (Koga's claws strike 01, 02,
+        // What a weapon just made blends out of as it is drawn, and over how long, as its tree was saved in the middle of
+        // that: Makoa's cannon comes up out of a swing of his ultimate's anchor. First person only.
+        std::pair<std::string, float> drawnFrom;
         // 03, then 01 again), each within supportStanceReset seconds of the one before. Empty for a slot that doesn't.
         std::vector<std::string> supportStances;
         float supportStanceReset = 0;
@@ -976,6 +979,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<std::pair<float, int>> fireByCharge, supportByCharge; // As TreeSlots's.
         std::vector<int> supportStances;                                  // As TreeSlots's.
         float supportStanceReset = 0;
+        std::pair<int, float> drawnFrom{-1, 0.0f}; // As TreeSlots's.
         // The seconds a full charge of the held weapon and of the support device take (property 1757 over the rate, 1758),
         // 0 for one that isn't charged. The model's loader fills them in.
         float chargeSeconds = 0, supportChargeSeconds = 0;

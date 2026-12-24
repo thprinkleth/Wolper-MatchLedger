@@ -615,6 +615,7 @@ namespace MatchLedger::ChampionMoves {
             plays.shots = ReadShots(clips, slots.shots);
             plays.reloads = ReadReload(clips, slots.reload);
             plays.draws = ReadReload(clips, slots.draw);
+            plays.drawnFrom = {find(slots.drawnFrom.first), slots.drawnFrom.second};
             for (const OwnDrawNames& draw : slots.ownDraws)
                 plays.ownDraws.push_back({draw.ability, draw.after, draw.play, ReadReload(clips, draw.clips)});
             plays.stance.idle = find(slots.stance.idle);

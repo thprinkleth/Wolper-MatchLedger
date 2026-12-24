@@ -100,6 +100,7 @@ namespace MatchLedger::FightPose {
         // When the camera last came back into the player's eyes, which raises the weapon anew, FLT_MAX for not lately. Only
         // what the hands need.
         float drawn = FLT_MAX;
+        bool newlyMade = false; // The weapon then is a new one, as after a mount or a death.
         // When they were killed, which ends every use of an ability. FLT_MAX for the living.
         float killedAt = FLT_MAX;
     };

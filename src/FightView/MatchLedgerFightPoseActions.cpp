@@ -617,6 +617,11 @@ namespace MatchLedger::FightPose {
             shown.blendIn = play.blendIn;
             shown.blendOut = play.blendOut;
             shown.weight = shown.WeightAt(clock);
+            if (doings.newlyMade && tree.drawnFrom.first >= 0) {
+                shown.shot = tree.drawnFrom.first;
+                shown.shotTime = clock - event.at;
+                shown.shotWeight = 1 - Blended(tree.drawnFrom.second, shown.shotTime);
+            }
             return shown;
         }
 

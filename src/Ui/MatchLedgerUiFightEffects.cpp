@@ -622,24 +622,29 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        float LastBackInEyes(const FightPose::Doings& doings, std::span<const HeldOut> heldOut, double moment);
+        struct Drawn {
+            float at = FLT_MAX;
+            bool newlyMade = false;
+        };
+
+        Drawn LastBackInEyes(const FightPose::Doings& doings, std::span<const HeldOut> heldOut, double moment, double lead);
 
         // When the weapon was last raised anew. One picture asks for the same moment several times.
-        float DrawnAt(const Snapshot& s, int id, const FightPose::Doings& doings, double clock) {
+        Drawn DrawnAt(const Snapshot& s, int id, const FightPose::Doings& doings, double clock) {
             struct Kept {
                 const Streams* streams = nullptr;
                 int id = 0;
                 double clock = 0;
-                float drawn = 0;
+                Drawn drawn;
             };
             static Kept kept;
             const PlayerStreams* streams = s.streams ? s.StreamsOf(id) : nullptr;
-            if (!streams) return FLT_MAX;
+            if (!streams) return {};
             if (kept.streams == s.streams.get() && kept.id == id && kept.clock == clock) return kept.drawn;
             const double lead = ActionsLead(s, id);
             std::vector<HeldOut> heldOut;
             AddForcedThirdPerson(*streams, static_cast<float>(clock - lead), static_cast<float>(lead), false, heldOut);
-            kept = {s.streams.get(), id, clock, LastBackInEyes(doings, heldOut, clock)};
+            kept = {s.streams.get(), id, clock, LastBackInEyes(doings, heldOut, clock, lead)};
             return kept.drawn;
         }
     } // namespace
@@ -650,7 +655,9 @@ namespace MatchLedger::Ui::Detail {
         doings.reloadLonger = 0.1f;
         // The server's 24 ticks a second, and what the recording's moments may be off.
         doings.stopsLater = 1.0f / 24 + 0.008f;
-        doings.drawn = DrawnAt(s, id, doings, clock);
+        const Drawn drawn = DrawnAt(s, id, doings, clock);
+        doings.drawn = drawn.at;
+        doings.newlyMade = drawn.newlyMade;
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;
@@ -745,24 +752,27 @@ namespace MatchLedger::Ui::Detail {
             return {};
         }
 
-        // When the camera last came back into a player's eyes by a moment, FLT_MAX for not within the time a weapon takes to
-        // raise. TgWeaponMeshActor shows the hands and raises the weapon once the camera is this near to them.
-        float LastBackInEyes(const FightPose::Doings& doings, std::span<const HeldOut> heldOut, double moment) {
+        // When the camera last came back into a player's eyes by a moment, also from their death, FLT_MAX for not within the
+        // time a weapon takes to raise. TgWeaponMeshActor shows the hands and raises the weapon once the camera is this near
+        // to them.
+        Drawn LastBackInEyes(const FightPose::Doings& doings, std::span<const HeldOut> heldOut, double moment, double lead) {
             // The shortest the camera stays out is longer than a step.
             constexpr double LongestDraw = 1.8, Step = 0.3, Settled = 0.001;
             constexpr float ShownFrom = 0.05f;
             const FightPose::Track track{doings.points};
-            const auto outside = [&](double at) { return AwayFromEyesAt(&track, doings, at, false, heldOut).why != Outside::No; };
-            if (outside(moment)) return FLT_MAX;
+            const auto dead = [&](double at) { return Playback::DeadAt(doings.states, static_cast<float>(at - lead)); };
+            const auto outside = [&](double at) { return dead(at) || AwayFromEyesAt(&track, doings, at, false, heldOut).why != Outside::No; };
+            if (outside(moment)) return {};
             double out = std::floor(moment / Step) * Step;
             for (; !outside(out); out -= Step)
-                if (out < moment - LongestDraw) return FLT_MAX;
+                if (out < moment - LongestDraw) return {};
             for (double in = (std::min)(out + Step, moment); in - out > Settled;) {
                 const double middle = (out + in) / 2;
                 (outside(middle) ? out : in) = middle;
             }
             const CameraOut left = CameraOutAt(&track, doings, out, false, heldOut);
-            return left.zoom > ShownFrom ? static_cast<float>(out) + (1 - ShownFrom / left.zoom) * left.back : static_cast<float>(out);
+            const float returns = left.zoom > ShownFrom ? (1 - ShownFrom / left.zoom) * left.back : 0;
+            return {static_cast<float>(out) + returns, left.why == Outside::Mount || dead(out)};
         }
 
     } // namespace

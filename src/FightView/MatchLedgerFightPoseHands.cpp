@@ -496,6 +496,7 @@ namespace MatchLedger::FightPose {
                 const Use& use = played->use;
                 const auto& slot = tree.abilities[static_cast<std::size_t>(ability)];
                 const Pace pace = PaceOf(doings, static_cast<std::uint8_t>(ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability)]), slot, played->started);
+                    if (const float from = (std::min)(draw.began + tree.drawnFrom.second, ends); draw.shot >= 0) plays.push_back({draw.shot, draw.began, 1, from, SecondsOf(clips, draw.shot), false, from});
                 const float lead = chain.start >= 0 ? pace.LengthOf(clips, chain.start) : 0;
                 // The lead-in plays out after a use that was over at once, as a punch's, unless a way out takes over.
                 const float leadEnds = chain.end >= 0 ? (std::min)(use.start + lead, use.end) : use.start + lead;
