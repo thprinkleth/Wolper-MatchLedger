@@ -108,10 +108,9 @@ namespace MatchLedger::ChampionAssets {
             ChampionLook::Fetch(call, MaterialPackage(mesh), materials, materialQuality);
         }
 
-        // onDemand for a model whose on-demand sections are drawn in an effect's see-through material.
         // loadedEarlier is ChampionLook::Read's, a path as the tool gives it or none.
-        ChampionModel::LookOf LookFrom(const Found& mesh, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool onDemand = false, const std::string& loadedEarlier = {}) {
-            return [path = MaterialPackage(mesh), earlier = std::filesystem::path(std::u8string(loadedEarlier.begin(), loadedEarlier.end())), sizing, materialQuality, skyLight, onDemand](std::span<const std::string> materials) { return ChampionLook::Read(path, materials, sizing, materialQuality, skyLight, onDemand, earlier); };
+        ChampionModel::LookOf LookFrom(const Found& mesh, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, const std::string& loadedEarlier = {}) {
+            return [path = MaterialPackage(mesh), earlier = std::filesystem::path(std::u8string(loadedEarlier.begin(), loadedEarlier.end())), sizing, materialQuality, skyLight](std::span<const std::string> materials) { return ChampionLook::Read(path, materials, sizing, materialQuality, skyLight, earlier); };
         }
 
         // The mesh file's own images are uncompressed, kept in memory beside the game's, and only drawn where the game's look
@@ -530,7 +529,7 @@ namespace MatchLedger::ChampionAssets {
                 const std::filesystem::path package(std::u8string(found->package.begin(), found->package.end()));
                 const std::string names[] = {material};
                 ChampionLook::Fetch(call, package, names, materialQuality);
-                look.look = ChampionLook::Read(package, names, sizing, materialQuality, skyLight, true);
+                look.look = ChampionLook::Read(package, names, sizing, materialQuality, skyLight);
                 const auto values = ChampionLook::ValuesOf(package, material);
                 // The parameter its colour is in, by the names the game's effect materials use for it, else any colour or glow.
                 std::vector<std::string> colorNames{"diffuseglow", "bodycolor", "glowcolor", "fresnel_color", "emissivecolor", "color"};
@@ -841,9 +840,9 @@ namespace MatchLedger::ChampionAssets {
                     const Quality::TextureSizing& imageSize = files.limits.textures;
                     const int quality = files.limits.materialQuality;
                     const bool skyLight = files.limits.skyLight;
-                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh), LookFrom(files.mesh, imageSize, quality, skyLight, false, files.matchBody)); });
+                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh), LookFrom(files.mesh, imageSize, quality, skyLight, files.matchBody)); });
                     try {
-                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(*files.weapon), LookFrom(*files.weapon, imageSize, quality, skyLight, false, files.matchWeapon)); });
+                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(*files.weapon), LookFrom(*files.weapon, imageSize, quality, skyLight, files.matchWeapon)); });
                     } catch (const std::exception&) {
                         files.weapon.reset();
                     }
@@ -2441,7 +2440,7 @@ namespace MatchLedger::ChampionAssets {
             std::shared_ptr<const Hands> BakeHands(HandFiles& files, unsigned generation, const Limits& limits) {
                 Hands& hands = *files.hands;
                 const auto bake = [&](const Found& mesh, std::vector<std::uint8_t>& file, const std::optional<ChampionModel::ShownOnDemand>& onDemand) {
-                    const auto read = [&] { return ChampionModel::BakeMesh(std::move(file), ChampionModel::MeshKind::Weapon, ShadingFrom(mesh), LookFrom(mesh, files.textures, files.materialQuality, files.skyLight, onDemand.has_value()), onDemand); };
+                    const auto read = [&] { return ChampionModel::BakeMesh(std::move(file), ChampionModel::MeshKind::Weapon, ShadingFrom(mesh), LookFrom(mesh, files.textures, files.materialQuality, files.skyLight), onDemand); };
                     return onDemand ? read() : Shared(handBodies_, mesh, generation, HandBodyKept(mesh, limits), files.steady, read);
                 };
                 hands.arms = bake(files.arms ? *files.arms : files.held, files.armsFile, files.arms ? std::nullopt : files.onDemand);

@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
+#include "Assets/MatchLedgerChampionLook.h"
 #include "Support/MatchLedgerGlb.h"
 #include "Support/MatchLedgerMath.h"
 
@@ -228,6 +229,37 @@ namespace MatchLedger::ChampionModel {
             return WithSmallerCopies(std::move(top));
         }
 
+        // Into the order Body keeps its sections in, with look following. A solid one with no colour of its own goes.
+        void ArrangeSections(Body& body, ChampionLook::Look* look) {
+            const std::vector<Section> sections = std::exchange(body.sections, {});
+            const std::vector<std::uint32_t> indices = std::exchange(body.indices, {});
+            std::vector<ChampionLook::Material> materials;
+            enum Layer {
+                Solid,
+                SeeThrough,
+                OnDemand
+            };
+            const auto addLayer = [&](Layer wanted) {
+                for (std::size_t at = 0; at < sections.size(); ++at) {
+                    Section section = sections[at];
+                    section.seeThrough = look && look->materials[at].pixelShader >= 0 && look->materials[at].blend >= ChampionLook::Blend::Translucent;
+                    const Layer layer = section.onDemand ? OnDemand : section.seeThrough ? SeeThrough : Solid;
+                    if (layer != wanted || (layer == Solid && section.image < 0)) continue;
+                    const auto first = indices.begin() + section.firstIndex;
+                    section.firstIndex = static_cast<std::uint32_t>(body.indices.size());
+                    body.indices.insert(body.indices.end(), first, first + section.indexCount);
+                    body.sections.push_back(section);
+                    if (look) materials.push_back(std::move(look->materials[at]));
+                }
+                return static_cast<std::uint32_t>(body.indices.size());
+            };
+
+            body.solidIndices = addLayer(Solid);
+            body.steadyIndices = addLayer(SeeThrough);
+            addLayer(OnDemand);
+            if (look) look->materials = std::move(materials);
+        }
+
         // The files carry no tangents. Each vertex takes the image's directions across the triangles drawn with it.
         void AddTangents(Body& body) {
             std::vector<std::array<float, 6>> sums(body.vertices.size());
@@ -323,21 +355,18 @@ namespace MatchLedger::ChampionModel {
             }
 
             // Not what a player looks like to others: first-person props held out of the way until an
-            // ability shows them, like Viktor's binoculars, and effects with no colour of their own.
-            // A weapon's third-person mesh is itself made of materials named for first person.
+            // ability shows them, like Viktor's binoculars. A weapon's third-person mesh is itself made of
+            // materials named for first person.
             const int material = primitive.value("material", -1);
             const std::string name = material >= 0 ? root.at("materials").at(material).value("name", std::string()) : std::string();
             if (kind == MeshKind::Body && name.ends_with("_1p")) return;
             const std::string* demandedIn = nullptr;
             if (onDemand)
                 if (const auto found = onDemand->drawnIn.find(material); found != onDemand->drawnIn.end()) demandedIn = &found->second;
-            const bool shownOnDemand = demandedIn != nullptr;
             Section section;
             section.image = images.Of(material);
-            // An on-demand slot's own material shows nothing; the game's look of the one it is drawn in does.
-            if (section.image < 0 && !shownOnDemand) return;
-            section.onDemand = shownOnDemand;
-            const std::string& drawnIn = shownOnDemand ? *demandedIn : name;
+            section.onDemand = demandedIn != nullptr;
+            const std::string& drawnIn = demandedIn ? *demandedIn : name;
             auto lit = litOf.find(material);
             if (lit == litOf.end()) {
                 Section made;
@@ -397,16 +426,13 @@ namespace MatchLedger::ChampionModel {
             body->sections.push_back(section);
             sectionMaterials.push_back(drawnIn);
         };
-        const auto& primitives = root.at("meshes").at(0).at("primitives");
-        const auto onDemandOf = [&](const Json& primitive) { return onDemand && onDemand->drawnIn.contains(primitive.value("material", -1)); };
-        for (const auto& primitive : primitives)
-            if (!onDemandOf(primitive)) add(primitive);
-        body->steadyIndices = static_cast<std::uint32_t>(body->indices.size());
-        for (const auto& primitive : primitives)
-            if (onDemandOf(primitive)) add(primitive);
+        for (const auto& primitive : root.at("meshes").at(0).at("primitives"))
+            add(primitive);
+        const std::shared_ptr<ChampionLook::Look> look = lookOf ? lookOf(sectionMaterials) : nullptr;
+        ArrangeSections(*body, look.get());
+        body->look = look;
         if (body->sections.empty()) throw std::runtime_error("empty");
         AddTangents(*body);
-        if (lookOf) body->look = lookOf(sectionMaterials);
 
         for (const std::uint32_t index : body->indices)
             for (int slot = 0; slot < 4; ++slot)

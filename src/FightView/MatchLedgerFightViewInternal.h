@@ -482,8 +482,9 @@ namespace MatchLedger::FightView::Detail {
         void BindModel(const GpuBody& gpu, ID3D11Buffer* instances);
         void DrawCapsules();
         void DrawRings();
-        void DrawWhole(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance);
-        void DrawWholeActor(const PosedActor& posed, UINT own);
+        // solidOnly leaves out the see-through sections, which cast no shadow and have no outline.
+        void DrawWhole(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, bool solidOnly = false);
+        void DrawWholeActor(const PosedActor& posed, UINT own, bool solidOnly = false);
         void DrawOutlines();
         void GatherOutlined();
         bool EnsureOutlineGlow();
@@ -492,9 +493,10 @@ namespace MatchLedger::FightView::Detail {
         D3D11_RECT GlowRect(Float3 center, float radius) const;
         void AddGlowRect(D3D11_RECT rect);
         void DrawSections(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light* gameLight, std::span<const ChampionLook::Setting> settings = {}, ID3D11RasterizerState* solidRaster = nullptr);
-        // A body's on-demand sections (ChampionModel::ShownOnDemand) in their game looks, over what is drawn; the back faces
-        // only of a two-sided material, as the game culls them.
-        void DrawOnDemand(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);
+        // A body's see-through sections, and with onDemand its on-demand ones (ChampionModel::ShownOnDemand), in their game
+        // looks over what is drawn; the back faces only of a two-sided material, as the game culls them.
+        void DrawSeeThrough(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings, bool onDemand = false);
+        void DrawSeeThroughActors(std::span<const Actor> actors, std::span<const PointLight> lights);
         // How a game material's look blends over the picture.
         ID3D11BlendState* GameBlend(ChampionLook::Blend blend) const;
         void BindGameSection(const GameSection& game, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);

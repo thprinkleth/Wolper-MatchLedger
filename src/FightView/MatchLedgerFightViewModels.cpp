@@ -395,19 +395,19 @@ namespace MatchLedger::FightView::Detail {
         drawRun();
     }
 
-    void Renderer::DrawWhole(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance) {
+    void Renderer::DrawWhole(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, bool solidOnly) {
         BindModel(gpu, instances);
-        const auto indexCount = static_cast<UINT>(gpu.body->steadyIndices);
+        const auto indexCount = static_cast<UINT>(solidOnly ? gpu.body->solidIndices : gpu.body->steadyIndices);
         context_->DrawIndexedInstanced(indexCount, 1, 0, 0, instance);
         modelDraws_ += 1;
         modelTriangles_ += indexCount / 3;
     }
 
-    void Renderer::DrawWholeActor(const PosedActor& posed, UINT own) {
+    void Renderer::DrawWholeActor(const PosedActor& posed, UINT own, bool solidOnly) {
         const auto firstWeapon = static_cast<UINT>(modelInstances_.size());
-        if (!posed.riderHidden) DrawWhole(*posed.gpu, instances_.Get(), own);
-        if (posed.weaponGpu) DrawWhole(*posed.weaponGpu, instances_.Get(), firstWeapon + posed.weaponInstance);
-        if (posed.mountGpu) DrawWhole(*posed.mountGpu, instances_.Get(), firstWeapon + posed.mountInstance);
+        if (!posed.riderHidden) DrawWhole(*posed.gpu, instances_.Get(), own, solidOnly);
+        if (posed.weaponGpu) DrawWhole(*posed.weaponGpu, instances_.Get(), firstWeapon + posed.weaponInstance, solidOnly);
+        if (posed.mountGpu) DrawWhole(*posed.mountGpu, instances_.Get(), firstWeapon + posed.mountInstance, solidOnly);
     }
 
     void Renderer::GatherOutlined() {
@@ -474,7 +474,7 @@ namespace MatchLedger::FightView::Detail {
             context_->IASetInputLayout(thing.actor ? skinLayout_.Get() : propLayout_.Get());
             context_->VSSetShader(thing.actor ? skinMarkVs_.Get() : propVs_.Get(), nullptr, 0);
             if (thing.actor) {
-                DrawWholeActor(*thing.actor, thing.instance);
+                DrawWholeActor(*thing.actor, thing.instance, true);
             } else {
                 DrawPieceSections(*thing.piece, thing.instance, false);
             }
@@ -588,8 +588,10 @@ namespace MatchLedger::FightView::Detail {
         bool gameBound = false;
         for (std::size_t at = 0; at < mesh.sections.size(); ++at) {
             const auto& section = mesh.sections[at];
-            if (section.onDemand) continue;
-            const GameSection* game = gameLight && at < gpu.game.size() && gpu.game[at] ? &*gpu.game[at] : nullptr;
+            const bool hasGame = at < gpu.game.size() && gpu.game[at];
+            // Without the game's shading, a see-through section shows as a solid one if it has an image.
+            if (section.onDemand || (section.seeThrough && (hasGame || section.image < 0))) continue;
+            const GameSection* game = gameLight && hasGame ? &*gpu.game[at] : nullptr;
             const bool cutout = section.image >= 0 && mesh.images[section.image].cutout;
             if (solidRaster) context_->RSSetState(cutout ? raster_.Get() : solidRaster);
             if (game) {
@@ -689,6 +691,7 @@ namespace MatchLedger::FightView::Detail {
         }
 
         FinishModels();
+        DrawSeeThroughActors(actors, lights);
         DrawOverlays(actors, lights);
         if (std::none_of(posed_.begin(), posed_.end(), [&](const PosedActor& posed) { return posed.gpu && stealthed(posed); })) return;
         BeginStealth();
@@ -766,10 +769,35 @@ namespace MatchLedger::FightView::Detail {
         return blend == Blend::Translucent ? blend_.Get() : blend == Blend::Modulate ? modulateBlend_.Get() : blend <= Blend::Masked ? nullptr : addBlend_.Get();
     }
 
-    void Renderer::DrawOnDemand(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings) {
+    void Renderer::DrawSeeThroughActors(std::span<const Actor> actors, std::span<const PointLight> lights) {
+        const auto shows = [](const GpuBody* gpu) { return gpu && gpu->body->solidIndices < gpu->body->steadyIndices; };
+        const auto firstWeapon = static_cast<UINT>(modelInstances_.size());
+        UINT instance = 0;
+        for (std::size_t i = 0; i < posed_.size(); ++i) {
+            const PosedActor& posed = posed_[i];
+            if (!posed.gpu) continue;
+            const UINT own = instance++;
+            if (behindView_ && posed.stealth.look != StealthLook::None) continue;
+            const bool ownShow = !posed.Overlaid() && !posed.riderHidden && (shows(posed.gpu) || shows(posed.weaponGpu));
+            if (!ownShow && !shows(posed.mountGpu)) continue;
+            const Float3 at = ToMap(actors[i].where);
+            WriteModelLight(actorLights_[i], Glow{}, at, lights);
+            const MapLight::Light light = WithPointLights(actorLights_[i], at, lights);
+            if (ownShow) {
+                DrawSeeThrough(*posed.gpu, instances_.Get(), own, light, actors[i].settings.body);
+                if (posed.weaponGpu) DrawSeeThrough(*posed.weaponGpu, instances_.Get(), firstWeapon + posed.weaponInstance, light, actors[i].settings.weapon);
+            }
+            if (posed.mountGpu) DrawSeeThrough(*posed.mountGpu, instances_.Get(), firstWeapon + posed.mountInstance, light, {});
+        }
+    }
+
+    void Renderer::DrawSeeThrough(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings, bool onDemand) {
         const auto& mesh = *gpu.body;
-        if (mesh.steadyIndices == mesh.indices.size()) return;
-        const auto drawable = [&](std::size_t at) { return mesh.sections[at].onDemand && at < gpu.game.size() && gpu.game[at] && (!gpu.game[at]->material->readsSceneColor || behind_); };
+        if (mesh.solidIndices == (onDemand ? mesh.indices.size() : mesh.steadyIndices)) return;
+        const auto drawable = [&](std::size_t at) {
+            const ChampionModel::Section& section = mesh.sections[at];
+            return (section.onDemand ? onDemand : section.seeThrough) && at < gpu.game.size() && gpu.game[at] && (!gpu.game[at]->material->readsSceneColor || behind_);
+        };
         bool readsPicture = false;
         for (std::size_t at = 0; at < mesh.sections.size(); ++at)
             readsPicture = readsPicture || (drawable(at) && gpu.game[at]->material->readsSceneColor);
@@ -917,7 +945,7 @@ namespace MatchLedger::FightView::Detail {
             }
             context_->RSSetViewports(1, &caster.tile);
             context_->UpdateSubresource(casterConstants_.Get(), 0, nullptr, &caster.constants, 0, 0);
-            DrawWholeActor(posed, own);
+            DrawWholeActor(posed, own, true);
             casters_.push_back(caster);
         }
         if (casters_.empty()) return;
@@ -1038,9 +1066,9 @@ namespace MatchLedger::FightView::Detail {
         if (!armsStealthed && !overlaid) DrawSections(*arms, handInstances_.Get(), 0, game, hands.settings.body, handsRaster_.Get());
         if (weapon && !weaponStealthed && !overlaid) DrawSections(*weapon, handInstances_.Get(), 1, game, hands.settings.weapon, handsRaster_.Get());
         FinishModels();
-        if (hands.showOnDemand && !armsStealthed && !overlaid) {
-            DrawOnDemand(*arms, handInstances_.Get(), 0, gameLight, hands.settings.body);
-            if (weapon) DrawOnDemand(*weapon, handInstances_.Get(), 1, gameLight, hands.settings.weapon);
+        if (!armsStealthed && !overlaid) {
+            DrawSeeThrough(*arms, handInstances_.Get(), 0, gameLight, hands.settings.body, hands.showOnDemand);
+            if (weapon) DrawSeeThrough(*weapon, handInstances_.Get(), 1, gameLight, hands.settings.weapon, hands.showOnDemand);
             context_->VSSetShaderResources(1, 1, handRowsView_.GetAddressOf());
         }
         if (overlaid) {

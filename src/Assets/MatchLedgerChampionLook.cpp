@@ -251,7 +251,7 @@ Out main(In input) {
         class Loader {
         public:
             // Without the shaders, only what is imported can be asked.
-            Loader(const std::filesystem::path& path, const Quality::TextureSizing& sizing, int materialQuality, Look& look, bool withShaders = true, bool seeThroughToo = false, bool skyLight = false, const std::filesystem::path& loadedEarlier = {}) : sizing_(sizing), materialQuality_(materialQuality), seeThroughToo_(seeThroughToo), skyLight_(skyLight), look_(look) {
+            Loader(const std::filesystem::path& path, const Quality::TextureSizing& sizing, int materialQuality, Look& look, bool withShaders = true, bool skyLight = false, const std::filesystem::path& loadedEarlier = {}) : sizing_(sizing), materialQuality_(materialQuality), skyLight_(skyLight), look_(look) {
                 if (!package_.Open(path)) throw std::runtime_error("its package could not be opened");
                 if ((package_.version & 0xFFFF) != PackageVersion) throw std::runtime_error("the game's files have changed");
                 packageName_ = Lower(GameFiles::Utf8(path.stem()));
@@ -318,13 +318,11 @@ Out main(In input) {
                 for (std::size_t m = 0; m < materials.size(); ++m) {
                     const int start = MaterialByPath(materials[m]);
                     const Resolved* resolved = start >= 0 ? &Resolve(start) : nullptr;
-                    if (!resolved || !resolved->reason.empty()) continue;
-                    if (resolved->blend >= Blend::Translucent && !seeThroughToo_) continue;
-                    if (!resolved->shaders->table) continue;
+                    if (!resolved || !resolved->reason.empty() || !resolved->shaders->table) continue;
                     const auto& sky = resolved->shaders->skinnedSkyShader;
                     const auto& lit = skyLight_ && sky ? sky : resolved->shaders->skinnedShader;
                     const auto& unlit = resolved->shaders->unlitSkinnedShader;
-                    if (!lit && !(seeThroughToo_ && unlit)) continue;
+                    if (!lit && !unlit) continue;
                     pending[m] = {resolved, lit ? &*lit : &*unlit};
                     wanted.push_back(pending[m].shader->guid);
                 }
@@ -336,8 +334,7 @@ Out main(In input) {
                 for (std::size_t m = 0; m < materials.size(); ++m) {
                     if (!pending[m].shader) continue;
                     Material material;
-                    if (!Bind(*pending[m].resolved, *pending[m].shader, code, material, pixelIndex, vertexIndex).empty()) continue;
-                    look_.materials[m] = std::move(material);
+                    if (Bind(*pending[m].resolved, *pending[m].shader, code, material, pixelIndex, vertexIndex).empty()) look_.materials[m] = std::move(material);
                 }
             }
 
@@ -629,7 +626,6 @@ Out main(In input) {
             std::unordered_map<std::string, int> earlierTextures_; // By lowercase path; empty with no earlier package.
             Quality::TextureSizing sizing_;
             int materialQuality_ = 0;
-            bool seeThroughToo_ = false;
             bool skyLight_ = false;
             Look& look_;
             Shaders::MaterialMaps maps_;
@@ -718,11 +714,11 @@ Out main(In input) {
         }
     }
 
-    std::shared_ptr<const Look> Read(const std::filesystem::path& package, std::span<const std::string> materials, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool seeThroughToo, const std::filesystem::path& loadedEarlier) {
+    std::shared_ptr<Look> Read(const std::filesystem::path& package, std::span<const std::string> materials, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, const std::filesystem::path& loadedEarlier) {
         auto look = std::make_shared<Look>();
         look->materials.resize(materials.size());
         try {
-            Loader(package, sizing, materialQuality, *look, true, seeThroughToo, skyLight, loadedEarlier).ReadAll(materials);
+            Loader(package, sizing, materialQuality, *look, true, skyLight, loadedEarlier).ReadAll(materials);
         } catch (const std::exception&) {
             *look = {};
             look->materials.resize(materials.size());

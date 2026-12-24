@@ -44,7 +44,8 @@ int main(int argc, char** argv) {
         for (const bool mesh : {false, true})
             EffectLook::VertexShaderFor(one, mesh);
         for (const bool lit : {false, true})
-            ChampionLook::VertexShaderFor(one, lit);
+            for (const bool seeThrough : {false, true})
+                ChampionLook::VertexShaderFor(one, lit, seeThrough);
     }
     return D3D11Web::WriteShaderRequests(argv[1]) ? 0 : 1;
 }

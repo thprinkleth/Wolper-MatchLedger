@@ -61,7 +61,8 @@ namespace MatchLedger::ChampionModel {
         // two powers to use in the alpha, and its masks for metal, glow, rim and skin in that order.
         int normal = -1, specular = -1, masks = -1;
         Shading shading;
-        bool onDemand = false; // As ShownOnDemand: drawn only while the picture asks for it.
+        bool seeThrough = false; // In a see-through material, which only the game's look of it shows.
+        bool onDemand = false;   // As ShownOnDemand: drawn only while the picture asks for it.
     };
 
     // A joint's matrix in the order the vertex shader reads it.
@@ -93,8 +94,8 @@ namespace MatchLedger::ChampionModel {
     struct Body : JointTree {
         std::vector<Vertex> vertices;
         std::vector<std::uint32_t> indices;
-        // The indices of every section but the on-demand ones, which come after them.
-        std::uint32_t steadyIndices = 0;
+        // The solid sections come first, then the see-through ones, up to steadyIndices, then the on-demand ones.
+        std::uint32_t solidIndices = 0, steadyIndices = 0;
         std::vector<Section> sections;
         std::vector<Image> images;
         std::vector<JointRows> inverseBind;
@@ -106,7 +107,7 @@ namespace MatchLedger::ChampionModel {
     template<typename Archive, typename Self>
         requires std::same_as<std::remove_const_t<Self>, Body>
     void BlobFields(Archive& archive, Self& body) {
-        archive(body.parents, body.ends, body.joints, body.vertices, body.indices, body.steadyIndices, body.sections, body.images, body.inverseBind, body.look);
+        archive(body.parents, body.ends, body.joints, body.vertices, body.indices, body.solidIndices, body.steadyIndices, body.sections, body.images, body.inverseBind, body.look);
     }
 
     // Rotations and translations as 16-bit fixed point, since a float's reach is wasted on them.
@@ -332,7 +333,7 @@ namespace MatchLedger::ChampionModel {
     // A material's values by the name the file gives it, which is its path in the game's package.
     using ShadingOf = std::function<Shading(const std::string& material)>;
     // The game's shading for every section, given each one's material by that name.
-    using LookOf = std::function<std::shared_ptr<const ChampionLook::Look>(std::span<const std::string> sectionMaterials)>;
+    using LookOf = std::function<std::shared_ptr<ChampionLook::Look>(std::span<const std::string> sectionMaterials)>;
     // Material slots whose sections the game draws only now and then, invisible otherwise: Androxus's revolver's dragon, which
     // Accursed Arm forms either in slot 2, set to its effect's material, or in a skin's own dragon slot (TgDeviceForm_AccursedArm).
     struct ShownOnDemand {

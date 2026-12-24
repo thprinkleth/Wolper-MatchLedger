@@ -109,11 +109,9 @@ namespace MatchLedger::ChampionLook {
     // the material quality (PackageObjects::ReadMaterial's), which Fetch must have been given too, lit by a sky light where
     // skyLight and the material has that shader.
     // Never null: a package that can't be read gives every material a reason instead. Needs COM on the calling thread.
-    // A see-through material gets a reason too, unless seeThroughToo: an effect's material laid over a model, as Mal'Damba's
-    // Slither, which its draw blends by Material::blend. loadedEarlier is a package the game has loaded before this one, as
-    // a match's is before its lobby model's: an image it holds under the same path is the one the game goes on showing, and
-    // the one read.
-    std::shared_ptr<const Look> Read(const std::filesystem::path& package, std::span<const std::string> materials, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool seeThroughToo = false, const std::filesystem::path& loadedEarlier = {});
+    // loadedEarlier is a package the game has loaded before this one, as a match's is before its lobby model's: an image it
+    // holds under the same path is the one the game goes on showing, and the one read.
+    std::shared_ptr<Look> Read(const std::filesystem::path& package, std::span<const std::string> materials, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, const std::filesystem::path& loadedEarlier = {});
     // A material's parameter values through its whole parent chain, nearest first, whether or not it has shaders. Empty for
     // one the package doesn't hold.
     GameShaders::ParameterValues ValuesOf(const std::filesystem::path& package, const std::string& material);
