@@ -1616,6 +1616,12 @@ namespace MatchLedger::ChampionAssets {
                 };
                 const std::string& pawnName = nameOf(IntOf(bot, "PAWN_CLASS_RES_ID"));
                 const std::string pawnClass = Lower(pawnName.substr(pawnName.rfind('.') + 1));
+                // The held weapon's Fire group plays as a device starts, for Tyra's grenade and Torvald's ultimate alone as it
+                // shoots (TgWeaponMeshActor.m_PlayFireEffectsOn).
+                const auto weaponFires = [&pawnClass](int slot) {
+                    const bool waits = (pawnClass == "tgpawn_tyra" && slot == SlotValues[0]) || (pawnClass == "tgpawn_gauntlet" && slot == SlotValues[3]);
+                    return waits ? AbilityEffect::When::Fire : AbilityEffect::When::Start;
+                };
                 std::vector<int> assemblies = {IntOf(bot, "CORE_ASM_ID"), IntOf(bot, "BODY_ASM_ID")};
                 const auto swaps = SkinEffectSwaps(call, look);
                 std::size_t weaponAt = SIZE_MAX; // In assemblies.
@@ -1750,11 +1756,11 @@ namespace MatchLedger::ChampionAssets {
                         // The groups TgDeviceForm plays for the device's slot itself, then those its own script names. StartFire
                         // and StopFire play on the body and the device's own mesh, never on the held weapon's
                         // (TgDeviceForm.ActivateFxGroup).
-                        const auto whenOf = [&](int slot, const ScriptedGroupSets& script) -> std::optional<AbilityEffect::When> {
+                        const auto whenOf = [&](int slot, const ScriptedGroupSets& script, AbilityEffect::When fires) -> std::optional<AbilityEffect::When> {
                             if (rowSlot == slot) {
                                 if (group == "whilefiring" || group == "fireloop") return AbilityEffect::When::While;
                                 if (group == "buildup" || (group == "startfire" && which != weaponAt)) return AbilityEffect::When::Start;
-                                if (group == "fire") return AbilityEffect::When::Fire;
+                                if (group == "fire") return fires;
                                 if (group == "stopfire" && which != weaponAt) return AbilityEffect::When::Stop;
                             }
                             if (rowSlot != 0 && rowSlot != slot) return std::nullopt;
@@ -1781,9 +1787,9 @@ namespace MatchLedger::ChampionAssets {
                         };
 
                         for (const auto& support : supportForms)
-                            if (const auto when = whenOf(support.slot, support.scripted)) addFired(found.support[support.equip].effects, *when);
+                            if (const auto when = whenOf(support.slot, support.scripted, AbilityEffect::When::Fire)) addFired(found.support[support.equip].effects, *when);
                         for (std::size_t ability = 0; ability < SlotValues.size(); ++ability) {
-                            auto when = whenOf(SlotValues[ability], scripted[ability]);
+                            auto when = whenOf(SlotValues[ability], scripted[ability], which == weaponAt ? weaponFires(SlotValues[ability]) : AbilityEffect::When::Fire);
                             if (!when && rowSlot == 0 && forms[ability] == "tgdeviceform_corvusdagger" && group == "corvusteleport_beam") when = AbilityEffect::When::Teleport;
                             // Imani's board and the frost from her hands: the core's Generic3, which Frostfire Glide turns on in
                             // native code (no script does; TgPawn_Imani.OnRespawn turns it off).
@@ -1815,7 +1821,7 @@ namespace MatchLedger::ChampionAssets {
                             when = When::While;
                             ofShots = Effects::Role::Loop;
                         } else if (rowSlot == slot && group == "fire") {
-                            when = When::Fire;
+                            when = weaponFires(slot);
                             ofShots = Effects::Role::Muzzle;
                         } else if (rowSlot == slot && group == "buildup") {
                             when = When::Start;
