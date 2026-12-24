@@ -703,7 +703,9 @@ namespace MatchLedger::ChampionAssets {
             Fire,
             // From the device's first fire until the use ends: Imani's flame cannon, on in Fire and off in StopFire
             // (TgDeviceForm_ImaniRMB2.SetFireloopState), not through the 0.5 s her hands take to come up.
-            Firing
+            Firing,
+            // While a charge is held full: the fire in Imani's hands. Support devices only.
+            Full
         };
 
         Effects::Placed placed;
@@ -738,6 +740,7 @@ namespace MatchLedger::ChampionAssets {
         int device = 0;
         std::vector<AbilityEffect> effects;
         std::vector<HandAbilityEffect> firstPerson; // On the first-person held model, as AbilityEffects::firstPerson.
+        float chargeSeconds = 0;                    // How long it takes to charge fully, 0 for one that isn't charged.
         // By fire mode, in engine units: how far its beams reach along the aim, as Nyx's chains do (r_fChainRange).
         std::vector<float> ranges;
     };

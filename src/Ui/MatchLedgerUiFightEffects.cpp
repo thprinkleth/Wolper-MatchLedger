@@ -1744,6 +1744,29 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
+    std::optional<EffectSpan> SpanOf(ChampionAssets::AbilityEffect::When when, const FightPose::SupportUse& use, float fullCharge, float clock) {
+        using When = ChampionAssets::AbilityEffect::When;
+        const auto between = [](float from, float until) { return EffectSpan{from, until == FLT_MAX ? UntilItGoes : until - from}; };
+        const float held = (std::min)(use.fired, use.end);
+        const float full = use.latestStart + fullCharge;
+        switch (when) {
+            case When::While:
+                return between(use.start, use.end);
+            case When::Charge:
+                return between(use.latestStart, held);
+            case When::Full:
+                return full <= (std::min)(clock, held) ? std::optional(between(full, held)) : std::nullopt;
+            case When::Firing:
+                return use.firstFire < FLT_MAX ? std::optional(between(use.firstFire, use.end)) : std::nullopt;
+            case When::Fire:
+                return use.lastFire >= 0 ? std::optional(EffectSpan{use.lastFire}) : std::nullopt;
+            case When::Stop:
+                return use.end <= clock ? std::optional(EffectSpan{use.end}) : std::nullopt;
+            default:
+                return EffectSpan{use.latestStart};
+        }
+    }
+
     void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded) {
         // A frame comes every half second, so frames further apart than this aren't one stretch of a moving deployable.
         constexpr float LongestStep = 0.75f, EndsBeforeFrame = 0.25f, BubbleRadius = 95, BubbleOverHead = 1.3f;
@@ -2733,26 +2756,9 @@ namespace MatchLedger::Ui::Detail {
                 const auto use = support.effects.empty() ? std::nullopt : FightPose::SupportUseOf(doings, entry.first, acting);
                 if (!use) continue;
                 for (std::size_t each = 0; each < support.effects.size(); ++each) {
-                    using When = ChampionAssets::AbilityEffect::When;
                     const auto& effect = support.effects[each];
-                    float since = use->latestStart, activeFor = Effects::PlaysOut;
-                    if (effect.when == When::While) {
-                        since = use->start;
-                        activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - use->start;
-                    } else if (effect.when == When::Charge) {
-                        const float until = (std::min)(use->fired, use->end);
-                        activeFor = until == FLT_MAX ? UntilItGoes : until - since;
-                    } else if (effect.when == When::Firing) {
-                        if (use->firstFire == FLT_MAX) continue;
-                        since = use->firstFire;
-                        activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - since;
-                    } else if (effect.when == When::Fire) {
-                        if (use->lastFire < 0) continue;
-                        since = use->lastFire;
-                    } else if (effect.when == When::Stop) {
-                        if (use->end == FLT_MAX || acting < use->end) continue;
-                        since = use->end;
-                    }
+                    const auto span = SpanOf(effect.when, *use, support.chargeSeconds, acting);
+                    if (!span) continue;
                     // Nyx's chains go the mode's range along where she aimed as she fired, from where she stood
                     // (TgDeviceForm_NyxMovementSubdevice.Fire).
                     const auto aimedEnd = [&](const Effects::Vec3&) -> std::optional<Effects::Vec3> {
@@ -2762,8 +2768,8 @@ namespace MatchLedger::Ui::Detail {
                         const auto aim = Facing(fired->yaw, fired->pitch);
                         return Effects::Vec3{static_cast<float>(fired->at.x) + aim.x * range, static_cast<float>(fired->at.y) + aim.y * range, static_cast<float>(fired->at.z) + aim.z * range};
                     };
-                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(since * 1000) ^ static_cast<std::uint32_t>(0x6000 + entry.first * 16 + each);
-                    placeEffect(effect, acting - since, activeFor, seed, std::nullopt, aimedEnd);
+                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span->since * 1000) ^ static_cast<std::uint32_t>(0x6000 + entry.first * 16 + each);
+                    placeEffect(effect, acting - span->since, span->activeFor, seed, std::nullopt, aimedEnd);
                 }
             }
 

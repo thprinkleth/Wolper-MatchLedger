@@ -59,6 +59,9 @@ namespace MatchLedger::FightPose {
 
             // Ring codes: a device form's PlayToggleTransitionAnimations to on and to off, and its Generic1.
             constexpr std::uint8_t ToggleOn = 0x56, ToggleOff = 0x57, Generic1 = 0x50;
+            // The longest use of a device looked for: Imanis hold a full shot for up to half a minute, with no event between.
+            constexpr float LongestHold = 30;
+
             // As the game switches every toggle of the tree, whichever device asks: the newest ToggleOn starts the clip in and
             // a ToggleOff the clip back (Kinessa's scope). The forms of weapons charged by holding (TgDeviceForm_LongbowInhand,
             // _AtlasInhand, _ImaniInhandFire) switch them straight off as the charge is let go (Generic1) or interrupted.
@@ -200,10 +203,10 @@ namespace MatchLedger::FightPose {
             // The weapon's latest shot whose clip hasn't ended yet. Its play ends at `ends`, after which it holds where
             // it is while it blends out.
             std::optional<float> ChargeAt(const Doings& doings, std::uint8_t equip, float fullCharge, float shot) {
-                constexpr float LongestCharge = 10, SameMoment = 0.05f;
+                constexpr float SameMoment = 0.05f;
                 if (!HasEvents(doings) || fullCharge <= 0) return std::nullopt;
                 const auto ofDevice = [&](const FlashRecord& record) { return record.player == doings.slot && record.slot == equip; };
-                const auto before = Window(doings.flash, shot - LongestCharge, shot + SameMoment);
+                const auto before = Window(doings.flash, shot - LongestHold, shot + SameMoment);
                 const auto on = std::find_if(before.rbegin(), before.rend(), [&](const FlashRecord& record) { return ofDevice(record) && record.code == ToggleOn; });
                 if (on == before.rend()) return std::nullopt;
                 for (const FlashRecord& record : Window(doings.flash, on->at, shot + SameMoment)) {
@@ -1438,13 +1441,12 @@ namespace MatchLedger::FightPose {
     }
 
     std::optional<SupportUse> SupportUseOf(const Doings& doings, std::uint8_t equip, float clock) {
-        constexpr float LongestUse = 10;
         if (doings.slot == NoStreamPlayer) return std::nullopt;
         const auto codeOf = [&](const FlashRecord& event) { return event.player == doings.slot && event.slot == equip ? std::optional(static_cast<EventCode>(event.code)) : std::nullopt; };
         const auto fires = [](EventCode code) { return code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti; };
         const auto ends = [](EventCode code) { return code == EventCode::Stop || code == EventCode::Interrupt || code == EventCode::InterruptAlternate; };
         std::optional<SupportUse> use;
-        for (const FlashRecord& event : Window(doings.flash, clock - LongestUse, clock)) {
+        for (const FlashRecord& event : Window(doings.flash, clock - LongestHold, clock)) {
             const auto code = codeOf(event);
             if (!code) continue;
             const bool starts = *code == EventCode::Start;
@@ -1464,7 +1466,7 @@ namespace MatchLedger::FightPose {
         if (use) use->end = (std::min)(use->end, (std::max)(use->start, doings.killedAt));
         if (!use || use->end != FLT_MAX) return use;
         bool startedAgain = false;
-        for (const FlashRecord& event : Window(doings.flash, clock, use->start + LongestUse)) {
+        for (const FlashRecord& event : Window(doings.flash, clock, use->start + LongestHold)) {
             const auto code = codeOf(event);
             if (!code || event.at <= clock) continue;
             startedAgain = startedAgain || *code == EventCode::Start;
@@ -1477,7 +1479,7 @@ namespace MatchLedger::FightPose {
 
         // Nothing ended it while the recording went on.
         const float recordedUntil = (std::max)(doings.ringEnd, doings.flash.empty() ? -FLT_MAX : doings.flash.back().at);
-        if (use->end == FLT_MAX && recordedUntil > use->start + LongestUse) use->end = (std::max)(use->start, use->lastFire);
+        if (use->end == FLT_MAX && recordedUntil > use->start + LongestHold) use->end = (std::max)(use->start, use->lastFire);
         return use;
     }
 
@@ -1631,10 +1633,9 @@ namespace MatchLedger::FightPose {
     }
 
     std::optional<float> ChargingAt(const Doings& doings, std::uint8_t equip, float fullCharge, double time) {
-        constexpr float LongestCharge = 10;
         if (!HasEvents(doings) || fullCharge <= 0) return std::nullopt;
         const auto clock = static_cast<float>(time);
-        const auto recent = Window(doings.flash, clock - LongestCharge, clock);
+        const auto recent = Window(doings.flash, clock - LongestHold, clock);
         for (auto record = recent.rbegin(); record != recent.rend(); ++record) {
             if (record->player != doings.slot || record->slot != equip) continue;
             if (EndsCharge(*record)) return std::nullopt;

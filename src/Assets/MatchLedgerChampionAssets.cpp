@@ -1575,6 +1575,7 @@ namespace MatchLedger::ChampionAssets {
                         const std::string& form = nameOf(IntOf(device, "DEVICE_FORM_CLASS_RES_ID"));
                         auto& kept = found.support[support->second];
                         kept.device = IntOf(device, "DEVICE_ID");
+                        kept.chargeSeconds = ChargeSecondsOf(device);
                         for (const auto& mode : modes)
                             kept.ranges.push_back(rangeOf(mode));
                         supportForms.push_back({slot, support->second, form.empty() ? ScriptedGroupSets() : ScriptedGroups(call, form.substr(form.rfind('.') + 1))});
@@ -1897,6 +1898,8 @@ namespace MatchLedger::ChampionAssets {
                 }
                 if (chain.empty()) chain.push_back(key);
                 auto groups = scripts ? ReadScriptedGroups(call, TgGamePackage(), *scripts, chain) : ScriptedGroupSets();
+                // Native code turns this one on, on her body and her hands (UTgDeviceForm_ImaniInhandFire::Tick).
+                if (key == "tgdeviceform_imaniinhandfire") groups.worn["imanifirecharge"] = groups.held["imanifirecharge"] = AbilityEffect::When::Full;
                 std::scoped_lock lock(readsMutex_);
                 return scriptedGroups_.try_emplace(key, std::move(groups)).first->second;
             }

@@ -2927,12 +2927,11 @@ namespace MatchLedger::Ui::Detail {
             if (mayLoad) ChampionAssets::RequestAbilityEffects(picture.hands->look);
             const auto effects = ChampionAssets::ReadAbilityEffects(picture.hands->look);
             if (!effects) return;
-            // Each row of a list by the use running at the clock, from start to end (FLT_MAX while it goes on), first firing
-            // at fired (FLT_MAX before).
-            const auto placeList = [&](const std::vector<ChampionAssets::HandAbilityEffect>& list, std::uint8_t equip, float start, float end, float fired, std::size_t seedBase) {
+            // Each row of a list by the use running at the clock.
+            const auto placeList = [&](const std::vector<ChampionAssets::HandAbilityEffect>& list, std::uint8_t equip, const FightPose::SupportUse& use, float fullCharge, std::size_t seedBase) {
                 std::optional<bool> shotsLoop;
                 const auto shotsHaveLoop = [&] {
-                    const auto shots = Window(doings.shots, start - ShotBefore, (std::min)(clock, end));
+                    const auto shots = Window(doings.shots, use.start - ShotBefore, (std::min)(clock, use.end));
                     return std::any_of(shots.begin(), shots.end(), [&](const ShotRecord& shot) {
                         if (shot.slot != equip) return false;
                         const auto style = ChampionAssets::ReadShotStyle(shot.device, shot.mode, LookOf(player));
@@ -2942,17 +2941,9 @@ namespace MatchLedger::Ui::Detail {
                 };
                 for (std::size_t each = 0; each < list.size(); ++each) {
                     const auto& effect = list[each];
-                    float since = start, activeFor = Effects::PlaysOut;
-                    if (effect.when == ChampionAssets::AbilityEffect::When::While || effect.when == ChampionAssets::AbilityEffect::When::Charge) activeFor = end == FLT_MAX ? UntilItGoes : end - start;
-                    if (effect.when == ChampionAssets::AbilityEffect::When::Firing) {
-                        if (fired == FLT_MAX) continue;
-                        since = fired;
-                        activeFor = end == FLT_MAX ? UntilItGoes : end - fired;
-                    }
-                    if (effect.when == ChampionAssets::AbilityEffect::When::Stop) {
-                        if (end == FLT_MAX || clock < end) continue;
-                        since = end;
-                    }
+                    const auto span = SpanOf(effect.when, use, fullCharge, clock);
+                    if (!span) continue;
+                    const auto [since, activeFor] = *span;
                     const auto loaded = Effects::Read(effect.effect.placed.system);
                     if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1), GameFiles::Priority::Urgent);
                     if (loaded.system && Effects::Over(*loaded.system, clock - since, activeFor)) continue;
@@ -2978,11 +2969,14 @@ namespace MatchLedger::Ui::Detail {
 
             for (std::size_t ability = 0; ability < effects->firstPerson.size(); ++ability) {
                 const auto& list = effects->firstPerson[ability];
-                if (const auto use = list.empty() ? std::nullopt : FightPose::LatestUse(doings, ability, clock)) placeList(list, ChampionMoves::AbilityEquipSlotOf[ability], use->start, use->end, FightPose::FirstFireOf(doings.abilities[ability], *use, clock), 0x100 + ability * 32);
+                const auto use = list.empty() ? std::nullopt : FightPose::LatestUse(doings, ability, clock);
+                if (!use) continue;
+                const float fired = FightPose::FirstFireOf(doings.abilities[ability], *use, clock);
+                placeList(list, ChampionMoves::AbilityEquipSlotOf[ability], {use->start, use->end, use->start, fired, fired}, 0, 0x100 + ability * 32);
             }
             for (const auto& [equip, support] : effects->support) {
                 const auto use = support.firstPerson.empty() ? std::nullopt : FightPose::SupportUseOf(doings, equip, clock);
-                if (use) placeList(support.firstPerson, equip, use->start, use->end, use->firstFire, 0x300 + equip * 32);
+                if (use) placeList(support.firstPerson, equip, *use, support.chargeSeconds, 0x300 + equip * 32);
             }
         }
 

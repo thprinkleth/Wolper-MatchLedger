@@ -31,6 +31,15 @@ namespace MatchLedger::Ui::Detail {
     inline constexpr float EffectsPlayOutWithin = 6;
     inline ImGuiID floatingTakesClicksId = 0;
 
+    // From when on an effect plays, and for how long.
+    struct EffectSpan {
+        float since = 0, activeFor = Effects::PlaysOut;
+    };
+
+    // When what a device shows at some point of its use plays, None while that is still to come by the clock. FullCharge is
+    // how many seconds the device charges for.
+    std::optional<EffectSpan> SpanOf(ChampionAssets::AbilityEffect::When when, const FightPose::SupportUse& use, float fullCharge, float clock);
+
     struct PotgStatus {
         bool showing = false;
         bool matchPlay = false;
