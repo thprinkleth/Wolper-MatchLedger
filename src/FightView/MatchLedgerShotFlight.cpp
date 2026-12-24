@@ -1003,9 +1003,22 @@ namespace MatchLedger::ShotFlight {
     Flight Simulate(const Position& from, const std::array<double, 3>& velocity, const Ballistics& ballistics, float launchAt, const Collision* world, std::span<const int> targets, const PlayerAt& playerAt) {
         // Steps short enough that a curve is followed closely and a moving player can't slip between two.
         constexpr double StepUnits = 150, ShortestStep = 1.0 / 240, LongestStep = 1.0 / 20;
+        const Changes* const changes = ballistics.changes.get();
+        // A leg as it flies at its start.
+        const auto changed = [&](Leg leg) {
+            if (!changes->speed.table.empty()) {
+                const double share = ballistics.speed * changes->speed.At(leg.start / changes->lifeSeconds) / (std::max)(Length(leg.velocity), 1e-6);
+                for (double& along : leg.velocity)
+                    along *= share;
+            }
+            if (!changes->gravity.table.empty()) leg.gravity = ballistics.gravity * changes->gravity.At(leg.start);
+            if (!changes->drag.table.empty()) leg.drag = changes->drag.At(leg.start);
+            return leg;
+        };
         Flight flight;
         float gravity = ballistics.gravity;
         flight.legs.push_back({0, from, velocity, gravity, ballistics.drag});
+        if (changes) flight.legs.front() = changed(flight.legs.front());
         double t = 0;
         int bounced = 0;
         // When its own fuse or, once it has landed, its land timer sets it off. A running fuse keeps the land timer
@@ -1052,6 +1065,7 @@ namespace MatchLedger::ShotFlight {
                         normal = hit->normal;
                     }
             if (first > 1) {
+                if (changes) flight.legs.push_back(changed({static_cast<float>(next), there, StateOnLeg(leg, next - leg.start).velocity}));
                 t = next;
                 continue;
             }

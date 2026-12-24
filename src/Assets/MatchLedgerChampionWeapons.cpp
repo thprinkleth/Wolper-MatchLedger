@@ -122,6 +122,29 @@ namespace MatchLedger::ChampionAssets::Detail {
         return property(GravityOverride).value_or(overrides ? NumberIn(values, "m_fgravityzoverride", 0) : WorldGravity) * FallsTwice;
     }
 
+    // A mode's LifeSpan, in seconds.
+    constexpr int LifeProperty = 7;
+
+    // TgProj_SpeedOverTime sets its speed by its mode's curve each tick, and Strix's flare its gravity and drag.
+    std::shared_ptr<const ShotFlight::Changes> ChangesOf(const Call& call, const Json& mode, const ClassValues& values, const std::map<int, float>& properties) {
+        const bool paced = OfClass(values, "tgproj_speedovertime"), flare = OfClass(values, "tgproj_flare");
+        if (!paced && !flare) return nullptr;
+        const auto curve = [&](std::string_view set) { return ReadCurveSet(call, IntOf(mode, "GAMEPLAY_CURVE_RES_ID"), set).value_or(Pellets::Curve{}); };
+        ShotFlight::Changes changes;
+        if (paced) {
+            const auto life = properties.find(LifeProperty);
+            if (life == properties.end() || !(life->second > 0)) return nullptr;
+            changes.speed = curve("tggameplaycurvesset_projectilespeedovertime");
+            changes.lifeSeconds = life->second;
+        } else {
+            changes.gravity = curve("tggameplaycurvesset_projgravityovertime");
+            changes.drag = curve("tggameplaycurvesset_projfrictionovertime");
+            for (float& drag : changes.drag.table)
+                drag *= FallsTwice;
+        }
+        return std::make_shared<const ShotFlight::Changes>(std::move(changes));
+    }
+
     // A projectile's flight as its class plays it out on the client. Properties are the mode's, by ID, in the table's units.
     ShotFlight::Ballistics BallisticsOf(const Json& projectile, const ClassValues& values, const std::map<int, float>& properties, float speed) {
         constexpr float UnitsPerTableUnit = 16, FreeGrenadeDamping = 0.25f;
@@ -183,6 +206,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             constexpr int WallLeast = 1049, WallMost = 1050, FloorLeast = 1594, FloorMost = 1595, UpLimit = 1057, LandedGravity = 1058;
             const int tableBounces = IntOf(projectile, "MAX_NBR_OF_BOUNCES"), classBounces = static_cast<int>(NumberIn(values, "m_nbouncestoexplode", 0));
             flight.bounces = tableBounces > 0 ? tableBounces : classBounces > 0 ? classBounces : -1;
+            // It adds its mode's to its own (PostProjectileInitialize).
+            if (OfClass(values, "tgproj_tigronchakram")) flight.bounces += static_cast<int>(std::lround(property(CustomValue5)));
             flight.stopsOnFloors = FlagIn(values, "m_bexplodeonfloor", false);
             flight.landedGravity = setting(LandedGravity, "m_fbouncegravityzmultiplier", 1);
             flight.bounceDamping = NumberIn(values, "m_fbouncedamping", FreeGrenadeDamping);
@@ -200,6 +225,11 @@ namespace MatchLedger::ChampionAssets::Detail {
         // that wasn't cooked, shorter toward custom value 3 the longer it was, which isn't recorded.
         constexpr int CustomValue2 = 1050;
         if (OfClass(values, "tgproj_fraggrenade")) flight.fuseSeconds = property(CustomValue2);
+        // Betty's own shots live as long as their mode says and go off as that is over.
+        if (OfClass(values, "tgproj_bombqueeninhand")) flight.fuseSeconds = property(LifeProperty);
+        // Strix's flare shuts down once its mode's persist time is over, from its spawn (TgProj_Flare.StartPulse).
+        constexpr int PersistTime = 150;
+        if (OfClass(values, "tgproj_flare")) flight.fuseSeconds = property(PersistTime);
         return flight;
     }
 
@@ -737,6 +767,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             const float classSpeed = classResource && !properties.contains(SpeedProperty) ? NumberIn(projectileClass, "speed", ProjectileSpeed) : speed;
             ShotFlight::Ballistics ballistics = BallisticsOf(projectile.is_object() ? projectile : Json::object(), projectileClass, properties, speed);
             if (!ballistics.hugsGround) ballistics.speed = classSpeed;
+            ballistics.changes = ChangesOf(call, mode, projectileClass, properties);
             // ATgProjectile::Initialize gives it its assembly's.
             if (const Json assembly = projectile.is_object() ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(projectile, "ASM_ID")) : Json(); assembly.is_object()) {
                 ballistics.halfWidth = FloatOf(assembly, "COLLISION_RADIUS", 0);

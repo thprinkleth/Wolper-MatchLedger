@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "Model/MatchLedgerModel.h"
+#include "Model/MatchLedgerPellets.h"
 
 namespace MatchLedger::MapLook {
     struct Scene;
@@ -22,6 +23,13 @@ namespace MatchLedger::MapScene {
 // range, or lying where it landed. Worked out once per shot on a background thread and kept, so a picture
 // only evaluates a path at its moment, the same however that moment was reached. Engine units and seconds.
 namespace MatchLedger::ShotFlight {
+    // How a flight changes along the way, by its fire mode's curves. One without a table changes nothing.
+    struct Changes {
+        Pellets::Curve speed; // The share of its speed, by the share of lifeSeconds it has flown.
+        float lifeSeconds = 0;
+        Pellets::Curve gravity, drag; // The share of its gravity and the drag itself, by the seconds it has flown.
+    };
+
     // What a projectile's class and fire mode say about its flight.
     struct Ballistics {
         float speed = 0;   // Along the aim.
@@ -34,6 +42,7 @@ namespace MatchLedger::ShotFlight {
         // as an arrow of Sha Lin's let go at once. 0 for none.
         float leastSpeed = 0;
         float leastSpeedGravity = 0;
+        std::shared_ptr<const Changes> changes; // Null for most.
         // Off the map. 0 doesn't bounce; negative bounces until it comes to rest.
         int bounces = 0;
         bool stopsOnFloors = false; // Bounces off walls alone (m_bExplodeOnFloor).
@@ -186,8 +195,8 @@ namespace MatchLedger::ShotFlight {
     using PlayerAt = std::function<std::optional<Position>(int target, float when)>;
     // A launch at `launchAt`, played out against the map and the targets, which are none when the recording says who was hit.
     Flight Simulate(const Position& from, const std::array<double, 3>& velocity, const Ballistics& ballistics, float launchAt, const Collision* world, std::span<const int> targets, const PlayerAt& playerAt);
-    // The longest a flight is followed, past any weapon's range at its speed.
-    constexpr float LongestFlight = 5;
+    // The longest a flight is followed, past any weapon's range at its speed and as long as Strix's flare burns.
+    constexpr float LongestFlight = 7;
 
     // The map's collision, built away from the presentation thread from whichever of its scenes reached the
     // GPU first. Holding the scene until then. Any thread.
