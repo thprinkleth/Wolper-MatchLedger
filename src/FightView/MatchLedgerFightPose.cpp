@@ -916,16 +916,13 @@ namespace MatchLedger::FightPose {
             }
         } // namespace
 
-        void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock, int startJoint) {
+        void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock) {
             if (!chain || !chain->GoesByDirection(play.clip)) {
-                play.AddTo(pose, startJoint);
+                play.AddTo(pose);
                 return;
             }
 
-            EachToward(*chain, play, DirectionPartsAt(points, index, from, clock, chain->startTurnRate), [&](PoseLayer layer) {
-                layer.startJoint = startJoint;
-                pose.Add(layer);
-            });
+            EachToward(*chain, play, DirectionPartsAt(points, index, from, clock, chain->startTurnRate), [&](const PoseLayer& layer) { pose.Add(layer); });
         }
 
         float AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight, int standing) {

@@ -2409,7 +2409,7 @@ namespace MatchLedger::ChampionAssets {
                 hands.moves.tree.abilityGunEquip = files.abilityGunEquip;
                 hands.moves.tree.haltingDashes = files.haltingDashes;
                 hands.moves.scales = ChampionMoves::FindScales(*hands.clips, files.tree.scales, hands.moves.abilities, {}, hands.moves.treePostures);
-                hands.moves.splits = ChampionMoves::FindSplits(*hands.clips, files.tree.slots, hands.moves);
+                ChampionMoves::FindSplits(hands.moves, *hands.clips, files.tree.slots);
                 for (auto& [name, kick] : files.kicks) {
                     kick.clip = hands.clips->Find(name);
                     if (kick.clip >= 0) hands.kicks.push_back(std::move(kick));

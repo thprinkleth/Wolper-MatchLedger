@@ -2056,29 +2056,29 @@ namespace MatchLedger::ChampionAssets::Detail {
         return drones;
     }
 
-    // The per-bone blends of a first-person tree that lead from the hands' device-slot node `main` to another one with the
-    // same children (ChampionMoves::SplitNames), each with that node. One with children of its own is a prop's, as the
-    // shells in Betty's drum.
+    // The per-bone blends of a first-person tree that lead from the hands' device-slot node `main` to another one
+    // (ChampionMoves::SplitNames), each with that node. Left out are those whose joints stand in a stance the reader doesn't
+    // know, as Caspian's right arm out of combat.
     std::vector<std::pair<int, int>> SplitNodes(PackageFile& file, const Found& tree, TreeReader& reader, int main) {
         const auto nodeUnder = [&reader](int index) {
             const auto nodes = reader.NodesLike(index, "paladinscharacter");
             return nodes.empty() ? -1 : nodes.front();
+        };
+        const auto standing = [&reader](int node) {
+            const auto children = reader.Children(node);
+            return children.empty() ? -1 : children.front().index;
         };
 
         std::vector<std::pair<int, int>> splits;
         for (const int blend : file.Inside(tree.index, "tganimblendperbone")) {
             const auto* node = file.At(blend);
             const auto parts = ChildrenOf(file, node);
-            if (parts.size() < 2 || NumberIn(Field(node->properties, "child2weighttarget"), 0) < 1) continue;
-            if (FlagIn(Field(node->properties, "m_bsetstrengthfromanimnode"), false)) continue;
+            const bool byNode = FlagIn(Field(node->properties, "m_bsetstrengthfromanimnode"), false);
+            if (parts.size() < 2 || (!byNode && NumberIn(Field(node->properties, "child2weighttarget"), 0) < 1)) continue;
             const int own = nodeUnder(parts[1].index);
             if (own < 0 || own == main || nodeUnder(parts[0].index) != main) continue;
-
-            const auto theirs = reader.Children(own), hands = reader.Children(main);
-            bool sameClips = true;
-            for (std::size_t child = 0; child < (std::min)(theirs.size(), hands.size()); ++child)
-                if (theirs[child].index >= 0 && hands[child].index >= 0 && theirs[child].index != hands[child].index) sameClips = false;
-            if (sameClips) splits.emplace_back(blend, own);
+            const int stands = standing(own);
+            if (stands < 0 || reader.FirstClip(stands).first == reader.FirstClip(standing(main)).first || reader.FindNode(stands, "tganimblendbyammo") >= 0) splits.emplace_back(blend, own);
         }
         return splits;
     }
@@ -2664,15 +2664,26 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (hands) slots.drones = ReadDrones(file, *found, reader);
             for (const auto& [blend, node] : splits) {
                 constexpr auto FirstAbility = static_cast<std::size_t>(ChampionMoves::TreeSlot::Alt);
-                ChampionMoves::SplitNames split{file.NamesIn(Field(file.At(blend)->properties, "branchstartbonename"))};
+                const auto& properties = file.At(blend)->properties;
+                ChampionMoves::SplitNames split{file.NamesIn(Field(properties, "branchstartbonename"))};
+                split.inPlace = FlagIn(Field(properties, "bforcelocalspaceblend"), false);
+                split.overHands = FlagIn(Field(properties, "m_bsetstrengthfromanimnode"), false);
+                const std::string standing = reader.FirstClip(childAt(node, 0)).first;
+                if (standing != reader.FirstClip(idle).first) reader.Reload(childAt(node, 0), split.stands);
                 for (std::size_t slot = 1; slot < split.plays.size(); ++slot) {
                     const int own = childAt(node, slot);
-                    if (own < 0) continue;
+                    if (own < 0 || reader.FirstClip(own).first == standing) continue;
                     split.slots |= 1u << slot;
                     split.plays[slot] = playOf(node, slot);
                     split.plays[slot].nodes = 1;
+                    const auto which = static_cast<ChampionMoves::TreeSlot>(slot);
+                    const int theirs = holderOf(which).second;
                     const bool ability = slot >= FirstAbility && slot < FirstAbility + split.abilities.size();
-                    if (ability && own != holderOf(static_cast<ChampionMoves::TreeSlot>(slot)).second) split.abilities[slot - FirstAbility] = reader.Slot(own);
+                    if (ability && own != theirs) split.abilities[slot - FirstAbility] = reader.Slot(own);
+                    if (reader.FirstClip(own).first == reader.FirstClip(theirs).first) continue;
+                    if (which == ChampionMoves::TreeSlot::Fire) split.shots = reader.Shots(own);
+                    if (which == ChampionMoves::TreeSlot::Reload) reader.Reload(own, split.reload);
+                    if (which == ChampionMoves::TreeSlot::Retrieve) reader.Reload(own, split.draw);
                 }
                 slots.splits.push_back(std::move(split));
             }

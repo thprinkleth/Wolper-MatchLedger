@@ -339,10 +339,10 @@ namespace MatchLedger::FightPose::Detail {
             return Blended(blendIn, moment - took) * (moment < left ? 1 : 1 - Blended(blendOut, moment - left));
         }
 
-        void AddTo(Pose& pose, int startJoint = -1) const {
+        void AddTo(Pose& pose) const {
             if (clip < 0 || weight <= 0) return;
-            pose.Add({clip, time, weight, startJoint});
-            if (shot >= 0 && shotWeight > 0) pose.Add({shot, shotTime, weight * shotWeight, startJoint});
+            pose.Add({clip, time, weight});
+            if (shot >= 0 && shotWeight > 0) pose.Add({shot, shotTime, weight * shotWeight});
         }
     };
 
@@ -449,7 +449,7 @@ namespace MatchLedger::FightPose::Detail {
     void AddFallPlays(std::vector<ClipPlay>& plays, const Clips& clips, const FallNode& node, const Falls& falls, float clock);
     // A play of an ability's chain. A clip its slot picks by which way the player goes is blended as they go and turn, from
     // when the slot came in, `from` on the points' clock.
-    void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock, int startJoint = -1);
+    void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock);
     void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales);
     // The engine's rotator of an angle about a control's axis (roll about its x, pitch about its y, yaw about its z) as a
     // turn in the exported clips' axes, which swap the engine's y and z, `strength` of the way from none.

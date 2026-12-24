@@ -518,14 +518,20 @@ namespace MatchLedger::ChampionMoves {
     constexpr std::size_t AbilitySlots = 4;
 
     // Joints, each with its branch, that a first-person tree gives a device-slot node of their own over the hands'
-    // (TgAnimBlendPerBone). It plays the same clips by its own rules: Kinessa's left arm goes on throwing her mine as the
-    // right one shoots.
+    // (TgAnimBlendPerBone). It plays the same clips by its own rules, as Kinessa's left arm goes on throwing her mine while
+    // the right one shoots, or clips of its own, as Rei's spirit.
     struct SplitNames {
         std::vector<std::string> joints;
-        unsigned slots = 0; // A bit for each child the node has.
+        bool inPlace = false; // As PartBlend's.
+        unsigned slots = 0;   // A bit for each child the node has.
         std::array<SlotPlay, SlotPlay::Children> plays{};
         // The clips of an ability only it has where they aren't those of TreeSlots::slots, as Ruckus's shield stays up.
         std::array<SlotNames, AbilitySlots> abilities;
+        // Its own shots, reload and draw, and what it stands in by the rounds left. Empty where they are the hands'.
+        ShotNames shots;
+        ReloadNames reload, draw, stands;
+        // It shows only as it plays one of its slots (m_bSetStrengthFromAnimNode), as the balls of Buck's net.
+        bool overHands = false;
     };
 
     // A joint one of the tree's skeletal controls rolls as the pawn travels (TgSkelCon_YagorathSpinner, the wheel of
@@ -1101,19 +1107,23 @@ namespace MatchLedger::ChampionMoves {
         std::vector<Drone> drones; // As TreeSlots::drones.
         // As TreeSlots::splits, with what the node plays as this struct has it for the hands'.
         struct Split {
-            std::vector<int> joints;
+            int part = 0; // Its joints, into splitParts.
             AbilityChains abilities;
             AbilityClips support;
             std::vector<DeviceSlot> deviceSlots;
             TreePlays tree;
             bool shoots = false;
             bool reloads = false;
+            bool overHands = false;
+            bool ownWeapon = false; // Its shots, reload or draw aren't the hands'.
+            Reload stands;
         };
 
         std::vector<Split> splits;
+        std::shared_ptr<const ChampionModel::BodyParts> splitParts;
     };
 
     HandMoves FindHands(const ChampionModel::Clips& clips, const TreeSlots& slots);
-    // Once the hands' own moves are complete.
-    std::vector<HandMoves::Split> FindSplits(const ChampionModel::Clips& clips, const TreeSlots& slots, const HandMoves& moves);
+    // Fills in the splits and their parts, once the rest is there.
+    void FindSplits(HandMoves& moves, const ChampionModel::Clips& clips, const TreeSlots& slots);
 } // namespace MatchLedger::ChampionMoves
