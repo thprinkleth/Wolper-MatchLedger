@@ -741,6 +741,7 @@ namespace MatchLedger::ChampionAssets {
                 Found mesh;
                 std::optional<Found> weapon, ultMesh, ultSet;
                 std::vector<std::uint8_t> body, held, clips, weaponClips, ultBody, ultClips, ride;
+                std::vector<ChampionMoves::ScaleNames> ultScales;
                 TreeJob tree;
                 Limits limits;
                 bool resting = false; // A body with no clips to read, which stands at rest.
@@ -866,6 +867,7 @@ namespace MatchLedger::ChampionAssets {
                             ult.clips = Shared(clips_, std::pair(*files.ultMesh, std::optional<Found>{}), generation, ClipsKept(*files.ultMesh, std::nullopt, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.ultClips), *ult.body, nullptr, ChampionModel::Viewpoint::ThirdPerson); });
                             ult.intro = ult.clips->Find("intro");
                             ult.loop = ult.clips->Find("run_f");
+                            ult.scales = ChampionMoves::FindScales(*ult.clips, files.ultScales);
                             if (ult.loop >= 0) model.ultimateForm = std::move(ult);
                         } catch (const std::exception&) {
                         }
@@ -2114,6 +2116,8 @@ namespace MatchLedger::ChampionAssets {
                         if (files.ultMesh && files.ultSet) {
                             if (!Has(bodies_, *files.ultMesh, generation, BodyKept(*files.ultMesh, limits))) files.ultBody = ReadMesh(call, *files.ultMesh, limits.lod, limits.textures.largest);
                             if (!Has(clips_, std::pair(*files.ultMesh, std::optional<Found>{}), generation, ClipsKept(*files.ultMesh, std::nullopt, limits))) files.ultClips = ReadClips(call, *files.ultSet, *files.ultMesh);
+                            PackageFiles packages;
+                            files.ultScales = ReadClipScales(packages, *files.ultSet, FindResource(call, IntOf(ultRow, "ANIM_TREE_RES_ID"), "AnimTree"), {look.skin, look.weaponSkin});
                         } else {
                             files.ultMesh.reset();
                             files.ultSet.reset();

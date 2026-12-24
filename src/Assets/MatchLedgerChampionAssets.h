@@ -168,6 +168,7 @@ namespace MatchLedger::ChampionAssets {
             std::shared_ptr<const ChampionModel::Body> body;
             std::shared_ptr<const ChampionModel::Clips> clips;
             int intro = -1, loop = -1;
+            std::vector<ChampionMoves::ScaleKeys> scales;
         };
 
         std::optional<UltimateForm> ultimateForm;

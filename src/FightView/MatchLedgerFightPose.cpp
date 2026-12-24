@@ -1289,28 +1289,36 @@ namespace MatchLedger::FightPose {
         } // namespace
 
         // The size the tree's controls draw joints at, read at the share of each clip played. A joint the tree holds hidden
-        // shows while a clip showing keys it in, and the newest layer has the last word.
+        // shows while a clip showing keys it in, and the newest layer has the last word. From one size it shows at to another
+        // a joint goes with the clip's share.
         void ResizeJoints(Pose& pose, const std::vector<ChampionMoves::ScaleKeys>& scales) {
             constexpr float Showing = 0.5f;
             std::array<Pose::JointSize, Pose::MaxSizes * 2> decided{};
             int count = 0;
-            const auto decide = [&](int joint, float size) {
+            const auto decide = [&](int joint, float size, float share) {
                 const auto end = decided.begin() + count;
-                const auto found = std::find_if(decided.begin(), end, [joint](const auto& each) { return each.joint == joint; });
-                if (found != end) {
-                    found->size = size;
-                } else if (count < static_cast<int>(decided.size())) {
-                    decided[static_cast<std::size_t>(count++)] = {joint, size};
+                auto found = std::find_if(decided.begin(), end, [joint](const auto& each) { return each.joint == joint; });
+                const float before = found != end ? found->size : 1;
+                if (before >= Showing && size >= Showing) {
+                    size = std::lerp(before, size, share);
+                } else if (share < Showing) {
+                    return;
                 }
+                if (found == end) {
+                    if (count == static_cast<int>(decided.size())) return;
+                    ++count;
+                }
+                *found = {joint, size};
             };
 
             for (const auto& scale : scales)
-                if (scale.clip < 0) decide(scale.joint, scale.At(0));
+                if (scale.clip < 0) decide(scale.joint, scale.At(0), 1);
             for (int layer = 0; layer < pose.count; ++layer) {
                 const auto& each = pose.layers[static_cast<std::size_t>(layer)];
-                if (each.additiveTo >= 0 || ChampionModel::ShareAt(pose, layer) < Showing) continue;
+                if (each.additiveTo >= 0) continue;
+                const float share = ChampionModel::ShareAt(pose, layer);
                 for (const auto& scale : scales)
-                    if (scale.clip == each.clip) decide(scale.joint, scale.At(each.time));
+                    if (scale.clip == each.clip) decide(scale.joint, scale.At(each.time), share);
             }
             for (int each = 0; each < count; ++each)
                 if (const auto& [joint, size] = decided[static_cast<std::size_t>(each)]; size != 1) pose.Resize(joint, size);
@@ -1656,7 +1664,8 @@ namespace MatchLedger::FightPose {
                     ultPose.Add({ult.intro, into});
                 else
                     AddLooped(ultPose, *ult.clips, ult.loop, into - introSeconds);
-                return {ultPose, yaw + motion.direction * RunShare(motion.speed), false, true};
+                ResizeJoints(ultPose, ult.scales);
+                return {ultPose, yaw, false, true};
             }
         }
 

@@ -1393,12 +1393,13 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::vector<std::string> nodeNames;
     };
 
-    // The tree's skeletal controls, each by name. Several joints can share one control name, as Ruckus's four ultimate guns do.
+    // The tree's skeletal controls, each by name, empty for King Bomb's, which have none. Several joints can share one
+    // control name, as Ruckus's four ultimate guns do.
     std::map<std::string, std::vector<ControlJoint>> ReadControlJoints(PackageFile& file, const Found& tree, const Outfit& worn) {
         std::map<std::string, std::vector<ControlJoint>> joints;
         ForEachControl(file, tree, worn, [&](const std::string& joint, const PackageFile::Object& control) {
             const std::string name = file.NameIn(Field(control.properties, "controlname"));
-            if (joint.empty() || name.empty()) return;
+            if (joint.empty()) return;
             // A control at no strength leaves its joint alone.
             const float boneScale = NumberIn(Field(control.properties, "bonescale"), 1);
             const float held = 1 + (boneScale - 1) * NumberIn(Field(control.properties, "controlstrength"), 1);
@@ -1679,22 +1680,33 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::vector<ChampionMoves::ScaleNames> scales;
         try {
             const auto joints = tree ? ReadControlJoints(FileOf(files, tree->package), *tree, worn) : std::map<std::string, std::vector<ControlJoint>>{};
+            // The controls of one joint multiply, as the two that shrink Yagorath while she rolls.
+            const auto hold = [&scales](const std::string& clip, const std::string& joint, float size) {
+                const auto held = std::ranges::find_if(scales, [&](const auto& each) { return each.clip == clip && each.joint == joint; });
+                if (held != scales.end())
+                    held->keys.front().second *= size;
+                else
+                    scales.push_back({clip, joint, {{0.0f, size}}});
+            };
             // With no clip, a joint the tree holds at a size of its own, and the clips under any node whose weight drives a control.
             std::set<std::string> wantedNodes;
             for (const auto& [name, controls] : joints) {
                 for (const auto& control : controls) {
-                    if (control.scale != 1) scales.push_back({{}, control.joint, {{0.0f, control.scale}}});
+                    if (control.scale != 1) hold({}, control.joint, control.scale);
                     wantedNodes.insert(control.nodeNames.begin(), control.nodeNames.end());
                 }
             }
             if (tree && !wantedNodes.empty()) {
                 const auto nodeClips = ReadNodeClips(FileOf(files, tree->package), *tree, wantedNodes);
-                for (const auto& [name, controls] : joints)
-                    for (const auto& control : controls)
+                for (const auto& [name, controls] : joints) {
+                    for (const auto& control : controls) {
+                        std::set<std::string> clips;
                         for (const auto& nodeName : control.nodeNames)
-                            if (const auto found = nodeClips.find(nodeName); found != nodeClips.end())
-                                for (const auto& clip : found->second)
-                                    scales.push_back({clip, control.joint, {{0.0f, control.nodeScale}}});
+                            if (const auto found = nodeClips.find(nodeName); found != nodeClips.end()) clips.insert(found->second.begin(), found->second.end());
+                        for (const auto& clip : clips)
+                            hold(clip, control.joint, control.nodeScale);
+                    }
+                }
             }
             if (!joints.empty()) {
                 PackageFile& file = FileOf(files, set.package);
