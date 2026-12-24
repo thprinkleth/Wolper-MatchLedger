@@ -694,10 +694,17 @@ namespace MatchLedger::ChampionAssets::Detail {
             return *tracerProjectileSpeed;
         };
 
+        const auto shownBy = [&](int model) {
+            AssemblyEffects effects = EffectsOfAssembly(call, model, 1, groupNames, swaps, slotValue, scriptTracer);
+            // The weapon's own form plays these, for its own shots alone: Ruckus's missiles leave his guns dark.
+            if (borrows) effects.formFlashes.clear();
+            return effects;
+        };
+
         const auto lookOf = [&](ShotStyle& style, bool flies, const Json& projectile, std::size_t modeIndex, ProjectileRows classRows, Laying weaponMarks) {
             try {
-                if (!weaponEffects) weaponEffects = EffectsOfAssembly(call, shownModel, 1, groupNames, swaps, slotValue, scriptTracer);
-                if (!ownWeaponEffects) ownWeaponEffects = EffectsOfAssembly(call, ownModel, 1, groupNames, swaps, slotValue, scriptTracer);
+                if (!weaponEffects) weaponEffects = shownBy(shownModel);
+                if (!ownWeaponEffects) ownWeaponEffects = shownBy(ownModel);
                 const int assembly = flies && projectile.is_object() ? wornProjectile(projectile) : 0;
                 if (assembly && !projectileEffects.contains(assembly)) {
                     projectileEffects[assembly] = EffectsOfAssembly(call, assembly, FloatOf(projectile, "DRAW_SCALE", 1), groupNames, swaps);
