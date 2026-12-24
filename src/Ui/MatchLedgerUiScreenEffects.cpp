@@ -98,6 +98,25 @@ namespace MatchLedger::Ui::Detail {
                 {10966},
                 {10048, Named("FX_Gen_Stat_Slowed_CAM")},
             }};
+
+            struct OfCondition {
+                std::uint32_t condition = 0;
+                Effects::Placed placed{};
+            };
+            // By what their pawn itself says it is.
+            const std::array<OfCondition, 11> byCondition{{
+                {ConditionFrozen, frozen},
+                {ConditionDazed, dazed},
+                {ConditionOnFire, Named("FX_Gen_Stat_OnFire_CAM")},
+                {ConditionImmune, Named("FX_Gen_Stat_Cleanse_Loop_CAM")},
+                {ConditionBleeding, Named("FX_Gen_Stat_Bleed_CAM")},
+                {ConditionKnockedBack, Named("FX_Gen_Stat_Knockback_1P_CAM")},
+                {ConditionRooted, Named("FX_Gen_Stat_Rooted_1P_CAM")},
+                {ConditionPoisoned, Named("FX_Gen_Stat_Poison_Loop_CAM")},
+                {ConditionCrippled, Named("FX_Gen_Stat_Crippled_CAM")},
+                {ConditionMarked, Named("FX_Gen_Stat_Mark_of_Death_CAM_A")},
+                {ConditionSlowed, Named("FX_Gen_Stat_Slowed_CAM")},
+            }};
         };
 
         const StatusSystems& Statuses() {
@@ -262,13 +281,36 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // Each condition their pawn is in or was in lately, from when it came to when it went.
+        void AddConditions(std::span<const PlayerStateRecord> states, float clock, std::vector<StatusShown>& shown) {
+            constexpr float PlayedOutWithin = 3;
+            const auto end = std::upper_bound(states.begin(), states.end(), clock, [](float at, const PlayerStateRecord& state) { return at < state.at; });
+            for (const auto& [condition, placed] : Statuses().byCondition) {
+                const auto holds = [condition](const PlayerStateRecord& state) { return (state.conditions & condition) != 0; };
+                for (auto gone = end; gone != states.begin();) {
+                    const float until = gone == end ? UntilItGoes : gone->at;
+                    if (until < clock - PlayedOutWithin) break;
+                    auto first = std::prev(gone);
+                    if (holds(*first)) {
+                        while (first != states.begin() && holds(*std::prev(first)))
+                            --first;
+                        shown.push_back({placed, first->at, until});
+                    }
+                    gone = first;
+                }
+            }
+        }
+
         // What the effect groups on the player show in front of their camera of their own, and what the camera shows for the
-        // statuses they are.
+        // statuses they are: by their pawn's word, or in older recordings by the groups' kind.
         void PlaceStatuses(const PlayerStreams& own, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier& carrier) {
             const auto clock = static_cast<float>(picture.clock);
             std::vector<StatusShown> shown;
             auto spans = StatusesAround(own.effectIndex.View(), own.effects.View(), clock);
-            const std::size_t listed = spans.size();
+            const PlayerStateRecord* state = LastAt(own.state.View(), clock);
+            const bool told = state && state->conditions & ConditionsKept;
+            if (told) AddConditions(own.state.View(), clock, shown);
+            const std::size_t listed = told ? 0 : spans.size();
             AddFiredStatuses(own, clock, spans);
             for (std::size_t each = 0; each < spans.size(); ++each) {
                 const StatusSpan& span = spans[each];
