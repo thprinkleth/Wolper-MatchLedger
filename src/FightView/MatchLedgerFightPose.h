@@ -124,8 +124,8 @@ namespace MatchLedger::FightPose {
     // streams run on to the next respawn.
     std::optional<Use> LatestUse(const Doings& doings, std::size_t ability, float clock);
     // Whether the player holds the second of their two weapons, as Imani in her fire stance: told by the shots nearest to the
-    // clock and the swaps between (the ability with a second stance).
-    bool InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock);
+    // clock and the swaps between (the ability with a second stance). None for a champion without such an ability.
+    std::optional<bool> InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock);
     // A stretch of a player's points that are of a pawn they possess in place of their champion's own body, as Imani her
     // dragon: where its points are in the track, when the first point after it comes, and their own body's last point
     // before it, null where the track doesn't hold one.

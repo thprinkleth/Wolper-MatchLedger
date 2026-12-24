@@ -138,6 +138,10 @@ namespace MatchLedger::HudArt {
         int q = 0;
         int f = 0;
         int altFire = 0;
+        // What a champion with two stances has in the weapon's and the alternate fire's place in the second one, as Koga's
+        // claws and Skewer. Both or neither.
+        int secondWeapon = 0;
+        int secondAltFire = 0;
     };
 
     // Any thread. Queues reads for HUD pieces, champion device mappings, and device/item icons.
@@ -176,6 +180,9 @@ namespace MatchLedger::HudArt {
     // Presentation thread only.
     Picture Get(Piece piece);
     Picture DeviceIcon(int device);
+    // What a champion's pawn shows in place of a device's icon (TgPawn.GetUISkillIconOverride): that of the change of stance
+    // in the second one, or by `which` VII's weapon in each of its fire modes.
+    Picture PawnIcon(int champion, int which = 0);
     Picture ItemIcon(int item);
     // The grey portrait the game shows of a champion who is dead.
     Picture DeadPortrait(int champion);

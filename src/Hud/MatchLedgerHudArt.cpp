@@ -269,8 +269,24 @@ namespace MatchLedger::HudArt {
             MapBand,
             MapWhole,
             DeadPortrait,
-            DeathCard
+            DeathCard,
+            PawnIcon // By its place in PawnIcons.
         };
+
+        struct PawnTexture {
+            int champion;
+            const char* texture;
+        };
+
+        // Their pictures are kept on disk by their place here (IconKept), so others go at the end.
+        constexpr std::array<PawnTexture, 6> PawnIcons{{
+            {2438, "abilityicon_strix.ability_strix_swaptosniperrifle"},
+            {2493, "abilityicon_koga.abilityicon_koga_smgstance"},
+            {2509, "abilityicon_imani.ability_imani_elementalshift-ice"},
+            {2549, "abilityicon_seven.seven_ability_lmb_0"},
+            {2549, "abilityicon_seven.seven_ability_lmb_1"},
+            {2549, "abilityicon_seven.seven_ability_lmb_2"},
+        }};
 
         Kind MapKind(MapCut cut) {
             return cut == MapCut::Band ? Kind::MapBand : Kind::MapWhole;
@@ -423,6 +439,14 @@ namespace MatchLedger::HudArt {
             return std::nullopt;
         }
 
+        std::optional<IconPlace> PlaceOf(const Call& call, const std::string& texture, int device) {
+            const std::string lowered = Text::Lower(texture);
+            if (auto image = ReadFromLikelyPackage(device, lowered)) return IconPlace{{}, lowered, std::move(image)};
+            const auto found = FindPreferredObject(call, texture, "Texture2D", "_ui_");
+            if (!found) return std::nullopt;
+            return IconPlace{found->package, lowered, std::nullopt};
+        }
+
         std::optional<IconPlace> IconOf(const Call& call, int device) {
             const Json row = RowFields(call, "DATA_SET_DEVICES", "DEVICE_ID", device);
             if (!row.is_object()) return std::nullopt;
@@ -433,12 +457,7 @@ namespace MatchLedger::HudArt {
             if (const int resource = UpkQuery::IntOf(icon, "TEXTURE_RES_ID")) {
                 const Json named = RowFields(call, "DATA_SET_RESOURCES", "RES_ID", resource);
                 if (!named.is_object() || !named.contains("NAME")) return std::nullopt;
-                const std::string name = named.at("NAME").get<std::string>();
-                const std::string lowered = Text::Lower(name);
-                if (auto image = ReadFromLikelyPackage(device, lowered)) return IconPlace{{}, lowered, std::move(image)};
-                const auto found = FindPreferredObject(call, name, "Texture2D", "_ui_");
-                if (!found) return std::nullopt;
-                return IconPlace{found->package, lowered, std::nullopt};
+                return PlaceOf(call, named.at("NAME").get<std::string>(), device);
             }
 
             const auto frame = static_cast<std::size_t>(UpkQuery::IntOf(icon, "ICON_INDEX") - 1);
@@ -457,6 +476,8 @@ namespace MatchLedger::HudArt {
             constexpr int Q = 200;
             constexpr int F = 199;
             constexpr int AltFire = 996;
+            constexpr int SecondWeapon = 998;
+            constexpr int SecondAltFire = 500;
 
             ChampionDevices devices;
             const Json row = UpkQuery::RowOf(call, "DATA_SET_BOTS", "BOT_ID", bot);
@@ -481,10 +502,22 @@ namespace MatchLedger::HudArt {
                     case AltFire:
                         devices.altFire = device;
                         break;
+                    case SecondWeapon:
+                        devices.secondWeapon = device;
+                        break;
+                    case SecondAltFire:
+                        devices.secondAltFire = device;
+                        break;
                     default:
                         break;
                 }
             }
+
+            // Champions with a single stance keep there what their abilities set off: no weapon to hold, or nothing with an
+            // icon.
+            const auto fields = [&](int device) { return RowFields(call, "DATA_SET_DEVICES", "DEVICE_ID", device); };
+            const bool stances = devices.secondWeapon && devices.secondAltFire && UpkQuery::TextOf(fields(devices.secondWeapon), "IN_HAND_DEVICE_FLAG") == "y" && UpkQuery::IntOf(fields(devices.secondAltFire), "ICON_ID");
+            if (!stances) devices.secondWeapon = devices.secondAltFire = 0;
             return devices;
         }
 
@@ -507,7 +540,7 @@ namespace MatchLedger::HudArt {
                 }
                 std::optional<IconPlace> place;
                 try {
-                    place = IconOf(call, key.second);
+                    place = key.first == Kind::PawnIcon ? PlaceOf(call, PawnIcons[static_cast<std::size_t>(key.second)].texture, 0) : IconOf(call, key.second);
                 } catch (const std::exception&) {
                 }
                 if (place && place->image) {
@@ -534,6 +567,15 @@ namespace MatchLedger::HudArt {
             }
         }
 
+        // Calls ask(kind, id) for each icon of the champion's own devices.
+        template<class Ask>
+        void ForIconsOf(int champion, const ChampionDevices& devices, Ask&& ask) {
+            for (const int device : {devices.weapon, devices.ultimate, devices.q, devices.f, devices.altFire, devices.secondWeapon, devices.secondAltFire})
+                if (device > 0) ask(Kind::Device, device);
+            for (std::size_t index = 0; index < PawnIcons.size(); ++index)
+                if (PawnIcons[index].champion == champion) ask(Kind::PawnIcon, static_cast<int>(index));
+        }
+
         void ReadChampionsAndIcons(const Call& call, const std::vector<int>& champions, std::vector<Key> icons) {
             UpkQuery::OpenTables(call);
             State& state = Shared();
@@ -546,11 +588,9 @@ namespace MatchLedger::HudArt {
                 });
                 std::scoped_lock lock(state.mutex);
                 state.champions[bot] = devices;
-                for (const int device : {devices.weapon, devices.ultimate, devices.q, devices.f, devices.altFire}) {
-                    if (device > 0 && state.entries.try_emplace({Kind::Device, device}).second) {
-                        icons.push_back({Kind::Device, device});
-                    }
-                }
+                ForIconsOf(bot, devices, [&](Kind kind, int id) {
+                    if (state.entries.try_emplace({kind, id}).second) icons.push_back({kind, id});
+                });
             }
             ReadIcons(call, icons);
         }
@@ -785,10 +825,7 @@ namespace MatchLedger::HudArt {
                     bots.push_back(bot);
                     continue;
                 }
-                const ChampionDevices& read = known->second;
-                for (const int device : {read.weapon, read.ultimate, read.q, read.f, read.altFire}) {
-                    ask(Kind::Device, device);
-                }
+                ForIconsOf(bot, known->second, ask);
             }
             for (const int device : devices) {
                 ask(Kind::Device, device);
@@ -851,6 +888,11 @@ namespace MatchLedger::HudArt {
 
     Picture DeviceIcon(int device) {
         return device > 0 ? Find({Kind::Device, device}) : Picture{};
+    }
+
+    Picture PawnIcon(int champion, int which) {
+        const auto first = std::find_if(PawnIcons.begin(), PawnIcons.end(), [champion](const PawnTexture& icon) { return icon.champion == champion; });
+        return first == PawnIcons.end() ? Picture{} : Find({Kind::PawnIcon, static_cast<int>(first - PawnIcons.begin()) + which});
     }
 
     Picture ItemIcon(int item) {

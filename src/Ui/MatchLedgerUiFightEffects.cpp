@@ -373,22 +373,11 @@ namespace MatchLedger::Ui::Detail {
             return view;
         }
 
-        int FireModeAt(const PlayerStreams& streams, std::span<const AbilityRecord> cycler, float clock) {
-            constexpr int Modes = 3;
-            const auto usesBetween = [cycler](float from, float to) { return static_cast<int>(std::count_if(cycler.begin(), cycler.end(), [&](const AbilityRecord& record) { return record.at > from && record.at <= to && record.code == static_cast<std::uint8_t>(EventCode::Fire); })); };
-            const auto shots = streams.shots.View();
-            const auto primary = [](const ShotRecord& shot) { return shot.slot <= 1; };
-            const auto upTo = std::upper_bound(shots.begin(), shots.end(), clock, [](float at, const ShotRecord& shot) { return at < shot.at; });
-            if (const auto last = std::find_if(std::make_reverse_iterator(upTo), shots.rend(), primary); last != shots.rend()) return (last->mode + usesBetween(last->at, clock)) % Modes;
-            if (const auto next = std::find_if(upTo, shots.end(), primary); next != shots.end()) return ((next->mode - usesBetween(clock, next->at)) % Modes + Modes) % Modes;
-            return usesBetween(-FLT_MAX, clock) % Modes;
-        }
-
-        SevenView SevenAt(const PlayerStreams& streams, const FightPose::Track* own, const std::map<int, FightPose::Track>& opponents, int ultimate, std::span<const AbilityRecord> cycler, std::optional<float> fired, float clock) {
+        SevenView SevenAt(const PlayerStreams& streams, const FightPose::Track* own, const std::map<int, FightPose::Track>& opponents, int ultimate, std::optional<float> fired, float clock) {
             constexpr int StartDistance = 50, Frames = 100;
             constexpr double DistanceUnit = 16;
             SevenView view;
-            view.fireMode = FireModeAt(streams, cycler, clock);
+            view.fireMode = FireModeAt(streams, clock);
             view.ult = fired.has_value();
             if (!view.ult || !own) return view;
             int distance = StartDistance;
@@ -403,8 +392,21 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
+    int FireModeAt(const PlayerStreams& streams, float clock) {
+        constexpr int Modes = 3;
+        constexpr unsigned AltFireSlot = 16;
+        const auto cycler = streams.abilities[static_cast<std::size_t>(AbilityIndex(AltFireSlot))].View();
+        const auto usesBetween = [cycler](float from, float to) { return static_cast<int>(std::count_if(cycler.begin(), cycler.end(), [&](const AbilityRecord& record) { return record.at > from && record.at <= to && record.code == static_cast<std::uint8_t>(EventCode::Fire); })); };
+        const auto shots = streams.shots.View();
+        const auto primary = [](const ShotRecord& shot) { return shot.slot <= 1; };
+        const auto upTo = std::upper_bound(shots.begin(), shots.end(), clock, [](float at, const ShotRecord& shot) { return at < shot.at; });
+        if (const auto last = std::find_if(std::make_reverse_iterator(upTo), shots.rend(), primary); last != shots.rend()) return (last->mode + usesBetween(last->at, clock)) % Modes;
+        if (const auto next = std::find_if(upTo, shots.end(), primary); next != shots.end()) return ((next->mode - usesBetween(clock, next->at)) % Modes + Modes) % Modes;
+        return usesBetween(-FLT_MAX, clock) % Modes;
+    }
+
     void TakeUltimateScenes(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, const FightEyes& eyes, double moment, bool mayLoad, FightPicture& picture) {
-        constexpr unsigned UltimateSlot = 2, AltFireSlot = 16;
+        constexpr unsigned UltimateSlot = 2;
         constexpr std::size_t LoadoutUltimate = 1;
         const PlayerStreams* streams = s.StreamsOf(player.id);
         if (!streams) return;
@@ -426,13 +428,13 @@ namespace MatchLedger::Ui::Detail {
         const FightPose::Track* ownTrack = own != tracks.end() ? &own->second : nullptr;
         const auto fired = FiredAt(ult, clock);
         if (overlay == MovieArt::Art::Binoculars && fired) picture.binoculars = BinocularsAt(s, player, ownTrack, opponents, eyes, *fired, clock);
-        if (overlay == MovieArt::Art::SevenUlt) picture.seven = SevenAt(*streams, ownTrack, opponents, device, streams->abilities[static_cast<std::size_t>(AbilityIndex(AltFireSlot))].View(), fired, clock);
+        if (overlay == MovieArt::Art::SevenUlt) picture.seven = SevenAt(*streams, ownTrack, opponents, device, fired, clock);
     }
 
     namespace {
         // A change of stance counts from the server's word of it, though the hands play it from the press.
         float LensOf(const ChampionAssets::Hands& hands, const FightPose::Doings& doings, double clock) {
-            return hands.swappedFieldOfView > 0 && FightPose::InSecondStance(hands.moves.abilities, doings, static_cast<float>(clock)) ? hands.swappedFieldOfView : hands.fieldOfView;
+            return hands.swappedFieldOfView > 0 && FightPose::InSecondStance(hands.moves.abilities, doings, static_cast<float>(clock)).value_or(false) ? hands.swappedFieldOfView : hands.fieldOfView;
         }
     } // namespace
 

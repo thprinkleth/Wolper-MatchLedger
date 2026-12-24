@@ -1631,9 +1631,10 @@ namespace MatchLedger::FightPose {
         return use;
     }
 
-    bool InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock) {
+    std::optional<bool> InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock) {
         const auto swap = std::find_if(chains.begin(), chains.end(), [](const ChampionMoves::AbilityClips& chain) { return chain.secondStance >= 0; });
-        return swap != chains.end() && HasEvents(doings) && SecondStanceFrom(doings, static_cast<int>(swap - chains.begin()), clock);
+        if (swap == chains.end()) return std::nullopt;
+        return HasEvents(doings) && SecondStanceFrom(doings, static_cast<int>(swap - chains.begin()), clock);
     }
 
     std::optional<Dance> EmoteAt(const Doings& doings, float clock) {
@@ -1778,8 +1779,9 @@ namespace MatchLedger::FightPose {
     }
 
     void AddStanceSettings(const ChampionMoves::AbilityChains& chains, const Doings& doings, double time, const ChampionModel::Body* body, const ChampionModel::Body* weapon, ChampionLook::MeshSettings& settings) {
-        if (std::none_of(chains.begin(), chains.end(), [](const ChampionMoves::AbilityClips& chain) { return chain.secondStance >= 0; })) return;
-        const std::string_view stance = InSecondStance(chains, doings, static_cast<float>(time)) ? "Stance2" : "Stance1";
+        const auto second = InSecondStance(chains, doings, static_cast<float>(time));
+        if (!second) return;
+        const std::string_view stance = *second ? "Stance2" : "Stance1";
         if (body && body->look) ChampionLook::AddState(*body->look, stance, settings.body);
         if (weapon && weapon->look) ChampionLook::AddState(*weapon->look, stance, settings.weapon);
     }

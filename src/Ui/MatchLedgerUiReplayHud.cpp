@@ -1122,7 +1122,7 @@ namespace MatchLedger::Ui::Detail {
             using HudArt::Piece;
             const auto tile = HudArt::Get(Piece::SkillTile), frame = HudArt::Get(Piece::SkillFrame);
             if (!tile || !frame) return false;
-            const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
+            const float k = stage.scale;
             const auto at = [&](float x, float y) { return ImVec2(stage.Middle(x), stage.Bottom(y)); };
             auto* draw = ImGui::GetWindowDrawList();
             // The device in use, else the loadout's, else the one the tables give the champion: the recording names the
@@ -1136,10 +1136,12 @@ namespace MatchLedger::Ui::Detail {
 
             struct Square {
                 float x;
-                const char* key;
-                const Playback::AbilityState* ability;
+                const char* key;                       // None beside the row.
+                const Playback::AbilityState* ability; // None where no cooldown is recorded.
                 const FightHud::Square& shown;
                 HudArt::Picture icon;
+                int count;
+                float top = AbilityBar::Top, scale = 1, opacity = 1;
             };
 
             struct Placed {
@@ -1167,17 +1169,17 @@ namespace MatchLedger::Ui::Detail {
             // its corner and shows through the 72 by 72 window of the tile.
             using enum FightHud::Square::State;
             const Playback::AbilityState &rmb = hud.abilities[0], &q = hud.abilities[2], &f = hud.abilities[3];
-            const std::array<Square, 4> squares{{{AbilityBar::Lmb, "LMB", nullptr, hud.squares[0], iconOf(nullptr, 0, table.weapon)}, {AbilityBar::Q, "Q", &q, hud.squares[3], iconOf(&q, 2, table.q)}, {AbilityBar::F, "F", &f, hud.squares[4], iconOf(&f, 3, table.f)}, {AbilityBar::Rmb, "RMB", &rmb, hud.squares[1], iconOf(&rmb, 4, table.altFire)}}};
-            constexpr float Top = AbilityBar::Top, Icon = 80, Middle = AbilityBar::IconMiddle;
+            constexpr float Icon = 80, Middle = AbilityBar::IconMiddle;
             // For a ready ultimate the hexagon grows and the squares on either side make room.
             const bool ready = hud.state && UltReady(*hud.state);
             constexpr float LayoutSeconds = 0.25f;
             const float changed = Playback::EaseOut((std::min)(hud.ultAge / LayoutSeconds, 1.0f)), opened = ready ? changed : 1 - changed;
-            for (const Square& square : squares) {
+            const auto drawSquare = [&](const Square& square) {
                 const bool right = square.x > 960;
-                const float apart = (right ? 20 : -20) * opened, x = square.x + apart;
+                const float apart = (right ? 20 : -20) * opened, x = square.x + apart, unit = k * square.scale;
                 const int turnFrom = HudVertexCount();
-                const auto own = [&](float ownX, float ownY) { return at(x + ownX, Top + ownY); };
+                const auto own = [&](float ownX, float ownY) { return at(x + square.scale * ownX, square.top + square.scale * ownY); };
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * square.opacity);
                 const ImRect window(own(3, 3.5f), own(75, 75.5f));
                 const std::array<ImVec2, 4> outline{window.GetTL(), window.GetTR(), window.GetBR(), window.GetBL()};
                 // As it gets ready a glow opens behind the square and a shine runs over it.
@@ -1196,30 +1198,57 @@ namespace MatchLedger::Ui::Detail {
                 // 2 to 78 at 92, and the mouse at (40, 106).
                 if (icon) {
                     HudPicture(icon, own(0, 0), own(Icon, Icon), cooling ? 0.5f : 1, false, window);
-                } else if (!cooling) {
-                    HudTextCentered(stage.Middle(x + Middle), stage.Bottom(Top + Middle), 20 * k, square.key, HudWhite);
+                } else if (!cooling && square.key) {
+                    const ImVec2 middle = own(Middle, Middle);
+                    HudTextCentered(middle.x, middle.y, 20 * unit, square.key, HudWhite);
                 }
                 if (cooling) {
                     const float share = std::clamp(square.ability->cooldownLeft / square.ability->cooldownLength, 0.0f, 1.0f);
                     ImRect dark(own(0, Icon * (1 - share)), own(Icon, Icon));
                     dark.ClipWithFull(window);
-                    if (dark.Min.y < dark.Max.y) draw->AddRectFilled(dark.Min, dark.Max, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0xbf), alpha));
+                    if (dark.Min.y < dark.Max.y) draw->AddRectFilled(dark.Min, dark.Max, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0xbf), ImGui::GetStyle().Alpha));
                 }
                 if (flash < 1) stateOver(States::Ready, outline, own, {flash * ShineAcross, flash * ShineAcross, 1.488f});
                 if (square.shown.state == InUse) stateOver(States::Active, outline, own, {40, 40, 0.68f}, ringTurn);
                 if (square.shown.state == Locked) stateOver(States::Shadow, outline, own, {-0.5f, 0, 1});
-                if (cooling) HudFieldText(stage.Middle(x + 6.35f), stage.Middle(x + 69.8f), stage.Bottom(Top + 19.15f + MovieAscent(HudFace::Timer) * 48), 48 * k, HudAlign::Center, CooldownText(square.ability->cooldownLeft), HudWhite, 1, HudFace::Timer);
-                HudPicture(frame, at(right ? x - 3 : x - 6, Top - 3), at(right ? x + 84 : x + 81, Top + 83), 1, right);
-                const int count = square.ability ? square.shown.charges : (hud.state && hud.ammoRecorded ? static_cast<int>(hud.state->ammo) : 0);
-                if (count > 0) HudFieldText(stage.Middle(x + 8), stage.Middle(x + 73.3f), stage.Bottom(Top + 44.6f + MovieAscent(HudFace::Regular) * 28), 28 * k, HudAlign::Left, std::to_string(count), HudWhite, 1, HudFace::Regular);
+                const auto field = [&](float from, float to, float lineTop, float em, HudAlign align, const std::string& text, HudFace face) {
+                    const float baseline = lineTop + MovieAscent(face) * em;
+                    HudFieldText(own(from, baseline).x, own(to, baseline).x, own(from, baseline).y, em * unit, align, text, HudWhite, 1, face);
+                };
+                if (cooling) field(6.35f, 69.8f, 19.15f, 48, HudAlign::Center, CooldownText(square.ability->cooldownLeft), HudFace::Timer);
+                HudPicture(frame, own(right ? -3.0f : -6.0f, -3), own(right ? 84.0f : 81.0f, 83), 1, right);
+                if (square.count > 0) field(8, 73.3f, 44.6f, 28, HudAlign::Left, std::to_string(square.count), HudFace::Regular);
                 const float keyShown = square.shown.state == Ready ? 1 : UnreadyKey;
-                if (square.ability == &hud.abilities[0] || !square.ability) {
-                    MouseKey(stage, x + 40, Top + 106, square.ability != nullptr, keyShown);
-                } else {
-                    AbilityKey(stage, x + 2, x + 78, Top + 92 + MovieAscent(HudFace::SemiBold) * 18, 18, square.key, keyShown);
+                if (square.key && (square.x == AbilityBar::Lmb || square.x == AbilityBar::Rmb)) {
+                    MouseKey(stage, x + 40, square.top + 106, right, keyShown);
+                } else if (square.key) {
+                    AbilityKey(stage, x + 2, x + 78, square.top + 92 + MovieAscent(HudFace::SemiBold) * 18, 18, square.key, keyShown);
                 }
+                ImGui::PopStyleVar();
                 TurnSince(turnFrom, stage, stage.Middle((right ? 1201.2f : 721.2f) + apart), right ? -25 : 25);
+            };
+
+            const int rounds = hud.state && hud.ammoRecorded ? hud.state->ammo : 0;
+            const auto weapon = [&](bool second) { return second ? HudArt::DeviceIcon(table.secondWeapon) : iconOf(nullptr, 0, table.weapon); };
+            const auto altFire = [&](bool second) { return second ? HudArt::DeviceIcon(table.secondAltFire) : iconOf(&rmb, 4, table.altFire); };
+            // Beside the row on either side, one further out and higher than the other.
+            constexpr float BesideLeft = 689.2f, BesideRight = 1171.2f, BesideTop = 930, FurtherLeft = 669.2f, FurtherTop = 910, BesideScale = 0.75f;
+            const float opacity = hud.changedOnce ? 0.5f : 0.7f;
+            const bool second = hud.secondStance;
+            if (table.secondWeapon) {
+                drawSquare({BesideLeft, nullptr, nullptr, hud.otherStance[0], weapon(!second), second ? rounds : 0, BesideTop, BesideScale, opacity});
+                drawSquare({BesideRight, nullptr, second ? &rmb : nullptr, hud.otherStance[1], altFire(!second), hud.otherStance[1].charges, BesideTop, BesideScale, opacity});
             }
+            const auto modeIcon = [&](int next) { return HudArt::PawnIcon(champion, (*hud.fireMode + next) % 3); };
+            if (hud.fireMode) {
+                drawSquare({FurtherLeft, nullptr, nullptr, hud.squares[0], modeIcon(2), rounds, FurtherTop, BesideScale, opacity});
+                drawSquare({BesideLeft, nullptr, nullptr, hud.squares[0], modeIcon(1), rounds, BesideTop, BesideScale, opacity});
+            }
+
+            drawSquare({AbilityBar::Lmb, "LMB", nullptr, hud.squares[0], hud.fireMode ? modeIcon(0) : weapon(second), second ? 0 : rounds});
+            drawSquare({AbilityBar::Q, "Q", &q, hud.squares[3], second ? HudArt::PawnIcon(champion) : iconOf(&q, 2, table.q), hud.squares[3].charges});
+            drawSquare({AbilityBar::F, "F", &f, hud.squares[4], iconOf(&f, 3, table.f), hud.squares[4].charges});
+            drawSquare({AbilityBar::Rmb, "RMB", second ? nullptr : &rmb, hud.squares[1], altFire(second), hud.squares[1].charges});
 
             // The ultimate's own pixels. Without its charge recorded it shows dimmed, with no percentage.
             const float ultTop = 895 - 25 * opened, ultScale = 0.78f + 0.12f * opened;

@@ -186,6 +186,14 @@ namespace MatchLedger::Ui::Detail {
 
         // The weapon's, then those of `abilities` in their order. The ultimate's is Cooling until it is charged.
         std::array<Square, 5> squares{};
+        // A champion with two stances (HudArt::ChampionDevices::secondWeapon) has the weapon and the alternate fire of the one
+        // they are in up there, and here those of the other, which stand small and dim beside the row.
+        bool secondStance = false;
+        std::array<Square, 2> otherStance{};
+        // VII's (FireModeAt), whose weapon shows there once more for each of the other two.
+        std::optional<int> fireMode;
+        // Whether they have changed stance or mode in the match, from when on the game shows those beside the row fainter.
+        bool changedOnce = false;
         // Seconds since the ultimate became ready, or not ready, as it is now, and its charge then.
         float ultAge = 0;
         int ultFrom = 0;
@@ -598,6 +606,8 @@ namespace MatchLedger::Ui::Detail {
     int ClipAt(const Snapshot& s, const Player& player, double clock);
     // Io's Moonlight, 0 to 1 of the most she holds; nothing for a champion without it.
     std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
+    // Which of its three VII's weapon is in.
+    int FireModeAt(const PlayerStreams& streams, float clock);
     void TakeUltimateScenes(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, const FightEyes& eyes, double moment, bool mayLoad, FightPicture& picture);
     std::optional<FightView::Hands> HandsAt(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, double clock, bool mayLoad);
     // None for a socket at or behind the eyes, which the hands' lens can't show, unless behindEyes asks where it stands anyway.

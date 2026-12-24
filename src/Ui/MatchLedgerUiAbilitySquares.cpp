@@ -15,7 +15,8 @@ namespace MatchLedger::Ui::Detail {
 
         // By square, then the mount, which locks them all as it is called and ridden.
         constexpr std::array<std::uint8_t, 6> Equips{1, 16, 2, 3, 4, 23};
-        constexpr std::size_t Weapon = 0, Ult = 2, Mount = 5;
+        constexpr std::array<std::uint8_t, 6> SecondEquips{18, 12, 2, 3, 4, 23}; // In the second of two stances.
+        constexpr std::size_t Weapon = 0, AltFire = 1, Ult = 2, Mount = 5;
         constexpr float MountLockPast = 0.3f; // TgDevice_Mount's outro lockout.
 
         // Of a FlashRecord or an AbilityRecord.
@@ -48,10 +49,6 @@ namespace MatchLedger::Ui::Detail {
                 return WeaponReload{event->at, event->value, (std::min)(cut, event->at + event->value)};
             }
             return std::nullopt;
-        }
-
-        std::size_t SquareOf(const FlashRecord& record) {
-            return static_cast<std::size_t>(std::find(Equips.begin(), Equips.end(), record.slot) - Equips.begin());
         }
 
         // The uses an ability has left in a recording without ChargesRecords, 0 for one that holds a single one. Only its starts
@@ -92,10 +89,14 @@ namespace MatchLedger::Ui::Detail {
 
         class Squares {
         public:
-            Squares(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, float acting, float lead) : streams_(streams), doings_(doings), magazine_(hud.magazine), acting_(acting), lead_(lead) {
+            Squares(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, SquaresStance stance, float acting, float lead) : streams_(streams), doings_(doings), magazine_(hud.magazine), stance_(stance), equips_(stance.second ? SecondEquips : Equips), acting_(acting), lead_(lead) {
                 constexpr float LongestUse = 30;
                 const HudArt::ChampionDevices table = HudArt::DevicesOf(champion);
-                const std::array<int, 5> known{hud.weapon, hud.abilities[0].device, hud.abilities[1].device, hud.abilities[2].device, hud.abilities[3].device};
+                std::array<int, 5> known{hud.weapon, hud.abilities[0].device, hud.abilities[1].device, hud.abilities[2].device, hud.abilities[3].device};
+                if (stance.second) {
+                    known[Weapon] = table.secondWeapon;
+                    known[AltFire] = table.secondAltFire;
+                }
                 const std::array<int, 5> usual{table.weapon, table.altFire, table.ultimate, table.q, table.f};
                 for (std::size_t square = 0; square < devices_.size(); ++square) {
                     devices_[square] = known[square] ? known[square] : usual[square];
@@ -151,13 +152,22 @@ namespace MatchLedger::Ui::Detail {
                 return square != Ult && shown.state == Square::State::Ready && shown.readyFor < 0;
             }
 
+            std::size_t SquareOf(const FlashRecord& record) const {
+                return static_cast<std::size_t>(std::find(equips_.begin(), equips_.end(), record.slot) - equips_.begin());
+            }
+
+            // Nothing is recorded of the second stance's devices but their events.
             std::span<const AbilityRecord> AbilityOf(std::size_t square) const {
-                return streams_.abilities[static_cast<std::size_t>(AbilityIndex(Equips[square]))].View();
+                const int index = AbilityIndex(equips_[square]);
+                if (index < 0) return {};
+                return streams_.abilities[static_cast<std::size_t>(index)].View();
             }
 
             int ChargesOf(std::size_t square) const {
+                const int index = AbilityIndex(equips_[square]);
+                if (index < 0) return 0;
                 const ChargesRecord* told = LastAt(streams_.charges.View(), acting_ - lead_);
-                return told ? told->left[static_cast<std::size_t>(AbilityIndex(Equips[square]))] : ChargesAt(AbilityOf(square), views_[square], acting_, lead_);
+                return told ? told->left[static_cast<std::size_t>(index)] : ChargesAt(AbilityOf(square), views_[square], acting_, lead_);
             }
 
             Moment At(float at) const {
@@ -192,6 +202,7 @@ namespace MatchLedger::Ui::Detail {
                 constexpr std::int32_t Active = 1 << 25;
                 for (const EffectRecord& effect : ListAt(streams_.effectIndex.View(), streams_.effects.View(), at - lead_))
                     if (effect.extra & Active) moment.locks |= ChampionAssets::KindOfStatus(effect.group).locks;
+                if (stance_.second) return moment; // The rounds are the first weapon's.
                 const auto reload = LastReload(doings_, at);
                 moment.empty = (reload && at < reload->until) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].ammoPerShot) == 0);
                 return moment;
@@ -203,6 +214,7 @@ namespace MatchLedger::Ui::Detail {
                     return Locked(square, moment, at) ? Square::State::Locked : Square::State::Ready;
                 }
                 if (square != Weapon && Playback::AbilityShownAt(AbilityOf(square), at, lead_).cooldownLeft > 0) return Square::State::Cooling;
+                if (stance_.refused && square <= AltFire) return Square::State::Locked;
                 if (moment.uses[square].running) return Square::State::InUse;
                 return Locked(square, moment, at) ? Square::State::Locked : Square::State::Ready;
             }
@@ -223,7 +235,7 @@ namespace MatchLedger::Ui::Detail {
             float LastShotAt(float at) const {
                 const auto shots = streams_.shots.View();
                 const auto after = std::upper_bound(shots.begin(), shots.end(), at, [](float when, const ShotRecord& shot) { return when < shot.at; });
-                const auto last = std::find_if(std::reverse_iterator(after), shots.rend(), [](const ShotRecord& shot) { return shot.slot == Equips[Weapon]; });
+                const auto last = std::find_if(std::reverse_iterator(after), shots.rend(), [this](const ShotRecord& shot) { return shot.slot == equips_[Weapon]; });
                 return last == shots.rend() ? 0 : last->at;
             }
 
@@ -281,6 +293,8 @@ namespace MatchLedger::Ui::Detail {
             const PlayerStreams& streams_;
             const FightPose::Doings& doings_;
             int magazine_;
+            SquaresStance stance_;
+            const std::array<std::uint8_t, 6>& equips_;
             float acting_, lead_;
             std::array<int, 5> devices_{};
             std::array<DeviceView, 5> views_;
@@ -297,8 +311,8 @@ namespace MatchLedger::Ui::Detail {
         return {((std::min)(clock, reload->until) - reload->at) / reload->length, over ? 1 - ring : ring, over ? 1 + ring : 1, over ? rounds : 1 - rounds};
     }
 
-    std::array<FightHud::Square, 5> AbilitySquaresAt(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, float acting, float lead) {
-        return Squares(streams, doings, hud, champion, acting, lead).Read();
+    std::array<FightHud::Square, 5> AbilitySquaresAt(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, SquaresStance stance, float acting, float lead) {
+        return Squares(streams, doings, hud, champion, stance, acting, lead).Read();
     }
 
 } // namespace MatchLedger::Ui::Detail

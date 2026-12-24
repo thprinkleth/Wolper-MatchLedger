@@ -2877,6 +2877,29 @@ namespace MatchLedger::Ui::Detail {
             return FightHud::CombatBar{share, 1 - std::exp(-FadeRate * (Shown - share) * Whole)};
         }
 
+        // The squares of the ability row and what stands beside it: the other stance's two, or VII's other fire modes.
+        void TakeSquares(const PlayerStreams& streams, const FightPose::Doings& doings, const Player& watched, const ChampionAssets::Model* model, float clock, float acting, FightHud& hud) {
+            constexpr std::size_t AltFire = 0, Q = 1; // As ChampionMoves::AbilityChains.
+            const auto squaresOf = [&](SquaresStance stance) { return AbilitySquaresAt(streams, doings, hud, watched.profile, stance, acting, acting - clock); };
+            const auto usedOnce = [&](std::size_t ability) { return FightPose::FirstFireOf(doings.abilities[ability], {0, FLT_MAX}, acting) <= acting; };
+            if (HudArt::DevicesOf(watched.profile).secondWeapon) {
+                const auto told = model ? FightPose::InSecondStance(model->moves.abilities, doings, clock) : std::nullopt;
+                // Koga's and Strix's Q goes on for as long as they are in the second.
+                const auto use = FightPose::LatestUse(doings, Q, acting);
+                hud.secondStance = told.value_or(use && acting < use->end);
+                hud.changedOnce = usedOnce(Q);
+                // The rounds are the first weapon's.
+                if (hud.secondStance) hud.reload.rounds = 0;
+                // Imani's devices refuse to fire in the stance they are not of.
+                const auto other = squaresOf({!hud.secondStance, told.has_value()});
+                std::copy_n(other.begin(), hud.otherStance.size(), hud.otherStance.begin());
+            } else if (watched.champion == "VII") {
+                hud.fireMode = FireModeAt(streams, acting);
+                hud.changedOnce = usedOnce(AltFire);
+            }
+            hud.squares = squaresOf({hud.secondStance});
+        }
+
         void TakeHud(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture) {
             const PlayerStreams* streams = picture.watching && !picture.watchedDead && s.streams ? s.StreamsOf(picture.watching) : nullptr;
             if (!streams) return;
@@ -2923,10 +2946,11 @@ namespace MatchLedger::Ui::Detail {
             // The rounds are away while the player rides.
             if (const auto track = tracks.find(picture.watching); track != tracks.end() && FightPose::MountedSince(track->second, picture.clock)) hud.reload.rounds = 0;
             if (const Player* watched = PlayerById(s, picture.watching)) {
-                hud.squares = AbilitySquaresAt(*streams, doings, hud, watched->profile, acting, acting - clock);
+                const auto model = ChampionAssets::Read(LookOf(*watched)).model;
+                TakeSquares(*streams, doings, *watched, model.get(), clock, acting, hud);
                 hud.castBars = CastBarsAt(s, *streams, slot, hud, watched->profile, acting);
                 // Sha Lin's, Atlas's and Imani's weapons charge while held (as ChampionMoves::TreePlays::chargeSeconds says).
-                if (const auto model = ChampionAssets::Read(LookOf(*watched)).model) {
+                if (model) {
                     constexpr std::uint8_t WeaponEquip = 1;
                     const auto& tree = model->moves.tree;
                     auto charge = FightPose::ChargingAt(doings, WeaponEquip, tree.chargeSeconds, acting);
