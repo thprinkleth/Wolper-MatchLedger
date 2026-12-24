@@ -4249,11 +4249,10 @@ namespace MatchLedger::Ui::Detail {
                     }
                     continue;
                 }
-            // The mount under a hidden player stays (TgPawn.GetMeshVisibilityStateThisTick is only of their own mesh).
+            // The mount under a hidden player and the effects on them stay (TgPawn.GetMeshVisibilityStateThisTick is only of
+            // their own mesh), so the body is posed for those to hang on.
             const bool hidden = hiddenByCamera(id, walker.at, LookOf(player), shownAt);
             if (id == picture.watching && hidden) picture.lensShown = true;
-            const auto ridden = hidden ? tracks.find(id) : tracks.end();
-            if (hidden && (ridden == tracks.end() || !FightPose::MountedSince(ridden->second, shownAt))) continue;
             // Anyone may be looked through next, and a device read late would show its first use from the eyes.
             if (mayLoad)
                 for (const auto& stream : DoingsOf(s, id).abilities) {
@@ -4322,7 +4321,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.clips = loaded.model->ultimateForm->clips;
                     }
                     if (const auto rode = saddle && !actor.clips ? FightPose::Ride(*mount, track->second, saddle->before) : std::nullopt) FightPose::TakeOver(actor.pose, {mount->riderClips, mount->inSaddle, rode->rider, saddle->share});
-                    if (const auto ride = stand.danced || stand.inUltimateForm ? std::nullopt : RideAt(*loaded.model, doings, stand.pose, walker.at, stand.yaw, acting)) {
+                    if (const auto ride = hidden || stand.danced || stand.inUltimateForm ? std::nullopt : RideAt(*loaded.model, doings, stand.pose, walker.at, stand.yaw, acting)) {
                         picture.pieces.push_back(*ride);
                         picture.pieces.back().color = actor.color;
                         picture.pieces.back().outline = actor.outline;
@@ -4334,7 +4333,7 @@ namespace MatchLedger::Ui::Detail {
             } else if (loaded.status == ChampionAssets::Status::Loading) {
                 notLoaded.push_back(actor.look);
             }
-            if (!hidden || actor.mount) picture.actors.push_back(std::move(actor));
+            picture.actors.push_back(std::move(actor));
         }
 
         // Seen from behind, the watched player is a model like any other, with no bar or icon of their own.
@@ -4393,6 +4392,7 @@ namespace MatchLedger::Ui::Detail {
         TakePieces(s, fight, tracks, dead, picture, viewersTeam, outlines, mayLoad, notLoaded);
         if (picture.hands) PlaceHandEffects(s, *viewer, tracks, fired.onHands, picture, mayLoad);
         if (viewer && !picture.watchedDead) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
+        std::erase_if(picture.actors, [](const FightView::Actor& actor) { return actor.riderHidden && !actor.mount; });
         TakeBars(s, picture, fades, outlines, enemiesShow, viewersTeam);
         if (picture.watching) TakeDeadMarks(s, dead, picture, viewersTeam);
         TakeNumbers(s, fight, tracks, picture);
