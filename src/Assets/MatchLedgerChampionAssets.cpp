@@ -1618,7 +1618,7 @@ namespace MatchLedger::ChampionAssets {
                 const std::string pawnClass = Lower(pawnName.substr(pawnName.rfind('.') + 1));
                 // The held weapon's Fire group plays as a device starts, for Tyra's grenade and Torvald's ultimate alone as it
                 // shoots (TgWeaponMeshActor.m_PlayFireEffectsOn).
-                const auto weaponFires = [&pawnClass](int slot) {
+                const auto weaponFires = [&](int slot) {
                     const bool waits = (pawnClass == "tgpawn_tyra" && slot == SlotValues[0]) || (pawnClass == "tgpawn_gauntlet" && slot == SlotValues[3]);
                     return waits ? AbilityEffect::When::Fire : AbilityEffect::When::Start;
                 };
