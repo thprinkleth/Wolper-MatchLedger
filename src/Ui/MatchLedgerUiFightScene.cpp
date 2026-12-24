@@ -1114,6 +1114,8 @@ namespace MatchLedger::Ui::Detail {
         }
 
         using OwnSocketAt = std::function<std::optional<Position>(const std::string&, double, bool, bool)>;
+        // Whether a player there at that second isn't to be seen by the eyes the picture is through.
+        using UnseenAt = std::function<bool(int id, const Position& at, double clock)>;
 
     } // namespace
 
@@ -1851,8 +1853,9 @@ namespace MatchLedger::Ui::Detail {
 
         // As the game's projectile where it ends: a player hit shows its hit effect alone, facing along the flight; a surface its
         // wall effect and a run-out its fizzle, facing back; one that goes off at its range its in-air burst, facing the
-        // world's X. One that stuck there faces along the flight whatever it hit.
-        void PlaceStop(const Snapshot& s, const FlownShot& shot, std::vector<Effects::Placement>& out) {
+        // world's X. One that stuck there faces along the flight whatever it hit. A hit on an unseen opponent shows nothing,
+        // save an explosion's (TgProjectile.SuppressHitTargetFX).
+        void PlaceStop(const Snapshot& s, const FlownShot& shot, double clock, const UnseenAt& unseenAt, std::vector<Effects::Placement>& out) {
             const ChampionAssets::ShotStyle& style = shot.style;
             const ShotFlight::Flight& flight = *shot.flight;
             if (flight.end == ShotFlight::End::Placed) return; // TakePieces shows it from there on.
@@ -1877,6 +1880,7 @@ namespace MatchLedger::Ui::Detail {
             }
             Effects::Role role = Effects::Role::Impact;
             if (flight.end == ShotFlight::End::Player && !justBounced) {
+                if ((blastless || style.ballistics.radius <= 0) && flight.struck < StreamPlayers && unseenAt(s.streams->PlayerIds()[flight.struck], flight.stop, clock - stopped.age)) return;
                 role = Effects::Role::Hit;
                 stopped.forward = ahead;
             } else if (flight.end == ShotFlight::End::Range) {
@@ -1968,7 +1972,7 @@ namespace MatchLedger::Ui::Detail {
             return ChampionAssets::ReadShotStyle(shot.mode.device, shot.mode.mode, LookOf(owner), shot.projectile);
         }
 
-        FightShots ShotsAt(const Snapshot& s, const Fight& fight, double clock, const std::map<int, FightPose::Track>& tracks, int viewersTeam, int watching, int ownEyes, const ChampionAssets::Hands* ownHands, bool ownWeaponHidden, const OwnSocketAt& ownSocketAt, const Outlines& outlines) {
+        FightShots ShotsAt(const Snapshot& s, const Fight& fight, double clock, const std::map<int, FightPose::Track>& tracks, int viewersTeam, int watching, int ownEyes, const ChampionAssets::Hands* ownHands, bool ownWeaponHidden, const OwnSocketAt& ownSocketAt, const UnseenAt& unseenAt, const Outlines& outlines) {
             FightShots result;
             if (!s.streams) return result;
             const auto [from, to] = FightWindow(fight);
@@ -2176,7 +2180,7 @@ namespace MatchLedger::Ui::Detail {
                         } else if (since < ends) {
                             AddFlying(flying, outlines, result);
                         } else {
-                            PlaceStop(s, flying, result.effects);
+                            PlaceStop(s, flying, clock, unseenAt, result.effects);
                         }
                     }
                 }
@@ -2196,7 +2200,7 @@ namespace MatchLedger::Ui::Detail {
                 if (since < ends) {
                     AddFlying(flying, outlines, result);
                 } else {
-                    PlaceStop(s, flying, result.effects);
+                    PlaceStop(s, flying, clock, unseenAt, result.effects);
                 }
             }
             return result;
@@ -4216,7 +4220,8 @@ namespace MatchLedger::Ui::Detail {
         picture.camera.viewersTeam = (std::max)(viewersTeam, 0);
         const bool enemiesShow = enemiesThroughWalls.load(std::memory_order_relaxed);
         // A stealthed opponent the eyes can't see isn't there for them: no body, outline, bar or effect on it.
-        if (viewer) std::erase_if(picture.walkers, [&](const auto& entry) { return StealthSeenBy(s, KnownPlayer(s, entry.first), viewer, viewersTeam, viewerEye, entry.second.at, bodyClock(entry.first)).hidden; });
+        const auto unseenAt = [&](int id, const Position& at, double when) { return viewer && StealthSeenBy(s, KnownPlayer(s, id), viewer, viewersTeam, viewerEye, at, when).hidden; };
+        std::erase_if(picture.walkers, [&](const auto& entry) { return unseenAt(entry.first, entry.second.at, bodyClock(entry.first)); });
         TakeSights(s, picture, fades, viewersTeam, sideOf);
         Outlines outlines(s, picture, viewTarget, viewersTeam, enemiesShow, fades);
         // What pawns players possess show and the shadows under everyone, kept until the shots' effects are in the picture.
@@ -4391,7 +4396,7 @@ namespace MatchLedger::Ui::Detail {
             const FightView::Hands& hands = *picture.hands;
             return SocketThroughEyes(picture.camera, *ownHands, hands.fieldOfView, hands.pose, ownHands->sockets.at(socket), nullptr, hands.lowered, nullptr, behindEyes);
         };
-        auto fired = ShotsAt(s, fight, clock, tracks, viewersTeam, picture.watching, ownEyes, ownHands.get(), picture.scope.has_value(), ownSocketAt, outlines);
+        auto fired = ShotsAt(s, fight, clock, tracks, viewersTeam, picture.watching, ownEyes, ownHands.get(), picture.scope.has_value(), ownSocketAt, unseenAt, outlines);
         picture.shots = std::move(fired.shapes);
         std::move(fired.posed.begin(), fired.posed.end(), std::back_inserter(picture.actors));
         notLoaded.insert(notLoaded.end(), fired.notLoaded.begin(), fired.notLoaded.end());

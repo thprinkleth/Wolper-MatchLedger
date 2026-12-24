@@ -122,6 +122,7 @@ namespace MatchLedger::ShotFlight {
         std::vector<Leg> legs; // At least one.
         float ends = 0;        // Seconds after launch.
         End end = End::Range;
+        std::uint8_t struck = NoStreamPlayer; // Whom it hit, by stream slot, where that is known.
         Position stop;
         std::array<float, 3> normal{0, 0, 1}; // Of what it hit, facing back toward where it came from.
         bool recorded = false;                // The stop came from the recording, not a trace.

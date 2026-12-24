@@ -570,6 +570,7 @@ namespace MatchLedger::ShotFlight {
             Flight flight = Simulate(start, velocity, ballistics, spawn.at, nullptr, {}, {});
             // The game often sends both at once, so when the stop was read tells nothing.
             EndNear(flight, {stop->x, stop->y, stop->z}, stop->player < StreamPlayers ? End::Player : End::World, std::nullopt);
+            flight.struck = stop->player;
             flight.detonated = stop->type == ExplodedSpecial;
             return flight;
         }
@@ -649,6 +650,7 @@ namespace MatchLedger::ShotFlight {
                     if (read <= free.ends + 0.3f) {
                         const bool onPlayer = stop->player < StreamPlayers;
                         EndNear(free, recorded, onPlayer ? End::Player : End::World, read);
+                        free.struck = stop->player;
                         free.detonated = stop->type == ExplodedSpecial;
                         if (stuck || (ballistics.becomes && !free.detonated)) return stopped(std::move(free), onPlayer ? stop->player : -1);
                         if (ballistics.becomes) free.end = End::Range; // Set off in the air.
@@ -674,6 +676,7 @@ namespace MatchLedger::ShotFlight {
                     if (DistanceToPath(free, where) > DirectHit) continue;
                     // Along the path with no map: its drawn surfaces can stand in the way where the game's collision doesn't.
                     EndNear(free, where, End::Player, spawn ? std::optional(hit.at - launchAt) : std::nullopt);
+                    free.struck = hit.target;
                     return stopped(std::move(free), hit.target < StreamPlayers ? hit.target : -1);
                 }
             }
