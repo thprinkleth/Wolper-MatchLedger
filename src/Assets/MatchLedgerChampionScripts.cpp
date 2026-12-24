@@ -1204,15 +1204,24 @@ namespace MatchLedger::ChampionAssets::Detail {
             shake.roll = oscillator(MemberOf(*rotation, "roll"), DegreesPerUnit);
         }
         if (const auto view = Property(object, "fovoscillation")) shake.fieldOfView = oscillator(&*view, 1);
-        const auto radial = Property(object, "m_bradialshake");
-        shake.radial = radial && radial->contains("v") && radial->at("v").is_boolean() && radial->at("v").get<bool>();
+        const auto flag = [&object](std::string_view name) {
+            const auto value = Property(object, name);
+            return value && value->contains("v") && value->at("v").is_boolean() && value->at("v").get<bool>();
+        };
+
+        if (const auto hud = flag("bdohudshake") ? Property(object, "hudoscillation") : std::nullopt) {
+            shake.hudRight = oscillator(MemberOf(*hud, "x"), 1);
+            shake.hudDown = oscillator(MemberOf(*hud, "y"), 1);
+        }
+        shake.radial = flag("m_bradialshake");
         shake.innerRadius = number("m_fradialshake_innerradius", 0);
         shake.outerRadius = number("m_fradialshake_outerradius", 0);
         shake.falloff = number("m_fradialshake_falloff", 1);
         return shake;
     }
 
-    // TgDamageType's hit shakes, which no damage type changes, TgPawn's landing shake and TgPawn_Lazarus's, all in TgGame.upk.
+    // TgDamageType's hit shakes, which no damage type changes, TgPawn's of a jump and a landing and TgPawn_Lazarus's, all in
+    // TgGame.upk.
     CameraShakes ReadCameraShakesOf(const Call& call) {
         static constexpr const char* Hits[] = {"PC_CommonAssets.CameraShake.CamShake_HitRight", "PC_CommonAssets.CameraShake.CamShake_HitForwardRight", "PC_CommonAssets.CameraShake.CamShake_HitForward",  "PC_CommonAssets.CameraShake.CamShake_HitForwardLeft",
                                                "PC_CommonAssets.CameraShake.CamShake_HitLeft",  "PC_CommonAssets.CameraShake.CamShake_HitBackwardLeft", "PC_CommonAssets.CameraShake.CamShake_HitBackward", "PC_CommonAssets.CameraShake.CamShake_HitBackwardRight"};
@@ -1228,6 +1237,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         CameraShakes shakes;
         for (std::size_t side = 0; side < shakes.hits.size(); ++side)
             shakes.hits[side] = read(Hits[side]);
+        shakes.jump = read("FX_Gen_Camera.CamShake_Jump");
         shakes.land = read("FX_Gen_Camera.CamShake_Land");
         shakes.axeFirstHit = read("GP_Lazarus.InhandShake0");
         shakes.axeHit = read("GP_Lazarus.InhandShake1");

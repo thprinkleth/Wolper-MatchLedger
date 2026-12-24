@@ -516,6 +516,7 @@ namespace MatchLedger::FightPose {
                         rise.jumped = jump != OwnJump::None;
                         // One who sinks and then jumps off the ground came down in between.
                         if (jump == OwnJump::OffGround && left + gained < 0) {
+                            rise.landing = -(left + gained);
                             rise.landed = rise.from - BetweenJumps / 2;
                             rise.from += BetweenJumps / 2;
                         }
@@ -706,7 +707,7 @@ namespace MatchLedger::FightPose {
                     const bool within = fall.start < node.shownSince;
                     if (within || rises.empty() || rises.front().from > fall.start) enter(FallState::Fall, (std::max)(fall.start, node.shownSince), within);
                     for (std::size_t rise = 0; rise < rises.size(); ++rise) {
-                        const auto [from, until, landed, jumped] = rises[rise];
+                        const auto [from, until, landed, landing, jumped] = rises[rise];
                         const float next = rise + 1 < rises.size() ? (std::min)(rises[rise + 1].from, rises[rise + 1].landed) : fall.end;
                         if (next <= node.shownSince) continue;
                         const bool entered = from < node.shownSince;

@@ -3349,7 +3349,7 @@ namespace MatchLedger::Ui::Detail {
             return {{FightView::StealthLook::Enemy, now, pulsed, LeastVisible + (1 - LeastVisible) * (reveal - distance) / reveal}};
         }
 
-        FightPose::ViewShake ShakeOfEyes(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int watching, double clock, bool mayLoad) {
+        FightPose::ViewShake ShakeOfEyes(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int watching, double clock, bool outsideEyes, bool mayLoad) {
             constexpr float FullShakeDamage = 12000, Weakest = 0.25f, AxeHitsFresh = 10;
             constexpr std::uint8_t WeaponEquip = 1, UltimateEquip = 2, FEquip = 4, FireCode = 0x03, Generic1Code = 0x50;
             FightPose::ViewShake shake;
@@ -3360,7 +3360,7 @@ namespace MatchLedger::Ui::Detail {
             const auto shakes = ChampionAssets::ReadCameraShakes();
             if (!shakes || !s.streams) return shake;
             // TgPawn.Landed: only on foot.
-            if (!FightPose::MountedSince(own->second, clock)) FightPose::AddLandings(shakes->land, own->second, clock, shake);
+            if (!FightPose::MountedSince(own->second, clock)) FightPose::AddFalls(*shakes, own->second, DoingsOf(s, watching), clock, !outsideEyes, shake);
             const int slot = SlotOfPlayer(s, watching);
             const auto combat = s.streams->Combat().View();
             float longest = (std::max)({shakes->axeFirstHit.duration, shakes->axeHit.duration, shakes->shatterfall.duration, shakes->ownShatterfall.duration, shakes->revive.duration});
@@ -3911,7 +3911,7 @@ namespace MatchLedger::Ui::Detail {
         TrailPawn(s, player, tracks.at(player.id), clock, *eyes);
         auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
         camera.fieldOfView += firing.fieldOfView;
-        Shake(camera, ShakeOfEyes(s, tracks, player.id, clock, false));
+        Shake(camera, ShakeOfEyes(s, tracks, player.id, clock, false, false));
         camera.fieldOfView = ScopeAt(s, player, acting, false).Narrowed(camera.fieldOfView);
         return camera;
     }
@@ -3974,7 +3974,9 @@ namespace MatchLedger::Ui::Detail {
                     if (!picture.outsideEyes) picture.walkers.erase(watching);
                 }
 
-                Shake(picture.camera, ShakeOfEyes(s, tracks, watching, clock, mayLoad));
+                const FightPose::ViewShake shake = ShakeOfEyes(s, tracks, watching, clock, picture.outsideEyes, mayLoad);
+                Shake(picture.camera, shake);
+                picture.hudShake = {shake.hudRight, shake.hudDown};
                 if (!picture.watchedDead && !picture.outsideEyes) {
                     scope = ScopeAt(s, player, acting, mayLoad);
                     picture.camera.fieldOfView = scope.Narrowed(picture.camera.fieldOfView);

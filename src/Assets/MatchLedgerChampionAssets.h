@@ -1011,8 +1011,9 @@ namespace MatchLedger::ChampionAssets {
 
     StatusKind KindOfStatus(int group);
 
-    // A camera shake's oscillation (CameraShake): each axis a sine of its amplitude, in degrees, at its frequency in radians
-    // a second from its starting phase, for `duration` seconds, blended in and out over straight lines.
+    // A camera shake's oscillation (CameraShake): each axis a sine of its amplitude, in degrees or for the HUD in pixels of a
+    // stage 1920 wide, at its frequency in radians a second from its starting phase, for `duration` seconds, blended in and
+    // out over straight lines.
     struct Oscillator {
         float amplitude = 0, frequency = 0;
         bool randomStart = true; // EOO_OffsetRandom; else from zero.
@@ -1021,6 +1022,7 @@ namespace MatchLedger::ChampionAssets {
     struct CameraShake {
         float duration = 0, blendIn = 0.1f, blendOut = 0.2f;
         Oscillator pitch, yaw, roll, fieldOfView;
+        Oscillator hudRight, hudDown;
         // One felt around where it starts (m_bRadialShake): in full within innerRadius, then as (1 - the way to
         // outerRadius) to the power of falloff.
         bool radial = false;
@@ -1028,12 +1030,13 @@ namespace MatchLedger::ChampionAssets {
     };
 
     // The shakes every player's own camera takes: a hit's, by the side it came from in TgPlayerCamera.TakeHit's order (0
-    // from the right, each next one 45 degrees further round toward the front: 2 ahead, 4 left, 6 behind), and a landing's.
-    // Then Terminus's (TgPawn_Lazarus): his axe's on whoever it hits, the first in ten seconds and the ones after it; his
-    // Shatterfall's slam, on everyone around and on himself; and his own as Reanimate brings him back.
+    // from the right, each next one 45 degrees further round toward the front: 2 ahead, 4 left, 6 behind), and those of
+    // leaving the ground and landing. Then Terminus's (TgPawn_Lazarus): his axe's on whoever it hits, the first in ten
+    // seconds and the ones after it; his Shatterfall's slam, on everyone around and on himself; and his own as Reanimate
+    // brings him back.
     struct CameraShakes {
         std::array<CameraShake, 8> hits;
-        CameraShake land;
+        CameraShake jump, land;
         CameraShake axeFirstHit, axeHit, shatterfall, ownShatterfall, revive;
     };
 

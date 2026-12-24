@@ -398,6 +398,8 @@ namespace MatchLedger::Ui::Detail {
         std::vector<FightNumber> numbers;
         // Through living eyes only.
         std::optional<FightHud> hud;
+        // How far jumps and landings throw the bottom of the HUD, in pixels of a stage 1920 wide.
+        std::array<float, 2> hudShake{};
         // Heads Kinessa's Headhunter has locked on to, through her eyes, and how long it has been running.
         std::vector<Position> lockedHeads;
         float lockedFor = 0;

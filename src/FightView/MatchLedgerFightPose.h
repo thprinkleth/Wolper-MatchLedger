@@ -288,18 +288,20 @@ namespace MatchLedger::FightPose {
     };
 
     PostureView PostureViewAt(const ChampionAssets::Hands& hands, const Track& track, double time);
-    // What camera shakes playing at once add to the view, in degrees (CameraModifier_CameraShake sums them).
+    // What camera shakes playing at once add to the view, in degrees (CameraModifier_CameraShake sums them), and how far
+    // they move the bottom of the HUD, in pixels of a stage 1920 wide.
     struct ViewShake {
         float pitch = 0, yaw = 0, roll = 0, fieldOfView = 0;
+        float hudRight = 0, hudDown = 0;
     };
 
     // Adds a shake `since` seconds after it started, at this scale. Its random starting phases come from the seed.
     void AddShake(const ChampionAssets::CameraShake& shake, float since, float scale, std::uint32_t seed, ViewShake& out);
     // How much of a radial shake an eye this far from where it starts feels (Camera.CalcRadialShakeScale); all of any other.
     float RadialShare(const ChampionAssets::CameraShake& shake, float distance);
-    // Adds the landing shakes still playing at a moment, each as strong as the fall was fast (TgPawn's landing: the vertical
-    // speed's share of 2000 units a second, from a tenth up).
-    void AddLandings(const ChampionAssets::CameraShake& land, const Track& track, double time, ViewShake& out);
+    // Adds the shakes still playing at a moment of leaving the ground, which only one's own eyes feel, and of landing, each
+    // as strong as the fall was fast (TgPawn's landing: the vertical speed's share of 2000 units a second, from a tenth up).
+    void AddFalls(const ChampionAssets::CameraShakes& shakes, const Track& track, const Doings& doings, double time, bool ownEyes, ViewShake& out);
     // How far the view leans toward the side its player strafes to, in degrees, right positive. The game plays the camera
     // animations PC_Gen.cameras.StrafeRight and StrafeLeft while the key is down (TgControlModule_ThirdPerson.PlayerMove);
     // the recording has no keys, so here the way the player goes says it.

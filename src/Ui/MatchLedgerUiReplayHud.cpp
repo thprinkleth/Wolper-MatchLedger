@@ -1557,6 +1557,7 @@ namespace MatchLedger::Ui::Detail {
         const ImVec2 stageSize(size.x, size.y - foot);
         const HudStage stage{at, stageSize, HudScale(stageSize)};
         const float k = stage.scale, shown = picture.hudShown;
+        const HudStage shaken{{at.x + picture.hudShake[0] * k, at.y + picture.hudShake[1] * k}, stageSize, k};
         const auto label = [k](float stagePixels) {
             constexpr float SmallestLabel = 11;
             return FontPixels((std::max)(stagePixels * k, SmallestLabel));
@@ -1579,7 +1580,7 @@ namespace MatchLedger::Ui::Detail {
             part();
             ImGui::PopStyleVar();
         };
-        HudPart(shown, 1, {-60 * k, 0}, [&] { returning([&] { HealthPanelOver(s, *player, hud, stage, picture.clock); }); });
+        HudPart(shown, 1, {-60 * k, 0}, [&] { returning([&] { HealthPanelOver(s, *player, hud, shaken, picture.clock); }); });
         if (hud.state && hud.ammoRecorded) HudPart(shown, 2, {40 * k, 0}, [&] { RoundsOver(hud, *player, stage); });
         const float rounding = Metrics::ControlRounding * k;
         HudPart(shown, 2, {0, 70 * k}, [&] {
@@ -1589,7 +1590,7 @@ namespace MatchLedger::Ui::Detail {
             const float side = std::round(72 * k);
             const auto tile = [&](float squareX, const char* key, const Playback::AbilityState* ability) {
                 const float centerX = squareX + AbilityBar::IconMiddle;
-                const ImVec2 from(std::round(stage.Middle(centerX) - side * 0.5f), std::round(stage.Bottom(AbilityBar::Top + AbilityBar::IconMiddle) - side * 0.5f)), to(from.x + side, from.y + side);
+                const ImVec2 from(std::round(shaken.Middle(centerX) - side * 0.5f), std::round(shaken.Bottom(AbilityBar::Top + AbilityBar::IconMiddle) - side * 0.5f)), to(from.x + side, from.y + side);
                 draw->AddRectFilled(from, to, UiColor::ScaleAlpha(Palette::BoxBg, alpha * 0.85f), rounding);
                 draw->AddRect(from, to, UiColor::ScaleAlpha(Palette::Rim, alpha), rounding);
                 const bool cooling = ability && ability->cooldownLeft > 0;
@@ -1611,8 +1612,8 @@ namespace MatchLedger::Ui::Detail {
                 if (ability && ability->active) draw->AddRect({from.x + 1, from.y + 1}, {to.x - 1, to.y - 1}, UiColor::ScaleAlpha(Palette::Accent, alpha), rounding, ImDrawFlags_None, 2);
             };
 
-            const bool flatAbilities = !AbilitiesArt(stage, hud, player->profile, picture.clock);
-            CastBars(stage, hud);
+            const bool flatAbilities = !AbilitiesArt(shaken, hud, player->profile, picture.clock);
+            CastBars(shaken, hud);
             if (flatAbilities) {
                 tile(AbilityBar::Lmb, "LMB", nullptr);
                 tile(AbilityBar::Q, "Q", &hud.abilities[2]);
@@ -1621,7 +1622,7 @@ namespace MatchLedger::Ui::Detail {
             }
             if (flatAbilities && hud.state) {
                 const PlayerStateRecord& state = *hud.state;
-                const ImVec2 center(stage.Middle(960), stage.Bottom(925));
+                const ImVec2 center(shaken.Middle(960), shaken.Bottom(925));
                 constexpr float HalfPi = 1.5707963f;
                 const float radius = std::round(44 * k);
                 const float share = state.ultRequired > 0 ? std::clamp(static_cast<float>(state.ult) / static_cast<float>(state.ultRequired), 0.0f, 1.0f) : 0;
@@ -1642,15 +1643,15 @@ namespace MatchLedger::Ui::Detail {
         if (hud.loadout)
             HudPart(shown, 3, {-60 * k, 0}, [&] {
                 bool drawn = false;
-                returning([&] { drawn = ItemsArt(stage, *hud.loadout, hud.credits); });
+                returning([&] { drawn = ItemsArt(shaken, *hud.loadout, hud.credits); });
                 if (drawn) return;
                 const float alpha = ImGui::GetStyle().Alpha;
                 const float pixels = label(14), chipWidth = std::round(84 * k), chipHeight = std::round((std::max)(34 * k, pixels + 14)), pip = std::round((std::max)(5 * k, 3.0f));
-                float x = stage.Left(124);
+                float x = shaken.Left(124);
                 for (std::size_t index = 0; index < 4; ++index) {
                     const int item = hud.loadout->items[index];
                     if (item <= 0) continue;
-                    const ImVec2 from(std::round(x), std::round(stage.Bottom(866))), to(from.x + chipWidth, from.y + chipHeight);
+                    const ImVec2 from(std::round(x), std::round(shaken.Bottom(866))), to(from.x + chipWidth, from.y + chipHeight);
                     draw->AddRectFilled(from, to, UiColor::ScaleAlpha(Palette::BoxBg, alpha * 0.85f), rounding);
                     std::string name(LocalAnticheat::DeviceCatalogue::NameFor(item));
                     if (name.empty()) name = "Item";

@@ -728,6 +728,8 @@ namespace MatchLedger::FightPose {
         out.yaw += wave(shake.yaw);
         out.roll += wave(shake.roll);
         out.fieldOfView += wave(shake.fieldOfView);
+        out.hudRight += wave(shake.hudRight);
+        out.hudDown += wave(shake.hudDown);
     }
 
     float RadialShare(const ChampionAssets::CameraShake& shake, float distance) {
@@ -737,14 +739,29 @@ namespace MatchLedger::FightPose {
         return std::pow(left, shake.falloff);
     }
 
-    void AddLandings(const ChampionAssets::CameraShake& land, const Track& track, double time, ViewShake& out) {
+    void AddFalls(const ChampionAssets::CameraShakes& shakes, const Track& track, const Doings& doings, double time, bool ownEyes, ViewShake& out) {
         constexpr float HardLandingSpeed = 2000, Weakest = 0.1f;
         const TrackRecord* now = PointAt(track, time);
         if (!now) return;
         const auto clock = static_cast<float>(time);
-        const Falls falls = FallsUntil(track.points, static_cast<int>(now - track.points.data()), clock);
-        for (const FallSpan& fall : falls.All())
-            if (fall.end <= clock && fall.landing > 0) AddShake(land, clock - fall.end, std::clamp(fall.landing / HardLandingSpeed, Weakest, 1.0f), static_cast<std::uint32_t>(fall.end * 1000), out);
+        const auto jump = [&](float at) {
+            if (ownEyes) AddShake(shakes.jump, clock - at, 1, 0, out);
+        };
+
+        const auto land = [&](float at, float speed) {
+            if (speed > 0) AddShake(shakes.land, clock - at, std::clamp(speed / HardLandingSpeed, Weakest, 1.0f), static_cast<std::uint32_t>(at * 1000), out);
+        };
+
+        const Falls falls = FallsUntil(track.points, static_cast<int>(now - track.points.data()), clock, 0, {doings.flash, doings.slot});
+        for (const FallSpan& fall : falls.All()) {
+            jump(fall.start);
+            for (const FallSpan::Rise& rise : std::span(fall.rises).first(fall.riseCount)) {
+                if (rise.landed == FLT_MAX) continue;
+                land(rise.landed, rise.landing);
+                jump(rise.from);
+            }
+            land(fall.end, fall.landing);
+        }
     }
 
     float StrafeTilt(const Track& track, double time) {
