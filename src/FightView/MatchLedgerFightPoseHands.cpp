@@ -524,6 +524,9 @@ namespace MatchLedger::FightPose {
                 const auto& slot = tree.abilities[static_cast<std::size_t>(ability)];
                 const Paces paces = PacesOf(doings, static_cast<std::uint8_t>(ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability)]), slot, played->started, use.end, tree.rates);
                 addChain(static_cast<int>(TreeSlot::Alt) + ability, chain, use, paces, played->started, stopsOf(slot, use, played->stopped));
+                // What the clip before the server's word of a change of stance started goes on (MoveOnByStance).
+                if (chain.secondStance >= 0 && use.start > played->started)
+                    if (const auto back = AbilityPlayAt(abilities[static_cast<std::size_t>(ability)], tree, doings, points, index, std::nextafter(use.start, 0.0f), ability)) addChain(static_cast<int>(TreeSlot::Alt) + ability, back->chain, {back->use.start, use.start}, paces, back->started, use.start);
                 if (const ShotRecord* shot = chain.fire >= 0 ? LatestAbilityShot(doings, ability, use, clock, tree.abilityGunEquip) : nullptr) {
                     const float seconds = SecondsOf(clips, chain.fire);
                     plays.push_back({chain.fire, shot->at, 1, shot->at + seconds, seconds, false, shot->at + seconds});

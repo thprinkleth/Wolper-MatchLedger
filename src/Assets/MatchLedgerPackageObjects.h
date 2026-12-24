@@ -94,10 +94,21 @@ namespace MatchLedger::PackageObjects {
 
     std::optional<Component> ReadComponent(const GamePackage::Package& package, const GamePackage::Export& entry, Bytes data);
 
+    using ScalarParameters = std::vector<std::pair<std::string, float>>;
+    using VectorParameters = std::vector<std::pair<std::string, std::array<float, 4>>>;
+
+    // Values an instance keeps under a name, which the game's scripts lay over its own together (StateParameters).
+    struct MaterialState {
+        std::string name;
+        ScalarParameters scalars;
+        VectorParameters vectors;
+    };
+
     struct Material {
         std::int32_t parent = 0; // Package index.
-        std::vector<std::pair<std::string, float>> scalars;
-        std::vector<std::pair<std::string, std::array<float, 4>>> vectors;
+        ScalarParameters scalars;
+        VectorParameters vectors;
+        std::vector<MaterialState> states;
         std::vector<std::pair<std::string, std::int32_t>> textures; // Package indices.
         std::string blendMode;                                      // Empty when this object doesn't set it.
         std::optional<bool> twoSided, depthFirst;                   // depthFirst: bUseLitTranslucencyDepthPass.

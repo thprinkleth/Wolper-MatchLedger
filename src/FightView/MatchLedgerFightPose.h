@@ -97,6 +97,11 @@ namespace MatchLedger::FightPose {
         // How much later than in the recording, at most, a use that runs out ends in the player's own game, which gives it its
         // whole time: the server's word of it is from its last tick within that time. Only what the hands need.
         float stopsLater = 0;
+        // Whether these are the player's own game's, which plays a device as it is used and not as the server's word of it
+        // comes in. Only what the hands need.
+        bool ownGame = false;
+        // How long after the player's game did something the recording has the server's word of it.
+        float lead = 0;
         // When the camera last came back into the player's eyes, which raises the weapon anew, FLT_MAX for not lately. Only
         // what the hands need.
         float drawn = FLT_MAX;
@@ -168,6 +173,9 @@ namespace MatchLedger::FightPose {
     // What a champion's own scripts set on the materials of their meshes at a moment, by the champion's name: the first-person
     // meshes' through their own eyes, else the third-person ones'. ClipOf gives a clip as for AmmoAt, asked only where needed.
     ChampionLook::MeshSettings ScriptedSettings(std::string_view champion, const Doings& doings, double time, bool firstPerson, const std::function<int()>& clipOf);
+    // Adds the colours of the stance a champion with two is in to their meshes, either of which may be null: Imani's arms
+    // and body glow orange in her fire stance (TgDeviceForm_ImaniSwap.SetMaterialState).
+    void AddStanceSettings(const ChampionMoves::AbilityChains& chains, const Doings& doings, double time, const ChampionModel::Body* body, const ChampionModel::Body* weapon, ChampionLook::MeshSettings& settings);
     // Adds what the clips of a pose set, over what is there, for the mesh they play on and the one that goes along with it.
     void AddClipSettings(std::span<const ChampionAssets::ClipSetting> keyed, const ChampionModel::Pose& pose, std::vector<ChampionLook::Setting>& own, std::vector<ChampionLook::Setting>& other);
 

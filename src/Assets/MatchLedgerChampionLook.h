@@ -11,6 +11,7 @@
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Assets/MatchLedgerGameShaders.h"
 #include "Assets/MatchLedgerMaterialCurves.h"
+#include "Assets/MatchLedgerPackageObjects.h"
 #include "Product/MatchLedgerQuality.h"
 #include "Support/MatchLedgerImage.h"
 
@@ -79,6 +80,7 @@ namespace MatchLedger::ChampionLook {
         std::shared_ptr<const GameShaders::ParameterValues> values; // Its own, under what a draw sets.
         // What a time-varying instance changes from the moment it is laid on, for a draw to set at its age.
         std::vector<MaterialCurves::Parameter> aging;
+        std::vector<PackageObjects::MaterialState> states; // Its chain's, the nearest of each name.
     };
 
     // A parameter as a draw sets it, by the game's name, which case doesn't matter in. A scalar's value is in all four.
@@ -110,6 +112,9 @@ namespace MatchLedger::ChampionLook {
         // Shared between looks where they come from the same object, as the character material's default reflection does.
         std::vector<std::shared_ptr<const std::array<StoredImage, 6>>> cubes;
     };
+
+    // Adds what each section's material holds under a state's name, over what is there.
+    void AddState(const Look& look, std::string_view name, std::vector<Setting>& settings);
 
     // The images these materials take from the packages the game always has loaded (the character material's default
     // reflection is TgGame's), which only Tempest's tool reads. Each is asked of the tool once a session; Read

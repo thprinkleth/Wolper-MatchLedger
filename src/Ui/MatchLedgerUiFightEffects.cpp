@@ -430,6 +430,7 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
+        // A change of stance counts from the server's word of it, though the hands play it from the press.
         float LensOf(const ChampionAssets::Hands& hands, const FightPose::Doings& doings, double clock) {
             return hands.swappedFieldOfView > 0 && FightPose::InSecondStance(hands.moves.abilities, doings, static_cast<float>(clock)) ? hands.swappedFieldOfView : hands.fieldOfView;
         }
@@ -447,8 +448,9 @@ namespace MatchLedger::Ui::Detail {
         if (!pose.count) return std::nullopt;
         AddLastHit(s, tracks, player.id, *loaded.hands, clock, pose);
         FightView::Hands hands{look, pose};
-        hands.fieldOfView = LensOf(*loaded.hands, doings, acting);
+        hands.fieldOfView = LensOf(*loaded.hands, doings, clock);
         hands.settings = FightPose::ScriptedSettings(player.champion, doings, acting, true, [&] { return ClipAt(s, player, acting); });
+        FightPose::AddStanceSettings(loaded.hands->moves.abilities, doings, clock, loaded.hands->arms.get(), loaded.hands->weapon.get(), hands.settings);
         // The clips play on the held model, or on the arms where they hold everything.
         auto& [body, weapon] = hands.settings;
         const bool apart = loaded.hands->weapon != nullptr;
@@ -527,7 +529,7 @@ namespace MatchLedger::Ui::Detail {
             auto pose = FightPose::ChooseHands(*seen, track->second, doings, moment, lead);
             if (!pose.count) return std::nullopt;
             AddLastHit(s, tracks, player.id, *seen, moment, pose);
-            return SocketThroughEyes(camera, *seen, LensOf(*seen, doings, acting) + scope.lensShift, pose, found->second, nullptr, 0, nullptr, behindEyes);
+            return SocketThroughEyes(camera, *seen, LensOf(*seen, doings, moment) + scope.lensShift, pose, found->second, nullptr, 0, nullptr, behindEyes);
         });
     }
 
@@ -658,6 +660,8 @@ namespace MatchLedger::Ui::Detail {
         doings.reloadLonger = 0.1f;
         // The server's 24 ticks a second, and what the recording's moments may be off.
         doings.stopsLater = 1.0f / 24 + 0.008f;
+        doings.ownGame = true;
+        doings.lead = static_cast<float>(ActionsLead(s, id));
         const Drawn drawn = DrawnAt(s, id, doings, clock);
         doings.drawn = drawn.at;
         doings.newlyMade = drawn.newlyMade;

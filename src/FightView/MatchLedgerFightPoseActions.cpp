@@ -1089,6 +1089,44 @@ namespace MatchLedger::FightPose {
                 play = {{since, (std::max)(since, play.use.end)}, moved};
             }
 
+            // Whether the pawn is in its secondary stance (Imani's fire) from a moment on. The recording doesn't have it, but
+            // the device at `change` always goes to the other stance, and a shot tells which one it was made in: the weapon and
+            // the alternate fire are of the first, the support devices of the second.
+            bool SecondStanceFrom(const Doings& doings, std::uint8_t change, float moment) {
+                constexpr float Within = 60;
+                constexpr std::uint8_t AltFireSlot = 16, SecondSupportSlot = 12;
+                const auto tells = [&](const FlashRecord& record) -> std::optional<bool> {
+                    if (!IsFire(record)) return std::nullopt;
+                    const bool second = record.slot == ChampionMoves::SupportEquipSlot || record.slot == SecondSupportSlot;
+                    if (!second && record.slot != WeaponSlot && record.slot != AltFireSlot) return std::nullopt;
+                    // Her dragon breathes from the weapon's slot in either.
+                    const TrackRecord* point = LastAt(doings.points, record.at);
+                    return point && MayBePossessed(*point) ? std::nullopt : std::optional(second);
+                };
+                const auto stanceBy = [&](auto&& records) -> std::optional<bool> {
+                    bool changed = false;
+                    for (const FlashRecord& record : records) {
+                        if (record.player != doings.slot) continue;
+                        if (record.slot == change && Is(record, EventCode::Start)) changed = !changed;
+                        if (const auto told = tells(record)) return *told != changed;
+                    }
+                    return std::nullopt;
+                };
+
+                if (const auto next = stanceBy(Window(doings.flash, moment + SameMoment, moment + Within))) return *next;
+                return stanceBy(std::views::reverse(Window(doings.flash, moment - Within, moment + SameMoment))).value_or(false);
+            }
+
+            // The clip is that of the stance the player's own game has them in, so from the press on it is the way into the one
+            // they are leaving. The server's word of the change (TgPawn_Imani.r_bUseSecondaryStance) then starts the way into
+            // the new one from its beginning (TgAnimNodeBlendBySimpleStance.ChangeStance).
+            void MoveOnByStance(AbilityPlay& play, const Doings& doings, float clock, int ability) {
+                const float told = play.use.start + doings.lead;
+                const bool second = SecondStanceFrom(doings, EquipOf(ability), play.use.start);
+                if (second == (clock >= told)) play.chain.start = play.chain.secondStance;
+                if (clock >= told) play.use = {told, (std::max)(told, play.use.end)};
+            }
+
             // A slot aimed in first (AbilityClips::aims) plays its end from the device's start, however long that then goes on.
             std::optional<AbilityPlay> AimedPlayAt(const ChampionMoves::AbilityClips& chain, const Doings& doings, float clock, int ability) {
                 const AimedUse use = AimedUseAt(doings, ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability)], clock);
@@ -1162,7 +1200,9 @@ namespace MatchLedger::FightPose {
             constexpr float UsedAfter = 0.1f;
             if (chain.usedAbility >= 0 && InUseAt(doings, chain.usedAbility, play.use.start + UsedAfter)) play.chain = chain.WhileUsed();
             if (chain.Alternates() && PlaysBefore(stream, play.use.start, chain.alternateReset) % 2 == 0) play.chain = play.chain.Alternated();
-            if (chain.drags)
+            if (chain.secondStance >= 0)
+                MoveOnByStance(play, doings, clock, ability);
+            else if (chain.drags)
                 MoveOnByDrag(play, doings, ability, clock);
             else if (chain.ByState())
                 MoveOnByState(play, doings, ability, clock);
@@ -1176,34 +1216,6 @@ namespace MatchLedger::FightPose {
         }
 
         namespace {
-            // Whether the pawn is in its secondary stance (Imani's fire) from a moment on. The recording doesn't have it, but
-            // the device at `change` always goes to the other stance, and a shot tells which one it was made in: the weapon and
-            // the alternate fire are of the first, the support devices of the second.
-            bool SecondStanceFrom(const Doings& doings, std::uint8_t change, float moment) {
-                constexpr float Within = 60;
-                constexpr std::uint8_t AltFireSlot = 16, SecondSupportSlot = 12;
-                const auto tells = [&](const FlashRecord& record) -> std::optional<bool> {
-                    if (!IsFire(record)) return std::nullopt;
-                    const bool second = record.slot == ChampionMoves::SupportEquipSlot || record.slot == SecondSupportSlot;
-                    if (!second && record.slot != WeaponSlot && record.slot != AltFireSlot) return std::nullopt;
-                    // Her dragon breathes from the weapon's slot in either.
-                    const TrackRecord* point = LastAt(doings.points, record.at);
-                    return point && MayBePossessed(*point) ? std::nullopt : std::optional(second);
-                };
-                const auto stanceBy = [&](auto&& records) -> std::optional<bool> {
-                    bool changed = false;
-                    for (const FlashRecord& record : records) {
-                        if (record.player != doings.slot) continue;
-                        if (record.slot == change && Is(record, EventCode::Start)) changed = !changed;
-                        if (const auto told = tells(record)) return *told != changed;
-                    }
-                    return std::nullopt;
-                };
-
-                if (const auto next = stanceBy(Window(doings.flash, moment + SameMoment, moment + Within))) return *next;
-                return stanceBy(std::views::reverse(Window(doings.flash, moment - Within, moment + SameMoment))).value_or(false);
-            }
-
             // When a slot is through with a use. A leap plays its landing out where the slot doesn't go with its device, which
             // stops as the player comes down.
             float ShownUntil(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, std::span<const TrackRecord> points, int index, float clock) {
@@ -1284,7 +1296,6 @@ namespace MatchLedger::FightPose {
             const auto played = own.Any() ? AbilityPlayAt(own, tree, doings, points, index, clock, ability) : std::nullopt;
             if (!played) return {};
             auto [use, chain, started, stopped] = *played;
-            if (chain.secondStance >= 0 && SecondStanceFrom(doings, EquipOf(ability), use.start)) chain.start = chain.secondStance;
             const auto& play = tree.read ? tree.abilities[static_cast<std::size_t>(ability)] : UnreadAbilityPlay;
             if (play.replays && ability != tree.throwsBomb && chain.hold < 0 && chain.end < 0) {
                 const float again = ReplayedFrom(doings.abilities[static_cast<std::size_t>(ability)], use, clock);
@@ -1745,6 +1756,13 @@ namespace MatchLedger::FightPose {
             if (const FlashRecord* last = LatestFireOrStop(doings, SalvoSlot, clock, LookBack)) settings.weapon = {Scalar("Ultimate", Fires(last->code) ? 1.0f : 0.0f)};
         }
         return settings;
+    }
+
+    void AddStanceSettings(const ChampionMoves::AbilityChains& chains, const Doings& doings, double time, const ChampionModel::Body* body, const ChampionModel::Body* weapon, ChampionLook::MeshSettings& settings) {
+        if (std::none_of(chains.begin(), chains.end(), [](const ChampionMoves::AbilityClips& chain) { return chain.secondStance >= 0; })) return;
+        const std::string_view stance = InSecondStance(chains, doings, static_cast<float>(time)) ? "Stance2" : "Stance1";
+        if (body && body->look) ChampionLook::AddState(*body->look, stance, settings.body);
+        if (weapon && weapon->look) ChampionLook::AddState(*weapon->look, stance, settings.weapon);
     }
 
     void AddClipSettings(std::span<const ChampionAssets::ClipSetting> keyed, const ChampionModel::Pose& pose, std::vector<ChampionLook::Setting>& own, std::vector<ChampionLook::Setting>& other) {

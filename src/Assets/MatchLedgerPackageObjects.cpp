@@ -546,6 +546,30 @@ namespace MatchLedger::PackageObjects {
             return GameShaders::WithoutTrailingSpaces(package.ReadName(name));
         };
 
+        const auto readScalars = [&](const Property& property, ScalarParameters& scalars) {
+            std::string name;
+            float value = 0;
+            ReadList(
+                package, property,
+                [&](const Property& member) {
+                    if (member.name == "parametername") name = readName(member.value);
+                    if (member.name == "parametervalue" && member.value.size() == 4) std::memcpy(&value, member.value.data(), 4);
+                },
+                [&] { scalars.emplace_back(name, value); });
+        };
+
+        const auto readVectors = [&](const Property& property, VectorParameters& vectors) {
+            std::string name;
+            std::array<float, 4> value{};
+            ReadList(
+                package, property,
+                [&](const Property& member) {
+                    if (member.name == "parametername") name = readName(member.value);
+                    if (member.name == "parametervalue" && member.value.size() == sizeof(value)) std::memcpy(value.data(), member.value.data(), sizeof(value));
+                },
+                [&] { vectors.emplace_back(name, value); });
+        };
+
         const bool properties = ReadProperties(package, reader, [&](const Property& property) {
             if (property.name == "parent") {
                 material.parent = readObject(property.value);
@@ -560,25 +584,19 @@ namespace MatchLedger::PackageObjects {
             } else if (property.name == "bhasqualityswitch") {
                 qualitySwitch = property.flag;
             } else if (property.name == "scalarparametervalues") {
-                std::string name;
-                float value = 0;
-                ReadList(
-                    package, property,
-                    [&](const Property& member) {
-                        if (member.name == "parametername") name = readName(member.value);
-                        if (member.name == "parametervalue" && member.value.size() == 4) std::memcpy(&value, member.value.data(), 4);
-                    },
-                    [&] { material.scalars.emplace_back(name, value); });
+                readScalars(property, material.scalars);
             } else if (property.name == "vectorparametervalues") {
-                std::string name;
-                std::array<float, 4> value{};
+                readVectors(property, material.vectors);
+            } else if (property.name == "stateparameters") {
+                MaterialState state;
                 ReadList(
                     package, property,
                     [&](const Property& member) {
-                        if (member.name == "parametername") name = readName(member.value);
-                        if (member.name == "parametervalue" && member.value.size() == sizeof(value)) std::memcpy(value.data(), member.value.data(), sizeof(value));
+                        if (member.name == "nmstatename") state.name = readName(member.value);
+                        if (member.name == "scalarparametervalues") readScalars(member, state.scalars);
+                        if (member.name == "vectorparametervalues") readVectors(member, state.vectors);
                     },
-                    [&] { material.vectors.emplace_back(name, value); });
+                    [&] { material.states.push_back(std::exchange(state, {})); });
             } else if (property.name == "textureparametervalues") {
                 std::string name;
                 std::int32_t value = 0;

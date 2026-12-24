@@ -238,10 +238,16 @@ Out main(In input) {
             return Blend::Opaque;
         }
 
+        const Objects::MaterialState* StateOf(std::span<const Objects::MaterialState> states, std::string_view name) {
+            const auto found = std::find_if(states.begin(), states.end(), [&](const auto& state) { return SameName(state.name, name); });
+            return found != states.end() ? &*found : nullptr;
+        }
+
         // A material's whole parent chain, nearest values first.
         struct Resolved {
             Shaders::ParameterValues values;
             std::vector<MaterialCurves::Parameter> aging;
+            std::vector<Objects::MaterialState> states;
             std::map<std::string, TextureRef> textures; // By parameter.
             std::vector<TextureRef> uniformTextures;
             const Shaders::MaterialMap* shaders = nullptr;
@@ -440,6 +446,8 @@ Out main(In input) {
                         result.values.scalars.try_emplace(name, value);
                     for (const auto& [name, value] : object->vectors)
                         result.values.vectors.try_emplace(name, value);
+                    for (const auto& state : object->states)
+                        if (!StateOf(result.states, state.name)) result.states.push_back(state);
                     if (!blendMode && !object->blendMode.empty()) blendMode = object->blendMode;
                     if (!twoSided) twoSided = object->twoSided;
                     if (!depthFirst) depthFirst = object->depthFirst;
@@ -572,6 +580,7 @@ Out main(In input) {
                 material.twoSided = resolved.twoSided;
                 material.depthFirst = resolved.depthFirst;
                 material.aging = resolved.aging;
+                material.states = resolved.states;
                 for (const auto& vector : shader.vectors) {
                     const auto reg = registerOf(vector.base);
                     if (!reg || vector.expression >= table.vectors.size()) return "its constants don't add up";
@@ -658,6 +667,18 @@ Out main(In input) {
         std::scoped_lock lock(mutex);
         const auto known = names.find(name);
         return known != names.end() ? *known : *names.emplace(name).first;
+    }
+
+    void AddState(const Look& look, std::string_view name, std::vector<Setting>& settings) {
+        for (std::size_t section = 0; section < look.materials.size() && section < 32; ++section) {
+            const Objects::MaterialState* state = StateOf(look.materials[section].states, name);
+            if (!state) continue;
+            const std::uint32_t only = 1u << section;
+            for (const auto& [parameter, value] : state->scalars)
+                settings.push_back({SettingName(parameter), {value, value, value, value}, only});
+            for (const auto& [parameter, value] : state->vectors)
+                settings.push_back({SettingName(parameter), value, only});
+        }
     }
 
     void Apply(const Material& material, std::size_t section, std::span<const Setting> settings, float time, std::span<std::array<float, 4>> constants) {
