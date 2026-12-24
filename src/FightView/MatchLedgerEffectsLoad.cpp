@@ -516,9 +516,15 @@ namespace MatchLedger::Effects::Detail {
             return Blend::Opaque;
         }
 
-        // Distortion bends what is behind it and the behind-wall copies show only through walls: neither has a colour to draw.
+        // The behind-wall copies show only through walls, and the others have no colour to draw.
         bool Unseen(const std::string& material) {
-            return Has(material, "distortion") || Has(material, "behindwall") || Has(material, "behind_wall") || Has(material, "refract") || Has(material, "invisible");
+            return Has(material, "behindwall") || Has(material, "behind_wall") || Has(material, "refract") || Has(material, "invisible");
+        }
+
+        // One that bends what is behind it, as a shield's surface. The colour it adds to that is in the game's shader alone:
+        // drawn plainly it is a solid shell.
+        bool Bends(const std::string& material) {
+            return Has(material, "distortion");
         }
 
         struct Parser {
@@ -610,7 +616,7 @@ namespace MatchLedger::Effects::Detail {
                 } else {
                     Material material;
                     material.name = name;
-                    material.described = true;
+                    material.described = !Bends(name);
                     const auto blend = found->find("blendMode");
                     material.blendName = blend != found->end() && blend->is_string() ? Lower(blend->get<std::string>()) : std::string();
                     material.blend = BlendOf(material.blendName);
@@ -1171,7 +1177,9 @@ namespace MatchLedger::Effects::Detail {
 
             const auto drawn = [&](const Emitter& emitter) {
                 if (emitter.kind != Kind::Mesh) return drawable(emitter.material);
-                return system.meshes[static_cast<std::size_t>(emitter.mesh)].image >= 0 || std::any_of(emitter.sectionMaterials.begin(), emitter.sectionMaterials.end(), drawable);
+                if (std::ranges::any_of(emitter.sectionMaterials, drawable)) return true;
+                const bool bends = std::ranges::any_of(emitter.sectionMaterials, [&system](int material) { return material >= 0 && Bends(system.materials[static_cast<std::size_t>(material)].name); });
+                return !bends && system.meshes[static_cast<std::size_t>(emitter.mesh)].image >= 0;
             };
 
             for (Emitter& emitter : system.emitters)
