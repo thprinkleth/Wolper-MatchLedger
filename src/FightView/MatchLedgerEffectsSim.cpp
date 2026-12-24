@@ -1614,7 +1614,6 @@ namespace MatchLedger::Effects {
             if (emitter.unseen || !Shows(emitter, relation) || EndsNowhere(instance)) continue;
             if (emitter.killOnDeactivate && now >= placement.activeFor) continue;
             Batch batch{&system, static_cast<int>(e), here.at};
-            batch.age = now;
             batch.macroAt = here.at + here.ToWorld(emitter.macroAt);
             batch.macroRadius = emitter.macroRadius;
             if (emitter.kind == Kind::Beam) {

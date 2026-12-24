@@ -191,11 +191,12 @@ namespace MatchLedger::FightView {
                 return made;
             }
 
-            EffectsGpu::View EffectsView(const EyeFrame& eye, float aspect) {
+            EffectsGpu::View EffectsView(const EyeFrame& eye, float aspect, double clock) {
                 EffectsGpu::View view{{eye.eye.x, eye.eye.y, eye.eye.z}, {eye.right.x, eye.right.y, eye.right.z}, {eye.up.x, eye.up.y, eye.up.z}};
                 std::memcpy(view.worldToClip, WorldToClip(eye, aspect).m, sizeof(view.worldToClip));
                 view.nearPlane = eye.nearPlane;
                 view.farPlane = eye.farPlane;
+                view.seconds = static_cast<float>(clock);
                 return view;
             }
 
@@ -1537,7 +1538,7 @@ namespace MatchLedger::FightView {
             const auto seconds = static_cast<float>(clock_);
             const auto marks = appliedQuality_.dynamicDecals || appliedQuality_.dropShadows ? decals_.Lay(effects) : std::span<const Decals::Mark>();
             std::function<void()> drawDecals;
-            if (!marks.empty()) drawDecals = [&] { EffectsRenderer().DrawDecals(marks, EffectsView(frame, aspect), EffectsTargets(width, height), seconds); };
+            if (!marks.empty()) drawDecals = [&] { EffectsRenderer().DrawDecals(marks, EffectsView(frame, aspect, clock_), EffectsTargets(width, height)); };
             look_->Draw(view, {linearTarget_.Get(), depthView_.Get(), depthReadView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height)}, seconds, drawDecals);
         }
 
@@ -1851,7 +1852,7 @@ namespace MatchLedger::FightView {
             }
             if (effectFrame_.batches.empty()) return;
             StageProbe::Mark(context_.Get(), "effects-draw");
-            const EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height));
+            const EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height), clock_);
             EffectsGpu::Targets targets = EffectsTargets(width, height);
             targets.overScene = pass == EffectPass::Lens;
             if (readsPicture) {

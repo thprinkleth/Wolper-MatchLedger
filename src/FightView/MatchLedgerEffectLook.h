@@ -74,7 +74,7 @@ namespace MatchLedger::EffectLook {
         int texture = -1; // In Look::textures; -1 binds mid grey.
     };
 
-    // A constant that changes between draws: with the effect's age, with a mesh particle's own colour or values, or as a
+    // A constant that changes between draws: with the game's clock, with a mesh particle's own colour or values, or as a
     // decal fades.
     struct Moving {
         std::uint16_t reg = 0;
@@ -89,7 +89,7 @@ namespace MatchLedger::EffectLook {
         bool readsFrameDepth = false;
         std::uint8_t sceneColorSlot = 0;             // Where it reads the picture behind it, 0 for nowhere.
         bool readsGlobals = false;                   // Constant buffer 2: the screen, depth, colour override and time.
-        std::vector<std::array<float, 4>> constants; // Buffer 0 at age zero.
+        std::vector<std::array<float, 4>> constants; // Buffer 0 at time zero.
         std::vector<Moving> moving;
         int ambientRegister = -1; // Where a lit material's shader takes the light around it as diffuse times this colour; -1 for none.
         // Where it takes what lays a picture over the whole effect (GameShaders::PixelShader::screenPlaceBase), -1 for none.
@@ -143,9 +143,9 @@ namespace MatchLedger::EffectLook {
     // Lets go of what is kept between systems.
     void Forget();
 
-    // Buffer 0 for a draw at the effect's age. meshColor and meshDynamic are a mesh particle's own, or null.
-    // scratch keeps its allocations between calls.
-    void Constants(const Material& material, const Shading& shading, float age, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out);
+    // Buffer 0 for a draw as the game's clock stands at `seconds`. meshColor and meshDynamic are a mesh particle's own, or
+    // null. scratch keeps its allocations between calls.
+    void Constants(const Material& material, const Shading& shading, float seconds, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out);
     // Buffer 0 for a decal laid `age` seconds ago, as the game's clock stands at `seconds`. `opacity` is what fades it when
     // its effect stops (the material's Alpha), null for what the material has it at.
     void DecalConstants(const Material& material, const Shading& shading, float seconds, float age, const float* opacity, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out);

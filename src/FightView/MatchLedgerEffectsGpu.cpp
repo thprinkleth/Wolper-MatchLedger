@@ -424,7 +424,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
 
         look_ = D3D11Util::CreateConstantBuffer(device_.Get(), 16);
         camera_ = D3D11Util::CreateConstantBuffer(device_.Get(), sizeof(CameraConstants));
-        globals_ = D3D11Util::CreateConstantBuffer(device_.Get(), sizeof(globalValues_));
+        globals_ = D3D11Util::CreateConstantBuffer(device_.Get(), sizeof(GlobalConstants));
         if (!look_ || !camera_ || !globals_) return false;
         if (!D3D11Util::CreateColorBlendState(device_.Get(), D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, premultiplied_) || !D3D11Util::CreateColorBlendState(device_.Get(), D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, translucent_) || !D3D11Util::CreateColorBlendState(device_.Get(), D3D11_BLEND_ONE, D3D11_BLEND_ONE, additive_) ||
             !D3D11Util::CreateColorBlendState(device_.Get(), D3D11_BLEND_DEST_COLOR, D3D11_BLEND_ZERO, modulate_) || !D3D11Util::CreateColorBlendState(device_.Get(), D3D11_BLEND_ONE, D3D11_BLEND_ZERO, solid_))
@@ -805,14 +805,14 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     bool Renderer::BindGame(const Effects::System& system, int material, int shading, const Effects::Batch& batch, const View& view, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic) {
         const EffectLook::Shading& own = system.look->shadings[static_cast<std::size_t>(shading)];
         const EffectLook::Material& lookMaterial = system.look->materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)];
-        if (!BindShading(system, lookMaterial, shading, batch.age)) return false;
+        if (!BindShading(system, lookMaterial, shading)) return false;
         if (own.Constant()) {
             const ComPtr<ID3D11Buffer>& constants = MadeOf(system)->constants[static_cast<std::size_t>(shading)];
             if (!own.constants.empty() && !constants) return false;
             context_->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
             return true;
         }
-        EffectLook::Constants(lookMaterial, own, batch.age, meshColor, meshDynamic, parameterScratch_, constantScratch_);
+        EffectLook::Constants(lookMaterial, own, view.seconds, meshColor, meshDynamic, parameterScratch_, constantScratch_);
         if (own.ambientRegister >= 0 && static_cast<std::size_t>(own.ambientRegister) < constantScratch_.size()) constantScratch_[static_cast<std::size_t>(own.ambientRegister)] = {batch.ambient[0], batch.ambient[1], batch.ambient[2], 0};
         if (own.macroScalesRegister >= 0) {
             const auto [place, scales] = MacroOf(batch, view);
@@ -828,7 +828,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         return true;
     }
 
-    bool Renderer::BindShading(const Effects::System& system, const EffectLook::Material& lookMaterial, int shading, float seconds) {
+    bool Renderer::BindShading(const Effects::System& system, const EffectLook::Material& lookMaterial, int shading) {
         const EffectLook::Look& look = *system.look;
         const EffectLook::Shading& own = look.shadings[static_cast<std::size_t>(shading)];
         const MadeSystem* made = MadeOf(system);
@@ -871,14 +871,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             ID3D11ShaderResourceView* color = targets_ && targets_->sceneColor ? targets_->sceneColor : grey_.Get();
             context_->PSSetShaderResources(own.sceneColorSlot, 1, &color);
         }
-        if (own.readsGlobals) {
-            if (seconds != globalsAge_) {
-                globalsAge_ = seconds;
-                globalValues_[9] = {seconds, seconds, seconds, seconds};
-                context_->UpdateSubresource(globals_.Get(), 0, nullptr, globalValues_.data(), 0, 0);
-            }
-            context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
-        }
+        if (own.readsGlobals) context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
 
         context_->IASetInputLayout(gpu.layouts[vertex].Get());
         context_->VSSetShader(gpu.vertex[vertex].Get(), nullptr, 0);
@@ -1067,12 +1060,13 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         camera.eye[3] = 1;
         context_->UpdateSubresource(camera_.Get(), 0, nullptr, &camera, 0, 0);
         // As the map's look sets them: the screen's scale and bias, depth to distance in engine units, no colour override.
-        globalValues_ = {};
-        globalValues_[0] = {0.5f, -0.5f, 0.5f, 0.5f};
-        globalValues_[1] = {0, 0, -(view.farPlane - view.nearPlane) / (100 * view.nearPlane * view.farPlane), -1 / (100 * view.nearPlane)};
-        globalValues_[3] = {0, 0, 0, 1};
-        globalValues_[4] = {0, 0, 0, 1};
-        globalsAge_ = -1;
+        GlobalConstants globals{};
+        globals[0] = {0.5f, -0.5f, 0.5f, 0.5f};
+        globals[1] = {0, 0, -(view.farPlane - view.nearPlane) / (100 * view.nearPlane * view.farPlane), -1 / (100 * view.nearPlane)};
+        globals[3] = {0, 0, 0, 1};
+        globals[4] = {0, 0, 0, 1};
+        globals[9] = {view.seconds, view.seconds, view.seconds, view.seconds};
+        context_->UpdateSubresource(globals_.Get(), 0, nullptr, globals.data(), 0, 0);
     }
 
     void Renderer::Draw(const Effects::Frame& frame, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets) {

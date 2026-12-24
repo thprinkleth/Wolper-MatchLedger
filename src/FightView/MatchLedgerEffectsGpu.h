@@ -29,6 +29,7 @@ namespace MatchLedger::EffectsGpu {
         float eye[3], right[3], up[3];
         float worldToClip[4][4];
         float nearPlane = 0, farPlane = 0;
+        float seconds = 0; // The game's clock, which its materials take as their time.
     };
 
     struct Targets {
@@ -61,9 +62,9 @@ namespace MatchLedger::EffectsGpu {
         // for as long as their images, meshes and shaders stay on the GPU. A system's are made the first time a draw has it,
         // and until they are whole the draw leaves it out, as one still being read. Leaves the encoded target and depth bound.
         void Draw(const Effects::Frame& frame, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets);
-        // Draws the decals of a picture onto the map in the linear target, as the game's clock stands at `seconds`. One whose
-        // system isn't whole yet is left out, as Draw does. Leaves the linear target and depth bound.
-        void DrawDecals(std::span<const Decals::Mark> marks, const View& view, const Targets& targets, float seconds);
+        // Draws the decals of a picture onto the map in the linear target. One whose system isn't whole yet is left out, as
+        // Draw does. Leaves the linear target and depth bound.
+        void DrawDecals(std::span<const Decals::Mark> marks, const View& view, const Targets& targets);
         // Before each draw. Without a worker, makes what the draws wait for here, a few objects at a time within the budget.
         // True when a system left out of a draw is whole now, or the shaders a draw waited for are ready.
         bool MakeWaiting(std::chrono::steady_clock::duration budget);
@@ -85,6 +86,8 @@ namespace MatchLedger::EffectsGpu {
             std::uint32_t look;     // Image slice, and how it blends in the top bits.
             float corner[2];        // A sprite's place from its middle, -1 to 1 each way; zero along a strip.
         };
+
+        using GlobalConstants = std::array<std::array<float, 4>, 10>;
 
         struct MeshInstance {
             float rows[3][4];
@@ -154,7 +157,7 @@ namespace MatchLedger::EffectsGpu {
         int GameShading(const Effects::System& system, int material, EffectLook::Factory factory) const;
         bool BindGame(const Effects::System& system, int material, int shading, const Effects::Batch& batch, const View& view, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic);
         // Everything of a shading but its constants (buffer 0).
-        bool BindShading(const Effects::System& system, const EffectLook::Material& lookMaterial, int shading, float seconds);
+        bool BindShading(const Effects::System& system, const EffectLook::Material& lookMaterial, int shading);
         bool BindConstants(const std::vector<std::array<float, 4>>& constants);
         // What the game's shaders read of the view, with everything `nearer` toward the eye in depth.
         void SetCamera(const View& view, float nearer);
@@ -215,8 +218,6 @@ namespace MatchLedger::EffectsGpu {
         const Targets* targets_ = nullptr;
         ID3D11ShaderResourceView* depthForFrame_ = nullptr;
         int boundTarget_ = -1;
-        float globalsAge_ = -1;
-        std::array<std::array<float, 4>, 10> globalValues_{};
         Microsoft::WRL::ComPtr<ID3D11Buffer> callerCamera_;
         Microsoft::WRL::ComPtr<ID3D11SamplerState> callerSampler_;
         Microsoft::WRL::ComPtr<ID3D11RasterizerState> callerRaster_;

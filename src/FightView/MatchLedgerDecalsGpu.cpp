@@ -8,7 +8,7 @@
 #include "FightView/MatchLedgerFrustum.h"
 
 namespace MatchLedger::EffectsGpu {
-    void Renderer::DrawDecals(std::span<const Decals::Mark> marks, const View& view, const Targets& targets, float seconds) {
+    void Renderer::DrawDecals(std::span<const Decals::Mark> marks, const View& view, const Targets& targets) {
         const Frustum frustum(view.worldToClip);
         decalsSeen_.clear();
         for (const Decals::Mark& mark : marks) {
@@ -37,7 +37,7 @@ namespace MatchLedger::EffectsGpu {
         const auto drawLast = [&] {
             if (!first) return;
             const EffectLook::Material& material = first->system->look->materials[static_cast<std::size_t>(first->material)];
-            if (!BindShading(*first->system, material, material.shadings[static_cast<std::size_t>(EffectLook::Factory::Decal)], seconds) || !BindConstants(decalConstants_)) return;
+            if (!BindShading(*first->system, material, material.shadings[static_cast<std::size_t>(EffectLook::Factory::Decal)]) || !BindConstants(decalConstants_)) return;
             const UINT stride = sizeof(EffectLook::ParticleVertex), offset = 0;
             context_->IASetVertexBuffers(0, 1, decalVertices_.GetAddressOf(), &stride, &offset);
             context_->RSSetState(material.twoSided ? bothSides_.Get() : frontOnly_.Get());
@@ -52,7 +52,7 @@ namespace MatchLedger::EffectsGpu {
             const auto count = static_cast<std::uint32_t>(mark.vertices.size());
             const EffectLook::Material& material = mark.system->look->materials[static_cast<std::size_t>(mark.material)];
             const EffectLook::Shading& shading = mark.system->look->shadings[static_cast<std::size_t>(material.shadings[static_cast<std::size_t>(EffectLook::Factory::Decal)])];
-            EffectLook::DecalConstants(material, shading, seconds, mark.age, mark.opacity ? &*mark.opacity : nullptr, decalParameters_, constantScratch_);
+            EffectLook::DecalConstants(material, shading, view.seconds, mark.age, mark.opacity ? &*mark.opacity : nullptr, decalParameters_, constantScratch_);
             if (first && first->system == mark.system && first->material == mark.material && start + vertices == seen.firstVertex && constantScratch_ == decalConstants_) {
                 vertices += count;
                 continue;

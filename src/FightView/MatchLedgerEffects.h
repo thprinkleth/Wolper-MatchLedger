@@ -742,7 +742,6 @@ namespace MatchLedger::Effects {
         int emitter = 0;
         Vec3 origin;                        // For ordering batches by distance.
         std::uint32_t first = 0, count = 0; // In sprites, strip points or meshes, by the emitter's kind.
-        float age = 0;                      // The effect's, which the game's materials take as their time.
         std::array<float, 3> ambient{};     // The map's light where the effect is, which lit materials take; zero leaves them dark.
         // Its emitter's macroAt, in the world, and macroRadius.
         Vec3 macroAt;

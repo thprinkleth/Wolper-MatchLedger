@@ -1002,11 +1002,11 @@ Out main(In input) {
         }
     } // namespace
 
-    void Constants(const Material& material, const Shading& shading, float age, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out) {
+    void Constants(const Material& material, const Shading& shading, float seconds, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic, GameShaders::ParameterValues& scratch, std::vector<std::array<float, 4>>& out) {
         out.assign(shading.constants.begin(), shading.constants.end());
         if (shading.moving.empty() || !material.table) return;
         scratch.vectors.clear();
-        scratch.time = age;
+        scratch.time = seconds;
         if (meshColor && !material.meshColor.empty()) scratch.vectors[material.meshColor] = *meshColor;
         if (meshDynamic && !material.meshDynamic.empty()) scratch.vectors[material.meshDynamic] = *meshDynamic;
         WriteMoving(material, shading, scratch, out);
