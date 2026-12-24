@@ -414,11 +414,22 @@ namespace MatchLedger::FightPose {
 
             Shot started = shots[0];
             float first = started.at, last = started.at, took = started.at;
+            // The toggle switching on while the weapon still fires brings the toggled channel in, where a play from before it
+            // would hide it until the next refire: Viktor's sights pressed during a burst. The fire slot's toggle has no clip
+            // for the way in, so it blends over as long as that takes (TgAnimNodeToggleWithTransition.StartTransition).
+            const auto playUntil = [&](float until) {
+                const Play playing = playFrom(started, turn);
+                if (!tree.read || !tree.toggled.fireLoops || playing.channel || playing.clip < 0 || toggle.from <= started.at || toggle.from > until || toggle.from >= WeaponStopAfter(doings, last)) return playing;
+                keep(started.at, toggle.from + toggle.wayIn, playing);
+                fire.before = {playing.clip, started.at, playing.rate, playing.loops, toggle.wayIn};
+                started.at = toggle.from;
+                return playFrom(started, turn);
+            };
             for (std::size_t each = 1; each < count; ++each) {
                 const Shot& next = shots[each];
                 const float gap = next.at - last;
                 if (gap >= ShotsApart) first = next.at;
-                const Play playing = playFrom(started, turn);
+                const Play playing = playUntil(next.at);
                 bool again = tree.read ? playsAgain(next.at, started.at, last, playing) : gap >= ShotsApart;
                 if (const auto* own = next.mode != started.mode ? treeShot(next, turn, false) : nullptr; own && own->when.mode >= 0) again = true;
                 const float left = leavesAt(started.at, playing, last);
@@ -429,19 +440,12 @@ namespace MatchLedger::FightPose {
                     keep(started.at, playing.loops ? next.at : (std::min)(next.at, started.at + playing.seconds), playing);
                     turn = turnAfter(started, turn, next, next.at >= left + play.blendOut);
                     started = next;
+                    fire.before = {};
                 }
                 last = next.at;
             }
-            float start = started.at;
-            Play playing = playFrom(started, turn);
-            const float stopped = WeaponStopAfter(doings, last);
-            // The toggle switching on while the weapon still fires brings the toggled channel in at once, where a play from
-            // before it would hide it until the next refire: Viktor's sights pressed during a burst.
-            if (tree.read && tree.toggled.fireLoops && !playing.channel && toggle.from > start && toggle.from <= clock && toggle.from < stopped) {
-                keep(start, toggle.from, playing);
-                start = toggle.from;
-                playing = playOf(toggledClip, started.refire, true);
-            }
+            const Play playing = playUntil(clock);
+            const float start = started.at, stopped = WeaponStopAfter(doings, last);
             if (playing.clip < 0 || playing.seconds <= 0) return fire;
             fire.clip = playing.clip;
             fire.rate = playing.rate;
@@ -492,6 +496,14 @@ namespace MatchLedger::FightPose {
             shown.blendIn = action.blendIn;
             shown.blendOut = action.blendOut;
             shown.weight = shown.WeightAt(clock);
+            if (const auto& before = action.before; before.clip >= 0 && clock < shown.began + before.blend) {
+                const float length = SecondsOf(clips, before.clip), at = (clock - before.start) * before.rate;
+                shown.shot = shown.clip;
+                shown.shotTime = shown.time;
+                shown.shotWeight = Blended(before.blend, clock - shown.began);
+                shown.clip = before.clip;
+                shown.time = before.loops ? Looped(length, at) : (std::min)(at, LastFrame(length));
+            }
             return shown;
         }
 

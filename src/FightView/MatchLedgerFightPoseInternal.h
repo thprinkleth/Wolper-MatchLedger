@@ -275,6 +275,13 @@ namespace MatchLedger::FightPose::Detail {
         float rate = 1, blendIn = 0, blendOut = 0;
         bool loops = false;
         bool toggled = false; // A shot made with the tree's toggles on, which plays their clip.
+        // The play the toggles switched on in, which this one blends in over for that long from its start. -1 for none.
+        struct Before {
+            int clip = -1;
+            float start = 0, rate = 1;
+            bool loops = false;
+            float blend = 0;
+        } before;
     };
 
     // A play of a fire clip from its start, at a rate, until it ended or the next play took over.
