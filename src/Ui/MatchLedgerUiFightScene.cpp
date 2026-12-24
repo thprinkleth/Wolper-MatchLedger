@@ -2689,6 +2689,18 @@ namespace MatchLedger::Ui::Detail {
             return ChampionAssets::AssemblyLook(polymorph.assembly, by ? by->skin : 0, by ? by->weaponSkin : 0);
         }
 
+        // Somebody dead, posed as their own body, in the one they fall to pieces in, once it is read.
+        void FallToPieces(FightView::Actor& actor, std::vector<ChampionAssets::Look>& notLoaded) {
+            auto look = actor.look;
+            look.inPieces = true;
+            const auto loaded = ChampionAssets::Read(look);
+            if (loaded.model) {
+                actor.look = std::move(look);
+            } else if (loaded.status == ChampionAssets::Status::Loading) {
+                notLoaded.push_back(std::move(look));
+            }
+        }
+
     } // namespace
 
     void RequestHudArt(const Snapshot& s, double moment) {
@@ -2997,13 +3009,19 @@ namespace MatchLedger::Ui::Detail {
                     Effects::Request(systems, Ahead);
         for (const auto& pet : state.pets)
             if (const auto look = ChampionAssets::ReadPet(pet); look && look->champion) ChampionAssets::Request(std::array{ChampionAssets::Look{pet.id, pet.skin, 0, {}}});
-        // The pawn a champion's ultimate has them possess, as their weapon's skin wears it, with its breath.
-        for (const auto& [away, player] : players)
-            if (const auto own = ChampionAssets::Read(LookOf(*player)).model; own && own->possessedBot) {
+        for (const auto& [away, player] : players) {
+            auto look = LookOf(*player);
+            const auto own = ChampionAssets::Read(look).model;
+            if (!own) continue;
+            // The pawn a champion's ultimate has them possess, as their weapon's skin wears it, with its breath.
+            if (own->possessedBot) {
                 const ChampionAssets::Look pawn{own->possessedBot, player->weaponSkin, 0, {}};
                 ChampionAssets::Request(std::array{pawn});
                 ChampionAssets::RequestAbilityEffects(pawn);
             }
+            look.inPieces = own->fallsToPieces;
+            if (look.inPieces) ChampionAssets::Request(std::array{look});
+        }
         ChampionAssets::RequestAbilityShotStyles(state.devices, Ahead);
     }
 
@@ -3339,25 +3357,6 @@ namespace MatchLedger::Ui::Detail {
             bool ownHidden = false;
         };
 
-        // Terminus's ultimate lets a blow only bring him down (TgPawn_Lazarus): the kill is in the log, but his life goes on
-        // until he gets up with the ultimate or it is over four seconds later.
-        std::optional<HeldOut> DownButAliveAt(const FightPose::Track& track, const Player& player, const FightPose::Doings& doings, double clock, double lead) {
-            constexpr double LongestDown = 5;
-            constexpr double SameMoment = 0.5;
-            constexpr float Distance = 1.5f;
-            constexpr std::size_t Ultimate = 3; // Of ChampionMoves::AbilityEquipSlotOf.
-            for (auto kill = std::ranges::upper_bound(track.kills, clock, {}, &KillEvent::at); kill != track.kills.begin() && std::prev(kill)->at > clock - LongestDown; --kill) {
-                const KillEvent& last = *std::prev(kill);
-                if (last.victim != player.id) continue;
-                const auto life = std::ranges::find_if(player.lives, [&last](const Life& each) { return each.start <= last.at && each.end > last.at + SameMoment; });
-                if (life == player.lives.end()) return std::nullopt;
-                const auto from = static_cast<float>(last.at + lead);
-                const auto rise = FightPose::LatestUse(doings, Ultimate, static_cast<float>(clock + lead));
-                return HeldOut{from, rise && rise->start > from ? rise->start : static_cast<float>(life->end + lead), Distance};
-            }
-            return std::nullopt;
-        }
-
         LivingView LivingViewAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock, bool mayLoad) {
             const auto& track = tracks.at(player.id);
             const double acting = clock + ActionsLead(s, player.id);
@@ -3375,7 +3374,11 @@ namespace MatchLedger::Ui::Detail {
                 const auto [from, until] = nearPawn->Times(track);
                 heldOut.push_back({from, until});
             }
-            if (const auto down = DownButAliveAt(track, player, doings, clock, acting - clock)) heldOut.push_back(*down);
+            if (const auto feigned = LastFeignedDeath(s, player.id, clock)) {
+                constexpr float Distance = 1.5f; // As far as his ultimate then holds it.
+                const double lead = acting - clock;
+                heldOut.push_back({static_cast<float>(feigned->killedAt + lead), static_cast<float>(feigned->endsAt + lead), Distance});
+            }
             if (const PlayerStreams* streams = s.StreamsOf(player.id)) AddForcedThirdPerson(*streams, static_cast<float>(clock), static_cast<float>(acting - clock), mayLoad, heldOut);
             const CameraOut out = CameraOutAt(&track, doings, acting, mayLoad, heldOut);
             view.outside = out.zoom > 0;
@@ -4000,6 +4003,7 @@ namespace MatchLedger::Ui::Detail {
                     }
                 }
                 if (dropShadows && !hidden) PlaceDropShadow(actor, track->second, shownAt, mayLoad, pawnEffects);
+                if (const auto feigned = loaded.model->fallsToPieces ? LastFeignedDeath(s, id, shownAt) : std::nullopt; feigned && shownAt < feigned->endsAt) FallToPieces(actor, notLoaded);
             } else if (loaded.status == ChampionAssets::Status::Loading) {
                 notLoaded.push_back(actor.look);
             }
@@ -4029,6 +4033,7 @@ namespace MatchLedger::Ui::Detail {
             actor.player = id;
             actor.lit = LightFadeOf(track, id, shownAt);
             if (dropShadows) PlaceDropShadow(actor, track, shownAt, mayLoad, pawnEffects);
+            if (loaded.model->fallsToPieces) FallToPieces(actor, notLoaded);
             picture.actors.push_back(std::move(actor));
         }
 

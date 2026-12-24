@@ -14,9 +14,28 @@ namespace MatchLedger::Ui::Detail {
         // Longer than anyone stays on a pawn they possess.
         constexpr double LastSeconds = 30;
 
-        // When a killed player is there again: at the first point of their next life.
-        double BackAt(const Player& player, std::span<const TrackRecord> points, const KillEvent& kill) {
+        // A pawn that was killed and doesn't say it is dead. By ATgPawn_Lazarus he is killed for good after 4 s, or whole again
+        // 2.5 s after his ultimate has him rise (FinishResurrection).
+        std::optional<FeignedDeath> FeignedBy(const PlayerStreams& own, const KillEvent& kill) {
+            constexpr unsigned UltimateSlot = 2;
+            constexpr float SaidDeadBy = 0.3f;
+            constexpr float KilledForGoodAfter = 4;
+            constexpr float RecordedLate = 1;
+            constexpr float PutsTogetherFor = 2.5f;
+            const auto killedAt = static_cast<float>(kill.at);
+            const auto* state = LastAt(own.state.View(), killedAt + SaidDeadBy);
+            if (!state || state->flags & StateDead) return std::nullopt;
+            const auto uses = Window(own.abilities[static_cast<std::size_t>(AbilityIndex(UltimateSlot))].View(), killedAt, killedAt + KilledForGoodAfter + RecordedLate);
+            const auto rise = std::ranges::find(uses, static_cast<std::uint8_t>(EventCode::Fire), &AbilityRecord::code);
+            if (rise == uses.end()) return FeignedDeath{kill.at, kill.at + KilledForGoodAfter};
+            return FeignedDeath{kill.at, rise->at + PutsTogetherFor, rise->at};
+        }
+
+        // When a killed player is there again: as they rise, or at the first point of their next life.
+        double BackAt(const Player& player, const PlayerStreams& own, const KillEvent& kill) {
             constexpr double PointsMayOutlastTheKill = 0.25;
+            if (const auto feigned = FeignedBy(own, kill); feigned && feigned->risesAt) return *feigned->risesAt;
+            const auto points = own.tracks.View();
             const auto life = std::ranges::upper_bound(player.lives, kill.at, {}, &Life::start);
             const double from = life == player.lives.end() ? kill.at + PointsMayOutlastTheKill : life->start;
             const auto back = std::ranges::lower_bound(points, static_cast<float>(from), {}, &TrackRecord::at);
@@ -143,7 +162,7 @@ namespace MatchLedger::Ui::Detail {
             const Player* player = PlayerById(s, kill->victim);
             const int slot = SlotOfPlayer(s, kill->victim);
             if (!player || slot < 0 || kill->at > shownAt || HiddenWhileFightRuns(s, fight, *player)) continue;
-            if (BackAt(*player, s.streams->Of(slot).tracks.View(), *kill) <= shownAt) continue;
+            if (BackAt(*player, s.streams->Of(slot), *kill) <= shownAt) continue;
             if (auto body = BodyOf(s, *player, slot, *kill, mayLoad)) bodies.insert_or_assign(player->id, std::move(*body));
         }
         for (const auto& [id, player] : s.players) {
@@ -160,6 +179,15 @@ namespace MatchLedger::Ui::Detail {
         auto doings = DoingsOf(s, body.player);
         doings.killedAt = static_cast<float>(body.fall->killedAt + ActionsLead(s, body.player));
         return doings;
+    }
+
+    std::optional<FeignedDeath> LastFeignedDeath(const Snapshot& s, int player, double moment) {
+        constexpr double Within = 10;
+        std::optional<FeignedDeath> last;
+        const PlayerStreams* own = s.streams ? s.StreamsOf(player) : nullptr;
+        for (auto kill = std::ranges::lower_bound(s.killLog, moment - Within, {}, &KillEvent::at); own && kill != s.killLog.end() && kill->at <= moment; ++kill)
+            if (kill->victim == player) last = FeignedBy(*own, *kill);
+        return last;
     }
 
 } // namespace MatchLedger::Ui::Detail

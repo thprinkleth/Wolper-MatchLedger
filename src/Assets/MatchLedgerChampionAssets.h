@@ -32,6 +32,7 @@ namespace MatchLedger::ChampionAssets {
         // As champion select and the play of the game's stage show them: the lobby meshes the skin's body and weapon have
         // in their place (each assembly's PREVIEW_ASM_ID), posed by the lobby assembly's tree and clips.
         bool lobby = false;
+        bool inPieces = false; // In the body the game gives them as they die (Model::fallsToPieces).
         auto operator<=>(const Look&) const = default;
     };
 
@@ -156,6 +157,7 @@ namespace MatchLedger::ChampionAssets {
         // The bot the ultimate's fire mode makes for its owner to possess in place of their own body (the mode's BOT_ID,
         // of a pawn class with a Possessed below), as Imani her dragon. 0 for none.
         int possessedBot = 0;
+        bool fallsToPieces = false; // Dies in another body, Look::inPieces, as Terminus with most skins.
         // A pawn its owner possesses, from its class's defaults (TgPawn_ImaniAvatar): the view across the game's camera
         // holds while it follows the pawn (m_fLockedFOV), and how far down and up that camera swings about its pivot with
         // the view (m_fMinCameraRotationPitch, m_fMaxCameraRotationPitch).

@@ -719,11 +719,11 @@ namespace MatchLedger::ChampionAssets {
         private:
             static Look Normal(const Look& look) {
                 if (look.champion == AssemblyMarker) return look;
-                return look.profile > 0 ? Look{look.profile, look.skin, look.weaponSkin, {}, look.lobby} : Look{0, 0, 0, look.champion, look.lobby};
+                return look.profile > 0 ? Look{look.profile, look.skin, look.weaponSkin, {}, look.lobby, look.inPieces} : Look{0, 0, 0, look.champion, look.lobby};
             }
 
             static std::string Text(const Look& look) {
-                return std::to_string(look.profile) + " " + std::to_string(look.skin) + " " + std::to_string(look.weaponSkin) + " " + look.champion + (look.lobby ? " lobby" : "");
+                return std::to_string(look.profile) + " " + std::to_string(look.skin) + " " + std::to_string(look.weaponSkin) + " " + look.champion + (look.lobby ? " lobby" : "") + (look.inPieces ? " in pieces" : "");
             }
 
             // A job's key in GameFiles, which outlives a Release while it waits.
@@ -2095,6 +2095,13 @@ namespace MatchLedger::ChampionAssets {
                 return 0;
             }
 
+            // The assembly whose mesh takes the body's place as they die, 0 for none (ATgPawn_Lazarus::ShouldUseDeathMesh).
+            static int DeathBodyOf(const Call& call, const Json& bot, int skin) {
+                constexpr std::array Skins = {19431, 19955, 19956, 20174, 23942};
+                if (std::ranges::find(Skins, skin) == Skins.end()) return 0;
+                return static_cast<int>(NumberIn(ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"m_ndeathmeshasmid"}), "m_ndeathmeshasmid", 0));
+            }
+
             ModelFiles ReadModelFiles(const Call& call, const Look& look, unsigned generation, const Limits& limits) {
                 OpenTables(call);
                 if (look.champion == AssemblyMarker) return ReadAssemblyModelFiles(call, WornAssembly(call, WornAssembly(call, look.profile, look.skin), look.weaponSkin), generation, limits);
@@ -2107,11 +2114,13 @@ namespace MatchLedger::ChampionAssets {
                 const auto set = sets.empty() ? std::nullopt : FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
                 if (!set) throw std::runtime_error("This champion's clips were not found.");
 
-                const auto mesh = FindWornMesh(call, IntOf(bot, "BODY_ASM_ID"), look.skin);
+                const int deathBody = DeathBodyOf(call, bot, look.skin);
+                const auto mesh = FindWornMesh(call, look.inPieces && deathBody ? deathBody : IntOf(bot, "BODY_ASM_ID"), look.skin);
                 if (!mesh) throw std::runtime_error("This champion's model was not found.");
 
                 ModelFiles files;
                 files.model = std::make_shared<Model>();
+                files.model->fallsToPieces = deathBody > 0;
                 files.model->scale = skeleton.value("SCALE", 1.0f);
                 files.model->halfHeight = skeleton.value("COLLISION_HEIGHT", 0.0f);
                 files.model->radius = skeleton.value("COLLISION_RADIUS", 0.0f);
