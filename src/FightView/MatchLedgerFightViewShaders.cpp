@@ -227,14 +227,18 @@ float4 ShadowBoxVS(uint vertex : SV_VertexID) : SV_Position {
     const float3 at = float3(corner & 1 ? 1 : -1, corner & 2 ? 1 : -1, corner & 4 ? shadowEnd.x : 0);
     return mul(worldToClip, float4(mul(shadowToWorld, float4(at, 1)).xyz, 1));
 }
+// From the eye to what a pixel shows.
+float3 AwayAt(float4 position, float depth) {
+    const float along = depthToView.x / (depthToView.y + depth);
+    const float2 across = float2(position.x * depthToView.z * 2 - 1, 1 - position.y * depthToView.w * 2);
+    return (rayForward.xyz + rayRight.xyz * across.x + rayUp.xyz * across.y) * along;
+}
 // What the picture keeps where the shadow falls, to multiply it by: the game's modulated shadow. The picture is
 // already encoded, so the share is encoded the same way.
 float4 ShadowAt(float4 position, float depth) {
     static const float Edge = 0.985, Bias = 0.012;
     const float Texel = shadowEnd.z;
-    const float along = depthToView.x / (depthToView.y + depth);
-    const float2 across = float2(position.x * depthToView.z * 2 - 1, 1 - position.y * depthToView.w * 2);
-    const float3 world = eyeAndLook.xyz + (rayForward.xyz + rayRight.xyz * across.x + rayUp.xyz * across.y) * along;
+    const float3 world = eyeAndLook.xyz + AwayAt(position, depth);
     const float3 at = mul(worldToShadow, float4(world, 1)).xyz;
     clip(min(Edge - max(abs(at.x), abs(at.y)), min(at.z, shadowEnd.x - at.z)));
     const float2 uv = (float2(at.x, -at.y) * 0.5 + 0.5) * tile.xy + tile.zw;
@@ -252,6 +256,20 @@ float4 ShadowPS(float4 position : SV_Position) : SV_Target {
 }
 float4 ShadowMsPS(float4 position : SV_Position) : SV_Target {
     return ShadowAt(position, sceneDepthMs.Load(int2(position.xy), 0));
+}
+cbuffer Darkness : register(b9) {
+    float4 darkness; // x: map metres from the eye to where it starts; y: each metre past that leaves e^-y of the light.
+};
+// What the picture keeps in the dark, encoded as the shadow's share is.
+float4 DarknessAt(float4 position, float depth) {
+    const float past = max(0, length(AwayAt(position, depth)) - darkness.x);
+    return float4((float3)exp(-past * darkness.y * 0.45454547), 1);
+}
+float4 DarknessPS(float4 position : SV_Position) : SV_Target {
+    return DarknessAt(position, sceneDepth.Load(int3(position.xy, 0)));
+}
+float4 DarknessMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : SV_Target {
+    return DarknessAt(position, sceneDepthMs.Load(int2(position.xy), sample));
 }
 // Where a model is on the picture, for the stencil alone.
 float4 SkinMarkVS(SkinInput input) : SV_Position {
@@ -569,8 +587,8 @@ float4 OverlayPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
 )";
 
         CompiledShaders CompileShaders() {
-            static constexpr const char* Entries[ShaderCount] = {"MapVS",    "ActorVS",   "SkinVS",    "SkinMarkVS", "RingVS",       "SightVS", "PropVS",  "ShadowCastVS", "ShadowBoxVS",   "ScreenVS",        "MapPS",          "CutoutPS",         "GreyPS",       "ActorPS",        "PropImagePS",  "PropFlatPS",     "PieceTintPS",      "LitPS",    "LitCutoutPS",
-                                                                 "ShadowPS", "OutlinePS", "StealthPS", "OverlayPS",  "DesaturatePS", "CopyPS",  "GradePS", "ShadowMsPS",   "OutlineGlowPS", "OutlineGlowMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS", "ModelsMsPS"};
+            static constexpr const char* Entries[ShaderCount] = {"MapVS",     "ActorVS",   "SkinVS",    "SkinMarkVS",   "RingVS", "SightVS", "PropVS",     "ShadowCastVS", "ShadowBoxVS",   "ScreenVS",        "MapPS",          "CutoutPS",         "GreyPS",       "ActorPS",        "PropImagePS",  "PropFlatPS",     "PieceTintPS",      "LitPS",    "LitCutoutPS", "ShadowPS",
+                                                                 "OutlinePS", "StealthPS", "OverlayPS", "DesaturatePS", "CopyPS", "GradePS", "DarknessPS", "ShadowMsPS",   "OutlineGlowPS", "OutlineGlowMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS", "ModelsMsPS",  "DarknessMsPS"};
             CompiledShaders compiled;
             for (int id = 0; id < ShaderCount && SUCCEEDED(compiled.result); ++id)
                 compiled.result = D3DCompile(ShaderSource, sizeof(ShaderSource) - 1, nullptr, nullptr, nullptr, Entries[id], id < MapPs ? "vs_4_0" : id >= ShadowMsPs ? "ps_5_0" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &compiled.code[static_cast<std::size_t>(id)], nullptr);

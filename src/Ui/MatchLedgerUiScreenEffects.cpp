@@ -301,6 +301,30 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // The black fog a Midnight or an Omen's blackout hangs on whoever it blinds (TgDeploy_Midnight): it closes in from
+        // afar at first, and thins out at the end.
+        FightView::Darkness DarknessOf(const StatusSpan& span, float clock) {
+            constexpr int Midnight = 57368, Blackout = 65833;
+            constexpr float MidnightRadius = 480, BlackoutRadius = 160, StartsFrom = 0.9f, FirstTimes = 3, ClosesIn = 1.3f, ThinsIn = 0.5f, Densest = 0.045f;
+            if (span.entry.group != Midnight && span.entry.group != Blackout) return {};
+            const float age = clock - span.start, gone = age - span.lasted;
+            const float closed = (std::min)(age / ClosesIn, 1.0f);
+            const float thickness = gone > 0 ? (std::max)(1 - gone / ThinsIn, 0.0f) : closed;
+            const float radius = span.entry.group == Midnight ? MidnightRadius : BlackoutRadius;
+            return {StartsFrom * radius * (FirstTimes + closed * closed * (1 - FirstTimes)), Densest * thickness * thickness};
+        }
+
+        // The fog hides effects by how far off each is, not by what stands behind it.
+        void DarkenEffects(const FightView::Camera& camera, std::vector<Effects::Placement>& effects) {
+            const Position eye = FightView::EyeOf(camera);
+            for (Effects::Placement& each : effects) {
+                if (each.foreground || each.onHands) continue;
+                const Position at = each.flight ? ShotFlight::StateAt(*each.flight, each.flightFrom + each.age).at : Position{each.at.x, each.at.y, each.at.z};
+                const auto distance = static_cast<float>(std::hypot(at.x - eye.x, at.y - eye.y, at.z - eye.z));
+                each.fade *= std::exp(-camera.darkness.density * (std::max)(distance - camera.darkness.from, 0.0f));
+            }
+        }
+
         // What the effect groups on the player show in front of their camera of their own, and what the camera shows for the
         // statuses they are: by their pawn's word, or in older recordings by the groups' kind.
         void PlaceStatuses(const Snapshot& s, const Player& player, const PlayerStreams& own, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier& carrier) {
@@ -318,6 +342,7 @@ namespace MatchLedger::Ui::Detail {
             const auto body = ShownBodyAt(*carrier.track, clock, true);
             for (std::size_t each = 0; each < spans.size(); ++each) {
                 const StatusSpan& span = spans[each];
+                if (const FightView::Darkness dark = DarknessOf(span, clock); dark.density > 0) picture.camera.darkness = dark;
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
                 const auto look = ChampionAssets::ReadStatusLook(span.entry.group, size, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));
                 for (const Effects::Placed& placed : look.onScreen)
@@ -413,6 +438,7 @@ namespace MatchLedger::Ui::Detail {
             Carrier carrier{&track->second, static_cast<float>(picture.clock)};
             PlaceStatuses(s, player, own, seed, picture, mayLoad, carrier);
             PlaceHealing(healing, seed, picture, mayLoad);
+            if (picture.camera.darkness.density > 0) DarkenEffects(picture.camera, picture.effects);
         }
         PlaceLowHealth(own.vitals.View(), healing, picture, mayLoad);
         PlaceHitMarks(s, slot, tracks, picture, mayLoad);

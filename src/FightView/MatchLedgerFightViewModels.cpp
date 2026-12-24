@@ -975,6 +975,28 @@ namespace MatchLedger::FightView::Detail {
         context_->RSSetState(raster_.Get());
     }
 
+    void Renderer::DrawDarkness(const Darkness& darkness) {
+        ID3D11PixelShader* const shader = samples_ > 1 ? darknessMsPs_.Get() : darknessPs_.Get();
+        if (!shader || !depthReadView_) return;
+        const float constants[4] = {darkness.from * MetresPerUnit, darkness.density / MetresPerUnit};
+        context_->UpdateSubresource(darknessConstants_.Get(), 0, nullptr, constants, 0, 0);
+        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), nullptr);
+        context_->PSSetShaderResources(6, 1, depthReadView_.GetAddressOf());
+        context_->PSSetConstantBuffers(9, 1, darknessConstants_.GetAddressOf());
+        context_->OMSetBlendState(shadowBlend_.Get(), nullptr, 0xffffffff);
+        context_->OMSetDepthStencilState(nullptr, 0);
+        context_->IASetInputLayout(nullptr);
+        context_->VSSetShader(screenVs_.Get(), nullptr, 0);
+        context_->PSSetShader(shader, nullptr, 0);
+        context_->Draw(3, 0);
+        ID3D11ShaderResourceView* const none = nullptr;
+        context_->PSSetShaderResources(6, 1, &none);
+        ID3D11Buffer* const noBlock = nullptr;
+        context_->PSSetConstantBuffers(9, 1, &noBlock);
+        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
+        context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    }
+
     void Renderer::DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights) {
         modelDraws_ = modelTriangles_ = 0;
         StageProbe::Mark(context_.Get(), "pose");

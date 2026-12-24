@@ -827,9 +827,11 @@ namespace MatchLedger::FightView {
                 (void)createPixelShader(FocusCombineMsPs, focusCombineMsPs_);
                 (void)createPixelShader(ModelsPs, modelsPs_);
                 (void)createPixelShader(ModelsMsPs, modelsMsPs_);
+                (void)createPixelShader(DarknessMsPs, darknessMsPs_);
             }
             (void)createPixelShader(CopyPs, copyPs_);
             (void)createPixelShader(GradePs, gradePs_);
+            (void)createPixelShader(DarknessPs, darknessPs_);
 
             // Without them every model draws with the view's own shaders.
             if (FAILED(CreateGameShadingObjects(compiled))) {
@@ -884,6 +886,8 @@ namespace MatchLedger::FightView {
             constants.ByteWidth = 8 * sizeof(float);
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &focusConstants_))) return hr;
             if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &gradeConstants_))) return hr;
+            constants.ByteWidth = 4 * sizeof(float);
+            if (FAILED(hr = device_->CreateBuffer(&constants, nullptr, &darknessConstants_))) return hr;
             // What a material without one of its images reads instead: mid grey, a flat surface, and nothing.
             constexpr std::uint8_t Grey[4] = {107, 107, 107, 255}, Flat[4] = {128, 128, 255, 255}, Nothing[4] = {}, Far[4] = {255, 255, 255, 255};
             if (!(greyView_ = CreateImageView(device_.Get(), Image{{Mip{1, 1, {Grey, Grey + 4}}}}, true)) || !(flatView_ = CreateImageView(device_.Get(), Image{{Mip{1, 1, {Flat, Flat + 4}}}}, false)) || !(nothingView_ = CreateImageView(device_.Get(), Image{{Mip{1, 1, {Nothing, Nothing + 4}}}}, false))) return E_FAIL;
@@ -1341,6 +1345,7 @@ namespace MatchLedger::FightView {
             DrawShots(shots);
             StageProbe::Mark(context_.Get(), "see-through");
             DrawSeeThrough();
+            if (camera.darkness.density > 0) DrawDarkness(camera.darkness);
             UnbindLitInputs();
             DrawEffects(camera, effects, width, height, EffectPass::World);
             StageProbe::Mark(context_.Get(), "outlines");

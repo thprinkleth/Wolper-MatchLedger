@@ -2241,6 +2241,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr float FadeInSeconds = 0.15f, FadeOutSeconds = 0.5f;
             const auto clock = static_cast<float>(picture.clock);
             const Position eye = FightView::EyeOf(picture.camera);
+            const float seenWithin = picture.camera.darkness.density > 0 ? picture.camera.darkness.from : FLT_MAX;
             for (const auto& [id, walker] : picture.walkers) {
                 const Player& player = KnownPlayer(s, id);
                 const bool ally = viewersTeam >= 0 && player.team == viewersTeam;
@@ -2250,16 +2251,16 @@ namespace MatchLedger::Ui::Detail {
                 const bool alive = vitals->health > 0 && !Playback::DeadAt(streams->state.View(), clock);
                 const auto [fade, first] = fades.shown.try_emplace(id, 0.0f);
                 float& shown = fade->second;
+                const auto distance = static_cast<float>(std::hypot(walker.at.x - eye.x, walker.at.y - eye.y));
                 if (!alive) {
                     shown = 0;
                 } else if (ally) {
                     shown = 1;
                 } else {
-                    const bool seen = walker.inSight && !Playback::StealthedAt(streams->state.View(), clock);
+                    const bool seen = walker.inSight && distance < seenWithin && !Playback::StealthedAt(streams->state.View(), clock);
                     if (fades.atOnce && first) shown = seen ? 1.0f : 0.0f;
                     shown = seen ? (std::min)(1.0f, shown + fades.step / FadeInSeconds) : (std::max)(0.0f, shown - fades.step / FadeOutSeconds);
                 }
-                const auto distance = static_cast<float>(std::hypot(walker.at.x - eye.x, walker.at.y - eye.y));
                 const bool throughWalls = viewersTeam < 0 || ally || enemiesShow;
                 const Playback::BarShape shape = BarOf(player, *vitals, Playback::TrailAt(streams->vitals.View(), clock));
                 FightBar bar{id, {walker.at.x, walker.at.y, walker.at.z + OverlayAnchorHeight}, distance, shape, shown, throughWalls, Playback::StreakAt(streams->state.View(), clock)};

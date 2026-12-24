@@ -34,6 +34,13 @@ namespace MatchLedger::FightView {
         bool operator==(const Grade&) const = default;
     };
 
+    // The black fog around the eye of whoever is blinded (TgMidnightFogVolumeDensityInfo). As it stands there is none.
+    struct Darkness {
+        float from = 0;    // Engine units from the eye.
+        float density = 0; // Each unit past that leaves e^-density of the light.
+        bool operator==(const Darkness&) const = default;
+    };
+
     struct Camera {
         Position target;
         float yaw = 0.6f, pitch = 0.85f; // Radians. Pitch is the height of the eye over the target.
@@ -55,6 +62,7 @@ namespace MatchLedger::FightView {
         float blurRadius = UsualBlurRadius;
         // How soon past what stays sharp it gets that wide.
         float blurRise = UsualBlurRise;
+        Darkness darkness;
         Grade grade;
         // Also hands back the finished picture with only the models showing (Frame::models), to lay over what is drawn on it.
         bool modelsApart = false;

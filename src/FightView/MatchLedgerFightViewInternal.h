@@ -234,6 +234,7 @@ namespace MatchLedger::FightView::Detail {
         DesaturatePs,
         CopyPs,
         GradePs,
+        DarknessPs,
         // Shader model 5, for a graphics card that runs the game's shaders or multisampled depth/stencil reads.
         ShadowMsPs,
         OutlineGlowPs,
@@ -247,6 +248,7 @@ namespace MatchLedger::FightView::Detail {
         FocusCombineMsPs,
         ModelsPs,
         ModelsMsPs,
+        DarknessMsPs,
         ShaderCount
     };
 
@@ -516,6 +518,7 @@ namespace MatchLedger::FightView::Detail {
         void FinishModels();
         void DrawShadowTiles(std::span<const Actor> actors);
         void DrawShadows();
+        void DrawDarkness(const Darkness& darkness);
         void DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights);
         void AskSights(std::span<const Sight> sights);
         ComPtr<ID3D11Query> TakeSightQuery();
@@ -640,6 +643,8 @@ namespace MatchLedger::FightView::Detail {
         ComPtr<ID3D11PixelShader> gradePs_;
         ComPtr<ID3D11Buffer> gradeConstants_;
         bool gradedShown_ = false;
+        ComPtr<ID3D11PixelShader> darknessPs_, darknessMsPs_;
+        ComPtr<ID3D11Buffer> darknessConstants_;
         // The models alone, for a camera that asks for them apart. Made at its first use.
         ComPtr<ID3D11Texture2D> models_;
         ComPtr<ID3D11ShaderResourceView> modelsView_;
