@@ -445,6 +445,7 @@ namespace MatchLedger::Ui::Detail {
     struct StatusSpan {
         EffectRecord entry;
         float start = 0, lasted = UntilItGoes;
+        const Player* causer = nullptr; // Whose skin it shows in, null for the wearer's own.
     };
 
     inline FightPicture fightPicture;
@@ -659,6 +660,9 @@ namespace MatchLedger::Ui::Detail {
     // The looks of what the player's ability and support shots put on them for no time (DeviceView::firedGroups), as
     // statuses from each shot.
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans);
+    // The same of what opponents' hits put on them (ChampionAssets::ShotStyle::hitGroups).
+    void AddHitStatuses(const Snapshot& s, const Player& player, float clock, std::vector<StatusSpan>& spans);
+    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, const StatusSpan& span, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier);
     const Effects::Placed& HeldShieldEffect();
     class Outlines;
     // The dead are DeadBodies.

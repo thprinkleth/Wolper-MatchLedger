@@ -312,12 +312,18 @@ namespace MatchLedger::Ui::Detail {
             if (told) AddConditions(own.state.View(), clock, shown);
             const std::size_t listed = told ? 0 : spans.size();
             AddFiredStatuses(own, clock, spans);
+            AddHitStatuses(s, player, clock, spans);
+            const auto effects = ChampionAssets::ReadAbilityEffects(LookOf(player));
+            const float size = effects ? effects->effectSize : 1;
+            const auto body = ShownBodyAt(*carrier.track, clock, true);
             for (std::size_t each = 0; each < spans.size(); ++each) {
                 const StatusSpan& span = spans[each];
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                const auto look = ChampionAssets::ReadStatusLook(span.entry.group, 1, CauserLook(s, player, span.entry));
+                const auto look = ChampionAssets::ReadStatusLook(span.entry.group, size, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));
                 for (const Effects::Placed& placed : look.onScreen)
                     AddToLens(placed, clock - span.start, span.lasted, 1, seed ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u, picture, mayLoad, &carrier);
+                for (std::size_t system = 0; body && system < look.systems.size(); ++system)
+                    if (look.systems[system].OnPawn()) PlaceStatus(look.systems[system], span, {EffectVector(body->at), Facing(body->yaw, 0)}, nullptr, seed ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(system), Effects::Relation::Owner, picture, mayLoad, carrier);
                 if (each < listed) AddGroupStatuses(look, span.start, span.start + span.lasted, shown);
             }
 

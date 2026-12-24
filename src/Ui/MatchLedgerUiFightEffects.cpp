@@ -1596,6 +1596,33 @@ namespace MatchLedger::Ui::Detail {
         }
     }
 
+    void AddHitStatuses(const Snapshot& s, const Player& player, float clock, std::vector<StatusSpan>& spans) {
+        constexpr float OnceFor = 1, Shows = 3, LongestFlight = 5;
+        const int slot = SlotOfPlayer(s, player.id);
+        for (const CombatRecord& hit : Window(s.streams->Combat().View(), clock - Shows, clock)) {
+            if (hit.target != slot || !HitCode(hit) || SummonOf(hit)) continue;
+            const Player* shooter = PlayerById(s, PlayerOfSlot(s, hit.source));
+            if (!shooter || shooter->team == player.team) continue;
+            // The hit doesn't say in which mode its device was fired.
+            const auto shots = Window(s.streams->Of(hit.source).shots.View(), hit.at - LongestFlight, hit.at);
+            const auto shot = std::find_if(shots.rbegin(), shots.rend(), [&](const ShotRecord& each) { return each.device == hit.device; });
+            const auto style = ChampionAssets::ReadShotStyle(hit.device, shot != shots.rend() ? shot->mode : 0, LookOf(*shooter));
+            for (const int group : style->hitGroups) {
+                EffectRecord entry{};
+                entry.group = group;
+                spans.push_back({entry, hit.at, OnceFor, shooter});
+            }
+        }
+    }
+
+    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, const StatusSpan& span, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier) {
+        const float since = static_cast<float>(picture.clock) - span.start;
+        const auto loaded = Effects::Read(shown.placed.system);
+        if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&shown.placed, 1));
+        if (span.lasted < UntilItGoes && (!loaded.system || Effects::Over(*loaded.system, since, span.lasted))) return;
+        AddEffects(std::span(&shown.placed, 1), stand, since, span.lasted, 1, seed, relation, picture.effects, &carrier, socket);
+    }
+
     const Effects::Placed& HeldShieldEffect() {
         static const Effects::Placed effect{Effects::Intern("fx_generic_status.Particles.FX_Gen_Shield_A"), 1};
         return effect;
@@ -3114,22 +3141,18 @@ namespace MatchLedger::Ui::Detail {
             if (!own || !effects) continue;
             auto spans = StatusesAround(own->effectIndex.View(), own->effects.View(), clock);
             AddFiredStatuses(*own, clock, spans);
+            AddHitStatuses(s, player, clock, spans);
             for (const StatusSpan& span : spans) {
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, CauserLook(s, player, span.entry));
+                const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));
                 if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.overlay, clock - span.start);
-                if (status.systems.empty()) continue;
-                const float since = clock - span.start;
                 for (std::size_t each = 0; each < status.systems.size(); ++each) {
                     const auto& system = status.systems[each];
-                    const auto loaded = Effects::Read(system.placed.system);
-                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&system.placed, 1));
-                    if (span.lasted < UntilItGoes && (!loaded.system || Effects::Over(*loaded.system, since, span.lasted))) continue;
                     const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(each);
                     // On the joint the champion's assemblies put its origin on, turning with it, as the game attaches it.
                     const auto origin = effects->origins.find(system.origin);
                     const auto placed = origin != effects->origins.end() ? onSocket(origin->second) : std::nullopt;
-                    AddEffects(std::span(&system.placed, 1), placed ? *placed : guessedAt(system.socket), since, span.lasted, 1, seed, relation, picture.effects, &carrier, placed ? &origin->second : nullptr);
+                    PlaceStatus(system, span, placed ? *placed : guessedAt(system.socket), placed ? &origin->second : nullptr, seed, relation, picture, mayLoad, carrier);
                 }
             }
 

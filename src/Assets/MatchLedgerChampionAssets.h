@@ -379,6 +379,9 @@ namespace MatchLedger::ChampionAssets {
         int chain = 0;
         // When flying: the projectiles each recorded shot throws.
         ShotFlight::Burst burst;
+        // Effect groups a hit puts on an opponent that last no time, as DeviceView::firedGroups: the ice that bursts from
+        // whoever Cassie's Disengage throws back. In the shooter's skin.
+        std::vector<int> hitGroups;
     };
 
     // Starts reading each weapon's fire modes from the game's tables, by default ahead of any models waiting.
@@ -920,6 +923,10 @@ namespace MatchLedger::ChampionAssets {
             Socket socket = Socket::Centre;
             std::string name;   // The particle system's.
             std::string origin; // Its display group, lowercase, as AbilityEffects::origins names it.
+            // Without one it hangs on the pawn itself, no joint of its model, and shows in first person too.
+            bool OnPawn() const {
+                return origin.empty() || origin == "none";
+            }
         };
 
         std::vector<System> systems;

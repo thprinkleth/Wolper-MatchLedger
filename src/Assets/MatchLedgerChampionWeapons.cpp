@@ -574,6 +574,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         constexpr int RangeProperty = 5, AccuracyProperty = 10, SpeedProperty = 46, FullDamageRangeProperty = 153, ShotsPerFire = 287, ClipProperty = 426, ProjectileType = 1;
         // Custom Value 1, which Vatu's Kunai row notes is the time between the shots of its burst.
         constexpr int BurstShotsApart = 1049;
+        constexpr int OnHit = 264, OnSelf = 214, OnFriend = 884, OnSelfOrFriend = 10184;
         constexpr float UnitsPerTableUnit = 16;
         // In the table's units. Every melee mode reaches this far at most, and the shortest ranged one, Grohk's, 120.
         constexpr float LongestMelee = 100;
@@ -795,6 +796,14 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.loopStaysOnHit = start.loopStaysOnHit;
             }
             if (const auto clip = properties.find(ClipProperty); clip != properties.end()) style.clip = static_cast<int>(std::lround(clip->second));
+            for (const auto& entry : mode.value("DATA_SET_DEVICE_MODE_EFFECT_GROUPS", Json::array())) {
+                if (IntOf(entry, "EFFECT_GROUP_TYPE_VALUE_ID") != OnHit) continue;
+                const int id = IntOf(entry, "EFFECT_GROUP_ID");
+                const Json group = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", id);
+                if (!group.is_object() || !IntOf(group, "TARGET_FX_ID") || FloatOf(group, "LIFETIME_SEC", 0) > 0) continue;
+                const int target = IntOf(group, "TARGET_TYPE_VALUE_ID");
+                if (target != OnSelf && target != OnFriend && target != OnSelfOrFriend) style.hitGroups.push_back(id);
+            }
             style.reach = range * UnitsPerTableUnit;
             if (const auto full = properties.find(FullDamageRangeProperty); full != properties.end()) style.fullDamageWithin = full->second * UnitsPerTableUnit;
             styles.push_back(style);
