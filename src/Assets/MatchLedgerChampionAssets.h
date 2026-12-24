@@ -634,13 +634,12 @@ namespace MatchLedger::ChampionAssets {
         std::vector<ModeTimes> modeTimes;
 
         // What it does to its user's first-person view from its start to its stop. TgDevice_CombatSlide (Lex's slide) and
-        // TgDevice_PrincessF move the eyes by eyeShift units (their first mode's custom value 1), easing there at eyeEase and
-        // back at the pawn's 1; a looping camera animation of the first mode (c_WhileFiringCameraAnim with
-        // m_bLoopWhileFiringCameraAnim) widens the view by fieldOfView degrees; TgDeviceForm_CombatSlide and _DemonStim
-        // switch the first-person tree's toggles on and back off over toggleSeconds.
+        // TgDevice_PrincessF move the eyes by eyeShift units (their first mode's custom value 1); a looping camera animation
+        // of the first mode (c_WhileFiringCameraAnim with m_bLoopWhileFiringCameraAnim) widens the view by fieldOfView
+        // degrees; TgDeviceForm_CombatSlide and _DemonStim switch the first-person tree's toggles on and back off over
+        // toggleSeconds.
         struct WhileFiring {
             float eyeShift = 0;
-            float eyeEase = 1;
             float fieldOfView = 0;
             bool toggles = false;
             float toggleSeconds = 0;

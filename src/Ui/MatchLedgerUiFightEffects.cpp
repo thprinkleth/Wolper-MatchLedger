@@ -670,9 +670,9 @@ namespace MatchLedger::Ui::Detail {
     }
 
     ViewWhileFiring WhileFiringAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
-        // Pawn.UpdateEyeHeight's 10 a second, which TgPawn scales by m_fEyeHeightSmoothFactor (1 unless a device sets it), and
-        // TgDeviceForm's m_fWhileFiringCameraAnimBlendInTime and BlendOutTime.
-        constexpr float EyeRate = 10, CameraBlend = 0.2f;
+        // ATgPawn::UpdateEyeHeight's 15 a second, and TgDeviceForm's m_fWhileFiringCameraAnimBlendInTime and BlendOutTime.
+        constexpr float EyeRate = 15, CameraBlend = 0.2f;
+        const auto eyeHeight = static_cast<float>(EyeHeight(player));
         const auto doings = DoingsOf(s, player.id);
         const auto at = static_cast<float>(clock);
         ViewWhileFiring view;
@@ -680,13 +680,16 @@ namespace MatchLedger::Ui::Detail {
             const auto* last = LastAt(doings.abilities[ability], at);
             if (!last) continue;
             if (mayLoad) ChampionAssets::RequestDeviceViews({&last->device, 1});
-            const auto firing = ChampionAssets::ReadDeviceView(last->device).whileFiring;
+            const auto device = ChampionAssets::ReadDeviceView(last->device);
+            const auto& firing = device.whileFiring;
             if (firing.eyeShift == 0 && firing.fieldOfView == 0) continue;
             const auto use = FightPose::LatestUse(doings, ability, at);
             if (!use || at < use->start) continue;
             const float held = (std::min)(at, use->end) - use->start, after = (std::max)(0.0f, at - use->end);
-            const float reached = 1 - std::exp(-EyeRate * firing.eyeEase * held);
-            view.eyeShift += firing.eyeShift * reached * std::exp(-EyeRate * after);
+            // In the eyes the shift eases and stays above the pawn's middle. For a camera on its way out it is there at once, but
+            // counts only by how near to the eyes the camera still is, as in the dashes of two filmed matches.
+            const float shift = device.thirdPerson ? firing.eyeShift * (std::max)(0.0f, 1 - held / device.cameraWay.out) : (std::max)(firing.eyeShift * (1 - std::exp(-EyeRate * held)), -eyeHeight);
+            view.eyeShift += shift * std::exp(-EyeRate * after);
             const float blend = (std::min)(1.0f, held / CameraBlend) * (1 - (std::min)(1.0f, after / CameraBlend));
             view.fieldOfView += firing.fieldOfView * blend;
         }

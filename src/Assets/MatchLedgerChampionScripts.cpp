@@ -917,7 +917,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
         if (!device.is_object()) return view;
         std::vector<std::string> chain;
-        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_feyeheightsmoothfactor", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay"}, &chain);
+        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay"}, &chain);
         const auto flag = [&values](const char* name) {
             const auto found = values.find(name);
             return found != values.end() && found->second.is_boolean() && found->second.get<bool>();
@@ -1005,7 +1005,6 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (inChain("tgdevice_combatslide") || inChain("tgdevice_princessf")) {
             const float adjustment = number(values, "m_neyeheightadjustmentwhilesliding", 0);
             firing.eyeShift = adjustment != 0 ? adjustment : customValue1;
-            firing.eyeEase = number(values, "m_feyeheightsmoothfactor", 1);
         }
         // Only these forms switch toggles from their StartFire and StopFire, or loop their camera animation; none has subclasses.
         const std::string ownForm = Lower(formClass);
