@@ -605,7 +605,7 @@ namespace MatchLedger::MapLookGpu {
         if (item.live < 0 || !item.constants) return;
         const auto at = static_cast<std::size_t>(item.live);
         const MapLook::LiveBlock& live = liveBlocks_[at];
-        const MapLook::LiveState wanted{live.moves ? seconds_ : 0, captureWanted_[at].first, captureWanted_[at].second, live.team ? viewersTeam_ : 0};
+        const MapLook::LiveState wanted{live.moves ? seconds_ : 0, captureWanted_[at].first, captureWanted_[at].second, live.team ? viewersTeam_ : 0, live.cameraRegister >= 0 ? eye_ : std::array<float, 3>{}};
         if (liveWritten_[at] == wanted) return;
         liveWritten_[at] = wanted;
         MapLook::LiveConstants(live, wanted, liveValues_, liveConstants_);
@@ -748,12 +748,11 @@ namespace MatchLedger::MapLookGpu {
     void Renderer::Draw(const View& view, const Targets& targets, float seconds, const std::function<void()>& onSolid) {
         if (!lookupBuilt_) BuildLookup();
         seconds_ = seconds;
+        eye_ = {view.eye[0] * 100, view.eye[2] * 100, view.eye[1] * 100};
 
         CameraConstants camera{};
         std::memcpy(camera.worldToClip, view.worldToClip, sizeof(camera.worldToClip));
-        camera.eyeInGameUnits[0] = view.eye[0] * 100;
-        camera.eyeInGameUnits[1] = view.eye[2] * 100;
-        camera.eyeInGameUnits[2] = view.eye[1] * 100;
+        std::copy(eye_.begin(), eye_.end(), camera.eyeInGameUnits);
         camera.eyeInGameUnits[3] = 1;
         // No fog: none at the eye, and a falloff that can't divide by zero.
         camera.fog.fogParameters[1] = camera.fog.fogParameters[2] = 1;

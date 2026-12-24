@@ -298,8 +298,8 @@ namespace MatchLedger::GameShaders {
         // lists say is compared with what the shader declares before it is ever bound.
         std::optional<PixelShader> ReadPixelShader(std::span<const std::uint8_t> bytes, const RecordSpan& record, const Guid& guid, const NameFacts& facts, const Wanted& wanted) {
             static constexpr std::size_t HeadZeros = 24, FactoryHash = 20, PolicyPad = 4, ParametersBeforeLists = 7, BlockBeforeCubes = 42, AmbientFromEnd = 30;
-            // Of the engine's parameters before the lists, the one maps' shaders bind: a placement's bounds.
-            static constexpr std::size_t ObjectBoundsParameter = 2;
+            // Of the engine's parameters before the lists, those maps' shaders bind: the camera's place and a placement's bounds.
+            static constexpr std::size_t CameraPlaceParameter = 0, ObjectBoundsParameter = 2;
             Reader reader(bytes.first(record.end), record.start);
             PixelShader shader;
             shader.guid = guid;
@@ -358,6 +358,7 @@ namespace MatchLedger::GameShaders {
             }
             for (std::size_t i = 0; i < ParametersBeforeLists; ++i) {
                 const auto base = reader.Read<std::uint16_t>(), size = reader.Read<std::uint16_t>(), buffer = reader.Read<std::uint16_t>();
+                if (i == CameraPlaceParameter && size == 12 && buffer == 0) shader.cameraPlaceBase = base;
                 if (i == ObjectBoundsParameter && size == 16 && buffer == 0) shader.objectBoundsBase = base;
             }
             if (reader.Failed() || !ReadParameterList(reader, shader.scalars) || !ReadParameterList(reader, shader.vectors) || !ReadParameterList(reader, shader.textures)) return std::nullopt;

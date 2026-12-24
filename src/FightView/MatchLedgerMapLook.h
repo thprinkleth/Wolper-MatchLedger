@@ -156,8 +156,8 @@ namespace MatchLedger::MapLook {
 
     // A constant block that changes as the map is drawn: one whose material moves with the time, as panning water,
     // waterfalls and pulsing glows do, or one of a mesh the game recolours, as its capture point is taken (a
-    // TgStaticMeshActor_CapturePoint the point lists) or for the team that sees it (a TgStaticMeshActor_TeamColor).
-    // LiveConstants fills it for a moment.
+    // TgStaticMeshActor_CapturePoint the point lists) or for the team that sees it (a TgStaticMeshActor_TeamColor), or one
+    // whose material reads where the camera is, as a barrier that shows from near by. LiveConstants fills it for a moment.
     struct LiveBlock {
         int block = -1; // In Scene::constantBlocks.
         std::shared_ptr<const GameShaders::UniformTable> table;
@@ -167,6 +167,7 @@ namespace MatchLedger::MapLook {
         bool moves = false;                          // With the time.
         std::optional<std::array<float, 3>> point;   // The capture point that recolours it.
         int team = 0;                                // A team-coloured mesh's own (nTaskForce), else 0.
+        int cameraRegister = -1;                     // Where it takes the camera's place, or -1.
     };
 
     // What a live block shows at a moment.
@@ -177,6 +178,7 @@ namespace MatchLedger::MapLook {
         int status = 0;
         float percent = 0;
         int viewersTeam = 0; // 0 leaves a team-coloured mesh as the map has it.
+        std::array<float, 3> eye{};
         bool operator==(const LiveState&) const = default;
     };
 
@@ -256,6 +258,7 @@ namespace MatchLedger::MapLook {
         Quality::TextureSizing cubeFaces{256};
         // As the engine's DetailMode: a placed mesh or emitter set to a higher one isn't drawn.
         int detailMode = 2;
+        bool detailLevels = true; // Quality::Settings' own.
         bool fog = true;
         int materialQuality = 0; // PackageObjects::ReadMaterial's.
         bool decals = true;      // Whether Decals needs to know what they lie on.

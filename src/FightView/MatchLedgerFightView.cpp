@@ -16,7 +16,7 @@ namespace MatchLedger::FightView {
     namespace Detail {
         namespace {
             MapLook::Limits MapLimits(const Quality::Settings& quality) {
-                return {quality.Textures(quality.mapLayerTextureSize), quality.Textures(quality.mapLightMapSize), quality.Textures(quality.mapCubeFaceSize), quality.detailMode, quality.fog, quality.materialQuality, quality.dynamicDecals};
+                return {quality.Textures(quality.mapLayerTextureSize), quality.Textures(quality.mapLightMapSize), quality.Textures(quality.mapCubeFaceSize), quality.detailMode, quality.detailLevels, quality.fog, quality.materialQuality, quality.dynamicDecals};
             }
 
             ChampionAssets::Limits ChampionLimits(const Quality::Settings& quality) {

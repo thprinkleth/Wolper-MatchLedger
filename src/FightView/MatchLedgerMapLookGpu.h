@@ -194,6 +194,7 @@ namespace MatchLedger::MapLookGpu {
         std::vector<std::pair<int, float>> captureWanted_;           // By live block: its point's status and percent.
         std::vector<std::optional<MapLook::LiveState>> liveWritten_; // By live block: what its buffer holds, once written.
         float seconds_ = 0;
+        std::array<float, 3> eye_{}; // In game units.
         int viewersTeam_ = 0;
         GameShaders::ParameterValues liveValues_;
         std::vector<std::array<float, 4>> liveConstants_;

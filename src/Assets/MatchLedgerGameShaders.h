@@ -138,6 +138,7 @@ namespace MatchLedger::GameShaders {
         // Where the shader reads its placement's middle and radius in game units, as water scales its
         // ripples by the radius. Zero when it doesn't.
         std::uint16_t objectBoundsBase = 0;
+        std::uint16_t cameraPlaceBase = 0; // Where it reads the camera's place, in game units. Zero when it doesn't.
         // A skinned shader's one light: its colour's register byte offset, then its seven harmonics registers'.
         std::uint16_t lightColorBase = 0, harmonicsBase = 0;
         // A skinned sky light shader's upper and lower sky colours' instead of harmonics. Its sky light counts as much as

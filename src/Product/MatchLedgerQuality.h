@@ -66,6 +66,7 @@ namespace MatchLedger::Quality {
         int materialQuality = 0;
         bool shSecondaryLighting = true;
         bool dynamicLights = true;
+        bool speedTreeWind = true;
 
         bool operator==(const LiveGame&) const = default;
     };
@@ -109,6 +110,9 @@ namespace MatchLedger::Quality {
         bool shSecondaryLighting = true;
         // The engine's DynamicLights: without them only the sky lights reach what has no light environment, as projectiles.
         bool dynamicLights = true;
+        // Whether maps get their levels of added detail. The engine's SpeedTreeWind says so: it is off in the game's two lowest
+        // world details, and with settings of one's own the game goes by it alone.
+        bool detailLevels = true;
 
         TextureSizing Textures(unsigned largest) const {
             return {largest, textureGroups};

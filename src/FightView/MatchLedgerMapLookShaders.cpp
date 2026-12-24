@@ -266,6 +266,7 @@ float4 PlainPS(PlainOut input) : SV_Target {
 
         constants = live.constants;
         GameShaders::Rewrite(*live.table, live.roots, scratch, constants);
+        if (live.cameraRegister >= 0) std::copy(state.eye.begin(), state.eye.end(), constants[static_cast<std::size_t>(live.cameraRegister)].begin());
     }
 
 } // namespace MatchLedger::MapLook

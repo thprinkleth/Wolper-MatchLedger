@@ -170,7 +170,7 @@ namespace MatchLedger::MapLook {
             std::shared_ptr<const Scene> Load(const std::string& map) {
                 scene_ = std::make_shared<Scene>();
                 scene_->effects = Effects();
-                const auto describedLevels = ReadLevels(map);
+                auto describedLevels = ReadLevels(map);
                 if (cancelled_()) return nullptr;
                 OpenLevels(describedLevels);
                 if (cancelled_()) return nullptr;
@@ -246,6 +246,8 @@ namespace MatchLedger::MapLook {
                         ReadGate(level, i);
                     } else if (className == "seqact_toggle" || className == "seqact_changecollision") {
                         ReadSwitch(level, i);
+                    } else if (className == "tglevelstreamingworlddetail" && !limits_.detailLevels) {
+                        ReadDetailLevel(level, i);
                     }
                 }
             }
@@ -290,12 +292,33 @@ namespace MatchLedger::MapLook {
                 if (mark > 0) gated_[{&level, static_cast<std::size_t>(mark) - 1}] = {Runs::GateOpen, kind};
             }
 
-            void OpenLevels(const Json& levels) {
+            // The level a map streams in only from one of the game's world details on, 1 to 5.
+            void ReadDetailLevel(LevelPackage& level, std::size_t index) {
+                constexpr std::int32_t LeastWithTreeWind = 3;
+                const auto data = level.package.ExportData(index);
+                if (!data) return;
+                std::int32_t least = 1;
+                std::string name;
+                Objects::ReadObjectProperties(level.package, level.package.exports[index], *data, [&](const Objects::Property& property) {
+                    GamePackage::Reader value(property.value);
+                    if (property.name == "minimumworlddetaillevel") least = value.Read<std::int32_t>();
+                    if (property.name == "packagename") name = level.package.ReadName(value);
+                });
+                if (least >= LeastWithTreeWind) leftOut_.insert(std::move(name));
+            }
+
+            // Drops the levels the game leaves out at these settings.
+            void OpenLevels(Json& levels) {
                 BeginStage();
-                for (const auto& level : levels) {
-                    const auto path = level.find("path");
-                    if (path == level.end() || !path->is_string()) continue;
-                    OpenPackage(path->get<std::string>());
+                // The first is the map's own, which names the others.
+                for (auto level = levels.begin(); level != levels.end();) {
+                    const std::string path = level->value("path", std::string());
+                    if (path.empty() || leftOut_.contains(Text::Lower(GameFiles::Utf8(fs::path(std::u8string(path.begin(), path.end())).stem())))) {
+                        level = levels.erase(level);
+                    } else {
+                        OpenPackage(path);
+                        ++level;
+                    }
                 }
                 if (levels_.empty()) throw std::runtime_error("This map's files could not be read.");
             }
@@ -1064,7 +1087,7 @@ namespace MatchLedger::MapLook {
                         if (Shaders::ReadsTime(table, root)) pending.timed.push_back({static_cast<std::uint32_t>(*reg), static_cast<int>(k), root});
                     }
                 }
-                if ((shader.hasLightMap && !registerOf(shader.lightMapScaleBase)) || (shader.objectBoundsBase && !registerOf(shader.objectBoundsBase))) return "its constants don't add up";
+                if ((shader.hasLightMap && !registerOf(shader.lightMapScaleBase)) || (shader.objectBoundsBase && !registerOf(shader.objectBoundsBase)) || (shader.cameraPlaceBase && !registerOf(shader.cameraPlaceBase))) return "its constants don't add up";
 
                 const auto targetOf = [&table, &resolved](int root) {
                     ObjectRef target;
@@ -1177,8 +1200,8 @@ namespace MatchLedger::MapLook {
                 std::map<int, std::shared_ptr<const Shaders::ParameterValues>> values; // By pending material.
             };
 
-            // Kept only when something the shader reads changes: the time, or what recolours it. BindShader has checked the
-            // shader's lists against its table and its block.
+            // Kept only when something the shader reads changes: the time, what recolours it or the camera's place. BindShader
+            // has checked the shader's lists against its table and its block.
             void AddLiveBlock(const Recolour& recolour, int block, int pendingIndex, SharedForLive& shared) {
                 const PendingMaterial& material = pendingMaterials_[static_cast<std::size_t>(pendingIndex)];
                 const Shaders::UniformTable& table = *material.resolved->shaders->table;
@@ -1200,7 +1223,8 @@ namespace MatchLedger::MapLook {
                     if (live.roots.size() > timed && captured) live.point = capturePoints_[static_cast<std::size_t>(recolour.capture)];
                     if (live.roots.size() > timed && !captured) live.team = recolour.team;
                 }
-                if (live.roots.empty()) return;
+                if (material.shader->cameraPlaceBase) live.cameraRegister = material.shader->cameraPlaceBase / 16;
+                if (live.roots.empty() && live.cameraRegister < 0) return;
                 auto& sharedTable = shared.tables[&table];
                 if (!sharedTable) sharedTable = std::make_shared<const Shaders::UniformTable>(table);
                 auto& values = shared.values[pendingIndex];
@@ -1237,6 +1261,7 @@ namespace MatchLedger::MapLook {
             std::vector<std::unique_ptr<LevelPackage>> levels_;
             std::unordered_map<std::string, LevelPackage*> packageAt_;
             std::unordered_map<std::string, ObjectRef> materialsByName_, texturesByName_;
+            std::set<std::string> leftOut_; // Levels, by their names.
             std::vector<ObjectRef> caches_, worldInfos_, fogs_;
             std::map<ObjectRef, std::pair<Runs, std::uint8_t>> gated_; // The emitters spawn gates switch, with the gate's type.
             std::set<ObjectRef> switched_;                             // The actors the map's script switches.
