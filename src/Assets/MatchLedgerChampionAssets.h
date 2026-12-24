@@ -322,7 +322,8 @@ namespace MatchLedger::ChampionAssets {
         int projectileAssembly = 0; // The model the shooter's skin swaps the row's for, 0 for the row's own.
         // A TgProj_FreeGrenade, whose hit on a player just after a bounce shows the wall effect instead.
         bool grenade = false;
-        bool grumpyBomb = false;       // A TgProj_GrumpyBomb, outlined and never tilted, that flashes from its landing on.
+        bool grumpyBomb = false;       // A TgProj_GrumpyBomb, never tilted, that flashes from its landing on.
+        bool outlined = false;         // Its projectile has an outline: a TgProj_GrumpyBomb or a TgProj_Seedling.
         float bounceEffectSpeed = 200; // How fast it leaves a bounce for that to show (m_fSpeedToActivateBounceFX).
         float shadowReach = 0;         // How high over the floor its shadow has shrunk to nothing (m_fMaxDecalHeight).
         // Its flight effects stop once it lands, as Dredge's RMB shell (TgProj_DredgeRMB) turns off its AlwaysOn group.

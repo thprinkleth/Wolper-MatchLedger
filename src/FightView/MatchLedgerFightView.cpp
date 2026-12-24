@@ -1757,7 +1757,7 @@ namespace MatchLedger::FightView {
                     constexpr float FullTurn = 6.2831853f;
                     const auto& mesh = *prop->mesh;
                     const float turn = mesh.turnSeconds > 0 ? -FullTurn * std::fmod(shot.age / mesh.turnSeconds, 1.0f) : 0;
-                    propScratch_.push_back({prop, PropFacing(to, to - from, mesh.radius, shot.color, turn, mesh.turnsFlat), static_cast<UINT>(mesh.indices.size())});
+                    propScratch_.push_back({prop, PropFacing(to, to - from, mesh.radius, shot.color, turn, mesh.turnsFlat), static_cast<UINT>(mesh.indices.size()), shot.outline});
                 }
             }
             if (!propScratch_.empty()) DrawProps();
@@ -1783,18 +1783,22 @@ namespace MatchLedger::FightView {
                 std::size_t last = first;
                 while (last < propScratch_.size() && propScratch_[last].prop == &prop && propScratch_[last].indexCount == indexCount)
                     ++last;
-                const UINT strides[2] = {sizeof(MapScene::Vertex), sizeof(PropInstance)}, offsets[2] = {0, 0};
-                ID3D11Buffer* const buffers[2] = {prop.vertices.Get(), propInstances_.Get()};
-                context_->IASetVertexBuffers(0, 2, buffers, strides, offsets);
-                context_->IASetIndexBuffer(prop.indices.Get(), DXGI_FORMAT_R32_UINT, 0);
                 ID3D11ShaderResourceView* view = prop.view.Get();
                 context_->PSSetShader(view ? propImagePs_.Get() : propFlatPs_.Get(), nullptr, 0);
                 context_->PSSetShaderResources(0, 1, &view);
-                context_->DrawIndexedInstanced(indexCount, static_cast<UINT>(last - first), 0, 0, static_cast<UINT>(first));
-                modelDraws_ += 1;
-                modelTriangles_ += indexCount / 3 * (last - first);
+                DrawPropMesh(prop, indexCount, first, last - first);
                 first = last;
             }
+        }
+
+        void Renderer::DrawPropMesh(const GpuProp& prop, UINT indexCount, std::size_t first, std::size_t count) {
+            const UINT strides[2] = {sizeof(MapScene::Vertex), sizeof(PropInstance)}, offsets[2] = {0, 0};
+            ID3D11Buffer* const buffers[2] = {prop.vertices.Get(), propInstances_.Get()};
+            context_->IASetVertexBuffers(0, 2, buffers, strides, offsets);
+            context_->IASetIndexBuffer(prop.indices.Get(), DXGI_FORMAT_R32_UINT, 0);
+            context_->DrawIndexedInstanced(indexCount, static_cast<UINT>(count), 0, 0, static_cast<UINT>(first));
+            modelDraws_ += 1;
+            modelTriangles_ += indexCount / 3 * count;
         }
 
         bool Renderer::EffectsArrived(std::span<const Effects::Placement> effects) const {

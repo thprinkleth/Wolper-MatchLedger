@@ -1830,13 +1830,13 @@ namespace MatchLedger::Ui::Detail {
             // One that rolled out goes nowhere, and so faces the world's X (ATgProjectile::TickSpecial).
             if (still && style.grenade) ahead = {1, 0, 0};
             if (style.grumpyBomb) ahead.z = 0;
+            const auto outline = style.outlined ? outlines.OfShot(shot.thrower.id, shot.thrower.team, head.at) : std::nullopt;
             if (auto* const posed = mesh->posed ? AddPosedShot(*mesh, head.at, ahead, shot.since - flight.shows, shot.color, result) : nullptr) {
-                if (!style.grumpyBomb) return;
-                posed->settings.body = GrumpyBombSettings(flight, shot.since);
-                posed->outline = outlines.OfShot(shot.thrower.id, shot.thrower.team, head.at);
+                if (style.grumpyBomb) posed->settings.body = GrumpyBombSettings(flight, shot.since);
+                posed->outline = outline;
                 return;
             }
-            result.shapes.push_back({{head.at.x - ahead.x, head.at.y - ahead.y, head.at.z - ahead.z}, head.at, shot.color, style.projectile, 0, flew, style.projectileAssembly});
+            result.shapes.push_back({{head.at.x - ahead.x, head.at.y - ahead.y, head.at.z - ahead.z}, head.at, shot.color, style.projectile, 0, flew, style.projectileAssembly, outline});
         }
 
         // As the game's projectile where it ends: a player hit shows its hit effect alone, facing along the flight; a surface its

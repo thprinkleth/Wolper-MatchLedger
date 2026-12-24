@@ -186,6 +186,7 @@ namespace MatchLedger::FightView {
         int chain = 0;
         float age = 0;              // Seconds since a projectile left, which turns one whose model spins.
         int projectileAssembly = 0; // As ShotStyle's: the projectile's model as the shooter's skin swaps it.
+        std::optional<Outline> outline;
         bool operator==(const ShotShape&) const = default;
     };
 

@@ -847,6 +847,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (classRows.genericFlies) style.ballistics.hugsGround = true;
                 style.grenade = OfClass(projectileClass, "tgproj_freegrenade");
                 style.grumpyBomb = OfClass(projectileClass, "tgproj_grumpybomb");
+                style.outlined = style.grumpyBomb || OfClass(projectileClass, "tgproj_seedling");
                 style.bounceEffectSpeed = NumberIn(projectileClass, "m_fspeedtoactivatebouncefx", style.bounceEffectSpeed);
                 const bool leavesProp = OfClass(projectileClass, "tgproj_shadowstickybomb");
                 constexpr int VatuStuckBomb = 11687; // TgPawn_Shadow.GetStickyBombAsmId, which is native.

@@ -440,6 +440,12 @@ namespace MatchLedger::FightView::Detail {
             outlined_.push_back({*piece.outline, piece.instance, nullptr, piece.gpu});
             around(pieceScratch_[piece.instance].root, piece.gpu->reach);
         }
+        for (std::size_t i = 0; i < propScratch_.size(); ++i) {
+            const PlacedProp& placed = propScratch_[i];
+            if (!placed.outline) continue;
+            outlined_.push_back({*placed.outline, static_cast<UINT>(i), nullptr, nullptr, placed.prop});
+            around(placed.instance.root, placed.prop->mesh->radius);
+        }
 
         // Where the shapes of two cover each other, the brighter one's light counts.
         std::sort(outlined_.begin(), outlined_.end(), [](const OutlinedThing& a, const OutlinedThing& b) {
@@ -475,8 +481,10 @@ namespace MatchLedger::FightView::Detail {
             context_->VSSetShader(thing.actor ? skinMarkVs_.Get() : propVs_.Get(), nullptr, 0);
             if (thing.actor) {
                 DrawWholeActor(*thing.actor, thing.instance, true);
-            } else {
+            } else if (thing.piece) {
                 DrawPieceSections(*thing.piece, thing.instance, false);
+            } else {
+                DrawPropMesh(*thing.prop, propScratch_[thing.instance].indexCount, thing.instance, 1);
             }
         }
     }

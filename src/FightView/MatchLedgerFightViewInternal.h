@@ -411,12 +411,13 @@ namespace MatchLedger::FightView::Detail {
             }
         };
 
-        // A model or a piece as its outline needs it.
+        // A model, a piece or a shot's model as its outline needs it: one of the three.
         struct OutlinedThing {
             Outline light{};
             UINT instance = 0;
-            const PosedActor* actor = nullptr; // Null for a piece.
+            const PosedActor* actor = nullptr;
             const GpuPiece* piece = nullptr;
+            const GpuProp* prop = nullptr;
         };
 
         void MakeReadiedReady();
@@ -531,6 +532,7 @@ namespace MatchLedger::FightView::Detail {
         const GpuProp* PropOf(const ShotShape& shot) const;
         void DrawShots(std::span<const ShotShape> shots);
         void DrawProps();
+        void DrawPropMesh(const GpuProp& prop, UINT indexCount, std::size_t first, std::size_t count);
         bool EffectsArrived(std::span<const Effects::Placement> effects) const;
         EffectsGpu::Renderer& EffectsRenderer();
         EffectsGpu::Targets EffectsTargets(int width, int height) const;
@@ -573,6 +575,7 @@ namespace MatchLedger::FightView::Detail {
             const GpuProp* prop = nullptr;
             PropInstance instance;
             UINT indexCount = 0;
+            std::optional<Outline> outline;
         };
 
         std::vector<PlacedProp> propScratch_;
