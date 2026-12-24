@@ -779,7 +779,7 @@ namespace MatchLedger::ChampionAssets {
                 std::shared_ptr<Model> model;
                 Found mesh;
                 std::optional<Found> weapon, ultMesh, ultSet;
-                std::vector<std::uint8_t> body, held, clips, weaponClips, ultBody, ultClips, ride;
+                std::vector<std::uint8_t> body, held, clips, ultBody, ultClips, ride;
                 std::vector<ChampionMoves::ScaleNames> ultScales;
                 TreeJob tree;
                 Limits limits;
@@ -880,15 +880,14 @@ namespace MatchLedger::ChampionAssets {
                     const Quality::TextureSizing& imageSize = files.limits.textures;
                     const int quality = files.limits.materialQuality;
                     const bool skyLight = files.limits.skyLight;
-                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh), LookFrom(files.mesh, imageSize, quality, skyLight, files.matchBody)); });
+                    model.body = Shared(bodies_, files.mesh, generation, BodyKept(files.mesh, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.body), files.assembly ? ChampionModel::MeshKind::Weapon : ChampionModel::MeshKind::Body, ShadingFrom(files.mesh), LookFrom(files.mesh, imageSize, quality, skyLight, files.matchBody), EngineAxesOf(files.mesh)); });
                     try {
-                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(*files.weapon), LookFrom(*files.weapon, imageSize, quality, skyLight, files.matchWeapon)); });
+                        if (files.weapon) model.weapon = Shared(bodies_, *files.weapon, generation, BodyKept(*files.weapon, files.limits), files.steady, [&] { return ChampionModel::BakeMesh(std::move(files.held), ChampionModel::MeshKind::Weapon, ShadingFrom(*files.weapon), LookFrom(*files.weapon, imageSize, quality, skyLight, files.matchWeapon), EngineAxesOf(*files.weapon)); });
                     } catch (const std::exception&) {
                         files.weapon.reset();
                     }
                     const auto bakeClips = [&](bool lastTry) {
-                        return Shared(clips_, std::pair(files.mesh, files.weapon), generation, ClipsKept(files.mesh, files.weapon, files.limits), files.steady,
-                                      [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets), lastTry ? std::move(files.weaponClips) : files.weaponClips); });
+                        return Shared(clips_, std::pair(files.mesh, files.weapon), generation, ClipsKept(files.mesh, files.weapon, files.limits), files.steady, [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets)); });
                     };
                     try {
                         model.clips = bakeClips(!model.weapon);
@@ -2195,14 +2194,7 @@ namespace MatchLedger::ChampionAssets {
                     files.model->sockets.merge(AlignedSockets(call, *coreMesh, *mesh));
                     call("package.close", {{"path", coreMesh->package}});
                 }
-                if (!Has(clips_, std::pair(*mesh, files.weapon), generation, ClipsKept(*mesh, files.weapon, limits))) {
-                    files.clips = ReadClips(call, *set, *mesh);
-                    try {
-                        if (files.weapon) files.weaponClips = ReadClips(call, *set, *files.weapon);
-                    } catch (const std::exception&) {
-                        // The weapon then follows the body's export of its joints.
-                    }
-                }
+                if (!Has(clips_, std::pair(*mesh, files.weapon), generation, ClipsKept(*mesh, files.weapon, limits))) files.clips = ReadClips(call, *set, *mesh);
                 try {
                     const auto values = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"c_nkingbombmeshid", "m_ndefaultbombpropid"});
                     // The props Betty's bomb bags throw (TgPawn_BombQueen.InitBombProps), worn by her skin: their mesh is invisible,
@@ -2347,13 +2339,7 @@ namespace MatchLedger::ChampionAssets {
                     files.model->sockets.merge(AlignedSockets(call, *skeletonMesh, *mesh));
                     call("package.close", {{"path", skeletonMesh->package}});
                 }
-                if (!Has(clips_, std::pair(*mesh, files.weapon), generation, ClipsKept(*mesh, files.weapon, limits))) {
-                    files.clips = ReadClips(call, *set, *mesh);
-                    try {
-                        if (files.weapon) files.weaponClips = ReadClips(call, *set, *files.weapon);
-                    } catch (const std::exception&) {
-                    }
-                }
+                if (!Has(clips_, std::pair(*mesh, files.weapon), generation, ClipsKept(*mesh, files.weapon, limits))) files.clips = ReadClips(call, *set, *mesh);
                 files.tree = {IntOf(lobby, "ANIM_TREE_RES_ID"), set};
                 // A skin's preview mostly lists no effect rows of its own, and then the base preview's stand, as the skin swaps them.
                 const auto rowsOf = [&](int assembly, int skin) {
@@ -2418,24 +2404,29 @@ namespace MatchLedger::ChampionAssets {
                 return meshSockets_.try_emplace(mesh, std::move(sockets)).first->second;
             }
 
-            // A mesh's sockets in terms of the joints of the clips exported against another mesh (or the same one), each mesh's
-            // joints read once. The game hangs a held weapon on the body's bones of the same names, so it is the posed mesh's
-            // bind pose that counts for both; a weapon's own often turns those bones another way.
+            // Each mesh's joints are read once.
+            template<typename Read>
+            JointAxes AxesOnce(std::map<Found, JointAxes>& known, const Found& mesh, const Read& read) {
+                {
+                    std::scoped_lock lock(readsMutex_);
+                    if (const auto found = known.find(mesh); found != known.end()) return found->second;
+                }
+                JointAxes axes = read();
+                std::scoped_lock lock(readsMutex_);
+                return known.try_emplace(mesh, std::move(axes)).first->second;
+            }
+
+            JointAxes EngineAxesOf(const Found& mesh) {
+                return AxesOnce(engineAxes_, mesh, [&] { return EngineJointAxes(mesh); });
+            }
+
+            // A mesh's sockets in terms of the joints of the clips exported against another mesh (or the same one). The game
+            // hangs a held weapon on the body's bones of the same names, so it is the posed mesh's bind pose that counts for
+            // both; a weapon's own often turns those bones another way.
             MeshSockets AlignedSockets(const Call& call, const Found& socketMesh, const Found& exportedMesh) {
                 MeshSockets sockets = SocketsOf(call, socketMesh);
                 if (sockets.empty()) return sockets;
-                const auto cached = [this](std::map<Found, JointAxes>& known, const Found& mesh, const auto& read) {
-                    {
-                        std::scoped_lock lock(readsMutex_);
-                        if (const auto found = known.find(mesh); found != known.end()) return found->second;
-                    }
-                    JointAxes axes = read();
-                    std::scoped_lock lock(readsMutex_);
-                    return known.try_emplace(mesh, std::move(axes)).first->second;
-                };
-                const JointAxes engine = cached(engineAxes_, exportedMesh, [&] { return EngineJointAxes(exportedMesh); });
-                const JointAxes exported = cached(exportedAxes_, exportedMesh, [&] { return ExportedJointAxes(call, exportedMesh); });
-                AlignSockets(sockets, engine, exported);
+                AlignSockets(sockets, EngineAxesOf(exportedMesh), AxesOnce(exportedAxes_, exportedMesh, [&] { return ExportedJointAxes(call, exportedMesh); }));
                 return sockets;
             }
 
@@ -2544,7 +2535,7 @@ namespace MatchLedger::ChampionAssets {
             std::shared_ptr<const Hands> BakeHands(HandFiles& files, unsigned generation, const Limits& limits) {
                 Hands& hands = *files.hands;
                 const auto bake = [&](const Found& mesh, std::vector<std::uint8_t>& file, const std::optional<ChampionModel::ShownOnDemand>& onDemand) {
-                    const auto read = [&] { return ChampionModel::BakeMesh(std::move(file), ChampionModel::MeshKind::Weapon, ShadingFrom(mesh), LookFrom(mesh, files.textures, files.materialQuality, files.skyLight), onDemand); };
+                    const auto read = [&] { return ChampionModel::BakeMesh(std::move(file), ChampionModel::MeshKind::Weapon, ShadingFrom(mesh), LookFrom(mesh, files.textures, files.materialQuality, files.skyLight), EngineAxesOf(mesh), onDemand); };
                     return onDemand ? read() : Shared(handBodies_, mesh, generation, HandBodyKept(mesh, limits), files.steady, read);
                 };
                 hands.arms = bake(files.arms ? *files.arms : files.held, files.armsFile, files.arms ? std::nullopt : files.onDemand);

@@ -80,6 +80,8 @@ namespace MatchLedger::ChampionModel {
     };
 
     using NameIndex = std::map<std::string, int, NameOrder>;
+    using Axes = std::array<std::array<float, 3>, 3>;
+    using JointAxes = std::map<std::string, Axes, NameOrder>;
 
     // A joint comes after its parent and right before everything below it.
     struct JointTree {
@@ -100,6 +102,9 @@ namespace MatchLedger::ChampionModel {
         std::vector<Section> sections;
         std::vector<Image> images;
         std::vector<JointRows> inverseBind;
+        // How the game has every joint of the mesh's skeleton turned at rest, those left out here too. The exporter turns
+        // each joint its own way for each mesh, so a mesh posed by clips exported against another needs both turns.
+        JointAxes restAxes;
         // The game's own shading for each section, in the same order. Null when none was asked for.
         std::shared_ptr<const ChampionLook::Look> look;
     };
@@ -108,7 +113,7 @@ namespace MatchLedger::ChampionModel {
     template<typename Archive, typename Self>
         requires std::same_as<std::remove_const_t<Self>, Body>
     void BlobFields(Archive& archive, Self& body) {
-        archive(body.parents, body.ends, body.joints, body.vertices, body.indices, body.solidIndices, body.steadyIndices, body.sections, body.images, body.inverseBind, body.look);
+        archive(body.parents, body.ends, body.joints, body.vertices, body.indices, body.solidIndices, body.steadyIndices, body.sections, body.images, body.inverseBind, body.restAxes, body.look);
     }
 
     // Rotations and translations as 16-bit fixed point, since a float's reach is wasted on them.
@@ -142,10 +147,7 @@ namespace MatchLedger::ChampionModel {
         // Where this collapses to while the other form is in use.
         int collapsesTo = -1;
         WeaponForm form = WeaponForm::Any;
-        JointRows inverseBind{};
-        // A weapon's joint in Clips::weaponOwn, which places it instead, from the joint it hangs from in both: anchorHere in these
-        // clips and anchorOwn in those. -1 for none.
-        int own = -1, anchorHere = -1, anchorOwn = -1;
+        JointRows inverseBind{}; // For the joint as the clips' export turns it.
     };
 
     // Every clip of a set, for the body they were exported against and the weapon baked with
@@ -162,11 +164,6 @@ namespace MatchLedger::ChampionModel {
         // First-person clips throw a weapon by moving the joints it hangs from, whatever places them.
         bool firstPerson = false;
         std::vector<int> hands; // Both hands or neither, to measure such a weapon's distance from.
-        // The set exported against the weapon's own mesh, as the game plays it on the weapon, for its joints that rest elsewhere
-        // than the body's of the same names: Sha Lin's arrow sits on his bow's string by these and 21 cm off it by the body's.
-        // Posed with the same clips by name. Null for none.
-        std::shared_ptr<const Clips> weaponOwn;
-        std::vector<int> weaponOwnClip; // By clip here: the one of the same name in weaponOwn, or -1.
         // -1 when there is none.
         int Find(std::string_view name) const;
     };
@@ -175,7 +172,7 @@ namespace MatchLedger::ChampionModel {
     template<typename Archive, typename Self>
         requires std::same_as<std::remove_const_t<Self>, Clips>
     void BlobFields(Archive& archive, Self& clips) {
-        archive(clips.parents, clips.ends, clips.joints, clips.all, clips.names, clips.tracks, clips.values, clips.metresPerStep, clips.palette, clips.bodyEntries, clips.weaponPlacers, clips.firstPerson, clips.hands, clips.weaponOwn, clips.weaponOwnClip);
+        archive(clips.parents, clips.ends, clips.joints, clips.all, clips.names, clips.tracks, clips.values, clips.metresPerStep, clips.palette, clips.bodyEntries, clips.weaponPlacers, clips.firstPerson, clips.hands);
     }
 
     // The ways a body goes, by which an anim tree picks what plays on each part of it. A run is one of eight, clockwise from
@@ -355,18 +352,19 @@ namespace MatchLedger::ChampionModel {
         std::map<int, std::string> drawnIn; // By material slot: the material its sections are drawn in then.
     };
 
-    // Throw when the file can't be used. Without shadingOf every material is lit from its diffuse image alone.
-    std::shared_ptr<const Body> BakeMesh(std::vector<std::uint8_t> file, MeshKind kind, const ShadingOf& shadingOf = {}, const LookOf& lookOf = {}, const std::optional<ShownOnDemand>& onDemand = std::nullopt);
+    // Throw when the file can't be used. Without shadingOf every material is lit from its diffuse image alone. Without
+    // restAxes (Body::restAxes) a mesh and another posed by the same clips can turn on their joints.
+    std::shared_ptr<const Body> BakeMesh(std::vector<std::uint8_t> file, MeshKind kind, const ShadingOf& shadingOf = {}, const LookOf& lookOf = {}, JointAxes restAxes = {}, const std::optional<ShownOnDemand>& onDemand = std::nullopt);
     enum class Viewpoint {
         ThirdPerson,
         FirstPerson
     };
 
-    // The weapon may be null. Anything it hangs from that the body doesn't is kept for it. A joint
-    // either mesh has and the clips don't goes with what it hangs from. keepJoints are kept too while the
-    // set has room, though nothing hangs from them, as the seat a rider sits on and the joints of a weapon's sockets.
-    // With weaponFile, the same set exported against the weapon's mesh, the weapon is posed by that (Clips::weaponOwn).
-    std::shared_ptr<const Clips> BakeClips(std::vector<std::uint8_t> file, const Body& body, const Body* weapon, Viewpoint viewpoint = Viewpoint::ThirdPerson, std::span<const std::string> keepJoints = {}, std::vector<std::uint8_t> weaponFile = {});
+    // The clips are exported against the body in third person and against the weapon in first. The weapon may be null.
+    // Anything it hangs from that the body doesn't is kept for it. A joint either mesh has and the clips don't goes with
+    // what it hangs from. keepJoints are kept too while the set has room, though nothing hangs from them, as the seat a
+    // rider sits on and the joints of a weapon's sockets.
+    std::shared_ptr<const Clips> BakeClips(std::vector<std::uint8_t> file, const Body& body, const Body* weapon, Viewpoint viewpoint = Viewpoint::ThirdPerson, std::span<const std::string> keepJoints = {});
     // No clips, which hold the body at rest: for a mesh the game never animates, as the payload's.
     std::shared_ptr<const Clips> RestClips(const Body& body);
 

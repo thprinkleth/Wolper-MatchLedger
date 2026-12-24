@@ -57,8 +57,8 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     using ClassValues = std::map<std::string, Json>;
     using ClassCache = std::map<int, ClassValues>;
-    using Axes = std::array<std::array<float, 3>, 3>;
-    using JointAxes = std::map<std::string, Axes>;
+    using ChampionModel::Axes;
+    using ChampionModel::JointAxes;
 
     struct ScriptIndex {
         std::vector<std::string> names;     // Lowercase.

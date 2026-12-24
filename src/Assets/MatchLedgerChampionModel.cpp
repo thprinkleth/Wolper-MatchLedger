@@ -128,8 +128,50 @@ namespace MatchLedger::ChampionModel {
             return names;
         }
 
-        // The body's joints and then the weapon's, each to the joint of the clips with its name.
-        void FillPalette(Clips& clips, const Body& body, const Body* weapon) {
+        // By the kept joints' new places, each joint's inverse bind matrix from the file's skin.
+        std::vector<JointRows> ReadInverseBind(const Glb::File& glb, const std::vector<int>& renumbered, std::size_t kept) {
+            const auto matrices = glb.Accessor(glb.root.at("skins").at(0).at("inverseBindMatrices").get<int>(), 64);
+            if (matrices.count != renumbered.size()) throw std::runtime_error("inverse bind");
+            std::vector<JointRows> inverseBind(kept);
+            for (std::size_t joint = 0; joint < renumbered.size(); ++joint) {
+                if (renumbered[joint] < 0) continue;
+                float columns[16];
+                std::memcpy(columns, matrices.data + joint * matrices.stride, 64);
+                auto& rows = inverseBind[renumbered[joint]].rows;
+                for (int row = 0; row < 3; ++row)
+                    for (int column = 0; column < 4; ++column)
+                        rows[row][column] = columns[column * 4 + row];
+            }
+            return inverseBind;
+        }
+
+        // How the exporter turned a joint of a mesh: the game's axes of it at rest along the exported ones, which are the rows
+        // of its inverse bind.
+        Axes ExportedTurn(const Axes& rest, const JointRows& inverseBind) {
+            Axes turn{};
+            for (int axis = 0; axis < 3; ++axis)
+                for (int row = 0; row < 3; ++row)
+                    turn[axis][row] = rest[axis][0] * inverseBind.rows[row][0] + rest[axis][1] * inverseBind.rows[row][1] + rest[axis][2] * inverseBind.rows[row][2];
+            return turn;
+        }
+
+        // The body's joints and then the weapon's, each to the joint of the clips with its name, as the game hangs a weapon or
+        // a pair of arms on the joints of the mesh that plays the clips: clipsBind and clipsRest are that mesh's.
+        void FillPalette(Clips& clips, const Body& body, const Body* weapon, const std::vector<JointRows>& clipsBind, const JointAxes& clipsRest) {
+            const auto boundTo = [&](const Body& mesh, std::size_t joint, std::string_view name, int clipsJoint) {
+                const JointRows& own = mesh.inverseBind[joint];
+                const auto rest = mesh.restAxes.find(name), restOfClips = clipsRest.find(name);
+                if (rest == mesh.restAxes.end() || restOfClips == clipsRest.end()) return own;
+                const Axes from = ExportedTurn(rest->second, own), to = ExportedTurn(restOfClips->second, clipsBind[static_cast<std::size_t>(clipsJoint)]);
+                JointRows bound{};
+                for (int row = 0; row < 3; ++row)
+                    for (int axis = 0; axis < 3; ++axis)
+                        for (int each = 0; each < 3; ++each)
+                            for (int column = 0; column < 4; ++column)
+                                bound.rows[row][column] += to[axis][row] * from[axis][each] * own.rows[each][column];
+                return bound;
+            };
+
             clips.bodyEntries = body.parents.size();
             clips.palette.resize(clips.bodyEntries + (weapon ? weapon->parents.size() : 0));
             const std::vector<std::string_view> bodyNames = NamesInOrder(body);
@@ -138,7 +180,7 @@ namespace MatchLedger::ChampionModel {
                 const int parent = body.parents[joint];
                 entry.joint = clips.FindJoint(bodyNames[joint]);
                 if (entry.joint >= 0) {
-                    entry.inverseBind = body.inverseBind[joint];
+                    entry.inverseBind = boundTo(body, joint, bodyNames[joint], entry.joint);
                 } else if (parent >= 0) {
                     // First-person clips are the weapon's, and some arms have a twist joint of their own.
                     entry.joint = clips.palette[parent].joint;
@@ -155,7 +197,7 @@ namespace MatchLedger::ChampionModel {
                 const int parent = weapon->parents[joint];
                 entry.joint = clips.FindJoint(names[joint]);
                 if (entry.joint >= 0) {
-                    entry.inverseBind = weapon->inverseBind[joint];
+                    entry.inverseBind = boundTo(*weapon, joint, names[joint], entry.joint);
                 } else if (parent >= 0) {
                     // Some skins' extras aren't in the body's skeleton at all, and go with what they hang from.
                     entry.joint = entries[parent].joint;
@@ -182,8 +224,6 @@ namespace MatchLedger::ChampionModel {
             const int right = either("r_hand", "r_hand_bn"), left = either("l_hand", "l_hand_bn");
             return right >= 0 && left >= 0 ? std::vector<int>{right, left} : std::vector<int>{};
         }
-
-        void AttachWeaponClips(Clips& clips, std::shared_ptr<const Clips> own, const Body& weapon);
     } // namespace
 
     bool NameOrder::operator()(std::string_view a, std::string_view b) const {
@@ -305,7 +345,7 @@ namespace MatchLedger::ChampionModel {
         }
     } // namespace
 
-    std::shared_ptr<const Body> BakeMesh(std::vector<std::uint8_t> file, MeshKind kind, const ShadingOf& shadingOf, const LookOf& lookOf, const std::optional<ShownOnDemand>& onDemand) {
+    std::shared_ptr<const Body> BakeMesh(std::vector<std::uint8_t> file, MeshKind kind, const ShadingOf& shadingOf, const LookOf& lookOf, JointAxes restAxes, const std::optional<ShownOnDemand>& onDemand) {
         const Glb::File glb = Glb::Open(std::move(file));
         const auto& root = glb.root;
         const FileSkeleton skeleton = ReadSkeleton(root);
@@ -447,25 +487,14 @@ namespace MatchLedger::ChampionModel {
             }
         }
 
-        const auto matrices = glb.Accessor(root.at("skins").at(0).at("inverseBindMatrices").get<int>(), 64);
-        if (matrices.count != skeleton.nodes.size()) throw std::runtime_error("inverse bind");
-        body->inverseBind.resize(body->parents.size());
-        for (std::size_t joint = 0; joint < skeleton.nodes.size(); ++joint) {
-            if (renumbered[joint] < 0) continue;
-            float columns[16];
-            std::memcpy(columns, matrices.data + joint * matrices.stride, 64);
-            auto& rows = body->inverseBind[renumbered[joint]].rows;
-            for (int row = 0; row < 3; ++row)
-                for (int column = 0; column < 4; ++column)
-                    rows[row][column] = columns[column * 4 + row];
-        }
-
+        body->inverseBind = ReadInverseBind(glb, renumbered, body->parents.size());
+        body->restAxes = std::move(restAxes);
         body->vertices.shrink_to_fit();
         body->indices.shrink_to_fit();
         return body;
     }
 
-    std::shared_ptr<const Clips> BakeClips(std::vector<std::uint8_t> file, const Body& body, const Body* weapon, Viewpoint viewpoint, std::span<const std::string> keepJoints, std::vector<std::uint8_t> weaponFile) {
+    std::shared_ptr<const Clips> BakeClips(std::vector<std::uint8_t> file, const Body& body, const Body* weapon, Viewpoint viewpoint, std::span<const std::string> keepJoints) {
         const Glb::File glb = Glb::Open(std::move(file));
         const auto& root = glb.root;
         const auto animations = root.find("animations");
@@ -505,7 +534,8 @@ namespace MatchLedger::ChampionModel {
         for (std::size_t joint = 0; joint < renumbered.size(); ++joint)
             jointOfNode.at(skeleton.nodes[joint]) = renumbered[joint];
         const std::size_t jointCount = clips->parents.size();
-        FillPalette(*clips, body, weapon);
+        const Body& playing = viewpoint == Viewpoint::FirstPerson && weapon ? *weapon : body;
+        FillPalette(*clips, body, weapon, ReadInverseBind(glb, renumbered, jointCount), playing.restAxes);
         if (viewpoint == Viewpoint::FirstPerson) {
             clips->firstPerson = true;
             clips->hands = FindHands(*clips);
@@ -596,13 +626,6 @@ namespace MatchLedger::ChampionModel {
 
         clips->tracks.shrink_to_fit();
         clips->values.shrink_to_fit();
-        if (weapon && !weaponFile.empty()) {
-            try {
-                AttachWeaponClips(*clips, BakeClips(std::move(weaponFile), *weapon, nullptr, viewpoint), *weapon);
-            } catch (const std::exception&) {
-                // The weapon follows these clips' joints.
-            }
-        }
         return clips;
     }
 
@@ -697,19 +720,6 @@ namespace MatchLedger::ChampionModel {
             rows[0] = _mm_setr_ps(1 - yy - zz, xy - wz, xz + wy, t[0]);
             rows[1] = _mm_setr_ps(xy + wz, 1 - xx - zz, yz - wx, t[1]);
             rows[2] = _mm_setr_ps(xz - wy, yz + wx, 1 - xx - yy, t[2]);
-        }
-
-        // Of a joint's rows, which may scale.
-        void Invert(const __m128* rows, __m128* out) {
-            alignas(16) float m[3][4];
-            for (int row = 0; row < 3; ++row)
-                _mm_store_ps(m[row], rows[row]);
-            const float c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1], c01 = m[1][2] * m[2][0] - m[1][0] * m[2][2], c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
-            const float determinant = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
-            const float d = std::abs(determinant) > 1e-12f ? 1 / determinant : 0;
-            const float r[3][3] = {{c00 * d, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * d, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * d}, {c01 * d, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * d, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * d}, {c02 * d, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * d, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * d}};
-            for (int row = 0; row < 3; ++row)
-                out[row] = _mm_setr_ps(r[row][0], r[row][1], r[row][2], -(r[row][0] * m[0][3] + r[row][1] * m[1][3] + r[row][2] * m[2][3]));
         }
 
         void Multiply(const __m128* a, const __m128* b, __m128* out) {
@@ -984,120 +994,6 @@ namespace MatchLedger::ChampionModel {
             kept.started = LocalPose(clips, pose, kept.local);
             return kept.started ? kept.local : nullptr;
         }
-
-        void WorldOf(const JointTree& tree, const Sample* local, __m128 (*world)[3]) {
-            for (std::size_t joint = 0; joint < tree.parents.size(); ++joint) {
-                __m128 rows[3];
-                RowsOf(local[joint].rotation, local[joint].translation, rows);
-                const int parent = tree.parents[joint];
-                if (parent < 0) {
-                    std::copy(rows, rows + 3, world[joint]);
-                } else {
-                    Multiply(world[parent], rows, world[joint]);
-                }
-            }
-        }
-
-        bool Animates(const Clips& clips, int joint) {
-            return std::any_of(clips.all.begin(), clips.all.end(), [&](const Clip& clip) {
-                const Track& track = clips.tracks[clip.firstTrack + static_cast<std::size_t>(joint)];
-                return track.rotationMoves || track.translationMoves;
-            });
-        }
-
-        bool Turns(const Clips& clips, int joint) {
-            return std::any_of(clips.all.begin(), clips.all.end(), [&](const Clip& clip) { return clips.tracks[clip.firstTrack + static_cast<std::size_t>(joint)].rotationMoves; });
-        }
-
-        // A weapon's joint that the weapon's own export, hung from the joint above it where the body's clips have that, places or
-        // turns otherwise than the body's export does, is posed by the weapon's export, it and what hangs from it, as the
-        // weapon's mesh is bound by that export: each export turns its joints its own way. Every other joint stays as it was.
-        // Only a joint the body's clips turn: one they never turn holds the body mesh's rest, which the game's weapon copies
-        // from the body (SetParentAnimComponent), as Azaan's hammer and Khan's cannon. A joint both exports animate can be far
-        // from rest in either, so only the weapon's export keeping it near where the mesh binds it says so (Sha Lin's string
-        // and arrow); Ruckus's arms, which his weapon's export swings up, follow the body's.
-        void AttachWeaponClips(Clips& clips, std::shared_ptr<const Clips> own, const Body& weapon) {
-            constexpr float SamePlace = 0.01f, NearRest = 0.5f;
-            std::vector<int> ownClip(clips.all.size());
-            for (std::size_t clip = 0; clip < clips.all.size(); ++clip)
-                ownClip[clip] = own->Find(clips.all[clip].name);
-            const auto shared = std::find_if(ownClip.begin(), ownClip.end(), [](int clip) { return clip >= 0; });
-            if (shared == ownClip.end()) return;
-            Pose here, there;
-            here.Add({static_cast<int>(shared - ownClip.begin()), 0});
-            there.Add({*shared, 0});
-            Sample localHere[MaxJoints], localOwn[MaxJoints];
-            if (!LocalPose(clips, here, localHere) || !LocalPose(*own, there, localOwn)) return;
-            __m128 worldHere[MaxJoints][3], worldOwn[MaxJoints][3];
-            WorldOf(clips, localHere, worldHere);
-            WorldOf(*own, localOwn, worldOwn);
-            const std::vector<std::string_view> names = NamesInOrder(weapon);
-            // The joint above a weapon's joint in the weapon's mesh, by its place in the body's clips and in the weapon's export.
-            const auto anchorOf = [&](std::size_t joint) -> std::pair<int, int> {
-                const int parent = weapon.parents[joint];
-                if (parent < 0) return {-1, -1};
-                return {clips.FindJoint(names[static_cast<std::size_t>(parent)]), own->FindJoint(names[static_cast<std::size_t>(parent)])};
-            };
-
-            // How far apart two joints' rows are: their places, and their axes a metre out.
-            const auto apart = [](const __m128* x, const __m128* y) {
-                alignas(16) float p[3][4], q[3][4];
-                for (int row = 0; row < 3; ++row) {
-                    _mm_store_ps(p[row], x[row]);
-                    _mm_store_ps(q[row], y[row]);
-                }
-                float most = 0;
-                for (int column = 0; column < 4; ++column)
-                    most = (std::max)(most, std::hypot(p[0][column] - q[0][column], p[1][column] - q[1][column], p[2][column] - q[2][column]));
-                return most;
-            };
-
-            const auto relative = [](const __m128* parent, const __m128* child, __m128* out) {
-                __m128 inverse[3];
-                Invert(parent, inverse);
-                Multiply(inverse, child, out);
-            };
-
-            std::vector<bool> moved(names.size(), false);
-            for (std::size_t joint = 0; joint < names.size(); ++joint) {
-                const int a = clips.FindJoint(names[joint]), b = own->FindJoint(names[joint]);
-                const auto [anchorHere, anchorOwn] = anchorOf(joint);
-                if (a < 0 || b < 0 || anchorHere < 0 || anchorOwn < 0) continue;
-                // The joint as it hangs from the one above it: at rest in the weapon's mesh, and in each export. The export that
-                // turns it as the mesh binds it is the one that keeps what hangs on it in place.
-                const auto& parentBind = weapon.inverseBind[static_cast<std::size_t>(weapon.parents[joint])].rows;
-                const auto& ownBind = weapon.inverseBind[joint].rows;
-                const __m128 parentRows[3] = {_mm_load_ps(parentBind[0]), _mm_load_ps(parentBind[1]), _mm_load_ps(parentBind[2])};
-                const __m128 bindRows[3] = {_mm_load_ps(ownBind[0]), _mm_load_ps(ownBind[1]), _mm_load_ps(ownBind[2])};
-                __m128 bind[3], rest[3], inBody[3], inOwn[3];
-                Invert(bindRows, bind);
-                Multiply(parentRows, bind, rest);
-                relative(worldHere[anchorHere], worldHere[a], inBody);
-                relative(worldOwn[anchorOwn], worldOwn[b], inOwn);
-                const float fromBody = apart(inBody, rest), fromOwn = apart(inOwn, rest);
-                moved[joint] = Turns(clips, a) && fromBody > fromOwn + SamePlace && (fromOwn < NearRest || !Animates(*own, b));
-            }
-            PaletteEntry* const entries = clips.palette.data() + clips.bodyEntries;
-            bool any = false;
-            for (std::size_t joint = 0; joint < names.size(); ++joint) {
-                int top = -1;
-                for (int at = static_cast<int>(joint); at >= 0; at = weapon.parents[static_cast<std::size_t>(at)])
-                    if (moved[static_cast<std::size_t>(at)]) top = at;
-                if (top < 0) continue;
-                PaletteEntry& entry = entries[joint];
-                std::tie(entry.anchorHere, entry.anchorOwn) = anchorOf(static_cast<std::size_t>(top));
-                entry.own = own->FindJoint(names[joint]);
-                if (entry.own < 0 || entry.anchorHere < 0 || entry.anchorOwn < 0) {
-                    entry.own = entry.anchorHere = entry.anchorOwn = -1;
-                    continue;
-                }
-                entry.inverseBind = weapon.inverseBind[joint];
-                any = true;
-            }
-            if (!any) return;
-            clips.weaponOwnClip = std::move(ownClip);
-            clips.weaponOwn = std::move(own);
-        }
     } // namespace
 
     std::shared_ptr<const Clips> RestClips(const Body& body) {
@@ -1163,45 +1059,6 @@ namespace MatchLedger::ChampionModel {
                 if (pose.sizes[each].joint == joint) Resize(world[joint], pose.sizes[each].size);
         }
 
-        // The weapon's own export posed by the same clips, those layers that reach where its joints hang.
-        __m128 ownWorld[MaxJoints][3];
-        bool ownPosed = false;
-        if (const Clips* own = clips.weaponOwn.get()) {
-            Pose mapped;
-            const auto anchored = std::find_if(clips.palette.begin() + static_cast<std::ptrdiff_t>(clips.bodyEntries), clips.palette.end(), [](const PaletteEntry& entry) { return entry.anchorHere >= 0; });
-            const int root = anchored == clips.palette.end() ? -1 : anchored->anchorHere;
-            for (int index = 0; index < pose.count && root >= 0; ++index) {
-                PoseLayer layer = pose.layers[index];
-                const auto ownClip = [&clips](int clip) { return clip >= 0 && clip < static_cast<int>(clips.weaponOwnClip.size()) ? clips.weaponOwnClip[static_cast<std::size_t>(clip)] : -1; };
-                if (layer.startJoint >= 0 && layer.startJoint < jointCount && !(layer.startJoint <= root && root < clips.ends[layer.startJoint])) continue;
-                layer.weight = ShareAt(pose, index, root);
-                if (layer.weight <= 0) continue;
-                layer.part = -1;
-                layer.beside = false;
-                const bool additive = layer.additiveTo >= 0;
-                layer.clip = ownClip(layer.clip);
-                layer.additiveTo = ownClip(layer.additiveTo);
-                layer.startJoint = -1;
-                if (layer.clip < 0 || (additive && layer.additiveTo < 0)) continue;
-                mapped.Add(layer);
-            }
-            Sample ownLocal[MaxJoints];
-            if (LocalPose(*own, mapped, ownLocal)) {
-                const int ownCount = static_cast<int>(own->parents.size());
-                for (int joint = 0; joint < ownCount; ++joint) {
-                    __m128 rows[3];
-                    RowsOf(ownLocal[joint].rotation, ownLocal[joint].translation, rows);
-                    const int parent = own->parents[joint];
-                    if (parent < 0) {
-                        std::copy(rows, rows + 3, ownWorld[joint]);
-                    } else {
-                        Multiply(ownWorld[parent], rows, ownWorld[joint]);
-                    }
-                }
-                ownPosed = true;
-            }
-        }
-
         const WeaponForm shown = pose.swappedWeapon ? WeaponForm::Swapped : WeaponForm::Main;
         const __m128 lastColumn = _mm_castsi128_ps(_mm_setr_epi32(0, 0, 0, -1));
         for (std::size_t index = 0; index < entries; ++index) {
@@ -1212,27 +1069,14 @@ namespace MatchLedger::ChampionModel {
                 continue;
             }
 
-            int collapseTo = entry.form != WeaponForm::Any && entry.form != shown ? entry.collapsesTo : index >= clips.bodyEntries ? thrownFrom(entry.joint) : -1;
-            const bool byOwnExport = ownPosed && index >= clips.bodyEntries && entry.own >= 0;
-            // A joint of the weapon's own export doesn't take the size of the ones it hangs from here, only whether they show.
-            for (int each = 0; each < pose.sizeCount && byOwnExport && collapseTo < 0; ++each)
-                if (const auto& [joint, size] = pose.sizes[each]; size < 0.5f && joint >= 0 && joint < jointCount && joint <= entry.joint && entry.joint < clips.ends[joint]) collapseTo = joint;
+            const int collapseTo = entry.form != WeaponForm::Any && entry.form != shown ? entry.collapsesTo : index >= clips.bodyEntries ? thrownFrom(entry.joint) : -1;
             if (collapseTo >= 0) {
                 // To one point, as the game scales the weapon not in use down to nothing.
                 for (int row = 0; row < 3; ++row)
                     result[row] = _mm_and_ps(world[collapseTo][row], lastColumn);
             } else {
                 const __m128 inverseBind[3] = {_mm_load_ps(entry.inverseBind.rows[0]), _mm_load_ps(entry.inverseBind.rows[1]), _mm_load_ps(entry.inverseBind.rows[2])};
-                if (byOwnExport) {
-                    // The weapon's own joint, brought from where its export has the anchor to where these clips have it.
-                    __m128 inverse[3], placement[3], placed[3];
-                    Invert(ownWorld[entry.anchorOwn], inverse);
-                    Multiply(world[entry.anchorHere], inverse, placement);
-                    Multiply(placement, ownWorld[entry.own], placed);
-                    Multiply(placed, inverseBind, result);
-                } else {
-                    Multiply(world[entry.joint], inverseBind, result);
-                }
+                Multiply(world[entry.joint], inverseBind, result);
             }
             for (int row = 0; row < 3; ++row)
                 _mm_store_ps(palette[index].rows[row], result[row]);
