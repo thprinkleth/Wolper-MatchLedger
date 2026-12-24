@@ -141,6 +141,11 @@ namespace MatchLedger::FightPose::Detail {
         }
     };
 
+    // Those of a slot's way in, what it holds and its way out.
+    struct Paces {
+        Pace start, hold, end;
+    };
+
     // Where a clip that doesn't loop stays once it is over.
     inline float LastFrame(float seconds) {
         return (std::max)(0.0f, seconds - 0.001f);
@@ -510,10 +515,11 @@ namespace MatchLedger::FightPose::Detail {
     std::optional<Use> AbilityUse(const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     AimedUse AimedUseAt(const Doings& doings, std::uint8_t equip, float clock);
     std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
-    // The pace of a device slot's play from a moment. A slot that fits its clips to a duration (bAutoScaleByDuration) gives each
-    // of them the seconds that the Start, or the shot it waits for, carries: Koga's body has 0.44 s to change to his guns. A
-    // build-up carries none.
-    Pace PaceOf(const Doings& doings, std::uint8_t equip, const ChampionMoves::SlotPlay& play, float started, std::span<const std::pair<int, float>> rates = {});
+    // The pace of a device slot's play from a moment until another. A slot that fits its clips to a duration
+    // (bAutoScaleByDuration) gives each of them the seconds that the Start, or the shot it waits for, carries: Koga's body has
+    // 0.44 s to change to his guns. A build-up carries none. One that fits its ways in and out alone gives each the seconds of
+    // the Start it comes with.
+    Paces PacesOf(const Doings& doings, std::uint8_t equip, const ChampionMoves::SlotPlay& play, float started, float ended, std::span<const std::pair<int, float>> rates = {});
     // Whether an ability's device is in use at a moment, and the bits of those that are, by their place among the abilities.
     bool InUseAt(const Doings& doings, int ability, float moment);
     unsigned AbilitiesInUse(const Doings& doings, float moment);

@@ -325,13 +325,14 @@ namespace MatchLedger::ChampionMoves {
     // to blend in from standing and back out to it, whether a new start of the device plays the clip again from its
     // beginning, and whether the slot stays until its device stops and not only until its clip has ended. FitsDuration
     // plays the clip in the time the game gives it, a reload's length or the refire time, at rateScale times that rate.
-    // StartsOnFire waits for the shot itself, as a bow's clip is its release and not its draw. The defaults are the
-    // node class's own.
+    // FitsWays does so with the clips into and out of the slot alone, each in the time of the Start it comes with, as Koga's
+    // hands change to the claws in 0.22 s and back in 0.44 s. StartsOnFire waits for the shot itself, as a bow's clip is its
+    // release and not its draw. The defaults are the node class's own.
     struct SlotPlay {
         // Standing's child of the node and those of its seventeen slots.
         static constexpr std::size_t Children = 18;
         float blendIn = 0.15f, blendOut = 0.15f;
-        bool replays = true, fitsDuration = false;
+        bool replays = true, fitsDuration = false, fitsWays = false;
         bool untilStopped = false, untilClipEnds = true;
         bool startsOnFire = false;
         bool startsOnBuildUp = false;
@@ -853,8 +854,8 @@ namespace MatchLedger::ChampionMoves {
         // What the shot of a weapon charged by holding plays by how far the charge got (TgAnimBlendByPercent): each clip
         // with its share of a full charge, in the node's order. The same for the support device, as Imani's fire stance.
         std::vector<std::pair<float, std::string>> fireByCharge, supportByCharge;
-        // What the support device's plays in a row show where its slot steps through stances (Koga's claws strike 01, 02,
-        // 03, then 01 again), each within supportStanceReset seconds of the one before. Empty for a slot that doesn't.
+        // What the support device's plays in a row show where its slot steps through stances (Koga's claws strike 02, 01,
+        // 03, then 02 again), each within supportStanceReset seconds of the one before. Empty for a slot that doesn't.
         std::vector<std::string> supportStances;
         float supportStanceReset = 0;
         // Third person only: the profiles of the tree's aim nodes (TgAnimNodeAimOffset), each once, and the one each clip plays

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -341,8 +342,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         // The clips of the first stance transitioner under a node that steps through three stances or more and back to its
         // first, in the order its plays show them, and the seconds without a play after which it starts over: Koga's claws
         // strike 01, 02, 03, then 01 again. A play shows the stance it is in and moves the node on as it starts, though the
-        // switch to the next only comes with the next play, or at once where the node resets on tick. Empty for none.
-        std::pair<std::vector<std::string>, float> StanceCycle(int index) {
+        // switch to the next only comes with the next play, or at once where the node resets on tick. Each of the slot nodes
+        // that hold it plays it, and the last one shows: two do in Koga's hands, which strike 02, 01, 03. Empty for none.
+        std::pair<std::vector<std::string>, float> StanceCycle(int index, std::size_t holders) {
             const int node = FindNode(index, "tganimnodestancetransitionersynchronized");
             const auto* object = node >= 0 ? file_.At(node) : nullptr;
             if (!object) return {};
@@ -362,7 +364,10 @@ namespace MatchLedger::ChampionAssets::Detail {
             constexpr std::size_t FewestStances = 3;
             if (stances.size() < FewestStances || stances.size() != children.size()) return {};
             if (FlagIn(Field(object->properties, "canresetstanceontick"), false)) std::rotate(stances.begin(), stances.begin() + 1, stances.end());
-            return {std::move(stances), NumberIn(Field(object->properties, "stanceresettime"), 3)};
+            std::vector<std::string> shown;
+            for (std::size_t play = 1; play <= stances.size(); ++play)
+                shown.push_back(stances[(play * holders - 1) % stances.size()]);
+            return {std::move(shown), NumberIn(Field(object->properties, "stanceresettime"), 3)};
         }
 
         // The clips a toggle under a node plays as it goes on and off, of the first that has any, and the seconds it blends
@@ -2109,6 +2114,14 @@ namespace MatchLedger::ChampionAssets::Detail {
         play.rateScale = NumberIn(Field(params, "fautoscaledplayratemultiplier"), play.rateScale);
         const auto children = ChildrenOf(file, node);
         play.stands = slot < children.size() && children[slot].index >= 0 && children[slot].index == children.front().index;
+        // The node of its own inside the slot that has a way in, whose clip a TgAnimNodeFitToDuration above it fits.
+        if (const auto* own = slot < children.size() ? file.At(children[slot].index) : nullptr; own && own->className.find("paladinscharacter") != std::string::npos) {
+            constexpr std::size_t Intro = 16;
+            const auto inside = ChildrenOf(file, own);
+            const auto* way = Intro < inside.size() ? file.At(inside[Intro].index) : nullptr;
+            const int fitted = way && way->className == "tganimnodefittoduration" ? AbilityAtPoint(file.NameIn(Field(way->properties, "m_equippoint"))) : -1;
+            play.fitsWays = fitted >= 0 && static_cast<std::size_t>(ChampionMoves::TreeSlot::Alt) + fitted == slot;
+        }
         return play;
     }
 
@@ -2867,6 +2880,13 @@ namespace MatchLedger::ChampionAssets::Detail {
                     for (std::size_t inner = static_cast<std::size_t>(ChampionMoves::TreeSlot::Alt); inner < ChampionMoves::SlotPlay::Children; ++inner)
                         if (childAt(nodes[each], inner) >= 0) play.holds |= 1u << inner;
                 }
+                // Over a slot with such a node that holds the same, the blend is that node's: both of them come to show it.
+                for (std::size_t from = static_cast<std::size_t>(ChampionMoves::TreeSlot::Alt); from < play.blendOver.size(); ++from) {
+                    const int around = childAt(holder, from);
+                    if (from == slot || around < 0 || own < 0) continue;
+                    for (const int node : nodes)
+                        if (node != holder && childAt(node, slot) == own && BranchHolds(file, around, node)) play.blendOver[from] = ReadSlotPlay(file, node, slot).blendIn;
+                }
                 return play;
             };
 
@@ -3017,7 +3037,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                     for (const auto& part : reader.Children(support))
                         if (const auto other = reader.Slot(part.index); !other.start.empty() && other.start != standing) shot = other;
                 slots.supportByCharge = reader.ByCharge(support);
-                std::tie(slots.supportStances, slots.supportStanceReset) = reader.StanceCycle(support);
+                const auto holders = std::ranges::count_if(nodes, [&](int node) { return childAt(node, static_cast<std::size_t>(ChampionMoves::TreeSlot::Support)) == support; });
+                std::tie(slots.supportStances, slots.supportStanceReset) = reader.StanceCycle(support, static_cast<std::size_t>(holders));
             }
 
             // The champion's own children past the usual ones and put away (child 10), whose equip slots the node class
