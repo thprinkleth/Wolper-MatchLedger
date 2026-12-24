@@ -223,7 +223,56 @@ namespace MatchLedger::Ui::Detail {
             return read.most;
         }
 
+        constexpr float EnergyPerBox = 40;
+        constexpr float MostEnergy = EnergyPerBox * EnergyView::Boxes;
+
+        // It is read four times a second and kept when it changes. In between it goes on as before, up to a spend or a
+        // refill, which come at once.
+        float EnergyBetween(std::span<const MeterRecord> meters, float at) {
+            constexpr float ReadSeconds = 0.25f;
+            constexpr float FastestPerSecond = 30; // Of what comes and goes by the second.
+            const MeterRecord* last = LastAt(meters, at);
+            if (!last) return 0;
+            if (last == &meters.back()) return last->meter;
+
+            const auto perSecond = [&](const MeterRecord* to) -> std::optional<float> {
+                if (to == meters.data()) return std::nullopt;
+                const float rate = (to->meter - to[-1].meter) / std::clamp(to->at - to[-1].at, 0.01f, ReadSeconds);
+                return std::abs(rate) <= FastestPerSecond ? std::optional(rate) : std::nullopt;
+            };
+            const float since = (std::max)(at - (std::max)(last->at, last[1].at - ReadSeconds), 0.0f);
+            const float rate = perSecond(last + 1).value_or(perSecond(last).value_or(0.0f));
+            return std::clamp(last->meter + rate * since, 0.0f, MostEnergy);
+        }
+
     } // namespace
+
+    std::optional<EnergyView> EnergyAt(const Snapshot& s, const Player& player, double clock) {
+        const PlayerStreams* streams = s.StreamsOf(player.id);
+        if (!streams) return std::nullopt;
+        const auto meters = streams->meters.View();
+        const auto at = static_cast<float>(clock);
+        const MeterRecord* meter = LastAt(meters, at);
+        if (!meter || static_cast<MeterKind>(meter->kind) != MeterKind::Koga) return std::nullopt;
+        HudArt::RequestMovieArt(MovieArt::Art::Energy);
+
+        const float energy = EnergyBetween(meters, at);
+        const auto* state = LastAt(streams->state.View(), at);
+        if (energy >= MostEnergy && state && (state->flags & StateInShop)) return std::nullopt;
+
+        EnergyView view{energy / EnergyPerBox};
+        float after = energy;
+        for (int frame = 1; frame <= EnergyView::PulseFrames; ++frame) {
+            const float before = EnergyBetween(meters, at - static_cast<float>(frame) / EnergyView::FramesPerSecond);
+            for (int box = 0; box < EnergyView::Boxes; ++box) {
+                const float full = EnergyPerBox * static_cast<float>(box + 1);
+                int& pulse = view.pulses[static_cast<std::size_t>(box)];
+                if (!pulse && before < full && after >= full) pulse = frame;
+            }
+            after = before;
+        }
+        return view;
+    }
 
     std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
         constexpr std::size_t LoadoutAltFire = 4;

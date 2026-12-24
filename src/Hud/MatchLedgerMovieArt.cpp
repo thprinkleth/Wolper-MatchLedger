@@ -39,6 +39,7 @@ namespace MatchLedger::MovieArt {
             // What the script shows it at, drawn in here where its shapes lie over each other and each lets the next through.
             float alpha = 1;
             std::size_t mostFrames = SIZE_MAX; // The rest repeat the last of these.
+            bool added = false;                // Its clips have the "add" blend.
         };
 
         struct Source {
@@ -102,6 +103,14 @@ namespace MatchLedger::MovieArt {
             {"sharedassets.sharedassets", "sharedassets.", "ChampionFrame", {}, {}, 1, {}, {}, false, {}, L"Startup.upk", false, "sharedassets_i7b"},
             {"hud.hudoverlays", "hud.", "UIHudIo", {}, {}, 1, {}, {{"Bar1/Bar"}, {"Bar1/Threshold"}}},
             {"hud.hud", "hud.", "UIHudSkills", {}, {}, 1, {}, {{"Ready"}, {"Active"}, {"Shadow", false, false, 0.5f}}, false, "Skill2", nullptr, true, {}, true},
+            {"hud.hudoverlays",
+             "hud.",
+             "UIHudKoga",
+             {"Meter/Bar1/Tip", "Meter/Bar1/#15", "Meter/Bar2/Tip", "Meter/Bar2/#15"},
+             {},
+             1,
+             {},
+             {{"Meter/Bar0", true, false, 1, 2}, {"Meter/Bar0/BG"}, {"Meter/Bar0/Pulse", true}, {"Meter/Bar1", true, false, 1, 2}, {"Meter/Bar1/BG"}, {"Meter/Bar1/Pulse", true}, {"Meter/Bar2", true, false, 1, 2}, {"Meter/Bar2/BG"}, {"Meter/Bar2/Pulse", true}, {"Meter/Bar0/Tip/#1", true, false, 1, SIZE_MAX, true}, {"Meter/Bar0/Tip/#1/#37"}, {"Meter/Bar0/#15/#1", true, false, 1, SIZE_MAX, true}, {"Meter/Bar0/#15/#23"}}},
         }};
 
         bool Below(std::string_view path, std::string_view name) {
@@ -130,9 +139,10 @@ namespace MatchLedger::MovieArt {
             return color;
         }
 
+        // What has no name goes by its depth.
         std::string NameOf(const Json& placed) {
             const auto found = placed.find("name");
-            return found != placed.end() && found->is_string() ? found->get<std::string>() : std::string();
+            return found != placed.end() && found->is_string() ? found->get<std::string>() : "#" + std::to_string(placed.value("depth", 0));
         }
 
         float RatioOf(const Json& placed) {
@@ -257,7 +267,7 @@ namespace MatchLedger::MovieArt {
 
                     const int part = PartAt(own);
                     const bool reachesPart = part_ >= 0 && part == part_;
-                    const bool towardPart = part_ >= 0 && !inside && !reachesPart && !name.empty() && Below(PartPath(), own);
+                    const bool towardPart = part_ >= 0 && !inside && !reachesPart && Below(PartPath(), own);
                     const bool drawn = inside || reachesPart;
                     if (!towardPart && (!drawn || (part >= 0 && !reachesPart))) continue;
 
@@ -281,7 +291,9 @@ namespace MatchLedger::MovieArt {
                     if (kind != "sprite") continue;
 
                     std::size_t nested = NestedFrame(character);
-                    if (reachesPart) {
+                    if (towardPart) {
+                        nested = FrameToward(character, PartPath().substr(own.size() + 1), nested);
+                    } else if (reachesPart) {
                         partFrames_ = Frames(character).size();
                         if (std::next(source_.parts.begin(), part_)->everyFrame) nested = partFrame_;
                     }
@@ -300,6 +312,16 @@ namespace MatchLedger::MovieArt {
                 const std::size_t count = timeline.frames.size();
                 if (count < 2 || timeline.actionFrames.size() != 1 || *timeline.actionFrames.begin() != count - 1) return 0;
                 return count - 1;
+            }
+
+            // The given frame of a sprite on the way to a part, or the first that has what the path names next.
+            std::size_t FrameToward(int sprite, std::string_view rest, std::size_t frame) {
+                const std::string_view next = rest.substr(0, rest.find('/'));
+                const Json& frames = Frames(sprite);
+                const auto has = [next](const Json& each) { return std::any_of(each.begin(), each.end(), [next](const Json& placed) { return NameOf(placed) == next; }); };
+                if (frame < frames.size() && has(frames[frame])) return frame;
+                const auto found = std::find_if(frames.begin(), frames.end(), has);
+                return found == frames.end() ? frame : static_cast<std::size_t>(found - frames.begin());
             }
 
             struct TimelineData {
@@ -501,7 +523,7 @@ namespace MatchLedger::MovieArt {
             layer.pixelWidth = static_cast<unsigned>(std::lround(layer.width * source.pixelsPerUnit));
             layer.pixelHeight = static_cast<unsigned>(std::lround(layer.height * source.pixelsPerUnit));
 
-            SwfShapes::Canvas canvas(layer.pixelWidth, layer.pixelHeight);
+            SwfShapes::Canvas canvas(layer.pixelWidth, layer.pixelHeight, layer.part >= 0 && std::next(source.parts.begin(), layer.part)->added);
             const float k = source.pixelsPerUnit;
             const Matrix toLayer{k, 0, 0, k, -layer.left * k, -layer.top * k};
             for (const Item* item : items) {

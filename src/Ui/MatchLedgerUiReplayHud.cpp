@@ -868,6 +868,75 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // UIScene_UIHudKoga: a box is dark while it is empty, purple up to a light while it fills, and orange once it is full.
+        void EnergyOverlay(const EnergyView& energy, double clock, ImVec2 at, ImVec2 size) {
+            namespace Parts = MovieArt::EnergyParts;
+            const auto layers = HudArt::MovieLayers(MovieArt::Art::Energy);
+            if (layers.empty()) return;
+
+            // The movie's bent boxes: where each starts, the height of its upper edge there, of the point that bends it and at
+            // its end, and how far its light lies from the first box's.
+            struct Box {
+                float left;
+                float start;
+                float bend;
+                float end;
+                float lightDown;
+            };
+            constexpr std::array<Box, EnergyView::Boxes> Boxes{{
+                {828.8f, 743.8f, 730.2f, 725, 0},
+                {920, 723.6f, 719.8f, 723.3f, -10},
+                {1011.2f, 724.6f, 729.5f, 742.8f, 2.4f},
+            }};
+            constexpr float Width = 80;
+            constexpr float Height = 16.2f;
+            constexpr float FillAlpha = 0.66f;
+            constexpr float LightReach = 0.07f; // Beyond the fill's end, of the width.
+            constexpr float Least = 0.0001f;
+            constexpr int PartsPerBox = Parts::Box1;
+            constexpr int FlickerFrames = 24;
+            const int flicker = static_cast<int>(std::fmod(clock * EnergyView::FramesPerSecond, FlickerFrames));
+            const SceneStage stage = FitTall(at, size);
+
+            // One of the first box's pictures moved to where this box is filled to, as far as the box shows it.
+            const auto within = [&stage, &Boxes](const Box& box, const HudArt::MovieLayer& layer, float filled, float shownTo) {
+                constexpr int Columns = 5;
+                const auto corner = [&](float share, float down) {
+                    const float back = 1 - share;
+                    return stage.At(box.left + Width * share, back * back * box.start + 2 * back * share * box.bend + share * share * box.end + down);
+                };
+                const float left = layer.left + box.left - Boxes[0].left - Width * (1 - filled), top = layer.top + box.lightDown;
+                for (int column = 0; column < Columns; ++column) {
+                    const float from = shownTo * static_cast<float>(column) / Columns, to = shownTo * static_cast<float>(column + 1) / Columns;
+                    const std::array<ImVec2, 4> outline{corner(from, 0), corner(to, 0), corner(to, Height), corner(from, Height)};
+                    HudPictureWithin(layer.picture, outline, stage.At(left, top), stage.At(left + layer.picture.width, top + layer.picture.height), 1);
+                }
+            };
+
+            for (int index = 0; index < EnergyView::Boxes; ++index) {
+                const Box& box = Boxes[static_cast<std::size_t>(index)];
+                const float filled = std::clamp(energy.filled - static_cast<float>(index), 0.0f, 1.0f);
+                const bool full = filled >= 1 - Least, filling = !full && filled > Least;
+                // The movie's third box has the filling boxes' light when it is full too.
+                const bool fullLight = full && index != EnergyView::Boxes - 1, fillingLight = filling || (full && !fullLight);
+                for (const auto& layer : layers) {
+                    const int part = layer.part, own = part - index * PartsPerBox;
+                    if (own == Parts::Box0) {
+                        if (layer.frame == (full ? 1 : 0)) SceneLayer(stage, layer);
+                    } else if (own == Parts::Fill0) {
+                        const ImRect shown(stage.At(box.left, layer.top), stage.At(box.left + Width * filled, layer.top + layer.picture.height));
+                        if (filling) HudPicture(layer.picture, stage.At(layer.left, layer.top), stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height), FillAlpha, false, shown);
+                    } else if (own == Parts::Pulse0) {
+                        if (layer.frame == energy.pulses[static_cast<std::size_t>(index)]) SceneLayer(stage, layer);
+                    } else if (part == Parts::FillingFlicker || part == Parts::FullFlicker) {
+                        if ((part == Parts::FullFlicker ? fullLight : fillingLight) && layer.frame == flicker) Added([&] { within(box, layer, filled, filled); });
+                    } else if (part == Parts::FillingLight || part == Parts::FullLight) {
+                        if (part == Parts::FullLight ? fullLight : fillingLight) within(box, layer, filled, (std::min)(filled + LightReach, 1.0f));
+                    }
+                }
+            }
+        }
+
         // How far one of the game's own HUD tweens is, 0 to 1: they ease out.
         float Tweened(float since, float seconds) {
             const float share = std::clamp(since / seconds, 0.0f, 1.0f);
@@ -950,6 +1019,7 @@ namespace MatchLedger::Ui::Detail {
             if (picture.binoculars) BinocularsOverlay(*picture.binoculars, at, size);
             if (picture.seven) SevenOverlay(*picture.seven, at, size);
             if (picture.moonlight) MoonlightOverlay(*picture.moonlight, picture.clock, at, size);
+            if (picture.energy) EnergyOverlay(*picture.energy, picture.clock, at, size);
         });
         ImGui::GetWindowDrawList()->PopClipRect();
     }

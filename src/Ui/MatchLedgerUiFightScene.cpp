@@ -4207,6 +4207,8 @@ namespace MatchLedger::Ui::Detail {
                     TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
                     picture.moonlight = MoonlightAt(s, player, acting, mayLoad);
                 }
+                // It stays up on the death screen, until the camera goes to a teammate.
+                if (picture.spectating.empty()) picture.energy = EnergyAt(s, player, clock);
                 if (recorded) {
                     recorded->camera.desaturation = picture.camera.desaturation;
                     picture.camera = recorded->camera;

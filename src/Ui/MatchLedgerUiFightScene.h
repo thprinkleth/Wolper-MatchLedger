@@ -274,6 +274,16 @@ namespace MatchLedger::Ui::Detail {
         int fireMode = 0;
     };
 
+    // Koga's energy, which UIHudKoga shows in three boxes.
+    struct EnergyView {
+        static constexpr int Boxes = 3;
+        static constexpr int PulseFrames = 9;
+        static constexpr float FramesPerSecond = 24;
+
+        float filled = 0;                // How many of the boxes, 0 to 3.
+        std::array<int, Boxes> pulses{}; // How far each box's white pulse is since it last got full, 0 for none.
+    };
+
     // UIHudSniper's marks behind Kinessa's scope, by the seconds since each last began, negative for one that hasn't.
     struct SniperMarks {
         static constexpr float ClosingSeconds = 0.05f; // The movie fades in and out over them.
@@ -397,6 +407,7 @@ namespace MatchLedger::Ui::Detail {
         std::optional<SevenView> seven;
         // Io's Moonlight by her crosshair, 0 to 1.
         std::optional<float> moonlight;
+        std::optional<EnergyView> energy;
         // Every living player whose health is recorded, farthest first, and which of them to ask the map about.
         std::vector<FightBar> bars;
         std::vector<FightView::Sight> sights;
@@ -606,6 +617,8 @@ namespace MatchLedger::Ui::Detail {
     int ClipAt(const Snapshot& s, const Player& player, double clock);
     // Io's Moonlight, 0 to 1 of the most she holds; nothing for a champion without it.
     std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
+    // Koga's energy; nothing for another champion, nor while it is full in the item shop.
+    std::optional<EnergyView> EnergyAt(const Snapshot& s, const Player& player, double clock);
     // Which of its three VII's weapon is in.
     int FireModeAt(const PlayerStreams& streams, float clock);
     void TakeUltimateScenes(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const Player& player, const FightEyes& eyes, double moment, bool mayLoad, FightPicture& picture);

@@ -870,7 +870,7 @@ namespace MatchLedger::SwfShapes {
         return outlines;
     }
 
-    Canvas::Canvas(unsigned width, unsigned height) : width_(width), height_(height), premultiplied_(static_cast<std::size_t>(width) * height * 4, 0.0f) {}
+    Canvas::Canvas(unsigned width, unsigned height, bool added) : width_(width), height_(height), added_(added), premultiplied_(static_cast<std::size_t>(width) * height * 4, 0.0f) {}
 
     void Canvas::Draw(const Movie& movie, int id, const Matrix& toPixels, const ColorTransform& color, const std::map<int, Bitmap>& bitmaps, float ratio) {
         Movie::Shape scratch;
@@ -890,10 +890,11 @@ namespace MatchLedger::SwfShapes {
                     const int py = cover.top + y;
                     const Color source = colorAt(static_cast<float>(px) + 0.5f, static_cast<float>(py) + 0.5f);
                     float* out = premultiplied_.data() + (static_cast<std::size_t>(py) * width_ + static_cast<std::size_t>(px)) * 4;
-                    const float keep = 1.0f - source[3] * share;
+                    const float keep = added_ ? 1.0f : 1.0f - source[3] * share;
                     for (std::size_t channel = 0; channel < 4; ++channel) {
                         out[channel] = source[channel] * share + out[channel] * keep;
                     }
+                    if (added_) out[3] = (std::max)({out[0], out[1], out[2]});
                 }
             }
         };

@@ -71,7 +71,8 @@ namespace MatchLedger::SwfShapes {
 
     class Canvas {
     public:
-        Canvas(unsigned width, unsigned height);
+        // `added` sums what is drawn, as clips of the "add" blend do, and has the light's strength for its alpha.
+        Canvas(unsigned width, unsigned height, bool added = false);
 
         void Draw(const Movie& movie, int shape, const Matrix& toPixels, const ColorTransform& color, const std::map<int, Bitmap>& bitmaps, float ratio = 0);
 
@@ -81,6 +82,7 @@ namespace MatchLedger::SwfShapes {
     private:
         unsigned width_ = 0;
         unsigned height_ = 0;
+        bool added_ = false;
         std::vector<float> premultiplied_;
     };
 

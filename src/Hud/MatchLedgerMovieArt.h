@@ -30,6 +30,7 @@ namespace MatchLedger::MovieArt {
         ChampionFrame,
         Moonlight,
         SkillStates,
+        Energy,
         Count
     };
 
@@ -122,6 +123,27 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace SkillStatesParts
+
+    // UIHudKoga's three boxes of energy, each empty and full, with its fill and the white pulse as it gets full. The flicker
+    // and the light at the end of what is in a box, while it fills and once it is full, are the first box's.
+    namespace EnergyParts {
+        enum : int {
+            Box0,
+            Fill0,
+            Pulse0,
+            Box1,
+            Fill1,
+            Pulse1,
+            Box2,
+            Fill2,
+            Pulse2,
+            FillingFlicker,
+            FillingLight,
+            FullFlicker,
+            FullLight,
+            Count
+        };
+    } // namespace EnergyParts
 
     using SwfShapes::Outline;
 
