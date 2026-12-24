@@ -303,7 +303,7 @@ namespace MatchLedger::Ui::Detail {
 
         // What the effect groups on the player show in front of their camera of their own, and what the camera shows for the
         // statuses they are: by their pawn's word, or in older recordings by the groups' kind.
-        void PlaceStatuses(const PlayerStreams& own, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier& carrier) {
+        void PlaceStatuses(const PlayerStreams& own, const ChampionAssets::Look& worn, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier& carrier) {
             const auto clock = static_cast<float>(picture.clock);
             std::vector<StatusShown> shown;
             auto spans = StatusesAround(own.effectIndex.View(), own.effects.View(), clock);
@@ -315,7 +315,7 @@ namespace MatchLedger::Ui::Detail {
             for (std::size_t each = 0; each < spans.size(); ++each) {
                 const StatusSpan& span = spans[each];
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                const auto look = ChampionAssets::ReadStatusLook(span.entry.group);
+                const auto look = ChampionAssets::ReadStatusLook(span.entry.group, 1, worn);
                 for (const Effects::Placed& placed : look.onScreen)
                     AddToLens(placed, clock - span.start, span.lasted, 1, seed ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u, picture, mayLoad, &carrier);
                 if (each < listed) AddGroupStatuses(look, span.start, span.start + span.lasted, shown);
@@ -405,7 +405,7 @@ namespace MatchLedger::Ui::Detail {
         const auto seed = static_cast<std::uint32_t>(player.id) * 2654435761u;
         if (picture.lensShown) {
             Carrier carrier{&track->second, static_cast<float>(picture.clock)};
-            PlaceStatuses(own, seed, picture, mayLoad, carrier);
+            PlaceStatuses(own, LookOf(player), seed, picture, mayLoad, carrier);
             PlaceHealing(healing, seed, picture, mayLoad);
         }
         PlaceLowHealth(own.vitals.View(), healing, picture, mayLoad);

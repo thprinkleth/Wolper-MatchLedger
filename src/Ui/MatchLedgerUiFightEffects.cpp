@@ -1387,6 +1387,19 @@ namespace MatchLedger::Ui::Detail {
         }
     }
 
+    bool ShotsShow(const FightPose::Doings& doings, const ChampionAssets::Look& look, bool own, std::uint8_t equip, float start, float end, Effects::Role role) {
+        constexpr float ShotBefore = 0.2f;
+        const auto shots = Window(doings.shots, start - ShotBefore, end);
+        return std::any_of(shots.begin(), shots.end(), [&](const ShotRecord& shot) {
+            if (shot.slot != equip) return false;
+            const auto style = ChampionAssets::ReadShotStyle(shot.device, shot.mode, look);
+            // An instant shot of an ability shows its beam and hits alone, and what runs along the ground no flash.
+            if (role == Effects::Role::Muzzle && (style->kind != ChampionAssets::ShotKind::Flying || style->ballistics.hugsGround)) return false;
+            const auto* effects = own && style->ownEffects ? style->ownEffects.get() : style->effects.get();
+            return effects && !effects->Of(role).empty();
+        });
+    }
+
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans) {
         constexpr float OnceFor = 1;
         // Ability and support shots, as Koga's Skewer at EQP_SUPPORT_2: the weapon's own are left out, as they come many a second.
@@ -1395,7 +1408,8 @@ namespace MatchLedger::Ui::Detail {
             if (shot.slot <= WeaponSlot || (shot.flags & ShotRepeat)) continue;
             const auto view = ChampionAssets::ReadDeviceView(shot.device);
             if (!view.known) ChampionAssets::RequestDeviceViews({&shot.device, 1});
-            for (const int group : view.firedGroups) {
+            if (shot.mode >= view.firedGroups.size()) continue;
+            for (const int group : view.firedGroups[shot.mode]) {
                 EffectRecord entry{};
                 entry.group = group;
                 spans.push_back({entry, shot.at, OnceFor});
@@ -2793,6 +2807,7 @@ namespace MatchLedger::Ui::Detail {
                         age = acting - teleport->at;
                         beamEnd = teleport->from;
                     }
+                    if (effect.ofShots && ShotsShow(doings, look, false, ChampionMoves::AbilityEquipSlotOf[ability], use->start, (std::min)(acting, use->end), *effect.ofShots)) continue;
                     const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ static_cast<std::uint32_t>(ability * 16 + each);
                     placeEffect(effect, age, activeFor, seed, beamEnd, [&](const Effects::Vec3& where) { return TetherEndOf(s, player, ability, effect, *use, acting, where, bodies); });
                 }
@@ -2809,6 +2824,7 @@ namespace MatchLedger::Ui::Detail {
                     const auto& effect = support.effects[each];
                     const auto span = SpanOf(effect.when, *use, support.chargeSeconds, acting);
                     if (!span) continue;
+                    if (effect.ofShots && ShotsShow(doings, look, false, entry.first, use->start, (std::min)(acting, use->end), *effect.ofShots)) continue;
                     // Nyx's chains go the mode's range along where she aimed as she fired, from where she stood
                     // (TgDeviceForm_NyxMovementSubdevice.Fire).
                     const auto aimedEnd = [&](const Effects::Vec3&) -> std::optional<Effects::Vec3> {
@@ -2896,8 +2912,8 @@ namespace MatchLedger::Ui::Detail {
             AddFiredStatuses(*own, clock, spans);
             for (const StatusSpan& span : spans) {
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize);
-                if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.OverlayFor(LookOf(player)));
+                const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, look);
+                if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.overlay);
                 if (status.systems.empty()) continue;
                 const float since = clock - span.start;
                 for (std::size_t each = 0; each < status.systems.size(); ++each) {

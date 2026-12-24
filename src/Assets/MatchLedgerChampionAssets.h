@@ -588,8 +588,8 @@ namespace MatchLedger::ChampionAssets {
 
         WhileFiring whileFiring;
         // Effect groups it puts on its user at each fire that last no time, so the recorded effect list never holds them:
-        // their look alone (Fired per shot, lifetime 0), as Koga's Skewer flames over his screen and around him.
-        std::vector<int> firedGroups;
+        // their look alone (Fired per shot, lifetime 0), as Koga's Skewer flames over his screen and around him. By fire mode.
+        std::vector<std::vector<int>> firedGroups;
         // Its ammo is Io's Moonlight (TgDevice_DruidRMB), which her HUD's UIHudIo shows as a crescent by the crosshair; and
         // its first mode's ammo before cards change it: what a clip holds (property 426), what a shot of each mode spends
         // (1853) and what comes back a second (1854).
@@ -754,18 +754,22 @@ namespace MatchLedger::ChampionAssets {
         // along their aim as the ability starts (Start) or fires its shot (Fire), its beam reaching this many engine units
         // along it. Jenos's ultimate (TgDeviceForm_SpaceTime.PlayBeamEffect).
         float aimedReach = 0;
+        // For a row of the mesh the ability's shots leave from, the part of a shot's own style that shows it instead while
+        // the ability fires shots: its loop or its flash.
+        std::optional<Effects::Role> ofShots;
     };
 
     // A row of the first-person held model that an ability turns on, seen through the owner's own eyes alone: its slot's
-    // WhileFiring, FireLoop, StartFire, BuildUp and StopFire rows (TgDeviceForm.StartFire's FxActivateGroupAllMesh), and
-    // what its form's script turns on on m_WeaponMesh1P, as Ash's charging gauntlet, Khan's shield tethers and Kinessa's
-    // ultimate. A camera system (Omen's dash) goes over the screen instead of on a socket.
+    // WhileFiring, FireLoop, BuildUp and Fire rows (TgDeviceForm.StartFire's FxActivateGroupAllMesh and
+    // TgWeaponMeshActor.PlayFireFx), and what its form's script turns on on m_WeaponMesh1P, as Ash's charging gauntlet,
+    // Khan's shield tethers and Kinessa's ultimate. Its StartFire and StopFire rows never play, as the form turns those
+    // groups on on the body and the device's own mesh alone (TgDeviceForm.ActivateFxGroup). A camera system (Vatu's and
+    // Omen's dashes) goes over the screen instead of on a socket.
     struct HandAbilityEffect {
         SocketEffect effect;
         AbilityEffect::When when = AbilityEffect::When::While;
         bool onScreen = false;
-        // A FireLoop or WhileFiring row, which the loop of a shot's own style shows instead while the ability fires shots.
-        bool loop = false;
+        std::optional<Effects::Role> ofShots; // As AbilityEffect's.
     };
 
     // A device the champion's own abilities fire, as Nyx's chains, Makoa's smash and Imani's flame cannon.
@@ -844,16 +848,8 @@ namespace MatchLedger::ChampionAssets {
         // What the game puts in front of the player's own camera instead (TgEmitter_CameraEffect, display group
         // CameraEffect1pOnly), as the dragon of Androxus's ultimate: seen through their own eyes alone.
         std::vector<Effects::Placed> onScreen;
-        // A material over the whole body while it lasts, as Mal'Damba's Slither, Koga's dash and Grohk's Ghost Walk: the effect's
-        // own, and the one a skin swaps it for (DATA_SET_SKIN_FX_XREF), by the skin's id.
+        // A material over the whole body while it lasts, as Mal'Damba's Slither, Koga's dash and Grohk's Ghost Walk.
         OverlayMaterials overlay;
-        std::map<int, OverlayMaterials> skinOverlays;
-        const OverlayMaterials& OverlayFor(const Look& look) const {
-            for (const int skin : {look.skin, look.weaponSkin})
-                if (const auto swapped = skinOverlays.find(skin); skin > 0 && swapped != skinOverlays.end()) return swapped->second;
-            return overlay;
-        }
-
         // What kind of status it is, as slowed, rooted or burning, and what it behaves as: Cassie's Disengage is listed as a
         // freeze and only slows. The same for most.
         int category = 0;
@@ -877,8 +873,9 @@ namespace MatchLedger::ChampionAssets {
 
     // Behind anything the tool is doing. Asking again only brings one read ahead of need forward.
     void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority = GameFiles::Priority::Normal);
-    // At a champion's AbilityEffects::effectSize, which the systems' CharacterSize parameter takes.
-    StatusLook ReadStatusLook(int group, float characterSize = 1);
+    // At a champion's AbilityEffects::effectSize, which the systems' CharacterSize parameter takes, and as it shows of someone
+    // who wears the look's skins, which can swap the effect for one of their own (DATA_SET_SKIN_FX_XREF).
+    StatusLook ReadStatusLook(int group, float characterSize = 1, const Look& causer = {});
     // StatusLook::seenThroughWalls and StatusLook::forcesThirdPerson alone.
     bool SeenThroughWalls(int group);
     bool ForcesThirdPerson(int group);

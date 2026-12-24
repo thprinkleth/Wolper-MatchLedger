@@ -983,7 +983,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             // Its Fire sets HO_Binoculars and its StopFire takes it down.
             view.overlay = MovieArt::Art::Binoculars;
         }
-        for (const auto& mode : device.value("DATA_SET_DEVICE_MODES", Json::array()))
+        for (const auto& mode : modes) {
+            auto& firedGroups = view.firedGroups.emplace_back();
             for (const auto& entry : mode.value("DATA_SET_DEVICE_MODE_EFFECT_GROUPS", Json::array())) {
                 const int type = IntOf(entry, "EFFECT_GROUP_TYPE_VALUE_ID");
                 const bool fired = type == FiredPerShot;
@@ -991,12 +992,13 @@ namespace MatchLedger::ChampionAssets::Detail {
                 const Json group = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", IntOf(entry, "EFFECT_GROUP_ID"));
                 if (!group.is_object()) continue;
                 if (fired) {
-                    if (IntOf(group, "TARGET_FX_ID") && FloatOf(group, "LIFETIME_SEC", 0) <= 0) view.firedGroups.push_back(IntOf(group, "EFFECT_GROUP_ID"));
+                    if (IntOf(group, "TARGET_FX_ID") && FloatOf(group, "LIFETIME_SEC", 0) <= 0) firedGroups.push_back(IntOf(group, "EFFECT_GROUP_ID"));
                     continue;
                 }
                 for (const auto& effect : group.value("DATA_SET_EFFECTS", Json::array()))
                     if (IntOf(effect, "PROP_ID") == ForceThirdPerson && FloatOf(effect, "BASE_VALUE", 0) > 0) (type == BuildupGroup ? view.thirdPersonWhileAiming : view.thirdPerson) = true;
             }
+        }
         return view;
     }
 

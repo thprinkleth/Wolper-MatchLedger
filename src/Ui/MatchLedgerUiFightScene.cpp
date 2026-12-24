@@ -2945,23 +2945,12 @@ namespace MatchLedger::Ui::Detail {
         }
 
         template<class Place, class SeedOf>
-        void PlaceHandAbilityEffects(const Player& player, const FightPose::Doings& doings, FightPicture& picture, float clock, bool mayLoad, Carrier& carrier, const Place& place, const SeedOf& seedOf) {
-            constexpr float ShotBefore = 0.2f;
+        void PlaceHandAbilityEffects(const FightPose::Doings& doings, FightPicture& picture, float clock, bool mayLoad, Carrier& carrier, const Place& place, const SeedOf& seedOf) {
             if (mayLoad) ChampionAssets::RequestAbilityEffects(picture.hands->look);
             const auto effects = ChampionAssets::ReadAbilityEffects(picture.hands->look);
             if (!effects) return;
             // Each row of a list by the use running at the clock.
             const auto placeList = [&](const std::vector<ChampionAssets::HandAbilityEffect>& list, std::uint8_t equip, const FightPose::SupportUse& use, float fullCharge, std::size_t seedBase) {
-                std::optional<bool> shotsLoop;
-                const auto shotsHaveLoop = [&] {
-                    const auto shots = Window(doings.shots, use.start - ShotBefore, (std::min)(clock, use.end));
-                    return std::any_of(shots.begin(), shots.end(), [&](const ShotRecord& shot) {
-                        if (shot.slot != equip) return false;
-                        const auto style = ChampionAssets::ReadShotStyle(shot.device, shot.mode, LookOf(player));
-                        const auto* own = style->ownEffects ? style->ownEffects.get() : style->effects.get();
-                        return own && !own->Of(Effects::Role::Loop).empty();
-                    });
-                };
                 for (std::size_t each = 0; each < list.size(); ++each) {
                     const auto& effect = list[each];
                     const auto span = SpanOf(effect.when, use, fullCharge, clock);
@@ -2970,7 +2959,7 @@ namespace MatchLedger::Ui::Detail {
                     const auto loaded = Effects::Read(effect.effect.placed.system);
                     if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1), GameFiles::Priority::Urgent);
                     if (loaded.system && Effects::Over(*loaded.system, clock - since, activeFor)) continue;
-                    if (effect.loop && (shotsLoop ? *shotsLoop : *(shotsLoop = shotsHaveLoop()))) continue;
+                    if (effect.ofShots && ShotsShow(doings, picture.hands->look, true, equip, use.start, (std::min)(clock, use.end), *effect.ofShots)) continue;
                     const auto seed = seedOf(seedBase + each, since);
                     if (!effect.onScreen && !effect.effect.socket.empty()) {
                         place(effect.effect, clock - since, activeFor, seed);
@@ -3060,7 +3049,7 @@ namespace MatchLedger::Ui::Detail {
             const auto doings = HandDoingsOf(s, player.id, acting);
             for (std::size_t each = 0; each < seen->held.size(); ++each)
                 if (const auto since = HeldShowsSince(seen->held[each].when, doings, acting, seen->held[each].ammoShare)) place(seen->held[each].effect, acting - *since, UntilItGoes, seedOf(each, *since));
-            PlaceHandAbilityEffects(player, doings, picture, acting, mayLoad, carrier, place, seedOf);
+            PlaceHandAbilityEffects(doings, picture, acting, mayLoad, carrier, place, seedOf);
             if (seen->clipEffects.empty()) return;
             for (const auto& play : FightPose::HandPlays(*seen, track->second, doings, acting)) {
                 for (std::size_t each = 0; each < seen->clipEffects.size(); ++each) {

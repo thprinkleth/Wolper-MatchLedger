@@ -241,6 +241,11 @@ namespace MatchLedger::ChampionAssets {
             bool none = false;
         };
 
+        struct StatusLooks {
+            StatusLook plain;
+            std::map<int, StatusLook> bySkin; // By the id of a skin that swaps the effect for one of its own.
+        };
+
         class Service {
         public:
             void Request(std::span<const Look> looks) {
@@ -425,7 +430,7 @@ namespace MatchLedger::ChampionAssets {
                 for (const int group : groups) {
                     if (group <= 0) continue;
                     const auto [look, added] = statusLooks_.try_emplace(group);
-                    if (look->second.known) continue;
+                    if (look->second.plain.known) continue;
                     const std::string key = "status look " + std::to_string(group);
                     if (!added) {
                         BringForward(key, priority);
@@ -435,12 +440,12 @@ namespace MatchLedger::ChampionAssets {
                         key,
                         [this, group, generation = generation_](const Call& call) {
                             if (!Current(generation)) return;
-                            const auto look = Baked::Kept<StatusLook>(Baked::Key("status look", group), [&](StatusLook& read) {
+                            const auto look = Baked::Kept<StatusLooks>(Baked::Key("status look", group), [&](StatusLooks& read) {
                                 try {
-                                    read = ReadStatusLookOf(call, group);
+                                    read = ReadStatusLooksOf(call, group);
                                 } catch (const std::exception&) {
                                 }
-                                read.known = true;
+                                read.plain.known = true;
                             });
                             std::scoped_lock lock(mutex_);
                             if (generation == generation_) statusLooks_[group] = *look;
@@ -449,36 +454,46 @@ namespace MatchLedger::ChampionAssets {
                 }
             }
 
-            StatusLook ReadStatusLook(int group, float characterSize) {
+            StatusLook ReadStatusLook(int group, float characterSize, const Look& causer) {
                 std::scoped_lock lock(mutex_);
-                const auto look = statusLooks_.find(group);
-                if (look == statusLooks_.end()) return {};
-                if (characterSize == 1 || look->second.systems.empty()) return look->second;
-                const auto [sized, added] = sizedStatusLooks_.try_emplace({group, characterSize}, look->second);
-                if (added) {
-                    const Effects::Parameter size{"charactersize", characterSize};
-                    for (auto& system : sized->second.systems)
-                        system.placed.system = Effects::Intern(system.name, {&size, 1});
+                const auto found = statusLooks_.find(group);
+                if (found == statusLooks_.end() || !found->second.plain.known) return {};
+                const StatusLooks* looks = &found->second;
+                if (characterSize != 1) {
+                    const auto [sized, added] = sizedStatusLooks_.try_emplace({group, characterSize}, *looks);
+                    if (added) {
+                        const Effects::Parameter size{"charactersize", characterSize};
+                        const auto resize = [&size](StatusLook& look) {
+                            for (auto& system : look.systems)
+                                system.placed.system = Effects::Intern(system.name, {&size, 1});
+                        };
+                        resize(sized->second.plain);
+                        for (auto& [skin, look] : sized->second.bySkin)
+                            resize(look);
+                    }
+                    looks = &sized->second;
                 }
-                return sized->second;
+                for (const int skin : {causer.skin, causer.weaponSkin})
+                    if (const auto swapped = looks->bySkin.find(skin); skin > 0 && swapped != looks->bySkin.end()) return swapped->second;
+                return looks->plain;
             }
 
             bool SeenThroughWalls(int group) {
                 std::scoped_lock lock(mutex_);
                 const auto look = statusLooks_.find(group);
-                return look != statusLooks_.end() && look->second.seenThroughWalls;
+                return look != statusLooks_.end() && look->second.plain.seenThroughWalls;
             }
 
             bool ForcesThirdPerson(int group) {
                 std::scoped_lock lock(mutex_);
                 const auto look = statusLooks_.find(group);
-                return look != statusLooks_.end() && look->second.forcesThirdPerson;
+                return look != statusLooks_.end() && look->second.plain.forcesThirdPerson;
             }
 
             StatusKind KindOfStatus(int group) {
                 std::scoped_lock lock(mutex_);
                 const auto look = statusLooks_.find(group);
-                return look == statusLooks_.end() ? StatusKind{} : StatusKind{look->second.behavior, look->second.cutsHealing, look->second.locks};
+                return look == statusLooks_.end() ? StatusKind{} : StatusKind{look->second.plain.behavior, look->second.plain.cutsHealing, look->second.plain.locks};
             }
 
             void RequestOverlay(const std::string& material) {
@@ -1680,22 +1695,37 @@ namespace MatchLedger::ChampionAssets {
                             for (std::size_t each = before; each < found.held.size(); ++each)
                                 found.held[each].heldWhen = *held;
                         }
+
                         // The groups TgDeviceForm plays for the device's slot itself, then those its own script names. Its Fire
-                        // group plays at every fire, which for an ability is once as it starts.
+                        // group plays at every fire, which for an ability is once as it starts. StartFire and StopFire play on
+                        // the body and the device's own mesh, never on the held weapon's (TgDeviceForm.ActivateFxGroup).
                         const auto whenOf = [&](int slot, const ScriptedGroupSets& script, AbilityEffect::When fired) -> std::optional<AbilityEffect::When> {
                             if (rowSlot == slot) {
                                 if (group == "whilefiring" || group == "fireloop") return AbilityEffect::When::While;
-                                if (group == "startfire" || group == "buildup") return AbilityEffect::When::Start;
+                                if (group == "buildup" || (group == "startfire" && which != weaponAt)) return AbilityEffect::When::Start;
                                 if (group == "fire") return fired;
-                                if (group == "stopfire") return AbilityEffect::When::Stop;
+                                if (group == "stopfire" && which != weaponAt) return AbilityEffect::When::Stop;
                             }
                             if (rowSlot != 0 && rowSlot != slot) return std::nullopt;
                             if (const auto named = script.worn.find(group); named != script.worn.end()) return named->second;
                             if (const auto named = script.weapon.find(group); which == weaponAt && named != script.weapon.end()) return named->second;
                             return std::nullopt;
                         };
+                        std::optional<Effects::Role> ofShots;
+                        if (which >= OwnAssemblies && rowSlot != 0) {
+                            if (group == "whilefiring" || group == "fireloop") ofShots = Effects::Role::Loop;
+                            if (group == "fire") ofShots = Effects::Role::Muzzle;
+                        }
+
+                        const auto addFired = [&](std::vector<AbilityEffect>& list, AbilityEffect::When when, std::optional<std::uint8_t> beamTarget = std::nullopt) {
+                            const std::size_t before = list.size();
+                            add(list, when, std::nullopt, beamTarget);
+                            for (std::size_t each = before; each < list.size(); ++each)
+                                list[each].ofShots = ofShots;
+                        };
+
                         for (const auto& support : supportForms)
-                            if (const auto when = whenOf(support.slot, support.scripted, AbilityEffect::When::Fire)) add(found.support[support.equip].effects, *when);
+                            if (const auto when = whenOf(support.slot, support.scripted, AbilityEffect::When::Fire)) addFired(found.support[support.equip].effects, *when);
                         for (std::size_t ability = 0; ability < SlotValues.size(); ++ability) {
                             auto when = whenOf(SlotValues[ability], scripted[ability], AbilityEffect::When::Start);
                             if (!when && rowSlot == 0 && forms[ability] == "tgdeviceform_corvusdagger" && group == "corvusteleport_beam") when = AbilityEffect::When::Teleport;
@@ -1706,7 +1736,7 @@ namespace MatchLedger::ChampionAssets {
                             // Grohk's Tempest arcs to the first and second player each of its shots hits, and to none without
                             // (TgDeviceForm_Tempest.SetTargetArcingBeamEffect).
                             const auto arc = group == "grohk_tempest1" ? std::optional<std::uint8_t>(0) : group == "grohk_tempest2" ? std::optional<std::uint8_t>(1) : std::nullopt;
-                            add(found.bySlot[ability], *when, std::nullopt, arc);
+                            addFired(found.bySlot[ability], *when, arc);
                             if (*when == AbilityEffect::When::While && !found.overlays[ability].Any()) found.overlays[ability] = OverlayOfEffect(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID"))));
                         }
                     }
@@ -1722,15 +1752,18 @@ namespace MatchLedger::ChampionAssets {
                     if (!IntOf(effect, "FX_ID")) continue;
                     const auto addFor = [&](int slot, const ScriptedGroupSets& script, std::vector<HandAbilityEffect>& list) {
                         std::optional<When> when;
-                        const bool loop = rowSlot == slot && (group == "whilefiring" || group == "fireloop");
-                        if (loop)
+                        std::optional<Effects::Role> ofShots;
+                        if (rowSlot == slot && (group == "whilefiring" || group == "fireloop")) {
                             when = When::While;
-                        else if (rowSlot == slot && (group == "startfire" || group == "buildup"))
+                            ofShots = Effects::Role::Loop;
+                        } else if (rowSlot == slot && group == "fire") {
                             when = When::Start;
-                        else if (rowSlot == slot && group == "stopfire")
-                            when = When::Stop;
-                        else if (const auto named = script.held.find(group); named != script.held.end() && (rowSlot == 0 || rowSlot == slot))
+                            ofShots = Effects::Role::Muzzle;
+                        } else if (rowSlot == slot && group == "buildup") {
+                            when = When::Start;
+                        } else if (const auto named = script.held.find(group); named != script.held.end() && (rowSlot == 0 || rowSlot == slot)) {
                             when = named->second;
+                        }
                         if (!when || *when == When::Fire || *when == When::Teleport) return;
                         std::string socket = Lower(nameOf(IntOf(effect, "SOCKET_RES_ID")));
                         if (socket == "none") socket.clear();
@@ -1739,7 +1772,7 @@ namespace MatchLedger::ChampionAssets {
                             const std::string name = nameOf(IntOf(system, "PSC_TEMPLATE_RES_ID"));
                             if (name.empty() || Lower(name) == "none") continue;
                             const bool onScreen = Lower(nameOf(IntOf(system, "FX_DISPLAY_GROUP_RES_ID"))).find("camera") != std::string::npos || Lower(name).find("_cam") != std::string::npos;
-                            list.push_back({{{Effects::Intern(name), FloatOf(system, "SCALE", 1)}, socket}, *when, onScreen, loop});
+                            list.push_back({{{Effects::Intern(name), FloatOf(system, "SCALE", 1)}, socket}, *when, onScreen, onScreen ? std::nullopt : ofShots});
                         }
                     };
                     for (std::size_t ability = 0; ability < SlotValues.size(); ++ability)
@@ -1803,11 +1836,12 @@ namespace MatchLedger::ChampionAssets {
             // The effect group's origin is a display group such as FXORIGIN_Head, which the champion's NoGeo assembly turns
             // into a socket. A system with its own origin goes there instead. CameraEffect1pOnly and the like are the
             // owner's screen.
-            StatusLook ReadStatusLookOf(const Call& call, int group) {
+            StatusLooks ReadStatusLooksOf(const Call& call, int group) {
                 OpenTables(call);
-                StatusLook look;
+                StatusLooks looks;
+                StatusLook& look = looks.plain;
                 const Json row = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", group);
-                if (!row.is_object()) return look;
+                if (!row.is_object()) return looks;
                 constexpr int NoCategory = 302;
                 look.category = IntOf(row, "CATEGORY_VALUE_ID");
                 look.behavior = IntOf(row, "BEHAVIOR_CATEGORY_VALUE_ID");
@@ -1828,27 +1862,29 @@ namespace MatchLedger::ChampionAssets {
                     if ((property == ForceThirdPerson && !usersOwn) || property == Stasis) look.forcesThirdPerson = true;
                 }
                 const int fx = IntOf(row, "TARGET_FX_ID");
-                if (!fx) return look;
+                if (!fx) return looks;
                 const auto nameOf = [&call](int resource) {
                     const Json named = resource ? RowOf(call, "DATA_SET_RESOURCES", "RES_ID", resource) : Json();
                     return named.is_object() ? TextOf(named, "NAME") : std::string();
                 };
                 const auto isCamera = [](const std::string& name) { return Lower(name).find("camera") != std::string::npos; };
                 const std::string origin = nameOf(IntOf(row, "FX_DISPLAY_GROUP_RES_ID"));
-                const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", fx);
-                for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
-                    const std::string own = nameOf(IntOf(system, "FX_DISPLAY_GROUP_RES_ID"));
-                    const std::string name = nameOf(IntOf(system, "PSC_TEMPLATE_RES_ID"));
-                    if (name.empty() || Lower(name) == "none") continue;
-                    if (isCamera(origin) || isCamera(own) || Lower(name).find("_cam") != std::string::npos) {
-                        look.onScreen.push_back({Effects::Intern(name), FloatOf(system, "SCALE", 1)});
-                        continue;
+                const auto addEffect = [&](int effect, StatusLook& shown) {
+                    const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", effect);
+                    for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
+                        const std::string own = nameOf(IntOf(system, "FX_DISPLAY_GROUP_RES_ID"));
+                        const std::string name = nameOf(IntOf(system, "PSC_TEMPLATE_RES_ID"));
+                        if (name.empty() || Lower(name) == "none") continue;
+                        if (isCamera(origin) || isCamera(own) || Lower(name).find("_cam") != std::string::npos) {
+                            shown.onScreen.push_back({Effects::Intern(name), FloatOf(system, "SCALE", 1)});
+                            continue;
+                        }
+                        const bool ownOrigin = Lower(own).starts_with("fxorigin");
+                        shown.systems.push_back({{Effects::Intern(name), FloatOf(system, "SCALE", 1)}, SocketNamed(ownOrigin ? own : origin), name, Lower(ownOrigin ? own : origin)});
                     }
-                    const bool ownOrigin = Lower(own).starts_with("fxorigin");
-                    look.systems.push_back({{Effects::Intern(name), FloatOf(system, "SCALE", 1)}, SocketNamed(ownOrigin ? own : origin), name, Lower(ownOrigin ? own : origin)});
-                }
-                look.overlay = OverlayOfEffect(call, special);
-                if (!look.overlay.Any()) return look;
+                    shown.overlay = OverlayOfEffect(call, special);
+                };
+
                 // The skins that swap this effect for one of their own (DATA_SET_SKIN_FX_XREF rows inside DATA_SET_SKINS).
                 const auto uses = call("mcts.usages", {{"field", "FROM_FX_ID"}, {"value", fx}});
                 for (const auto& use : uses.error.empty() ? uses.result.value("usages", Json::array()) : Json::array()) {
@@ -1858,10 +1894,12 @@ namespace MatchLedger::ChampionAssets {
                     Json skinPath = Json::array();
                     skinPath.push_back(path[0]);
                     const Json skin = Ask(call, "mcts.rowFull", {{"path", skinPath}});
-                    const OverlayMaterials swapped = OverlayOfEffect(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", IntOf(swap, "TO_FX_ID")));
-                    if (const int id = IntOf(skin, "SKIN_ID"); id > 0 && swapped.Any()) look.skinOverlays[id] = swapped;
+                    const int id = IntOf(skin, "SKIN_ID");
+                    const int swapped = IntOf(swap, "TO_FX_ID");
+                    if (id > 0 && swapped > 0) addEffect(swapped, looks.bySkin.try_emplace(id, look).first->second);
                 }
-                return look;
+                addEffect(fx, look);
+                return looks;
             }
 
             // What a special effect's material rows lay over the whole of its owner: one for everything (615), its material
@@ -2486,9 +2524,9 @@ namespace MatchLedger::ChampionAssets {
             std::set<std::string> readAhead_;                                            // Keys of reads asked for only ahead of need, and of weapons whose effects wait too.
             std::map<Look, LoadedHands> hands_;
             std::map<Look, std::shared_ptr<const AbilityEffects>> abilityEffects_; // Null while being read.
-            std::map<int, StatusLook> statusLooks_;
-            std::map<std::pair<int, float>, StatusLook> sizedStatusLooks_; // By group and character size.
-            std::map<std::string, OverlayLook> overlays_;                  // By material path.
+            std::map<int, StatusLooks> statusLooks_;
+            std::map<std::pair<int, float>, StatusLooks> sizedStatusLooks_; // By group and character size.
+            std::map<std::string, OverlayLook> overlays_;                   // By material path.
             bool shakesAsked_ = false;
             std::shared_ptr<const CameraShakes> shakes_; // Null while being read.
             // What the reads keep for each other, under readsMutex_: looked up and stored apart from reading, so
@@ -2606,8 +2644,8 @@ namespace MatchLedger::ChampionAssets {
         Instance().RequestStatusLooks(groups, priority);
     }
 
-    StatusLook ReadStatusLook(int group, float characterSize) {
-        return Instance().ReadStatusLook(group, characterSize);
+    StatusLook ReadStatusLook(int group, float characterSize, const Look& causer) {
+        return Instance().ReadStatusLook(group, characterSize, causer);
     }
 
     bool SeenThroughWalls(int group) {

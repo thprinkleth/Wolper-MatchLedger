@@ -626,6 +626,9 @@ namespace MatchLedger::Ui::Detail {
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
     // From when to when the statuses around the clock show their player from behind, each so much later.
     void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<std::pair<float, float>>& spans);
+    // Whether shots a device fired during a use of it, by what shows them (ShotsAt), show its rows of a role themselves
+    // (AbilityEffect::ofShots).
+    bool ShotsShow(const FightPose::Doings& doings, const ChampionAssets::Look& look, bool own, std::uint8_t equip, float start, float end, Effects::Role role);
     // The looks of what the player's ability and support shots put on them for no time (DeviceView::firedGroups), as
     // statuses from each shot.
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans);
