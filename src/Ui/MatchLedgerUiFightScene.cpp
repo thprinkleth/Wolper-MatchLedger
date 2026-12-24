@@ -2514,6 +2514,7 @@ namespace MatchLedger::Ui::Detail {
     namespace {
         NumberLook LookOfHit(const Snapshot& s, const CombatRecord& record) {
             constexpr std::uint8_t Crit = 1, Headshot = 2, Capped = 64;
+            if (record.flags & CombatShieldHit) return NumberLook::Shield;
             if (record.flags & Capped) return NumberLook::Capped;
             if (record.amount <= 0) return NumberLook::Immune;
             if (record.flags & Headshot) return NumberLook::Headshot;
@@ -2533,7 +2534,7 @@ namespace MatchLedger::Ui::Detail {
                 return track == tracks.end() ? std::nullopt : StandingAt(track->second, at);
             };
 
-            // A shield's number rises from where it was hit, a player's from over their point.
+            // A shield's or a turret's number rises from where it was hit, a player's from over their point.
             const auto placed = [&](FightNumber number, const Position& where, double anchor = OverlayAnchorHeight) {
                 const auto& moved = number.motion.moved;
                 number.at = {where.x + moved.x, where.y + moved.y, where.z + anchor + moved.z};
@@ -2550,20 +2551,20 @@ namespace MatchLedger::Ui::Detail {
                 // The game shows its own player's hits only, never a summon's.
                 if (hit && SummonOf(*record)) continue;
                 const int source = PlayerOfSlot(s, record->source), target = PlayerOfSlot(s, record->target);
-                const bool onShield = hit && record->target == NoStreamPlayer && (record->flags & CombatShieldHit);
+                const bool onThing = hit && record->target == NoStreamPlayer;
                 const Player* victim = PlayerById(s, target);
-                if (!onShield && (!victim || HiddenWhileFightRuns(s, fight, *victim))) continue;
+                if (!onThing && (!victim || HiddenWhileFightRuns(s, fight, *victim))) continue;
                 if (source != picture.watching || target == picture.watching) continue;
                 if (hit && ++onDevice[{target, record->device}] > Playback::MostNumbersPerDevice) continue;
-                auto where = onShield ? std::nullopt : standing(target, record->at);
+                auto where = onThing ? std::nullopt : standing(target, record->at);
                 if (!where && KnownSpot({record->x, record->y, record->z})) where = Position{record->x, record->y, record->z};
                 if (!where) continue;
                 const auto seed = static_cast<std::uint64_t>(&*record - combat.data());
                 FightNumber number;
                 number.amount = static_cast<int>(std::lround(record->amount));
-                number.look = onShield ? NumberLook::Shield : hit ? LookOfHit(s, *record) : NumberLook::Healing;
+                number.look = hit ? LookOfHit(s, *record) : NumberLook::Healing;
                 number.motion = hit ? Playback::DamageNumberAt(seed, age, record->amount) : Playback::HealingNumberAt(seed, age, record->amount);
-                placed(number, *where, onShield ? 0 : OverlayAnchorHeight);
+                placed(number, *where, onThing ? 0 : OverlayAnchorHeight);
             }
 
             // "CRIT!" when the eyes' own crit count steps, over whoever they hit last.
@@ -2819,7 +2820,7 @@ namespace MatchLedger::Ui::Detail {
             for (const CombatRecord& record : Window(combat, clock - LongestShown, clock)) {
                 const float age = clock - record.at;
                 // A summon's hits show nothing on its owner's screen.
-                if (HitCode(record) && !SummonOf(record) && record.source == slot && record.target != slot && record.target != NoStreamPlayer && age < MarkerSeconds) hud.hit = FightHud::HitMarker{age, record.amount + (hud.hit ? hud.hit->damage : 0), (record.flags & Headshot) != 0};
+                if (HitCode(record) && !SummonOf(record) && record.source == slot && record.target != slot && age < MarkerSeconds) hud.hit = FightHud::HitMarker{age, record.amount + (hud.hit ? hud.hit->damage : 0), (record.flags & Headshot) != 0};
                 // The mark points to the place their own pawn is told, which for a blast is the blast's and not its thrower's.
                 if (record.code != static_cast<std::uint8_t>(EventCode::DamageReceived) || record.target != slot || record.amount <= 0) continue;
                 const auto around = Window(combat, record.at - SameDamage, record.at + SameDamage);
