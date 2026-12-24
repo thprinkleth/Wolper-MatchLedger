@@ -2465,6 +2465,8 @@ namespace MatchLedger::Ui::Detail {
                 started = use->start;
                 carry.ends = use->end;
             }
+            // Fernando's own game puts his shield away as he lets go of it, any other one waits for the server's word.
+            if (look && look->effectOnShape) carry.ends -= static_cast<float>(ActionsLead(s, owner->id));
             return carry;
         };
 
