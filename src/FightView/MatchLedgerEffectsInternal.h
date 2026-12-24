@@ -103,6 +103,7 @@ namespace MatchLedger::Effects::Detail {
         // A particle parameter distribution's constant, by its lowercase path: 1 value for a float, 3 for a vector.
         std::map<std::string, std::vector<float>> parameters;
         std::set<std::string> givenParameters; // Of those, the paths whose parameter the caller set.
+        std::map<std::string, Curve> unbaked;  // What the other distributions without a table give, by the same.
     };
 
     struct DecalFiles {

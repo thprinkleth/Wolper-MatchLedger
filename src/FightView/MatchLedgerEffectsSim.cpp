@@ -552,6 +552,33 @@ namespace MatchLedger::Effects {
             }
         }
 
+        // A particle's way round its own place, by all of the emitter's orbits. None of the game's turns it anew each frame,
+        // so rotations only count at birth.
+        struct Orbiting {
+            const Emitter& emitter;
+            const Birth& birth;
+            Vec3 offset, rotation, rate; // Those taken at birth.
+
+            Orbiting(const Emitter& emitter, const Birth& birth, Random& random) : emitter(emitter), birth(birth) {
+                const auto atBirth = [&](const Emitter::Orbit::Part& part) { return part.atBirth ? random.Vector(part.value, part.emitterTime ? birth.loopTime : 0, {}) : Vec3{}; };
+                for (const Emitter::Orbit& orbit : emitter.orbits) {
+                    offset = offset + atBirth(orbit.offset);
+                    rotation = rotation + atBirth(orbit.rotation);
+                    rate = rate + atBirth(orbit.rate);
+                }
+            }
+
+            Vec3 At(float age) const {
+                Vec3 out = offset;
+                Vec3 turned = rotation + rate * age;
+                for (const Emitter::Orbit& orbit : emitter.orbits) {
+                    if (orbit.offset.overLife) out = out + VectorAt(orbit.offset.value, orbit.offset.emitterTime ? birth.loopTime + age : emitter.endless ? 0 : age / birth.life, {});
+                    if (orbit.rate.overLife) turned = turned + (orbit.rate.emitterTime ? VectorAt(orbit.rate.value, birth.loopTime + age / 2, {}) * age : RateSeconds(orbit.rate.value, orbit.rateIntegral, emitter.endless, age, birth.life));
+                }
+                return Turn(out, turned);
+            }
+        };
+
         // A particle at a moment of the effect, nothing when it isn't alive then or `eye`, unless null, is surely too far to see it.
         std::optional<Particle> Evaluate(const Instance& instance, const Birth& birth, float at, const Eye* eye) {
             const Emitter& emitter = instance.emitter;
@@ -568,13 +595,11 @@ namespace MatchLedger::Effects {
             const Basis axes = scene.At(emitter.localSpace ? at : birth.born);
             particle.at = PlaceInWorld(emitter, axes, motion.at);
             particle.step = (emitter.localSpace ? axes.ToWorld(motion.velocity) : motion.velocity) * GameFrame;
-            if (emitter.orbitOffset.Present()) {
-                const Vec3 orbit = random.Vector(emitter.orbitOffset, loopTime, {});
-                const Vec3 turns = random.Vector(emitter.orbitRotation, loopTime, {});
-                const Vec3 rate = random.Vector(emitter.orbitRotationRate, loopTime, {});
-                const Vec3 orbited = axes.ToWorld(Turn(orbit, turns + rate * age));
-                particle.at = particle.at + orbited;
-                particle.step = particle.step + orbited - axes.ToWorld(Turn(orbit, turns + rate * (age - GameFrame)));
+            if (!emitter.orbits.empty()) {
+                const Orbiting orbiting(emitter, birth, random);
+                const Vec3 orbited = orbiting.At(age);
+                particle.at = particle.at + axes.ToWorld(orbited);
+                if (emitter.facing == Facing::Velocity) particle.step = particle.step + axes.ToWorld(orbited - orbiting.At(age - GameFrame));
             }
             if (eye && emitter.farCulled && !emitter.cameraOffset.Present() && !placement.foreground && Length(eye->at - particle.at) >= emitter.farCull) return std::nullopt;
 
@@ -1335,7 +1360,7 @@ namespace MatchLedger::Effects {
     } // namespace
 
     void Curve::At(float time, const Numbers& numbers, float* out) const {
-        const std::size_t chunk = static_cast<std::size_t>(width) * (op == 1 ? 1 : 2);
+        const std::size_t chunk = Chunk();
         const std::size_t entries = values.size() / chunk;
         if (!entries) {
             std::fill_n(out, width, 0.0f);
@@ -1348,17 +1373,25 @@ namespace MatchLedger::Effects {
         const float* a = &values[i * chunk];
         const float* b = &values[(std::min)(i + 1, entries - 1) * chunk];
         const auto valueAt = [&](std::size_t entry) { return a[entry] + (b[entry] - a[entry]) * mix; };
-        if (op != 2) {
+        if (op == 1 || op == 3) {
             const std::size_t end = op == 3 && numbers[0] > 0.5f ? width : 0;
             for (std::size_t c = 0; c < width; ++c)
                 out[c] = valueAt(end + c);
             return;
         }
 
+        // The first axis's number says which of two ranges, and what is left of it where in that one.
+        Numbers within = numbers;
+        std::size_t range = 0;
+        if (op == EitherRange) {
+            const bool second = numbers[0] > 0.5f;
+            range = second ? chunk / 2 : 0;
+            within[0] = numbers[0] * 2 - (second ? 1.0f : 0.0f);
+        }
         float low[3]{}, high[3]{};
         for (std::size_t c = 0; c < width; ++c) {
-            low[c] = valueAt(c);
-            high[c] = valueAt(width + c);
+            low[c] = valueAt(range + c);
+            high[c] = valueAt(range + width + c);
         }
         // Either the ends of the ranges go together, each in its own way, or the values drawn from them.
         constexpr int LocksEnds = 0x80, Which = 7;
@@ -1368,7 +1401,7 @@ namespace MatchLedger::Effects {
             Lock(lock >> 3 & Which, high);
         }
         for (std::size_t c = 0; c < width; ++c)
-            out[c] = low[c] + (high[c] - low[c]) * numbers[c];
+            out[c] = low[c] + (high[c] - low[c]) * within[c];
         if (locks && !(lock & LocksEnds)) Lock(lock & Which, out);
     }
 

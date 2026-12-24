@@ -129,13 +129,19 @@ namespace MatchLedger::Effects {
     // A baked distribution (FRawDistribution): entries over time, each a value or, for a random one, a low
     // and a high value, or for an extreme one, either. Empty when the game sets it at run time.
     struct Curve {
+        static constexpr std::uint8_t EitherRange = 4;
         std::vector<float> values; // Without the table's leading low and high.
         std::uint8_t width = 1;    // 1 or 3.
-        std::uint8_t op = 1;       // 1 plain, 2 random between, 3 one end or the other.
+        std::uint8_t op = 1;       // 1 plain, 2 random between, 3 one end or the other; EitherRange between the ends of one of two ranges.
         float start = 0, scale = 0;
         std::uint8_t lock = 0; // Which axes of a random one go together, as the engine writes it (FRawDistribution::Type).
         bool Present() const {
             return !values.empty();
+        }
+
+        // Values to an entry.
+        std::size_t Chunk() const {
+            return static_cast<std::size_t>(width) * (op == 1 ? 1 : op == EitherRange ? 4 : 2);
         }
 
         // Writes `width` values.
@@ -376,7 +382,20 @@ namespace MatchLedger::Effects {
         Curve accelerationLife;
         bool accelerationLifeInWorld = false; // As Acceleration::inWorld.
         std::vector<std::array<float, 3>> accelerationLifeSpeed, accelerationLifeReach;
-        Curve orbitOffset, orbitRotation, orbitRotationRate;
+
+        // What moves a particle round where it is (ParticleModuleOrbit): all of an emitter's add up, each value taken at the
+        // particle's birth, over its life or both, by its own time or the emitter's.
+        struct Orbit {
+            struct Part {
+                Curve value;
+                bool atBirth = true, overLife = false, emitterTime = false;
+            };
+
+            Part offset, rotation, rate;
+            std::vector<std::array<float, 3>> rateIntegral; // As velocityLifeIntegral, of a rate over life.
+        };
+
+        std::vector<Orbit> orbits;
         std::vector<Curve> meshRotations, meshRotationRates;
         // Rotation rates over life as multipliers (ParticleModuleRotationRateMultiplyLife and its mesh one), each with its
         // integral as velocityLifeIntegral's, for how far a particle has turned: one whose turning slows to a stop stays turned.

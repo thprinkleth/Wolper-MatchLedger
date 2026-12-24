@@ -116,7 +116,7 @@ namespace MatchLedger::Effects::Detail {
 
         // The seconds a curve's table runs to, where it holds its last value from; 0 for one that never changes.
         float CurveEnd(const Curve& curve) {
-            const std::size_t chunk = static_cast<std::size_t>(curve.width) * (curve.op == 1 ? 1 : 2);
+            const std::size_t chunk = curve.Chunk();
             const std::size_t entries = curve.values.size() / chunk;
             bool changes = false;
             for (std::size_t i = chunk; i < entries * chunk && !changes; ++i)
@@ -204,18 +204,60 @@ namespace MatchLedger::Effects::Detail {
             curve = std::move(both);
         }
 
-        // Every particle parameter distribution an emitter's modules name, by the tool's reference and path.
-        void FindParameterDistributions(const Json& value, std::map<int, std::string>& found) {
+        // Every distribution object an emitter's modules name, by the tool's reference and path: those the cook left without
+        // a baked table.
+        void FindDistributions(const Json& value, std::map<int, std::string>& found) {
             if (value.is_object()) {
                 const auto cls = value.find("class");
-                if (cls != value.end() && cls->is_string() && Lower(cls->get<std::string>()).ends_with("particleparameter") && value.contains("ref") && value.contains("path")) {
+                if (cls != value.end() && cls->is_string() && Lower(cls->get<std::string>()).starts_with("distribution") && value.contains("ref") && value.contains("path")) {
                     found.emplace(value.value("ref", 0), Lower(value.value("path", std::string())));
                     return;
                 }
             }
             if (value.is_structured())
                 for (const auto& child : value)
-                    FindParameterDistributions(child, found);
+                    FindDistributions(child, found);
+        }
+
+        // A field of a distribution object: its number, or its vector's X, Y and Z. Empty where the object doesn't store it.
+        std::vector<float> AxesOf(const Json& properties, std::string_view field) {
+            const Json* value = Field(properties, field);
+            if (!value || !value->is_object()) return {};
+            if (const auto number = value->find("v"); number != value->end() && number->is_number()) return {number->get<float>()};
+            std::vector<float> axes;
+            for (const char* axis : {"X", "Y", "Z"})
+                for (const auto& channel : Members(value))
+                    if (channel.value("name", std::string()) == axis && channel.contains("elems") && channel.at("elems").is_array() && !channel.at("elems").empty()) axes.push_back(Number(&channel.at("elems").at(0), 0));
+            return axes;
+        }
+
+        // What the engine asks a distribution object itself for that has no table (bCanBeBaked, and every UniformRange), as
+        // the ring the lines of Vatu's dash start on. None for a parameter's or one with a curve.
+        std::optional<Curve> UnbakedCurve(const Json& object) {
+            const std::string kind = Lower(object.value("class", std::string()));
+            const Json& properties = Properties(object);
+            Curve curve;
+            curve.width = Has(kind, "vector") ? 3 : 1;
+            const auto add = [&](std::string_view field) {
+                std::vector<float> axes = AxesOf(properties, field);
+                axes.resize(curve.width, 0.0f);
+                curve.values.insert(curve.values.end(), axes.begin(), axes.end());
+            };
+
+            if (kind.ends_with("uniformrange")) {
+                curve.op = Curve::EitherRange;
+                for (const std::string_view field : {"maxlow", "maxhigh", "minlow", "minhigh"})
+                    add(field);
+            } else if (kind.ends_with("uniform")) {
+                curve.op = 2;
+                add("min");
+                add("max");
+            } else if (kind.ends_with("constant")) {
+                add("constant");
+            } else {
+                return std::nullopt;
+            }
+            return curve;
         }
 
         // The value a parameter distribution takes while the game hasn't set its parameter. The game sets some by name at run
@@ -227,31 +269,19 @@ namespace MatchLedger::Effects::Detail {
             bool given = false; // Set by the caller rather than the distribution's constant.
         };
 
-        std::optional<ParameterValue> ParameterConstant(const Call& call, const std::string& package, int ref, const std::map<std::string, float>& set) {
-            auto reply = call("object.get", {{"path", package}, {"index", ref - 1}});
-            if (!reply.error.empty()) return std::nullopt;
-            const Json& properties = Properties(reply.result);
-            const auto axesOf = [&properties](std::string_view field, float otherwise) -> std::vector<float> {
-                const Json* value = Field(properties, field);
-                if (!value || !value->is_object()) return {otherwise, otherwise, otherwise};
-                if (const auto number = value->find("v"); number != value->end() && number->is_number()) return {number->get<float>()};
-                std::vector<float> axes;
-                for (const char* axis : {"X", "Y", "Z"})
-                    for (const auto& channel : Members(value))
-                        if (channel.value("name", std::string()) == axis && channel.contains("elems") && channel.at("elems").is_array() && !channel.at("elems").empty()) axes.push_back(Number(&channel.at("elems").at(0), 0));
-                return axes;
-            };
-
+        std::optional<ParameterValue> ParameterConstant(const Json& object, const std::map<std::string, float>& set) {
+            const Json& properties = Properties(object);
             const Json* constant = Field(properties, "constant");
             const auto given = set.find(TextValue(Field(properties, "parametername")));
             const bool stored = constant && constant->is_object();
             if (!stored && given == set.end()) return std::nullopt;
             // A constant left at its default of zero isn't stored.
-            const bool vector = Has(Lower(reply.result.value("class", std::string())), "vector");
-            std::vector<float> axes = stored ? axesOf("constant", 0) : std::vector<float>(vector ? 3 : 1, 0.0f);
+            const bool vector = Has(Lower(object.value("class", std::string())), "vector");
+            std::vector<float> axes = stored ? AxesOf(properties, "constant") : std::vector<float>(vector ? 3 : 1, 0.0f);
             if (axes.size() != 1 && axes.size() != 3) return std::nullopt;
             if (given == set.end()) return ParameterValue{axes};
             const bool direct = Has(TextValue(Field(properties, "parammode")), "direct");
+            const auto axesOf = [&properties](std::string_view field, float otherwise) { return Field(properties, field) ? AxesOf(properties, field) : std::vector<float>{otherwise}; };
             const auto lowIn = axesOf("mininput", 0), highIn = axesOf("maxinput", 1), lowOut = axesOf("minoutput", 0), highOut = axesOf("maxoutput", 1);
             for (std::size_t axis = 0; axis < axes.size(); ++axis) {
                 const auto of = [axis](const std::vector<float>& values) { return values[(std::min)(axis, values.size() - 1)]; };
@@ -504,7 +534,12 @@ namespace MatchLedger::Effects::Detail {
             Curve CurveIn(const Json& properties, std::string_view name) const {
                 const Json* value = Field(properties, name);
                 const bool given = files.givenParameters.contains(TextValue(Field(Members(value), "distribution")));
-                return given ? ParameterCurve(value) : CurveOf(value);
+                return given ? ParameterCurve(value) : OwnCurve(value);
+            }
+
+            Curve OwnCurve(const Json* value) const {
+                const auto unbaked = files.unbaked.find(TextValue(Field(Members(value), "distribution")));
+                return unbaked != files.unbaked.end() ? unbaked->second : CurveOf(value);
             }
 
             // A size fed by a particle parameter has no baked table and takes its constant, as the game does with a parameter
@@ -514,7 +549,7 @@ namespace MatchLedger::Effects::Detail {
             }
 
             Curve ParameterCurve(const Json* value) const {
-                Curve curve = CurveOf(value);
+                Curve curve = OwnCurve(value);
                 if (curve.Present()) return curve;
                 const auto constant = files.parameters.find(TextValue(Field(Members(value), "distribution")));
                 if (constant == files.parameters.end()) return curve;
@@ -746,9 +781,15 @@ namespace MatchLedger::Effects::Detail {
                     collision.delay = FloatAt(CurveIn(p, "delayamount"), 0, 0);
                     collision.within = Number(Field(p, "maxcollisiondistance"), 1000);
                 } else if (kind == "particlemoduleorbit") {
-                    emitter.orbitOffset = CurveIn(p, "offsetamount");
-                    emitter.orbitRotation = CurveIn(p, "rotationamount");
-                    emitter.orbitRotationRate = CurveIn(p, "rotationrateamount");
+                    const auto part = [&](const char* amount, const char* options) {
+                        const Json& when = Members(Field(p, options));
+                        Emitter::Orbit::Part read{CurveIn(p, amount), Flag(Field(when, "bprocessduringspawn"), true), false, Flag(Field(when, "buseemittertime"), false)};
+                        read.overLife = read.value.Present() && Flag(Field(when, "bprocessduringupdate"), false);
+                        return read;
+                    };
+                    Emitter::Orbit orbit{part("offsetamount", "offsetoptions"), part("rotationamount", "rotationoptions"), part("rotationrateamount", "rotationrateoptions")};
+                    if (orbit.rate.overLife) orbit.rateIntegral = LifeIntegral(orbit.rate.value);
+                    emitter.orbits.push_back(std::move(orbit));
                 } else if (kind == "particlemoduleorientationaxislock") {
                     const std::string lock = TextValue(Field(p, "lockaxisflags"));
                     if (lock.empty() || Has(lock, "none")) return;
@@ -1120,9 +1161,15 @@ namespace MatchLedger::Effects::Detail {
         LowerKeys(files.system, "materials");
         LowerKeys(files.system, "meshes");
         std::map<int, std::string> distributions;
-        FindParameterDistributions(Child(files.system, "emitters"), distributions);
+        FindDistributions(Child(files.system, "emitters"), distributions);
         for (const auto& [ref, path] : distributions) {
-            auto value = ParameterConstant(call, found->package, ref, set);
+            const auto object = call("object.get", {{"path", found->package}, {"index", ref - 1}});
+            if (!object.error.empty()) continue;
+            if (auto curve = UnbakedCurve(object.result)) {
+                files.unbaked[path] = std::move(*curve);
+                continue;
+            }
+            auto value = ParameterConstant(object.result, set);
             if (!value) continue;
             files.parameters[path] = std::move(value->axes);
             if (value->given) files.givenParameters.insert(path);
