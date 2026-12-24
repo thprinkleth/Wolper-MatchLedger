@@ -115,6 +115,9 @@ namespace MatchLedger::HudArt {
         KillMark,
         HitBearing, // By Playback::HitBearingKind::mark.
         HitBearingLast = HitBearing + 4,
+        ObjectivePulse,
+        ObjectivePulseBlue,
+        ObjectivePulseRed,
         Count
     };
 

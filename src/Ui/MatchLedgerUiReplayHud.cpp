@@ -1462,6 +1462,55 @@ namespace MatchLedger::Ui::Detail {
         SpectatorName(stage, player, blueTeam);
     }
 
+    // UIHudWaypoint. Its marks stay inside the picture while the objective is out of sight, on the side it is to be found,
+    // and that of a point close by lies on the top bar's own. Its movie is as tall as the picture whatever the picture's
+    // shape, and takes the places for a picture as wide as itself.
+    void ObjectiveMarksOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen, ImVec2 at, ImVec2 size) {
+        constexpr float Farthest = 5000, SmallestScale = 0.8f, MetersPerUnit = 0.018382354f;
+        constexpr float Raised = 50, RaisedFarthest = 200;
+        constexpr float NearPoint = 750, LevelWithPoint = 300, NearPointY = 110;
+        constexpr float EdgeInset = 90, OutOfSightTop = 180, OutOfSightBottom = 270;
+        constexpr float IconAlpha = 0.75f, PulseEvery = 2, PulseLasts = 0.5f;
+        constexpr ImU32 TextColor = IM_COL32(238, 238, 238, 255);
+        const HudStage stage{at, size, HudScale(size)};
+        const float unit = size.y / 1080, wide = size.x / (1920 * unit);
+        const ImVec2 middle(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
+        const Position eye = FightView::EyeOf(picture.camera);
+        for (const ObjectiveMark& mark : picture.objectiveMarks) {
+            const float away = static_cast<float>(std::hypot(mark.place.x - eye.x, mark.place.y - eye.y));
+            const float farShare = (std::min)(away / Farthest, 1.0f);
+            const bool nearPoint = !mark.payload && away < NearPoint && std::abs(mark.place.z - eye.z) < LevelWithPoint;
+            ImVec2 spot(stage.Middle(960), stage.Top(NearPointY));
+            if (!nearPoint) {
+                const Position raised{mark.place.x, mark.place.y, mark.place.z + Raised + RaisedFarthest * farShare};
+                const auto seen = screen(raised);
+                const auto opposite = seen ? std::nullopt : screen({2 * eye.x - raised.x, 2 * eye.y - raised.y, 2 * eye.z - raised.z});
+                if (!seen && !opposite) continue;
+                spot = seen ? *seen : ImVec2(2 * middle.x - opposite->x, 2 * middle.y - opposite->y);
+                const float inset = EdgeInset * stage.scale;
+                const ImRect inside({at.x + inset, at.y + inset}, {at.x + size.x - inset, at.y + size.y - inset});
+                if (!seen || !inside.Contains(spot)) {
+                    const float outX = spot.x - middle.x, outY = spot.y - middle.y;
+                    const float reach = std::hypot(inside.GetWidth(), inside.GetHeight()) * 0.5f / (std::max)(std::hypot(outX, outY), 1.0f);
+                    spot = {std::clamp(middle.x + outX * reach, inside.Min.x, inside.Max.x), std::clamp(middle.y + outY * reach, inside.Min.y, inside.Max.y)};
+                    spot.y = std::clamp(spot.y, at.y + OutOfSightTop * unit, at.y + (size.y / stage.scale - OutOfSightBottom) * unit);
+                }
+                spot.x = middle.x + (spot.x - middle.x) / wide;
+            }
+
+            const float scale = unit * (1 - (1 - SmallestScale) * farShare);
+            const int side = mark.payload && mark.side == 1 && picture.top.payloadPushed == 0 ? 0 : mark.side;
+            const auto diamond = [&](HudArt::Piece white, float half, float alpha) { HudPicture(HudArt::Get(static_cast<HudArt::Piece>(static_cast<int>(white) + side)), {spot.x - half, spot.y - half}, {spot.x + half, spot.y + half}, alpha); };
+            const float pulse = static_cast<float>(std::fmod(picture.clock, PulseEvery)) / PulseLasts;
+            if (pulse < 1) diamond(HudArt::Piece::ObjectivePulse, 24.5f * (1 + pulse) * scale, 1 - pulse);
+            diamond(HudArt::Piece::CapturePoint, 25 * scale, IconAlpha);
+            if (nearPoint) continue;
+            const auto line = [&](float top, float em, const std::string& text) { HudFieldText(spot.x, spot.x, spot.y + (top + MovieAscent(HudFace::Regular) * em) * scale, em * scale, HudAlign::Center, text, TextColor, 1, HudFace::Regular); };
+            line(-65.05f, 16, mark.payload ? "PAYLOAD" : "CAPTURE");
+            line(-47.25f, 12, std::to_string(static_cast<int>(away * MetersPerUnit)) + "m");
+        }
+    }
+
     void FightHudOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot) {
         const Player* player = picture.hud ? PlayerById(s, picture.watching) : nullptr;
         if (!player) return;
@@ -1658,6 +1707,7 @@ namespace MatchLedger::Ui::Detail {
         HudPart(hud, HudLastPart, {}, [&] {
             LockedHeadsOver(fightPicture, screen);
             TargetMarksOver(fightPicture, screen, HudScale(size));
+            ObjectiveMarksOver(fightPicture, screen, at, size);
             FightNumbers(fightPicture.numbers, at, size, screen, NumberKeepOut(fightPicture, at, size, hudFoot, hudFoot > 0));
             FightMarkers(s, events, fightPicture.walkers, fightPicture.clock, at, size, HeadHeight, tooltips, screen, tooltips || marked ? &fightMarks : nullptr, fightPicture.bars, fightPicture.watching != 0);
         });

@@ -123,6 +123,13 @@ namespace MatchLedger::Ui::Detail {
         float shown = 0;
     };
 
+    // What the game marks as the objective in the world: a capture point, or the payload.
+    struct ObjectiveMark {
+        Position place;
+        int side = 0; // As FightView::PointState::status.
+        bool payload = false;
+    };
+
     struct BarPlace {
         float scale = 1, left = 0, top = 0, width = 0, height = 0, armorTop = 0, armorHeight = 0, caratTop = 0;
         float nameTop = 0, namePixels = 0; // As HudText takes them.
@@ -370,6 +377,7 @@ namespace MatchLedger::Ui::Detail {
         std::vector<FightBar> bars;
         std::vector<FightView::Sight> sights;
         std::vector<DeadMark> deadMarks;
+        std::vector<ObjectiveMark> objectiveMarks;
         // Oldest first, so the newest lie on top.
         std::vector<FightNumber> numbers;
         // Through living eyes only.

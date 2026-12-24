@@ -3063,6 +3063,8 @@ namespace MatchLedger::Ui::Detail {
                     if (mayLoad) Effects::Request(look->always);
                     AddEffects(look->always, {{place.at[0], place.at[1], place.at[2]}, Facing(yaw, 0)}, EffectSettled, UntilItGoes, 1, static_cast<std::uint32_t>(bot), relationOf(payload->attackers, NoStreamPlayer), picture.effects);
                 }
+                constexpr float MarkOverPayload = 200;
+                if (picture.watching) picture.objectiveMarks.push_back({{place.at[0], place.at[1], place.at[2] + MarkOverPayload}, payload->attackers == viewersTeam ? 1 : 2, true});
             }
         }
 
@@ -3099,6 +3101,8 @@ namespace MatchLedger::Ui::Detail {
                 const int status = statusOf(point);
                 const bool held = status > 0;
                 picture.points.push_back({{at[0], at[1], at[2]}, status, held ? (std::max)(Playback::CaptureShareOf(*objective, point.controlling), 0.0f) : 0.0f});
+                constexpr float MarkOverPoint = 100; // TgChaosCapturePoint.m_vIndicatorOffset.
+                if (picture.watching && point.status != 0) picture.objectiveMarks.push_back({{at[0], at[1], at[2] + MarkOverPoint}, status});
                 const Effects::Placed* ring = ringOf(point);
                 if (!ring) continue;
                 float since = objective->at;
