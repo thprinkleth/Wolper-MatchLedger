@@ -2753,6 +2753,14 @@ namespace MatchLedger::Ui::Detail {
         HudFonts::Request();
     }
 
+    namespace {
+        // What is left of who is killed while frozen: special effect 6283, which TgPawn.PlayDyingEffects names itself.
+        const Effects::Placed& IceShattering() {
+            static const Effects::Placed effect{Effects::Intern("fx_generic_status.Particles.FX_Gen_Frozen_Death_A"), 1};
+            return effect;
+        }
+    } // namespace
+
     void PreloadMatch(const Snapshot& s, const Fight& fight, const Position& eye, double clock, bool models) {
         // Often enough that what one read reveals, as the effects of a champion's abilities, is asked for soon after, and
         // at once when the tool has read all it was asked, which the loading bar takes for the end unless more is asked.
@@ -2924,6 +2932,8 @@ namespace MatchLedger::Ui::Detail {
             for (const auto& list : {std::span(effects->alive), std::span(effects->always), std::span(effects->takeHit), std::span(effects->died)})
                 for (const auto& effect : list)
                     abilityEffects.push_back(effect.placed);
+            abilityEffects.insert(abilityEffects.end(), effects->kill.systems.begin(), effects->kill.systems.end());
+            ChampionAssets::RequestOverlay(effects->kill.overlay.everyone);
             abilityEffects.push_back(effects->healed);
             for (const auto& list : effects->firstPerson)
                 for (const auto& effect : list)
@@ -2967,6 +2977,7 @@ namespace MatchLedger::Ui::Detail {
             ChampionAssets::RequestStatusLooks(state.statuses, Ahead);
             ChampionAssets::RequestShotStyles(state.weapons, Ahead);
             ChampionAssets::RequestCameraShakes();
+            Effects::Request(std::span(&IceShattering(), 1), Ahead);
             Effects::Request(CommonScreenEffects(), Ahead);
             Effects::Request(ownViewEffects, Ahead);
         }
@@ -3139,34 +3150,41 @@ namespace MatchLedger::Ui::Detail {
 
         // The game leaves these where their socket was at the end of the life (TgPawn.PlayPawnDiedFX), not on the falling body.
         void PlaceDeathEffects(const Snapshot& s, const std::map<int, FightPose::Track>& dead, int viewersTeam, FightPicture& picture, bool mayLoad) {
+            using FightPose::Death;
             for (const auto& [id, track] : dead) {
+                const FightPose::Fall& fall = *track.fall;
+                if (fall.death == Death::Executed || fall.death == Death::Eaten) continue;
+                const Player& player = KnownPlayer(s, id);
                 const bool watched = id == picture.watching;
-                const double killedAt = track.fall->killedAt;
-                const auto actor = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& each) { return each.player == id; });
-                const Player* player = PlayerById(s, id);
-                if (actor == picture.actors.end() || !player) continue;
-                if (mayLoad) ChampionAssets::RequestAbilityEffects(actor->look);
-                const auto effects = ChampionAssets::ReadAbilityEffects(actor->look);
-                const auto model = ChampionAssets::Read(actor->look).model;
-                if (!effects) continue;
-                const auto age = static_cast<float>(picture.clock - (watched ? 0 : picture.othersEarlier) - killedAt);
-                const auto relation = player->team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
-                const auto socketInLife = [&](const ChampionAssets::MeshSocket& socket) -> std::optional<Effects::Stand> {
-                    const float last = std::nextafter(static_cast<float>(killedAt), 0.0f);
-                    const auto body = model ? ShownBodyAt(track, last, watched) : std::nullopt;
-                    if (!body) return std::nullopt;
-                    const auto stand = FightPose::Choose(*model, track, DoingsOfDead(s, track), id, last, body->yaw, body->pitch, nullptr, ActionsLead(s, id));
-                    return stand.pose.count ? SocketOnModel(*model, *model->clips, stand.pose, body->at, stand.yaw, socket) : std::nullopt;
+                const auto age = static_cast<float>(picture.clock - (watched ? 0 : picture.othersEarlier) - fall.killedAt);
+                const auto relation = player.team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
+                const float last = std::nextafter(static_cast<float>(fall.killedAt), 0.0f);
+                const auto place = [&](const Effects::Placed& placed, std::size_t each, const auto& standOf) {
+                    const auto loaded = Effects::Read(placed.system);
+                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&placed, 1));
+                    if (loaded.system && Effects::Over(*loaded.system, age, Effects::PlaysOut)) return;
+                    const auto body = ShownBodyAt(track, last, watched);
+                    if (!body) return;
+                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(fall.killedAt * 1000) ^ static_cast<std::uint32_t>(0x6000 + each);
+                    AddEffects(std::span(&placed, 1), standOf(*body).value_or(Effects::Stand{EffectVector(body->at), Facing(body->yaw, 0)}), age, Effects::PlaysOut, 1, seed, relation, picture.effects);
                 };
 
-                for (std::size_t each = 0; each < effects->died.size(); ++each) {
+                if (fall.death == Death::Shattered) {
+                    place(IceShattering(), 0, [](const FightWalker&) -> std::optional<Effects::Stand> { return std::nullopt; });
+                    continue;
+                }
+
+                const auto look = LookOf(player);
+                if (mayLoad) ChampionAssets::RequestAbilityEffects(look);
+                const auto effects = ChampionAssets::ReadAbilityEffects(look);
+                const auto model = ChampionAssets::Read(look).model;
+                for (std::size_t each = 0; effects && each < effects->died.size(); ++each) {
                     const auto& effect = effects->died[each];
-                    const auto loaded = Effects::Read(effect.placed.system);
-                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                    if (loaded.system && Effects::Over(*loaded.system, age, Effects::PlaysOut)) continue;
-                    const auto placed = socketInLife(effect.onMesh);
-                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(killedAt * 1000) ^ static_cast<std::uint32_t>(0x6000 + each);
-                    AddEffects(std::span(&effect.placed, 1), placed.value_or(Effects::Stand{EffectVector(actor->where), Facing(actor->yaw, 0)}), age, Effects::PlaysOut, 1, seed, relation, picture.effects);
+                    place(effect.placed, each, [&](const FightWalker& body) -> std::optional<Effects::Stand> {
+                        if (!model) return std::nullopt;
+                        const auto stand = FightPose::Choose(*model, track, DoingsOfDead(s, track), id, last, body.yaw, body.pitch, nullptr, ActionsLead(s, id));
+                        return stand.pose.count ? SocketOnModel(*model, *model->clips, stand.pose, body.at, stand.yaw, effect.onMesh) : std::nullopt;
+                    });
                 }
             }
         }
@@ -3759,7 +3777,7 @@ namespace MatchLedger::Ui::Detail {
         for (auto& [id, walker] : picture.walkers)
             walker.trail.clear();
         const auto tracks = FightTracks(s, fight);
-        const auto dead = DeadBodies(s, fight, clock, watching, othersEarlier);
+        const auto dead = DeadBodies(s, fight, clock, watching, othersEarlier, mayLoad);
         for (const auto& [id, track] : dead) {
             picture.walkers.erase(id);
             fades.shown.erase(id);
@@ -3994,6 +4012,7 @@ namespace MatchLedger::Ui::Detail {
         for (const auto& [id, track] : dead) {
             const Player& player = KnownPlayer(s, id);
             const double shownAt = bodyClock(id), lead = ActionsLead(s, id), killedAt = track.fall->killedAt;
+            if (shownAt >= track.fall->hiddenAt) continue;
             const auto body = ShownBodyAt(track, static_cast<float>(shownAt), id == picture.watching);
             if (!body) continue;
             FightView::Actor actor{body->at, body->yaw, 0, ViewTeamColor(s, player, viewersTeam), LookOf(player)};

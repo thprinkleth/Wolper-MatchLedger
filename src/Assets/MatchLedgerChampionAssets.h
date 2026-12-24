@@ -563,6 +563,10 @@ namespace MatchLedger::ChampionAssets {
         // A weapon whose shots end where its swing reached, not where its user looked: its first mode's range (property 5)
         // is a melee reach, as Terminus's axe's 18 feet.
         bool swings = false;
+        // Whoever it kills is held in the pose they are in (its damage is TgDamageType_PaladinsExecute), or is gone at once
+        // (the script of Moji's and Yagorath's ultimates sets r_eDeathReason).
+        bool executes = false;
+        bool eats = false;
         float scopeFieldOfView = 0, setupTime = 0;
         // The seconds this weapon takes to charge behind its scope, 0 for one that doesn't: Kinessa's, the custom value 1 of
         // the fire mode it has there (TgDevice_SniperMode.RefreshZoomState).
@@ -811,6 +815,14 @@ namespace MatchLedger::ChampionAssets {
         std::vector<float> ranges;
     };
 
+    // How whoever a golden or other special weapon skin kills goes (TgDamageType's death effect): held in the pose they are in
+    // under the skin's effect and material, then hidden.
+    struct KillLook {
+        std::vector<Effects::Placed> systems; // On the body's CSO_COG.
+        OverlayMaterials overlay;
+        float hiddenAfter = 0; // Seconds. 0 for a skin whose kills die as usual.
+    };
+
     struct AbilityEffects {
         // By ability as ChampionMoves::AbilityChains: alternate fire, Q, F and ultimate.
         std::array<std::vector<AbilityEffect>, ChampionMoves::AbilitySlots> bySlot;
@@ -833,6 +845,8 @@ namespace MatchLedger::ChampionAssets {
         std::vector<AbilityEffect> fireAimed;
         // What the champion plays when hurt (display group TakeHit, TgPawn.PlayGenericTakeHit) and as they die (PawnDied).
         std::vector<AbilityEffect> takeHit, died;
+        KillLook kill;
+        bool diesPlainly = false; // No weapon skin's kill shows on them (TgPawn_Lazarus.GetDamageTypeOverride).
         // After showing a hit, the next hit this champion lands shows on its target only this many seconds later
         // (c_fNextTakeHitDisplayDelay: Ruckus 0.1).
         float takeHitDelay = 0.25f;

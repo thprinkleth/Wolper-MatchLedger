@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Assets/MatchLedgerGameShaders.h"
+#include "Assets/MatchLedgerMaterialCurves.h"
 #include "Assets/MatchLedgerMaterialUtil.h"
 #include "Assets/MatchLedgerPackageObjects.h"
 #include "Product/MatchLedgerRuntime.h"
@@ -239,6 +240,7 @@ Out main(In input) {
         // A material's whole parent chain, nearest values first.
         struct Resolved {
             Shaders::ParameterValues values;
+            std::vector<MaterialCurves::Parameter> aging;
             std::map<std::string, TextureRef> textures; // By parameter.
             std::vector<TextureRef> uniformTextures;
             const Shaders::MaterialMap* shaders = nullptr;
@@ -421,6 +423,16 @@ Out main(In input) {
                     // An instance's empty image is its parent's (MaterialInstanceConstant.GetTextureParameterValue).
                     for (const auto& [name, value] : object->textures)
                         if (value != 0) result.textures.try_emplace(name, TextureAt(value));
+                    if (package_.ClassName(entry) == "materialinstancetimevarying") {
+                        const auto curves = MaterialCurves::Read(package_, entry, *data);
+                        const auto take = [&result](const std::vector<MaterialCurves::Parameter>& parameters, const auto& nearer) {
+                            for (const auto& parameter : parameters)
+                                if (parameter.active && !parameter.keys.empty() && !nearer.contains(parameter.name)) result.aging.push_back(parameter);
+                        };
+                        take(curves.scalars, result.values.scalars);
+                        take(curves.vectors, result.values.vectors);
+                        take(curves.colors, result.values.vectors);
+                    }
                     for (const auto& [name, value] : object->scalars)
                         result.values.scalars.try_emplace(name, value);
                     for (const auto& [name, value] : object->vectors)
@@ -556,6 +568,7 @@ Out main(In input) {
                 material.blend = resolved.blend;
                 material.twoSided = resolved.twoSided;
                 material.depthFirst = resolved.depthFirst;
+                material.aging = resolved.aging;
                 for (const auto& vector : shader.vectors) {
                     const auto reg = registerOf(vector.base);
                     if (!reg || vector.expression >= table.vectors.size()) return "its constants don't add up";

@@ -732,7 +732,10 @@ namespace MatchLedger::FightView::Detail {
         context_->OMSetBlendState(GameBlend(game ? game->material->blend : ChampionLook::Blend::Additive), nullptr, 0xffffffff);
         if (game) {
             context_->RSSetState(game->material->twoSided ? raster_.Get() : handsRaster_.Get());
-            BindGameSection(*game, light, {});
+            agingScratch_.clear();
+            for (const auto& parameter : game->material->aging)
+                agingScratch_.push_back({parameter.name, MaterialCurves::ValueAt(parameter, overlay.age)});
+            BindGameSection(*game, light, agingScratch_);
         } else {
             context_->PSSetShader(overlayPs_.Get(), nullptr, 0);
             const StealthConstants constants{overlay.glow, overlay.clock, 1};

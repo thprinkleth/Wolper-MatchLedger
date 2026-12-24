@@ -43,7 +43,66 @@ namespace MatchLedger::Ui::Detail {
             return share < 1 ? (std::max)(0.0, share * Deepest + radius - halfHeight) : std::numeric_limits<double>::infinity();
         }
 
-        std::optional<FightPose::Track> BodyOf(const Snapshot& s, const Player& player, int slot, const KillEvent& kill) {
+        bool FrozenAt(const Snapshot& s, int slot, double moment, bool mayLoad) {
+            constexpr int Freeze = 15017; // The behaviour UTgEffectGroup::HandleStatusEffects counts in s_FreezeBehaviorCount.
+            const PlayerStreams& own = s.streams->Of(slot);
+            const auto on = ListAt(own.effectIndex.View(), own.effects.View(), static_cast<float>(moment));
+            return std::ranges::any_of(on, [mayLoad](const auto& entry) {
+                if (mayLoad) ChampionAssets::RequestStatusLooks({&entry.group, 1});
+                return ChampionAssets::KindOfStatus(entry.group).behavior == Freeze;
+            });
+        }
+
+        // Why the pawn said it died, in a recording that keeps it.
+        std::optional<DeathReason> ReasonOf(std::span<const PlayerStateRecord> states, double killedAt) {
+            constexpr double Around = 0.5;
+            std::optional<DeathReason> reason;
+            for (const auto& state : Window(states, static_cast<float>(killedAt - Around), static_cast<float>(killedAt + Around)))
+                if (state.conditions & ConditionsKept && state.flags & StateDead) reason = static_cast<DeathReason>(state.conditions >> ConditionDeathShift & ConditionDeathMask);
+            return reason;
+        }
+
+        // Which of the game's deaths it was. Older recordings keep no reason: the hit that killed them and what was on them
+        // say it, in the order the game goes by (TgPawn.UpdateDeathReason, TgPawn.Died).
+        void TakeDeath(const Snapshot& s, const Player& victim, int slot, const KillEvent& kill, bool mayLoad, FightPose::Fall& fall) {
+            constexpr double HitBefore = 1;
+            constexpr double HitAfter = 0.15;
+            constexpr double ListsLead = 0.05; // The list may already lack what the kill took off them.
+            const Player* killer = PlayerById(s, kill.killer);
+            if (!killer || kill.killer == kill.victim) return;
+            const int killerSlot = SlotOfPlayer(s, kill.killer);
+            const auto hits = Window(s.streams->Combat().View(), static_cast<float>(kill.at - HitBefore), static_cast<float>(kill.at + HitAfter));
+            const auto hit = std::find_if(hits.rbegin(), hits.rend(), [&](const CombatRecord& record) { return HitCode(record) && record.target == slot && record.source == killerSlot; });
+            const int device = hit == hits.rend() ? 0 : hit->device;
+            const auto look = LookOf(*killer);
+            if (mayLoad) {
+                ChampionAssets::RequestAbilityEffects(look);
+                ChampionAssets::RequestDeviceViews({&device, 1});
+            }
+            const auto view = ChampionAssets::ReadDeviceView(device);
+            // A skin's damage type takes the place of any its wearer deals, but not of a summon's.
+            const auto effects = hit == hits.rend() || !SummonOf(*hit) ? ChampionAssets::ReadAbilityEffects(look) : nullptr;
+            const auto own = ChampionAssets::ReadAbilityEffects(LookOf(victim));
+            const bool skinned = effects && effects->kill.hiddenAfter > 0;
+            const bool covered = skinned && !(own && own->diesPlainly);
+
+            const auto reason = ReasonOf(s.streams->Of(slot).state.View(), kill.at);
+            if (reason ? *reason == DeathReason::Eaten || *reason == DeathReason::Devoured : view.eats) {
+                fall.death = FightPose::Death::Eaten;
+                fall.hiddenAt = fall.killedAt;
+            } else if (reason ? *reason == DeathReason::Executed : view.executes && !skinned) {
+                fall.death = FightPose::Death::Executed;
+            } else if (reason ? *reason == DeathReason::Frozen : FrozenAt(s, slot, kill.at - ListsLead, mayLoad)) {
+                fall.death = FightPose::Death::Shattered;
+                fall.hiddenAt = fall.killedAt;
+            } else if (covered) {
+                fall.death = FightPose::Death::Covered;
+                fall.killer = kill.killer;
+                fall.hiddenAt = fall.LandsAt() + effects->kill.hiddenAfter;
+            }
+        }
+
+        std::optional<FightPose::Track> BodyOf(const Snapshot& s, const Player& player, int slot, const KillEvent& kill, bool mayLoad) {
             constexpr std::uint32_t OffFeet = TrackFalling | TrackPhysicsMask << TrackPhysicsShift;
             auto track = TrackBetween(s, slot, kill.at - LastSeconds, kill.at);
             const auto stood = BodyAt(track, static_cast<float>(kill.at));
@@ -62,6 +121,7 @@ namespace MatchLedger::Ui::Detail {
             }
 
             track.fall = {kill.at, stood->at, DropUnder(stood->at, (last.flags & OffFeet) != 0, model.get())};
+            TakeDeath(s, player, slot, kill, mayLoad, *track.fall);
             return track;
         }
 
@@ -73,7 +133,7 @@ namespace MatchLedger::Ui::Detail {
         }
     } // namespace
 
-    std::map<int, FightPose::Track> DeadBodies(const Snapshot& s, const Fight& fight, double moment, int watching, double othersEarlier) {
+    std::map<int, FightPose::Track> DeadBodies(const Snapshot& s, const Fight& fight, double moment, int watching, double othersEarlier, bool mayLoad) {
         // Twice the longest anyone has waited for their next life.
         constexpr double LongestWait = 60;
         std::map<int, FightPose::Track> bodies;
@@ -84,7 +144,7 @@ namespace MatchLedger::Ui::Detail {
             const int slot = SlotOfPlayer(s, kill->victim);
             if (!player || slot < 0 || kill->at > shownAt || HiddenWhileFightRuns(s, fight, *player)) continue;
             if (BackAt(*player, s.streams->Of(slot).tracks.View(), *kill) <= shownAt) continue;
-            if (auto body = BodyOf(s, *player, slot, *kill)) bodies.insert_or_assign(player->id, std::move(*body));
+            if (auto body = BodyOf(s, *player, slot, *kill, mayLoad)) bodies.insert_or_assign(player->id, std::move(*body));
         }
         for (const auto& [id, player] : s.players) {
             const double shownAt = id == watching ? moment : moment - othersEarlier;

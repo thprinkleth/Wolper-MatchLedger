@@ -960,9 +960,11 @@ namespace MatchLedger::ChampionAssets::Detail {
                 view.charges = view.inHand ? 0 : static_cast<int>(held);
                 view.chargeSeconds = cooldown;
             }
+            if (Lower(ResourceName(call, IntOf(mode, "DAMAGE_CLASS_RES_ID"))).ends_with("tgdamagetype_paladinsexecute")) view.executes = true;
         }
 
         const auto inChain = [&chain](std::string_view name) { return std::find(chain.begin(), chain.end(), name) != chain.end(); };
+        view.eats = inChain("tgdevice_riderult") || inChain("tgdevice_yagorathult");
         view.thirdPersonUntilHit = inChain("tgdevice_dragonslam");
         view.thirdPersonOnceHit = inChain("tgdevice_vanguardult");
         view.eyesForThrow = inChain("tgdevice_azaanult");

@@ -15,12 +15,25 @@
 // on nothing but the recording and the moment: nothing builds up from one picture to the next, so
 // pausing draws nothing new, a seek is right at once and a moment looks the same every time.
 namespace MatchLedger::FightPose {
+    // What the game shows of somebody killed (TgPawn.PlayDyingEffects).
+    enum class Death : std::uint8_t {
+        Usual,     // They burst, fall over and lie there.
+        Covered,   // By their killer's weapon skin (ChampionAssets::KillLook): they burst and are held in their pose once they
+                   // are down, under the skin's effect until it hides them.
+        Executed,  // Held in their pose from the kill on.
+        Shattered, // Killed while frozen: gone at once, with the ice breaking.
+        Eaten      // Gone at once.
+    };
+
     // How a killed player's body comes down. The game takes all speed from it, so in the air it falls from rest.
     struct Fall {
         double killedAt = 0;
         Position from;   // Where they were killed.
         double drop = 0; // How far down it goes: 0 on the ground, infinite where no floor is under it.
         Position speed;  // What it keeps when no kill but the edge of the map ended them, with no floor under it.
+        Death death = Death::Usual;
+        int killer = 0;
+        double hiddenAt = DBL_MAX; // From then on the body isn't drawn.
         double LandsAt() const;
         Position At(double time) const;
     };

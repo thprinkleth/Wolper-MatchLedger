@@ -1586,6 +1586,9 @@ namespace MatchLedger::FightPose {
             const TrackRecord& last = track.points.back();
             const Stance& stance = StanceAt(model.moves, last);
             const double landsAt = fall.LandsAt();
+            const double heldFrom = fall.death == Death::Covered ? landsAt : fall.death == Death::Executed ? fall.killedAt : DBL_MAX;
+            // In their last pose, which a polymorph has none of.
+            if (time >= heldFrom) time = Polymorphed(last) ? heldFrom : std::nextafter(static_cast<float>(heldFrom), 0.0f);
             if (time >= landsAt && stance.death >= 0) {
                 const Clips& clips = *model.clips;
                 Pose pose;

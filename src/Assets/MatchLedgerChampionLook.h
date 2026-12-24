@@ -10,6 +10,7 @@
 #include <vector>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Assets/MatchLedgerGameShaders.h"
+#include "Assets/MatchLedgerMaterialCurves.h"
 #include "Product/MatchLedgerQuality.h"
 #include "Support/MatchLedgerImage.h"
 
@@ -75,6 +76,8 @@ namespace MatchLedger::ChampionLook {
         std::vector<Driven> driven;
         std::shared_ptr<const GameShaders::UniformTable> table;     // Null when nothing is driven or timed.
         std::shared_ptr<const GameShaders::ParameterValues> values; // Its own, under what a draw sets.
+        // What a time-varying instance changes from the moment it is laid on, for a draw to set at its age.
+        std::vector<MaterialCurves::Parameter> aging;
     };
 
     // A parameter as a draw sets it, by the game's name, which case doesn't matter in. A scalar's value is in all four.

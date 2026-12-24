@@ -541,7 +541,7 @@ namespace MatchLedger::ChampionAssets {
             static OverlayLook ReadOverlayOf(const Call& call, const std::string& material, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight) {
                 OverlayLook look;
                 std::optional<Found> found;
-                for (const char* objectClass : {"MaterialInstanceConstant", "Material"})
+                for (const char* objectClass : {"MaterialInstanceConstant", "MaterialInstanceTimeVarying", "Material"})
                     if (!found) found = FindObject(call, material, objectClass);
                 if (!found) return look;
                 const std::filesystem::path package(std::u8string(found->package.begin(), found->package.end()));
@@ -1838,7 +1838,39 @@ namespace MatchLedger::ChampionAssets {
                         for (const auto& row : alive->second)
                             if (row.mode <= 0) found.talentMarkers[talent.id].insert(found.talentMarkers[talent.id].end(), row.systems.begin(), row.systems.end());
                 }
+                found.kill = ReadKillLook(call, look);
+                found.diesPlainly = pawnClass == "tgpawn_lazarus";
                 return found;
+            }
+
+            static std::vector<Effects::Placed> SystemsOfEffect(const Call& call, const Json& special) {
+                std::vector<Effects::Placed> systems;
+                for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array())
+                    if (const std::string name = ResourceName(call, IntOf(system, "PSC_TEMPLATE_RES_ID")); !name.empty() && Lower(name) != "none") systems.push_back({Effects::Intern(name), FloatOf(system, "SCALE", 1)});
+                return systems;
+            }
+
+            // The weapon skin's item says which damage type its kills are shown by, and where it says none the body skin's
+            // (ATgPawn::DeviceOnOverrideDamageType).
+            static KillLook ReadKillLook(const Call& call, const Look& look) {
+                constexpr int KillDamageType = 2081;
+                constexpr const char* DamageTypes[] = {"TgDamageType_LegendaryWeaponSkin", "TgDamageType_GoldenWeaponSkin", "TgDamageType_BattleByteWeaponSkin", "TgDamageType_AnniversaryWeaponSkin"};
+                KillLook kill;
+                int type = 0;
+                for (const int item : {look.weaponSkin, look.skin}) {
+                    const Json row = item > 0 && !type ? RowOf(call, "DATA_SET_ITEMS", "ITEM_ID", item) : Json();
+                    if (!row.is_object()) break;
+                    for (const auto& property : row.value("DATA_SET_ITEM_PROPS", Json::array()))
+                        if (IntOf(property, "PROP_ID") == KillDamageType) type = static_cast<int>(FloatOf(property, "VALUE", 0));
+                }
+                if (type < 1 || type > static_cast<int>(std::size(DamageTypes))) return kill;
+                const auto defaults = ReadDefaultsOfClass(call, DamageTypes[type - 1], {"m_ndeathspecialfxid", "m_fhideafterdeathseconds"});
+                kill.hiddenAfter = NumberIn(defaults, "m_fhideafterdeathseconds", 0);
+                const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", static_cast<int>(NumberIn(defaults, "m_ndeathspecialfxid", 0)));
+                if (!special.is_object()) return kill;
+                kill.overlay = OverlayOfEffect(call, special);
+                kill.systems = SystemsOfEffect(call, special);
+                return kill;
             }
 
             void LoadAbilityEffects(const Call& call, const Look& look, unsigned generation) {

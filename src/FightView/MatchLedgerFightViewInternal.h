@@ -661,6 +661,7 @@ namespace MatchLedger::FightView::Detail {
         ComPtr<ID3D11ShaderResourceView> modelLightView_;
         std::vector<std::array<float, 4>> gameScratch_;
         GameShaders::ParameterValues momentValues_;
+        std::vector<ChampionLook::Setting> agingScratch_;
         // By the look's cube, which the bodies holding it keep alive until ReleaseModels.
         std::map<const void*, ComPtr<ID3D11ShaderResourceView>> sharedCubes_;
         ComPtr<ID3D11Buffer> modelConstants_, casterConstants_;

@@ -2373,7 +2373,7 @@ namespace MatchLedger::Ui::Detail {
                 if (mayLoad) ChampionAssets::RequestOverlay(material);
                 const auto overlay = ChampionAssets::ReadOverlay(material);
                 const bool drawable = overlay.look && !overlay.look->materials.empty() && overlay.look->materials[0].pixelShader >= 0;
-                actor.overlay = {drawable ? overlay.look : nullptr, overlay.known ? overlay.glow : std::array<float, 3>{}, static_cast<float>(clock)};
+                actor.overlay = {drawable ? overlay.look : nullptr, overlay.known ? overlay.glow : std::array<float, 3>{}, static_cast<float>(clock), clock - life.born};
             }
             // Its effect material, not the mesh's own solid one, is all the game shows of it.
             const bool inItsOwn = !look.overlay.Any();
@@ -2782,6 +2782,8 @@ namespace MatchLedger::Ui::Detail {
             const auto lives = tracks.find(id);
             const FightPose::Track* ownTrack = died ? &fallen->second : lives != tracks.end() ? &lives->second : nullptr;
             const auto doings = died ? DoingsOfDead(s, *ownTrack) : DoingsOf(s, id);
+            const auto covered = died && ownTrack->fall->death == FightPose::Death::Covered ? ChampionAssets::ReadAbilityEffects(LookOf(KnownPlayer(s, ownTrack->fall->killer))) : nullptr;
+            const float coveredAt = covered ? static_cast<float>(ownTrack->fall->LandsAt()) : FLT_MAX;
             const auto relation = relationTo(player);
             // Their uses and shots at acting; where they stood, what hit them and what is on them at the clock.
             const auto lead = static_cast<float>(ActionsLead(s, id));
@@ -2881,14 +2883,14 @@ namespace MatchLedger::Ui::Detail {
 
             // A material over the whole of them in place of their own, in the version this viewer sees: an effect's on them, as
             // Mal'Damba's Slither, or an ability's while it fires, as Grohk's Ghost Walk.
-            const auto overlaidWith = [&](const ChampionAssets::OverlayMaterials& materials) {
+            const auto overlaidWith = [&](const ChampionAssets::OverlayMaterials& materials, float age) {
                 const std::string& material = materials.For(relation);
                 if (material.empty()) return;
                 if (mayLoad) ChampionAssets::RequestOverlay(material);
                 const auto overlay = ChampionAssets::ReadOverlay(material);
                 if (!overlay.known) return;
                 const bool drawable = overlay.look && !overlay.look->materials.empty() && overlay.look->materials[0].pixelShader >= 0;
-                const FightView::Overlay laid{drawable ? overlay.look : nullptr, overlay.glow, static_cast<float>(clock)};
+                const FightView::Overlay laid{drawable ? overlay.look : nullptr, overlay.glow, static_cast<float>(clock), age};
                 for (auto& actor : picture.actors)
                     if (actor.player == id && actor.stealth.look == FightView::StealthLook::None) actor.overlay = laid;
                 // Their own arms and weapon through their own eyes too.
@@ -2901,7 +2903,7 @@ namespace MatchLedger::Ui::Detail {
                 if (list.empty() || stream.empty()) continue;
                 const auto use = FightPose::LatestUse(doings, ability, acting);
                 if (!use) continue;
-                if (use->start <= acting && acting < use->end) overlaidWith(effects->overlays[ability]);
+                if (use->start <= acting && acting < use->end) overlaidWith(effects->overlays[ability], acting - use->start);
                 for (std::size_t each = 0; each < list.size(); ++each) {
                     const auto& effect = list[each];
                     if (effect.aimedReach > 0) {
@@ -2972,7 +2974,8 @@ namespace MatchLedger::Ui::Detail {
             };
             if (effects) {
                 placeWorn(effects->alive, died ? static_cast<float>(ownTrack->fall->killedAt) : UntilItGoes);
-                placeWorn(effects->always, UntilItGoes);
+                // A kill's own effect takes the place of these (ATgPawn::AttachDeathAnimationFX).
+                placeWorn(effects->always, covered ? coveredAt : UntilItGoes);
             }
 
             // What they play when hurt, never on whoever's view this is, as the game shows no player their own.
@@ -3057,7 +3060,7 @@ namespace MatchLedger::Ui::Detail {
             for (const StatusSpan& span : spans) {
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
                 const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, look);
-                if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.overlay);
+                if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.overlay, clock - span.start);
                 if (status.systems.empty()) continue;
                 const float since = clock - span.start;
                 for (std::size_t each = 0; each < status.systems.size(); ++each) {
@@ -3072,6 +3075,15 @@ namespace MatchLedger::Ui::Detail {
                     AddEffects(std::span(&system.placed, 1), placed ? *placed : guessedAt(system.socket), since, span.lasted, 1, seed, relation, picture.effects, &carrier, placed ? &origin->second : nullptr);
                 }
             }
+
+            // What their killer's weapon skin lays over them, over anything else.
+            if (!covered || shownAt < coveredAt) continue;
+            overlaidWith(covered->kill.overlay, shownAt - coveredAt);
+            const auto centre = effects->origins.find("fxorigin_cog");
+            const auto placed = centre != effects->origins.end() ? onSocket(centre->second) : std::nullopt;
+            const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(coveredAt * 1000) ^ 0x7000u;
+            if (mayLoad) Effects::Request(covered->kill.systems);
+            AddEffects(covered->kill.systems, placed ? *placed : guessedAt(ChampionAssets::Socket::Centre), shownAt - coveredAt, Effects::PlaysOut, 1, seed, relation, picture.effects, &carrier, placed ? &centre->second : nullptr);
         }
 
         FindLockedHeads(s, tracks, bodies, picture, clock);
