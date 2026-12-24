@@ -336,9 +336,15 @@ namespace MatchLedger::ChampionAssets {
         // What the shooter sees through their own eyes instead: the first-person model's tracer and muzzle flash with the
         // rest as above. Null when that model has neither.
         std::shared_ptr<const Effects::ShotEffects> ownEffects;
-        // Both, for a shot while the shooter's ultimate is in use, where the weapon's form swaps its groups then: Kinessa's
-        // Headhunter (TgDeviceForm_KinessaInhand: TracerBeamC and D, KinessaFireMode1_B, the _B impacts). Null for none.
-        std::shared_ptr<const Effects::ShotEffects> ultimateEffects, ownUltimateEffects;
+
+        // Both, for a shot while the shooter uses an ability that swaps the weapon's groups: Kinessa's Headhunter, Talus's
+        // Overcharge.
+        struct Swapped {
+            std::size_t ability = 0; // As ChampionMoves::AbilityChains.
+            std::shared_ptr<const Effects::ShotEffects> effects, ownEffects;
+        };
+
+        std::vector<Swapped> swapped; // The first whose ability is in use counts.
         // The talents that take the blast off its projectiles, by their devices, and what those show where they end then, for
         // everyone: Ash's Slug Shot. Null for none.
         std::vector<int> blastlessTalents;

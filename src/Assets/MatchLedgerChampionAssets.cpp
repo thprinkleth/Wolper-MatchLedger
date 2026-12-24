@@ -1360,8 +1360,13 @@ namespace MatchLedger::ChampionAssets {
             }
 
             static void RequestEffectsOf(const ShotStyle& mode, GameFiles::Priority priority) {
-                for (const auto& effects : {mode.effects, mode.ownEffects, mode.ultimateEffects, mode.ownUltimateEffects, mode.blastlessEffects})
-                    if (effects) Effects::Request(*effects, priority);
+                const auto request = [priority](std::initializer_list<const Effects::ShotEffects*> looks) {
+                    for (const auto* effects : looks)
+                        if (effects) Effects::Request(*effects, priority);
+                };
+                request({mode.effects.get(), mode.ownEffects.get(), mode.blastlessEffects.get()});
+                for (const auto& swapped : mode.swapped)
+                    request({swapped.effects.get(), swapped.ownEffects.get()});
                 for (const auto* rows : {&mode.moreRows, &mode.ownMoreRows})
                     for (const auto& row : *rows)
                         Effects::Request(row.systems, priority);

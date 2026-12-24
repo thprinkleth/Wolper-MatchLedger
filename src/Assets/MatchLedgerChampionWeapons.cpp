@@ -386,9 +386,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         float sizedAt = 0;
     };
 
-    // With `ultimate`, as Kinessa's form picks while her ultimate is in use: the tracer two letters on (C, D), the numbered
-    // flash's _B and the _B impacts.
-    ModeLook LookOfMode(const AssemblyEffects& weapon, const AssemblyEffects& projectile, bool flies, std::size_t modeIndex, bool firstPerson, ProjectileRows classRows, Laying weaponMarks, bool ultimate = false) {
+    // What a weapon's form or its actor picks in place of the usual groups.
+    struct Regrouped {
+        char tracer = 0;     // The tracer group of this letter, 0 for the usual one.
+        bool flashes = true; // Its Fire group for then has no flash.
+        // Kinessa's in her ultimate (TgDeviceForm_KinessaInhand): the tracer two letters on (C, D), the numbered flash's _B and
+        // the _B impacts.
+        bool headhunter = false;
+    };
+
+    ModeLook LookOfMode(const AssemblyEffects& weapon, const AssemblyEffects& projectile, bool flies, std::size_t modeIndex, bool firstPerson, ProjectileRows classRows, Laying weaponMarks, Regrouped by) {
         ModeLook look;
         auto effects = std::make_shared<Effects::ShotEffects>();
         // A projectile hands the radius of its explosion to what it shows where it hits, and to a bomb's burst, but not to its
@@ -402,7 +409,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         };
         const auto take = [&](const AssemblyEffects& from, Effects::Role role) -> const AssemblyEffects::Row* {
             const bool impact = role == Effects::Role::Impact || role == Effects::Role::Hit;
-            const bool plain = impact && ((classRows.plainImpacts && &from == &projectile) || (ultimate && &from == &weapon && from.plainImpacts.contains(role)));
+            const bool plain = impact && ((classRows.plainImpacts && &from == &projectile) || (by.headhunter && &from == &weapon && from.plainImpacts.contains(role)));
             const auto& rows = plain ? from.plainImpacts : from.roles;
             const auto found = rows.find(role);
             if (found == rows.end()) return nullptr;
@@ -433,9 +440,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         };
 
         const int mode = static_cast<int>(modeIndex);
-        const AssemblyEffects::Row* muzzle = takeWhole(weapon, Effects::Role::Muzzle, mode);
+        const AssemblyEffects::Row* muzzle = by.flashes ? takeWhole(weapon, Effects::Role::Muzzle, mode) : nullptr;
         const auto place = static_cast<char>((std::min)(modeIndex, std::size_t{8}));
-        const auto& numberedFlashes = ultimate ? weapon.ultimateFlashes : weapon.modeFlashes;
+        const auto& numberedFlashes = by.headhunter ? weapon.ultimateFlashes : weapon.modeFlashes;
         if (const auto numbered = numberedFlashes.find(static_cast<char>('1' + place)); !muzzle && firstPerson && numbered != numberedFlashes.end()) {
             muzzle = &numbered->second;
             effects->roles[static_cast<std::size_t>(Effects::Role::Muzzle)] = muzzle->systems;
@@ -470,8 +477,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             effects->roles[static_cast<std::size_t>(Effects::Role::Impact)] = burst;
             atRange.insert(atRange.end(), burst.begin(), burst.end());
         }
-        if (!flies && !tracer && !weapon.modeTracers.empty()) {
-            const auto letter = weapon.modeTracers.find(static_cast<char>((ultimate ? 'c' : 'a') + (std::min)(modeIndex, std::size_t{23})));
+        if (!flies && (!tracer || by.tracer) && !weapon.modeTracers.empty()) {
+            const auto letter = weapon.modeTracers.find(by.tracer ? by.tracer : static_cast<char>((by.headhunter ? 'c' : 'a') + (std::min)(modeIndex, std::size_t{23})));
             tracer = letter != weapon.modeTracers.end() ? &letter->second : &weapon.modeTracers.begin()->second;
             effects->roles[static_cast<std::size_t>(Effects::Role::Tracer)] = tracer->systems;
         }
@@ -500,7 +507,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (classRows.setOff) takeMarks(projectile, GenericGroup, Effects::Role::Detonated, AnyWay);
             effects->roles[static_cast<std::size_t>(Effects::Role::Shadow)] = std::move(classRows.shadow);
         } else {
-            takeMarks(weapon, ultimate ? PlainWallGroup : WallGroup, Effects::Role::Impact, weaponMarks);
+            takeMarks(weapon, by.headhunter ? PlainWallGroup : WallGroup, Effects::Role::Impact, weaponMarks);
         }
 
         const bool shows = !effects->marks.empty() || std::ranges::any_of(effects->roles, [](const auto& systems) { return !systems.empty(); });
@@ -693,7 +700,15 @@ namespace MatchLedger::ChampionAssets::Detail {
         const auto wornProjectile = [&](const Json& projectile) { return WornAssembly(call, IntOf(projectile, "ASM_ID"), skins); };
         const Json formRow = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(device, "DEVICE_FORM_CLASS_RES_ID"));
         const std::string formName = formRow.is_object() ? Lower(TextOf(formRow, "NAME")) : std::string();
-        const bool ultimateSwaps = formName.ends_with("tgdeviceform_kinessainhand");
+        // What is swapped while an ability runs, by its place in ChampionMoves::AbilityChains.
+        std::vector<std::pair<std::size_t, Regrouped>> swapped;
+        constexpr std::size_t FirstAbility = 1, Ultimate = 3;
+        if (formName.ends_with("tgdeviceform_kinessainhand")) swapped = {{Ultimate, {.headhunter = true}}};
+        // TgDeviceForm_DemonStim: Talus's Overcharge.
+        if (formName.ends_with("tgdeviceform_demoninhand")) swapped = {{FirstAbility, {.tracer = 'b', .flashes = false}}};
+        // TgWeaponMeshActor_LongbowInhand.PlayFireEffects: Sha Lin planted, and in his ultimate.
+        if (formName.ends_with("tgdeviceform_longbowinhand")) swapped = {{Ultimate, {.flashes = false}}, {FirstAbility, {.flashes = false}}};
+        const bool charges = formName.ends_with("tgdeviceform_atlasinhand");
         // Io's healing arrows: TgDeviceForm_DruidRMB.Fire draws this group of her bow's from the ally a shot heals back to
         // the bow's firing socket, until the heal lands.
         const bool healingArrows = formName.ends_with("tgdeviceform_druidrmb");
@@ -734,7 +749,10 @@ namespace MatchLedger::ChampionAssets::Detail {
                 const AssemblyEffects& ofProjectile = assembly ? projectileEffects[assembly] : AssemblyEffects{};
                 const bool slotted = slottedHitsOnly && !flies;
                 const AssemblyEffects weaponShown = slotted ? withSlottedHits(*weaponEffects) : *weaponEffects;
-                ModeLook look = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks);
+                // TgDeviceForm_AtlasInhand.Fire: a full charge draws a tracer of its own.
+                constexpr std::size_t FullCharge = 3;
+                const Regrouped usual{.tracer = charges && modeIndex == FullCharge ? 'b' : '\0'};
+                ModeLook look = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks, usual);
                 style.effects = std::move(look.effects);
                 style.sockets = std::move(look.sockets);
                 style.moreRows = std::move(look.moreRows);
@@ -749,19 +767,20 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!own.roles.contains(Effects::Role::Tracer))
                     for (const auto& [letter, row] : weaponShown.modeTracers)
                         own.modeTracers.try_emplace(letter, row);
-                look = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks);
+                look = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks, usual);
                 if (hasOwn) style.ownEffects = std::move(look.effects);
                 style.ownTracerSpeed = look.tracerFlies ? tracerSpeed() : 0;
                 style.ownSockets = std::move(look.sockets);
                 style.ownMoreRows = std::move(look.moreRows);
-                if (ultimateSwaps) {
-                    style.ultimateEffects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks, true).effects;
-                    if (hasOwn) style.ownUltimateEffects = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks, true).effects;
+                for (const auto& [ability, by] : swapped) {
+                    ShotStyle::Swapped looks{.ability = ability, .effects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks, by).effects};
+                    if (hasOwn) looks.ownEffects = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks, by).effects;
+                    style.swapped.push_back(std::move(looks));
                 }
                 if (!style.blastlessTalents.empty()) {
                     classRows.plainImpacts = true;
                     classRows.radius = 0;
-                    style.blastlessEffects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks).effects;
+                    style.blastlessEffects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks, usual).effects;
                 }
                 if (healingArrows && !flies) {
                     style.tracerFromHealed = true;

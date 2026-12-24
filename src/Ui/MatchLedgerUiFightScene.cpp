@@ -1720,10 +1720,13 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        bool UltimateRunsAt(const FightPose::Doings& doings, float at) {
-            constexpr std::size_t Ultimate = 3;
-            const auto use = FightPose::LatestUse(doings, Ultimate, at);
-            return use && at < use->end;
+        // What a weapon shows for a shot because of an ability its shooter was using, null for its usual groups.
+        const ChampionAssets::ShotStyle::Swapped* SwappedAt(const ChampionAssets::ShotStyle& style, const FightPose::Doings& doings, float at) {
+            const auto found = std::find_if(style.swapped.begin(), style.swapped.end(), [&](const ChampionAssets::ShotStyle::Swapped& each) {
+                const auto use = FightPose::LatestUse(doings, each.ability, at);
+                return use && at < use->end;
+            });
+            return found != style.swapped.end() ? &*found : nullptr;
         }
 
         // The look of the projectile the server spawned, where the device's script swapped the mode's own. Null where it didn't.
@@ -2026,9 +2029,10 @@ namespace MatchLedger::Ui::Detail {
                 const auto byPawn = [&onPawn](float at) { return (at >= onPawn[0].first && at < onPawn[0].second) || (at >= onPawn[1].first && at < onPawn[1].second); };
                 if (recent.empty() || !byPawn(recent.back().at)) PlaceFiringLoop(s, fight, tracks, all, clock, acting, from, *player, track, own, hands, ownWeaponHidden, relation, shooter, socketNow, result);
                 std::optional<FightPose::Doings> doings;
-                const auto ultimateAt = [&](float at) {
+                const auto swappedAt = [&](const ChampionAssets::ShotStyle& style, float at) -> const ChampionAssets::ShotStyle::Swapped* {
+                    if (style.swapped.empty()) return nullptr;
                     if (!doings) doings = DoingsOf(s, id);
-                    return UltimateRunsAt(*doings, at);
+                    return SwappedAt(style, *doings, at);
                 };
                 for (const auto& shot : recent) {
                     if (byPawn(shot.at)) continue;
@@ -2042,7 +2046,7 @@ namespace MatchLedger::Ui::Detail {
                     constexpr float InstantShows = 7.5f;
                     if (style.kind == ChampionAssets::ShotKind::Line && age > InstantShows) continue;
                     const Effects::ShotEffects* effects = own && style.ownEffects ? style.ownEffects.get() : style.effects.get();
-                    if (style.ultimateEffects && ultimateAt(static_cast<float>(firedAt + usualLead))) effects = own && style.ownUltimateEffects ? style.ownUltimateEffects.get() : style.ultimateEffects.get();
+                    if (const auto* swapped = swappedAt(style, static_cast<float>(firedAt + usualLead))) effects = own && swapped->ownEffects ? swapped->ownEffects.get() : swapped->effects.get();
                     const ChampionAssets::ShotSockets& sockets = own ? style.ownSockets : style.sockets;
                     const bool flashShows = !(own && ownWeaponHidden) && RoleShows(effects, Effects::Role::Muzzle, age);
                     Effects::Placement placed;
@@ -2238,9 +2242,9 @@ namespace MatchLedger::Ui::Detail {
                 MapHit hit{shot.at - lead};
                 hit.effects = style.effects;
                 hit.ownEffects = style.ownEffects;
-                if (style.ultimateEffects && UltimateRunsAt(DoingsOf(s, player.id), shot.at)) {
-                    hit.effects = style.ultimateEffects;
-                    hit.ownEffects = style.ownUltimateEffects;
+                if (const auto* swapped = style.swapped.empty() ? nullptr : SwappedAt(style, DoingsOf(s, player.id), shot.at)) {
+                    hit.effects = swapped->effects;
+                    hit.ownEffects = swapped->ownEffects;
                 }
                 if (!hit.ownEffects) hit.ownEffects = hit.effects;
                 if (!LeavesMarks(hit.effects) && !LeavesMarks(hit.ownEffects)) return;
