@@ -25,7 +25,7 @@ namespace MatchLedger::FightPose::Detail {
         if (shoots) hold(static_cast<int>(TreeSlot::Fire), tree.fire, WeaponSlot);
         if (reloads) hold(static_cast<int>(TreeSlot::Reload), tree.reload, WeaponSlot);
         for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
-            if (chains[ability].Any()) hold(static_cast<int>(TreeSlot::Alt) + ability, tree.abilities[ability], ChampionMoves::AbilityEquipSlotOf[ability]);
+            if (chains[ability].Any() || tree.abilities[ability].stands) hold(static_cast<int>(TreeSlot::Alt) + ability, tree.abilities[ability], ChampionMoves::AbilityEquipSlotOf[ability]);
         if (support.Any()) hold(static_cast<int>(TreeSlot::Support), tree.support, ChampionMoves::SupportEquipSlot);
         if (const auto [play, draws] = DrawFor(tree, doings); !draws.clips.empty()) hold(Draw, play, NoEquip);
         for (const auto& slot : deviceSlots)
@@ -138,8 +138,9 @@ namespace MatchLedger::FightPose::Detail {
             const Takeover& taker = taken[child];
             if (taker.at > clock || slots_[child].play->goesOnUnder) continue;
             const ChainClip& over = plays[taker.child];
+            const SlotPlay& by = *slots_[taker.child].play;
             const bool blendsIn = over.clip >= 0 && AtOnce(over.took, taker.at) && clock < over.took + over.blendIn;
-            plays[child].weight = blendsIn ? plays[child].WeightAt(taker.at) : 0;
+            plays[child].weight = blendsIn ? plays[child].WeightAt(taker.at) : by.stands ? plays[child].WeightAt(taker.at) * (1 - Blended(by.blendOver[child], clock - taker.at)) : 0;
         }
         return order;
     }

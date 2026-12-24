@@ -180,14 +180,15 @@ namespace MatchLedger::FightPose {
             if (upDown >= 0 && std::abs(tilt) > Slightest) pose.Add({upDown, 0, (std::min)(std::abs(tilt), 1.0f) * weight, -1, stance.aimCentre});
         }
 
-        // A posture whose stance transitioner swaps sides with the support device's shots rests on the other side after every
-        // other shot in a row, and goes back over the transitioner's blend once none came for its reset time.
-        void AddSecondStance(Pose& pose, const Clips& clips, const ChampionMoves::PostureStance& posture, const Doings& doings, float clock) {
+        // A posture whose stance transitioner swaps sides with the support device's plays rests on the other side from every
+        // other one in a row, whose clip begins with it, and goes back over the transitioner's blend once none came for its
+        // reset time.
+        void AddSecondStance(Pose& pose, const Clips& clips, const ChampionMoves::PostureStance& posture, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock) {
             constexpr float BlendBack = 0.3f;
-            const ShotRun run = ShotsInRow(doings, ChampionMoves::SupportEquipSlot, clock, posture.alternateReset);
+            const ShotRun run = SupportPlaysInRow(tree, doings, clock, posture.alternateReset);
             if (run.count % 2 == 0) return;
             const float weight = posture.alternateReset > 0 ? 1 - Eased(0, BlendBack, clock - run.last - posture.alternateReset) : 1;
-            if (weight > 0) AddLooped(pose, clips, posture.idleAlternate, clock, weight);
+            if (weight > 0) AddLooped(pose, clips, posture.idleAlternate, clock - run.last, weight);
         }
 
         // What joints that show the rounds left stand in: a full magazine's where nothing says, as after a reload.
@@ -264,11 +265,9 @@ namespace MatchLedger::FightPose {
             const float since = stands.breaks.choices.empty() || !HasEvents(doings) ? -FLT_MAX : IdleSince(hands, stands, doings, points, index, clock, static_cast<float>(lead), clock - toggle.since);
             AddLocomotion(pose, clips, stands, {}, since > -FLT_MAX ? StandingSince(clips, stands, doings, true, since, clock) : Standing{clock}, 0);
         }
-        if (!climbing && postured && posture->idleAlternate >= 0) AddSecondStance(pose, clips, *posture, doings, doingsClock);
+        if (!climbing && postured && posture->idleAlternate >= 0) AddSecondStance(pose, clips, *posture, moves.tree, doings, doingsClock);
         // The posture node is the tree's outermost: a stun blending in or out goes over everything else, at the end.
         const bool stunShows = helpless.share >= FaintestLayer || (Helpless(*now) && stance.stunned >= 0);
-        if (!stunShows) AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
-        if (const int change = toggle.on ? toggled.intro : toggle.snapped ? -1 : toggled.outro; change >= 0 && toggle.since < SecondsOf(clips, change)) pose.Add({change, toggle.since});
         const SlotNode node = SlotNodeOf(moves, stance, doings);
         SlotNode::Plays plays;
         using ChampionMoves::TreeSlot;
@@ -309,6 +308,15 @@ namespace MatchLedger::FightPose {
         };
 
         const auto order = settle(node, moves, plays);
+        // What a posture's own stance plays shows only in it, and under the clip into it: the first swing of Makoa's anchor
+        // is over before he has raised it.
+        if (moves.tree.support.postured) {
+            ChainClip& play = playOf(plays, TreeSlot::Support);
+            if (postured) play.AddTo(pose);
+            play.weight = 0;
+        }
+        if (!stunShows) AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
+        if (const int change = toggle.on ? toggled.intro : toggle.snapped ? -1 : toggled.outro; change >= 0 && toggle.since < SecondsOf(clips, change)) pose.Add({change, toggle.since});
         const Falls falls = FallsUntil(points, index, clock, 0, {doings.flash, doings.slot, moves.tree.haltingDashes});
         // A moment on the doings' clock as the falls have it.
         const auto shownFrom = [&](float moment) { return moment - static_cast<float>(lead); };
@@ -376,9 +384,10 @@ namespace MatchLedger::FightPose {
             const bool ofToggledBranch = slot == TreeSlot::Fire ? firedToggled : toggle.on && (slot == TreeSlot::Idle || slot == TreeSlot::Reload);
             return ofToggledBranch ? HandGates::Toggled(slot) : HandGates::Bit(slot);
         };
-        // Nodes of the idle slot's toggled branch hold them still while the toggle is on, as Imani's charged flame stills the jump.
+        // Nodes of the idle slot's toggled branch hold them still while the toggle is on, as Imani's charged flame stills the
+        // jump, and those of a posture's own stance while it lasts.
         const auto stilledBy = [&](unsigned slots) {
-            if (toggle.on && slots & HandGates::ToggledIdle) return 1.0f;
+            if ((toggle.on && slots & HandGates::ToggledIdle) || (postured && slots & HandGates::Postured)) return 1.0f;
             float still = 0;
             for (int slot = 1; slot < SlotNode::Children; ++slot)
                 if (slots & bitOf(static_cast<TreeSlot>(slot))) still += shares[slot];
@@ -487,6 +496,7 @@ namespace MatchLedger::FightPose {
                 if (draw.clip >= 0) {
                     const float seconds = draw.left - draw.began, ends = goesUntil(TreeSlot::Retrieve, draw.began, draw.left);
                     plays.push_back({draw.clip, draw.began, SecondsOf(clips, draw.clip) / seconds, ends, seconds, false, ends});
+                    if (const float from = (std::min)(draw.began + tree.drawnFrom.second, ends); draw.shot >= 0) plays.push_back({draw.shot, draw.began, 1, from, SecondsOf(clips, draw.shot), false, from});
                 }
             }
             for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
@@ -496,7 +506,6 @@ namespace MatchLedger::FightPose {
                 const Use& use = played->use;
                 const auto& slot = tree.abilities[static_cast<std::size_t>(ability)];
                 const Pace pace = PaceOf(doings, static_cast<std::uint8_t>(ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability)]), slot, played->started);
-                    if (const float from = (std::min)(draw.began + tree.drawnFrom.second, ends); draw.shot >= 0) plays.push_back({draw.shot, draw.began, 1, from, SecondsOf(clips, draw.shot), false, from});
                 const float lead = chain.start >= 0 ? pace.LengthOf(clips, chain.start) : 0;
                 // The lead-in plays out after a use that was over at once, as a punch's, unless a way out takes over.
                 const float leadEnds = chain.end >= 0 ? (std::min)(use.start + lead, use.end) : use.start + lead;

@@ -349,6 +349,10 @@ namespace MatchLedger::ChampionMoves {
         unsigned holds = 0;
         // Only joints with a node of their own have it (TreeSlots::splits).
         bool splitOnly = false;
+        // It holds what the idle slot does, so its start ends another's play, as Makoa's ultimate his shot's.
+        bool stands = false;
+        // First person: only the stance a posture has of its own holds it, as the swings of Makoa's ultimate.
+        bool postured = false;
     };
 
     // What must hold for one of a reload's clips, as the nodes above it pick their children, -1 where none of them asks.
@@ -418,6 +422,8 @@ namespace MatchLedger::ChampionMoves {
 
         // A node of the idle slot's toggled branch: Imani's charged flame stills her jump.
         static constexpr unsigned ToggledIdle = 1u << 16;
+        // One of the stance a posture has of its own, as Makoa's ultimate.
+        static constexpr unsigned Postured = 1u;
     };
 
     // One of the gates over the first-person jump additive, innermost first: the slots it names, and the jump its other
@@ -767,15 +773,15 @@ namespace MatchLedger::ChampionMoves {
         float flyingBlend = 0;
         ReloadNames reload;
         ReloadNames draw;                   // First person only.
+        // What a weapon just made blends out of as it is drawn, and over how long, as its tree was saved in the middle of
+        // that: Makoa's cannon comes up out of a swing of his ultimate's anchor. First person only.
+        std::pair<std::string, float> drawnFrom;
         std::vector<OwnDrawNames> ownDraws; // First person only.
         ToggleNames toggled;
         // What the shot of a weapon charged by holding plays by how far the charge got (TgAnimBlendByPercent): each clip
         // with its share of a full charge, in the node's order. The same for the support device, as Imani's fire stance.
         std::vector<std::pair<float, std::string>> fireByCharge, supportByCharge;
         // What the support device's plays in a row show where its slot steps through stances (Koga's claws strike 01, 02,
-        // What a weapon just made blends out of as it is drawn, and over how long, as its tree was saved in the middle of
-        // that: Makoa's cannon comes up out of a swing of his ultimate's anchor. First person only.
-        std::pair<std::string, float> drawnFrom;
         // 03, then 01 again), each within supportStanceReset seconds of the one before. Empty for a slot that doesn't.
         std::vector<std::string> supportStances;
         float supportStanceReset = 0;
@@ -973,13 +979,13 @@ namespace MatchLedger::ChampionMoves {
         // First person: what raises the weapon as the hands come back into view.
         SlotPlay draw;
         Reload draws;
+        std::pair<int, float> drawnFrom{-1, 0.0f}; // As TreeSlots's.
         std::vector<OwnDraw> ownDraws;
         Toggled toggled;
         SlotPlay support;
         std::vector<std::pair<float, int>> fireByCharge, supportByCharge; // As TreeSlots's.
         std::vector<int> supportStances;                                  // As TreeSlots's.
         float supportStanceReset = 0;
-        std::pair<int, float> drawnFrom{-1, 0.0f}; // As TreeSlots's.
         // The seconds a full charge of the held weapon and of the support device take (property 1757 over the rate, 1758),
         // 0 for one that isn't charged. The model's loader fills them in.
         float chargeSeconds = 0, supportChargeSeconds = 0;

@@ -655,7 +655,7 @@ namespace MatchLedger::FightPose {
         }
 
         namespace {
-            // A device's events of a kind one after another up to a moment, as ShotsInRow counts its shots.
+            // A device's events of a kind one after another up to a moment.
             template<typename Counts>
             ShotRun InRow(const Doings& doings, std::uint8_t equip, float clock, float reset, Counts counts) {
                 constexpr float LookBack = 30;
@@ -696,8 +696,9 @@ namespace MatchLedger::FightPose {
             }
         } // namespace
 
-        ShotRun ShotsInRow(const Doings& doings, std::uint8_t equip, float clock, float reset) {
-            return InRow(doings, equip, clock, reset, IsFire);
+        ShotRun SupportPlaysInRow(const ChampionMoves::TreePlays& tree, const Doings& doings, float clock, float reset) {
+            constexpr auto Equip = ChampionMoves::SupportEquipSlot;
+            return SupportOnShots(tree) ? InRow(doings, Equip, clock, reset, IsFire) : StartsInRow(doings, Equip, clock, reset);
         }
 
         // What a weapon fired by holding plays in the mode shot in, when the tree picks by mode: its chain runs from the burst's
@@ -1195,15 +1196,15 @@ namespace MatchLedger::FightPose {
             const auto used = SupportUseOf(doings, ChampionMoves::SupportEquipSlot, clock);
             if (!used) return {};
             ChampionMoves::SlotPlay play = tree.read ? tree.support : UnreadAbilityPlay;
-            const bool onShots = !tree.read || play.startsOnFire;
-            const float start = onShots ? used->lastFire : play.replays ? used->latestStart : used->start;
+            const float start = SupportOnShots(tree) ? used->lastFire : play.replays ? used->latestStart : used->start;
             if (start < 0) return {};
             ChampionMoves::AbilityClips shot = support;
-            if (support.Alternates() && ShotsInRow(doings, ChampionMoves::SupportEquipSlot, used->lastFire, support.alternateReset).count % 2 == 1) shot = support.Alternated();
+            // A play shows the stance it finds and moves on to the next: Makoa's anchor swings from the right, then the left.
+            if (support.Alternates() && SupportPlaysInRow(tree, doings, start, support.alternateReset).count % 2 == 0) shot = support.Alternated();
             if (const int charged = ChargedClip(tree.supportByCharge, tree.supportChargeSeconds, doings, ChampionMoves::SupportEquipSlot, used->lastFire); charged >= 0) shot = {charged};
             const auto& stances = tree.supportStances;
             const float reset = stances.empty() ? 0 : tree.supportStanceReset;
-            const ShotRun row = onShots ? ShotsInRow(doings, ChampionMoves::SupportEquipSlot, start, reset) : StartsInRow(doings, ChampionMoves::SupportEquipSlot, start, reset);
+            const ShotRun row = SupportPlaysInRow(tree, doings, start, reset);
             const auto stanceOf = [&stances](int nth) { return stances[static_cast<std::size_t>(nth) % stances.size()]; };
             int before = shot.start;
             if (!stances.empty()) {

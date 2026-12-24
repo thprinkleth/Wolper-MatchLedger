@@ -484,14 +484,20 @@ namespace MatchLedger::FightPose::Detail {
     // while it is in use.
     const ShotRecord* LatestAbilityShot(const Doings& doings, int ability, const Use& use, float clock, std::uint8_t gunEquip);
     std::size_t ModeAt(const Doings& doings, float clock);
-    // A device's shots one after another up to a moment, each within `reset` seconds of the next (any time apart for 0): how
-    // many, the newest's time and the time of the one before it. A synchronized stance transitioner changes stance on each.
+    // A device's shots or starts one after another up to a moment, each within `reset` seconds of the next (any time apart
+    // for 0): how many, the newest's time and the time of the one before it. A synchronized stance transitioner changes
+    // stance on each.
     struct ShotRun {
         int count = 0;
         float last = -FLT_MAX, previous = -FLT_MAX;
     };
 
-    ShotRun ShotsInRow(const Doings& doings, std::uint8_t equip, float clock, float reset);
+    // Whether the support slot plays on the device's shots and not on its starts.
+    inline bool SupportOnShots(const ChampionMoves::TreePlays& tree) {
+        return !tree.read || tree.support.startsOnFire;
+    }
+
+    ShotRun SupportPlaysInRow(const ChampionMoves::TreePlays& tree, const Doings& doings, float clock, float reset);
     std::optional<ChainClip> FireByMode(const Clips& clips, const std::vector<ChampionMoves::AbilityClips>& modes, const ChampionMoves::TreePlays& tree, const Doings& doings, const Burst& burst, float clock);
     std::optional<Use> RecordedUse(const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     // The equip slot whose play of the tree an event is of: its device's own, but for a press that sets off a bomb

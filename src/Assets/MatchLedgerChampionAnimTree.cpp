@@ -2107,6 +2107,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         play.untilClipEnds = FlagIn(Field(params, "bblendoutonanimend"), play.untilClipEnds);
         play.startsOnFire = !FlagIn(Field(params, "bblendinonstartfire"), true) && FlagIn(Field(params, "bblendinonfire"), false);
         play.rateScale = NumberIn(Field(params, "fautoscaledplayratemultiplier"), play.rateScale);
+        const auto children = ChildrenOf(file, node);
+        play.stands = slot < children.size() && children[slot].index >= 0 && children[slot].index == children.front().index;
         return play;
     }
 
@@ -2226,7 +2228,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (reader.FindNode(slots[slot].index, "tganimnodeaimoffset") >= 0) gates.leads |= off;
             // A name stands for the slot with the toggles off under a toggle's switched-off branches, with them on under its
             // switched-on ones, and for both outside any toggle. The idle slot plays whenever no other does, so there a name
-            // stands for the toggled stance only under a switched-on branch.
+            // stands for the toggled stance only under a switched-on branch, and for a posture's own under one but the
+            // default's. What another slot plays in such a posture is that posture's.
             const bool idleSlot = slot == static_cast<std::size_t>(TreeSlot::Idle);
             struct Reached {
                 int node = -1;
@@ -2242,10 +2245,14 @@ namespace MatchLedger::ChampionAssets::Detail {
                 under.pop_back();
                 const auto* node = file.At(at.node);
                 if (!node || !walked.insert(at).second) continue;
-                if (const std::string name = file.NameIn(Field(node->properties, "nodename")); !name.empty() && name != "none") slotsNamed[name] |= idleSlot && !at.switchedOn ? at.bits & off : at.bits;
-                const bool toggles = node->className == "tganimnodetogglewithtransition";
+                if (const std::string name = file.NameIn(Field(node->properties, "nodename")); !name.empty() && name != "none" && (!idleSlot || at.switchedOn)) slotsNamed[name] |= at.bits;
+                const bool toggles = node->className == "tganimnodetogglewithtransition", postures = node->className == "tganimblendbyposture";
                 for (const auto& child : ChildrenOf(file, node)) {
                     if (child.index < 0) continue;
+                    if (postures && child.name != "default") {
+                        if (idleSlot) under.push_back({child.index, HandGates::Postured, true});
+                        continue;
+                    }
                     const bool intoOn = toggles && (child.name == "active" || child.name == "inactivetoactive");
                     const unsigned bits = !toggles ? at.bits : at.bits & (intoOn ? on : off);
                     if (bits) under.push_back({child.index, bits, at.switchedOn || intoOn});
@@ -2717,10 +2724,20 @@ namespace MatchLedger::ChampionAssets::Detail {
                 const auto has = [&](int node) { return childAt(node, slot) >= 0; };
                 return std::ranges::any_of(nodes, [&](int node) { return isSplit(node) && has(node); }) && std::ranges::none_of(nodes, [&](int node) { return !isSplit(node) && has(node) && BranchHolds(file, main, node); });
             };
+            const auto inPosture = [&](int node) {
+                const auto postures = file.Inside(found->index, "tganimblendbyposture");
+                return std::ranges::any_of(postures, [&](int posture) {
+                    const auto stances = ChildrenOf(file, file.At(posture));
+                    const auto holds = [&](const TreeChild& stance) { return BranchHolds(file, stance.index, node); };
+                    const auto isDefault = [](const TreeChild& stance) { return stance.name == "default"; };
+                    return std::ranges::any_of(stances, holds) && std::ranges::none_of(stances | std::views::filter(isDefault), holds);
+                });
+            };
             const auto playOf = [&](int holder, std::size_t slot) {
                 ChampionMoves::SlotPlay play = ReadSlotPlay(file, holder, slot);
                 const int own = childAt(holder, slot);
                 if (reader.GivesWayToFall(own)) play.untilClipEnds = true;
+                play.postured = main >= 0 && holder != main && inPosture(holder);
                 for (std::size_t each = 0; each < nodes.size(); ++each) {
                     if (childAt(nodes[each], slot) >= 0 && !isSplit(nodes[each])) play.nodes |= 1u << each;
                     if (own < 0 || nodes[each] == holder || !BranchHolds(file, own, nodes[each])) continue;
