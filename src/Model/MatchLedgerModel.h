@@ -474,7 +474,8 @@ namespace MatchLedger {
         std::uint8_t stealth = 0;
         std::uint8_t stun = 0;
         std::uint8_t mount = 0;
-        std::uint32_t flags = 0; // Within StatePawnFlags.
+        std::uint32_t flags = 0;      // Within StatePawnFlags.
+        std::uint32_t conditions = 0; // PlayerStateRecord's.
         std::array<std::int32_t, EmoteSlots> emotes{};
     };
 
@@ -567,6 +568,9 @@ namespace MatchLedger {
         void AddRecoil(int player, RecoilRecord kick);
         void AddPellets(int player, PelletRecord volley);
         void AddAim(int player, AimRecord aim);
+        void AddOwnCamera(OwnCameraRecord view);
+        void AddOwnAction(OwnActionRecord action);
+        void AddIdleMove(int player, IdleMoveRecord move);
 
         bool PawnReadDue(int player);
         bool InfoReadDue(int player);

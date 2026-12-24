@@ -476,6 +476,13 @@ namespace MatchLedger::Ui::Detail {
     int WeaponAt(std::span<const ShotRecord> shots, float clock);
     void RequestHudArt(const Snapshot& s, double moment);
     void PreloadMatch(const Snapshot& s, const Fight& fight, const Position& eye, double clock, bool models);
+    // The recording player's own camera, shakes and scope and all, where the recording has it with a player's pawn.
+    struct RecordedView {
+        FightView::Camera camera;
+        int target = 0; // Whose pawn it goes with, their own unless they are dead.
+        bool outsideEyes = false;
+    };
+    std::optional<RecordedView> RecordedViewAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock);
     std::optional<FightView::Camera> OwnEyesCamera(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock);
     FightPicture TakePicture(const Snapshot& s, const Fight& fight, BarFades& fades, const FightView::Camera& camera, double clock, int watching, bool mayLoad, int sideOf = 0, float handsLowered = 0);
     void TakeFightPicture(const Snapshot& s, const Fight& fight);

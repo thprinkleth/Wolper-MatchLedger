@@ -293,6 +293,49 @@ namespace MatchLedger {
 
     static_assert(sizeof(AimRecord) == 8);
 
+    enum OwnCameraFlag : std::uint8_t {
+        OwnCameraOutside = 1,  // Behind the pawn it goes with instead of in its eyes.
+        OwnCameraWholeTurn = 2 // The turn is all there is, as no aim was kept beside it.
+    };
+
+    // What the recording player's own camera showed. It goes straight from one record to the next, so only the pictures where it
+    // changed its way are kept (CameraPath).
+    struct OwnCameraRecord {
+        static constexpr float StepsPerUnit = 4;
+        static constexpr float StepsPerDegree = 256;
+
+        float at;
+        std::int32_t x; // In StepsPerUnit.
+        std::int32_t y;
+        std::int32_t z;
+        std::int16_t yaw; // How far recoil and shake turned it off the recorded aim, in AimUnitsPerTurn.
+        std::int16_t pitch;
+        std::int16_t roll;
+        std::uint16_t fieldOfView; // Across, in StepsPerDegree.
+        std::uint8_t target;       // The slot of the player whose pawn it goes with, NoStreamPlayer for anything else.
+        std::uint8_t flags;
+        std::uint16_t frames; // Pictures the game drew since the last record with a number here. About one a second has one, the rest 0.
+    };
+
+    enum class OwnActionKind : std::uint8_t {
+        Press = 1, // Asked the server for a fire, ahead of a build-up.
+        Start = 2, // A fire loop began.
+        Stop = 3,
+        Reload = 4
+    };
+
+    // What the recording player's own game did at once, whose word from the server comes back later in the flash ring.
+    struct OwnActionRecord {
+        float at;
+        float seconds;     // How long a reload takes, 0 for the rest.
+        std::uint8_t slot; // Equip slot.
+        OwnActionKind kind;
+        std::uint8_t mode; // Fire mode.
+        std::uint8_t reserved;
+    };
+
+    static_assert(sizeof(OwnCameraRecord) == 28 && sizeof(OwnActionRecord) == 12);
+
     struct VitalsRecord {
         float at;
         std::uint16_t health;
@@ -332,6 +375,41 @@ namespace MatchLedger {
     constexpr std::uint32_t StatePawnFlags = 0x1fff;
     constexpr std::uint32_t StateInfoFlags = ~StatePawnFlags;
 
+    // What TgPawn says of itself beside the flags, each what the player's own camera shows by.
+    enum StateCondition : std::uint32_t {
+        ConditionDazed = 1u << 0,
+        ConditionMarked = 1u << 1,
+        ConditionBleeding = 1u << 2,
+        ConditionOnFire = 1u << 3,
+        ConditionRooted = 1u << 4,
+        ConditionKnockedBack = 1u << 5,
+        ConditionPoisoned = 1u << 6,
+        ConditionSlowed = 1u << 7,
+        ConditionFrozen = 1u << 8,
+        ConditionImmune = 1u << 9, // To crowd control.
+        ConditionCrippled = 1u << 10,
+        ConditionThrownByOwn = 1u << 11, // Knocked back by themselves.
+        ConditionSilenced = 1u << 12,
+        ConditionDisarmed = 1u << 13,
+        ConditionBlinded = 1u << 14,
+        ConditionsKept = 1u << 31 // Older recordings have none of these.
+    };
+
+    // Bits 24-27 of the conditions, ETG_DEATH_REASON.
+    constexpr int ConditionDeathShift = 24;
+    constexpr std::uint32_t ConditionDeathMask = 0xf;
+
+    enum class DeathReason : std::uint8_t {
+        Normal = 0,
+        Despawn = 1,
+        DeployLimit = 2,
+        Reconnect = 3,
+        Frozen = 4,   // Shattered in ice.
+        Executed = 5, // By Lex's ultimate.
+        Eaten = 6,    // By Moji's.
+        Devoured = 7  // By Yagorath's.
+    };
+
     // respawnAt and ultReadyAt are recording-clock timestamps, 0 when inactive.
     struct PlayerStateRecord {
         float at;
@@ -346,6 +424,7 @@ namespace MatchLedger {
         std::uint32_t flags;
         float respawnAt;
         float ultReadyAt;
+        std::uint32_t conditions;
     };
 
     // r_bUltimateIsReady stays set after the first respawn regardless of charge, so prefer charge when recorded.
@@ -749,6 +828,16 @@ namespace MatchLedger {
         std::int32_t items[EmoteSlots];
     };
 
+    // What the game broke a player's idle with, at random (TgAnimNodeFidget). None where the idle goes on again.
+    struct IdleMoveRecord {
+        static constexpr std::uint8_t None = 0xff;
+
+        float at;
+        std::uint8_t move; // Counted as the tree's children are.
+        std::uint8_t firstPerson;
+        std::uint8_t reserved[2];
+    };
+
     // Wwise audio call log. source numbers the game emitter within the match.
     enum class SoundKind : std::uint8_t {
         Post = 1,       // id = Wwise event hash, value = playing ID.
@@ -797,8 +886,9 @@ namespace MatchLedger {
         return found != sides.end() && found->sound == sound ? std::to_address(found) : nullptr;
     }
 
-    static_assert(sizeof(ListIndexRecord) == 12 && sizeof(VitalsRecord) == 16 && sizeof(PlayerStateRecord) == 28 && sizeof(AbilityRecord) == 28 && sizeof(FlashRecord) == 16 && sizeof(CombatRecord) == 32 && sizeof(EffectRecord) == 20 && sizeof(ScoresRecord) == 124 && sizeof(LoadoutRecord) == 76 && sizeof(MeterRecord) == 28 && sizeof(MarksRecord) == 52 && sizeof(SightRecord) == 12 &&
-                  sizeof(DeployableRecord) == 40 && sizeof(TeamObjectiveRecord) == 24 && sizeof(CapturePointRecord) == 8 && sizeof(ObjectiveRecord) == 188 && sizeof(ProjectileRecord) == 72 && sizeof(KillRecord) == 12 && sizeof(NoteRecord) == 24 && sizeof(EmotesRecord) == 20 && sizeof(SoundRecord) == 32 && sizeof(SoundSideRecord) == 16 && sizeof(MeshPlace) == 24 && sizeof(PieceRecord) == 68);
+    static_assert(sizeof(ListIndexRecord) == 12 && sizeof(VitalsRecord) == 16 && sizeof(PlayerStateRecord) == 32 && sizeof(AbilityRecord) == 28 && sizeof(FlashRecord) == 16 && sizeof(CombatRecord) == 32 && sizeof(EffectRecord) == 20 && sizeof(ScoresRecord) == 124 && sizeof(LoadoutRecord) == 76 && sizeof(MeterRecord) == 28 && sizeof(MarksRecord) == 52 && sizeof(SightRecord) == 12 &&
+                  sizeof(DeployableRecord) == 40 && sizeof(TeamObjectiveRecord) == 24 && sizeof(CapturePointRecord) == 8 && sizeof(ObjectiveRecord) == 188 && sizeof(ProjectileRecord) == 72 && sizeof(KillRecord) == 12 && sizeof(NoteRecord) == 24 && sizeof(EmotesRecord) == 20 && sizeof(SoundRecord) == 32 && sizeof(SoundSideRecord) == 16 && sizeof(MeshPlace) == 24 && sizeof(PieceRecord) == 68 &&
+                  sizeof(IdleMoveRecord) == 8);
 
     // Equip slots with dedicated ability streams: ultimate, Q, F, alt-fire, five cards, and talent.
     constexpr std::array<std::uint8_t, 10> AbilityEquipSlots = {2, 3, 4, 16, 5, 19, 20, 21, 22, 26};
@@ -840,7 +930,10 @@ namespace MatchLedger {
         Aims = 35,
         Pellets = 36,
         Sight = 37,
-        BombBags = 38
+        BombBags = 38,
+        OwnCamera = 39,
+        OwnActions = 40,
+        IdleMoves = 41
     };
 
     static_assert(static_cast<std::size_t>(StreamKind::FirstAbility) + AbilityEquipSlots.size() <= static_cast<std::size_t>(StreamKind::DeployableIndex));
@@ -870,6 +963,7 @@ namespace MatchLedger {
         Stream<AimRecord> aims;
         Stream<PelletRecord> pellets;
         Stream<SightRecord> sight;
+        Stream<IdleMoveRecord> idleMoves;
     };
 
     class Streams {
@@ -893,6 +987,8 @@ namespace MatchLedger {
             visit(StreamKind::SoundSides, std::size_t{0}, soundSides_);
             visit(StreamKind::Pieces, std::size_t{0}, pieces_);
             visit(StreamKind::BombBags, std::size_t{0}, bombBags_);
+            visit(StreamKind::OwnCamera, std::size_t{0}, ownCamera_);
+            visit(StreamKind::OwnActions, std::size_t{0}, ownActions_);
         }
 
         static constexpr bool ForOnePlayer(StreamKind kind) {
@@ -909,6 +1005,8 @@ namespace MatchLedger {
                 case StreamKind::SoundSides:
                 case StreamKind::Pieces:
                 case StreamKind::BombBags:
+                case StreamKind::OwnCamera:
+                case StreamKind::OwnActions:
                     return false;
                 default:
                     return true;
@@ -1161,6 +1259,22 @@ namespace MatchLedger {
             return bombBags_;
         }
 
+        Stream<OwnCameraRecord>& OwnCamera() {
+            return ownCamera_;
+        }
+
+        const Stream<OwnCameraRecord>& OwnCamera() const {
+            return ownCamera_;
+        }
+
+        Stream<OwnActionRecord>& OwnActions() {
+            return ownActions_;
+        }
+
+        const Stream<OwnActionRecord>& OwnActions() const {
+            return ownActions_;
+        }
+
     private:
         template<class Record>
         static std::size_t RoomBytes(const Stream<Record>&, std::size_t count) {
@@ -1190,6 +1304,7 @@ namespace MatchLedger {
             visit(StreamKind::Aims, slot, player.aims);
             visit(StreamKind::Pellets, slot, player.pellets);
             visit(StreamKind::Sight, slot, player.sight);
+            visit(StreamKind::IdleMoves, slot, player.idleMoves);
         }
 
         void OpenPlayer(std::size_t slot) {
@@ -1226,6 +1341,8 @@ namespace MatchLedger {
         Stream<SoundSideRecord> soundSides_;
         Stream<PieceRecord> pieces_;
         Stream<BombBagRecord> bombBags_;
+        Stream<OwnCameraRecord> ownCamera_;
+        Stream<OwnActionRecord> ownActions_;
         std::array<int, StreamPlayers> playerIds_{};
         std::atomic<std::size_t> slotCount_{0};
         StreamMemory memory_;

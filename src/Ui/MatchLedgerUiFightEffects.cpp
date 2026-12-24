@@ -459,12 +459,17 @@ namespace MatchLedger::Ui::Detail {
         const ScopeView scope = ScopeAt(s, player, acting, false);
         // Only places in front of the eyes are kept.
         return KeptSocket({seen.get(), track->second.points.data(), static_cast<float>(moment), scope.fieldOfView * scope.share, socket}, keep && !behindEyes, [&]() -> std::optional<Position> {
-            auto eyes = EyesAt(tracks, player, moment);
-            if (!eyes) return std::nullopt;
-            eyes->at.z += WhileFiringAt(s, player, acting, false).eyeShift;
-            TrailPawn(s, player, track->second, moment, *eyes);
-            auto camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
-            camera.fieldOfView = scope.Narrowed(camera.fieldOfView);
+            FightView::Camera camera;
+            if (const auto recorded = RecordedViewAt(s, tracks, player, moment); recorded && recorded->target == player.id && !recorded->outsideEyes) {
+                camera = recorded->camera;
+            } else {
+                auto eyes = EyesAt(tracks, player, moment);
+                if (!eyes) return std::nullopt;
+                eyes->at.z += WhileFiringAt(s, player, acting, false).eyeShift;
+                TrailPawn(s, player, track->second, moment, *eyes);
+                camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
+                camera.fieldOfView = scope.Narrowed(camera.fieldOfView);
+            }
             const auto doings = HandDoingsOf(s, player.id, acting);
             auto pose = FightPose::ChooseHands(*seen, track->second, doings, moment, lead);
             if (!pose.count) return std::nullopt;

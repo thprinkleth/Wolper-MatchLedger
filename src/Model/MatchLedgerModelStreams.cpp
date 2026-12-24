@@ -548,6 +548,7 @@ namespace MatchLedger {
         state.stun = r.stun;
         state.mount = r.mount;
         state.flags = (state.flags & StateInfoFlags) | (r.flags & StatePawnFlags);
+        state.conditions = r.conditions;
         if (!std::memcmp(&state, &recorded.state, sizeof(state))) return;
 
         recorded.state = state;
@@ -701,6 +702,23 @@ namespace MatchLedger {
         const auto written = aims.View();
         aim.at = (std::max)(Finite(aim.at), written.empty() ? 0.0f : written.back().at);
         if (written.empty() || written.back().yaw != aim.yaw || written.back().pitch != aim.pitch || written.back().at < aim.at) aims.Push(aim);
+    }
+
+    void Model::AddOwnCamera(OwnCameraRecord view) {
+        // Finer times than this only make the file longer.
+        constexpr float StepsPerSecond = 1024;
+        view.at = std::round(view.at * StepsPerSecond) / StepsPerSecond;
+        if (data_.active) PushMonotonic(streams_->OwnCamera(), view);
+    }
+
+    void Model::AddOwnAction(OwnActionRecord action) {
+        if (data_.active) PushMonotonic(streams_->OwnActions(), action);
+    }
+
+    void Model::AddIdleMove(int player, IdleMoveRecord move) {
+        if (!data_.active) return;
+        const int slot = streams_->SlotOf(player);
+        if (slot >= 0) PushMonotonic(streams_->Of(slot).idleMoves, move);
     }
 
     void Model::FileNewShots() {

@@ -164,6 +164,7 @@ wolper_add_product(
     EXTRA_SOURCES
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Capture/MatchLedgerFireModes.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Capture/MatchLedgerGameReads.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Capture/MatchLedgerOwnCapture.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerMapScript.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerObjectiveMap.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerQuality.cpp"

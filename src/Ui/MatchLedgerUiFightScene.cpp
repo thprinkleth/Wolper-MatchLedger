@@ -29,6 +29,7 @@
 #include "FightView/MatchLedgerFightPayload.h"
 #include "FightView/MatchLedgerMapEffects.h"
 #include "FightView/MatchLedgerShotFlight.h"
+#include "Model/MatchLedgerCameraPath.h"
 #include "Model/MatchLedgerPlayOfTheGame.h"
 #include "Product/MatchLedgerQuality.h"
 #include "Product/MatchLedgerRuntime.h"
@@ -3185,7 +3186,7 @@ namespace MatchLedger::Ui::Detail {
             float flash = 0, desaturation = 0;
         };
 
-        DeathView DeathViewAt(const Snapshot& s, const Player& player, const std::map<int, FightWalker>& walkers, double clock) {
+        DeathView DeathViewAt(const Snapshot& s, const Player& player, const std::map<int, FightWalker>& walkers, double clock, const std::optional<RecordedView>& recorded) {
             constexpr double FlashWhole = 0.1, FlashGone = 0.35, LeavesEyes = 0.1, OnKiller = 5, Greying = 0.1;
             constexpr float Desaturation = 0.65f;
             DeathView view;
@@ -3194,6 +3195,11 @@ namespace MatchLedger::Ui::Detail {
             const double since = clock - ended->end;
             view.flash = static_cast<float>(std::clamp((FlashGone - since) / (FlashGone - FlashWhole), 0.0, 1.0));
             view.desaturation = Desaturation * static_cast<float>(std::clamp(since / Greying, 0.0, 1.0));
+            if (recorded) {
+                view.target = recorded->target == player.id ? 0 : recorded->target;
+                view.killer = view.target == ended->killer;
+                return view;
+            }
             if (since < LeavesEyes) return view;
             if (since < OnKiller && ended->killer != player.id && walkers.contains(ended->killer)) {
                 view.target = ended->killer;
@@ -3477,7 +3483,28 @@ namespace MatchLedger::Ui::Detail {
         eyes.at.z += behind.z;
     }
 
+    std::optional<RecordedView> RecordedViewAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock) {
+        if (!player.local || s.replay || !s.streams) return std::nullopt;
+        const auto kept = OwnViewAt(s.streams->OwnCamera().View(), static_cast<float>(clock));
+        const int target = kept && kept->target != NoStreamPlayer ? PlayerOfSlot(s, kept->target) : 0;
+        if (!target) return std::nullopt;
+
+        FightAim::Aim aim{};
+        if (!(kept->flags & OwnCameraWholeTurn)) {
+            const auto track = tracks.find(player.id);
+            const auto looked = track == tracks.end() ? std::nullopt : FightAim::KeptAt(track->second, clock);
+            if (!looked) return std::nullopt;
+            aim = *looked;
+        }
+        constexpr float DegreesPerStep = 360.0f / AimUnitsPerTurn;
+        RecordedView view{FightView::ThroughEyes({kept->x, kept->y, kept->z}, aim.yaw + kept->yaw * DegreesPerStep, aim.pitch + kept->pitch * DegreesPerStep), target, (kept->flags & OwnCameraOutside) != 0};
+        FightView::Turn(view.camera, 0, 0, kept->roll * DegreesPerStep);
+        view.camera.fieldOfView = kept->fieldOfView;
+        return view;
+    }
+
     std::optional<FightView::Camera> OwnEyesCamera(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock) {
+        if (const auto recorded = RecordedViewAt(s, tracks, player, clock); recorded && recorded->target == player.id && !recorded->outsideEyes) return recorded->camera;
         auto eyes = EyesAt(tracks, player, clock);
         if (!eyes) return std::nullopt;
         AddRecoil(s, tracks, player, clock, *eyes);
@@ -3544,7 +3571,9 @@ namespace MatchLedger::Ui::Detail {
                 if (const Possessed* nearPawn = possessed ? &*possessed : wasPossessed ? &*wasPossessed : nullptr) heldOut.push_back(nearPawn->Times(track->second));
                 if (streams && !picture.watchedDead) AddForcedThirdPerson(*streams, static_cast<float>(clock), static_cast<float>(acting - clock), mayLoad, heldOut);
                 const CameraOut out = picture.watchedDead ? CameraOut{} : CameraOutAt(track == tracks.end() ? nullptr : &track->second, doings, acting, mayLoad, heldOut);
-                picture.outsideEyes = out.share > 0;
+                auto recorded = RecordedViewAt(s, tracks, player, clock);
+                if (recorded && !picture.watchedDead && recorded->target != watching) recorded.reset();
+                picture.outsideEyes = recorded && !picture.watchedDead ? recorded->outsideEyes : out.share > 0;
                 picture.lensShown = out.now == Outside::No;
                 if (track != tracks.end() && !picture.watchedDead) TrailPawn(s, player, track->second, clock, *eyes, 1 - out.share);
                 picture.camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
@@ -3561,11 +3590,11 @@ namespace MatchLedger::Ui::Detail {
                     const OutOfEyes behind = BehindEyes(*eyes, out, mount.get(), MountOffsetShare(doings.states, static_cast<float>(clock)));
                     picture.camera = behind.camera;
                     // The player's own pawn as well, while the camera module's fZoomFactorInterp is under a half.
-                    ownHidden = behind.zoom < 0.5f;
+                    ownHidden = out.share > 0 && behind.zoom < 0.5f;
                 } else if (picture.watchedDead) {
-                    const DeathView death = DeathViewAt(s, player, picture.walkers, clock);
+                    const DeathView death = DeathViewAt(s, player, picture.walkers, clock, recorded);
                     if (death.target) {
-                        picture.camera = DeadCameraOn(picture.walkers.at(death.target), EyeHeight(KnownPlayer(s, death.target)), death.killer);
+                        if (!recorded) picture.camera = DeadCameraOn(picture.walkers.at(death.target), EyeHeight(KnownPlayer(s, death.target)), death.killer);
                         picture.deathCam = true;
                         viewTarget = death.target;
                         penetrates = false;
@@ -3584,6 +3613,10 @@ namespace MatchLedger::Ui::Detail {
                     picture.scope = scope.overlay;
                     TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
                     picture.moonlight = MoonlightAt(s, player, acting, mayLoad);
+                }
+                if (recorded) {
+                    recorded->camera.desaturation = picture.camera.desaturation;
+                    picture.camera = recorded->camera;
                 }
                 picture.camera.aspect = camera.aspect;
             }

@@ -52,6 +52,10 @@ namespace MatchLedger {
         constexpr std::size_t MaximumPlayerPellets = MaximumPlayerShots;
         // An hour of the recording player's own aim, kept up to 250 times a second plus the ends of stillnesses.
         constexpr std::size_t MaximumPlayerAims = 288 * 3600;
+        // An hour at more turns of the way a second than a fast fight has.
+        constexpr std::size_t MaximumOwnCamera = 60 * 3600;
+        constexpr std::size_t MaximumOwnActions = 36000;
+        constexpr std::size_t MaximumPlayerIdleMoves = 2000;
         constexpr std::size_t MaximumSounds = 400000;
         constexpr std::size_t MaximumSoundSides = 100000;
         constexpr std::size_t MaximumEventsInPoll = MaximumPlayers * RingSize;
@@ -116,6 +120,12 @@ namespace MatchLedger {
                     return MaximumPlayerAims;
                 case StreamKind::Pellets:
                     return MaximumPlayerPellets;
+                case StreamKind::OwnCamera:
+                    return MaximumOwnCamera;
+                case StreamKind::OwnActions:
+                    return MaximumOwnActions;
+                case StreamKind::IdleMoves:
+                    return MaximumPlayerIdleMoves;
                 case StreamKind::Sounds:
                     return MaximumSounds;
                 case StreamKind::SoundSides:

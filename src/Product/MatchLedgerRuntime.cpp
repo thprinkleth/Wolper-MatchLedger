@@ -13,6 +13,7 @@
 #include "Audio/MatchLedgerSoundCapture.h"
 #include "Capture/MatchLedgerFireModes.h"
 #include "Capture/MatchLedgerGameReads.h"
+#include "Capture/MatchLedgerOwnCapture.h"
 #include "Model/MatchLedgerAim.h"
 #include "Model/MatchLedgerCombat.h"
 #include "Product/MatchLedgerQuality.h"
@@ -286,6 +287,7 @@ namespace MatchLedger::Runtime {
         std::vector<KeptAim> polledAims;
         std::vector<QueueStep> queueSteps;
         std::vector<QueueStep> polledSteps;
+        OwnCapture ownCapture;
 
         GameReads::ExtraReads extraReads;
         SoundCapture::Filer soundFiler;
@@ -752,11 +754,13 @@ namespace MatchLedger::Runtime {
             // longer stillness is kept with its end, where the turn after it started.
             const std::int64_t longestOwnTurn = ticksPerSecond / 30;
             const AController* controller = Registered(watchedController) ? watchedController : nullptr;
+            std::optional<OwnCapture::Turn> ownAim;
 
             for (std::size_t index = 0; index < watchedCount; ++index) {
                 auto& entry = watched[index];
                 GameReads::FastReading reading;
                 if (!GameReads::ReadFast(entry.pawn, entry.objectIndex, entry.own, controller, reading)) continue;
+                if (entry.own && reading.aimed) ownAim = {reading.yaw, reading.pitch};
 
                 if (reading.queueIndex != entry.queueIndex) {
                     entry.queueIndex = reading.queueIndex;
@@ -781,6 +785,7 @@ namespace MatchLedger::Runtime {
                 entry.heldTicks = now;
                 keptAims.push_back({now, entry.player, yaw, pitch});
             }
+            ownCapture.Watch(static_cast<double>(now) / static_cast<double>(ticksPerSecond), ownAim ? &*ownAim : nullptr);
         }
 
         void LateResult(AGameReplicationInfo* game) {
@@ -821,6 +826,7 @@ namespace MatchLedger::Runtime {
             queueSteps.reserve(MostQueueSteps);
             polledSteps.clear();
             polledSteps.reserve(MostQueueSteps);
+            ownCapture.Reset();
             needSession = false;
             startTime = time;
             lastNames = 0;
@@ -1256,6 +1262,7 @@ namespace MatchLedger::Runtime {
             for (const auto& aim : polledAims) {
                 model.AddAim(aim.player, {static_cast<float>(tickClock(aim.ticks)), aim.yaw, aim.pitch});
             }
+            ownCapture.File(model, static_cast<double>(pollTicks) / static_cast<double>(ticksPerSecond));
 
             const auto arrival = [&](int player, std::int64_t sequence) -> std::optional<double> {
                 for (const auto& step : polledSteps) {
@@ -1331,7 +1338,14 @@ namespace MatchLedger::Runtime {
 
             auto* ownController = GameContext::LocalController;
             watchedWorld = world;
-            watchedController = roster.localPawn && LiveAs(ownController, playerControllerClass) && ownController->Pawn == roster.localPawn ? ownController : nullptr;
+            const bool controllerLive = LiveAs(ownController, playerControllerClass);
+            watchedController = roster.localPawn && controllerLive && ownController->Pawn == roster.localPawn ? ownController : nullptr;
+            if (model.KeepsStreams()) {
+                std::array<OwnCapture::Seen, MaximumPlayers> players{};
+                for (std::size_t i = 0; i < watchedCount; ++i)
+                    players[i] = {watched[i].pawn, model.StreamSlot(watched[i].player)};
+                ownCapture.Follow(controllerLive ? static_cast<const ATgPlayerCamera*>(ownController->PlayerCamera) : nullptr, roster.localPawn, std::span(players.data(), watchedCount));
+            }
 
             previousTargetCount = 0;
             for (const auto& observed : targetsSpan) {

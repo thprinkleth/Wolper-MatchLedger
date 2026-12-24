@@ -552,8 +552,21 @@ A class is recognised by the name of the first instance's class chain, read unde
 | aims (kind 35) | Where a player aims, yaw and pitch in 65536 to a turn, written when either changes, at most 64 a second | Another player: `TgPawn.m_TargetNetReceiveRotation.Yaw` `+0x2738` once `m_nNetRotationCount` `+0x2744` is above 0 (else `Rotation.Yaw`), and `m_UnpackedRemoteViewPitch` `+0x2764`. The recording player: their controller's `Rotation` | Every game tick, filed by the next poll (see "Where other players aim") | 230400 a player |
 | pellets (kind 36) | A FireMulti's aim start, range, accuracy times 1000, seed, pellet count, equip slot and how far each of up to 20 pellets went in 255ths of the range, at its shot's moment | The ring entry's `r_vFlashLocation`; `TgPawn.r_nPackedFireMultiRanges[20]` `+0x62E`, `r_fFireMultiMaxRange` `+0x2024`, `r_nFireMultiSeed` `+0x2028`, `r_fFireMultiSpreadAngle` `+0x202C` (see "Pellets") | With the poll's newest FireMulti of a pawn, one read of 32 bytes | 12000 a player |
 | bomb bags (kind 38) | A bomb bag's id, its throws' 16 launch points, the point they fly out from, their speed and fuse (Betty's Hail of Bombs). The points come from a seed the server sends and a shuffle each client makes, so they are this client's | `TgDeploy_BombQueenBombBag.m_vDeployLocations` `+0x48C`, `Location` plus `m_vSpawnFocusOffset` `+0x4A0`, `m_fBombInitVelocity` `+0x4C0`, `m_fBombExplodeTime` | Once a bag's actor holds all 16 points, with the deployables' read | 520 |
+| own camera (kind 39) | The recording player's own camera: place in quarter units, turn beside the recorded aim, field of view in 256ths of a degree, whose pawn it goes with, whether from outside, pictures drawn in the last second (see "The player's own camera") | `TgPlayerCamera.CameraCache` `+0x468`, `ViewTarget.Target` `+0x4B8`, that pawn's `m_bBehindView` | Up to 500 times a second, written where the camera leaves the straight way between two records | 216000 |
 
 Limits are guesses from the design's estimated rates, for an hour. Over one, later records drop, and a list that doesn't fit drops whole.
+
+The state stream also holds the pawn's conditions, since 2026-12-24: dazed, marked, bleeding, on fire, rooted, knocked back (by others or by themselves), poisoned, slowed, frozen, immune to crowd control, crippled, silenced, disarmed, blinded, and `r_eDeathReason`. Their highest bit is set in every recording that has them.
+
+### The player's own camera
+
+Added 2026-12-24, **not yet seen in a match**. `OwnCapture` reads the camera's last picture and `CameraPath` keeps those where it changes its way: everything left out lies within a unit, two hundredths of a degree and as little field of view of the straight line between two records. A made-up camera of a whole 12 minute match, with the view's bob and shakes at 144 pictures a second, comes to 18 records a second and makes the file 3.6% longer.
+
+The turn is kept beside the recorded aim, as recoil and shake change it far less often than the mouse does. The camera read at a tick is the last picture's, while the controller's turn may already be the next one's, so `OwnCapture` goes by whichever of this tick's aim and the one before has lately been nearer.
+
+Through the recording player's eyes, `RecordedViewAt` replaces the place, turn, tilt and field of view worked out from their track. While they are dead it is the camera on whoever they watched. Older recordings, and moments without a record, go by the track as before.
+
+**Stand-ins.** A mod can put a body of its own into a player's info for as long as it shows a killcam. Such a body was never replicated, so its `RemoteRole` is `ROLE_None`; the recording passes it over and goes on with the player's real one.
 
 ### Where other players aim
 

@@ -660,6 +660,24 @@ namespace MatchLedger::GameReads {
             if (pawn->r_bNearPayload) flags |= StateNearPayload;
             if (pawn->r_bVisibleToEnemies) flags |= StateVisibleToEnemies;
             reading.flags = flags;
+
+            std::uint32_t conditions = ConditionsKept | (static_cast<std::uint32_t>(pawn->r_eDeathReason.GetValue()) & ConditionDeathMask) << ConditionDeathShift;
+            if (pawn->r_bIsDazed) conditions |= ConditionDazed;
+            if (pawn->r_bIsMarked) conditions |= ConditionMarked;
+            if (pawn->r_bIsBleeding) conditions |= ConditionBleeding;
+            if (pawn->r_bIsOnFire) conditions |= ConditionOnFire;
+            if (pawn->r_bIsRooted) conditions |= ConditionRooted;
+            if (pawn->r_bIsKnockedBack) conditions |= ConditionKnockedBack;
+            if (pawn->r_bIsPoisoned) conditions |= ConditionPoisoned;
+            if (pawn->r_bIsSlowed) conditions |= ConditionSlowed;
+            if (pawn->r_bIsFrozen) conditions |= ConditionFrozen;
+            if (pawn->r_bIsCCImmune) conditions |= ConditionImmune;
+            if (pawn->r_bCrippled) conditions |= ConditionCrippled;
+            if (pawn->r_bIsInSelfKnockBack) conditions |= ConditionThrownByOwn;
+            if (pawn->r_bSilenced) conditions |= ConditionSilenced;
+            if (pawn->r_bDisarmed) conditions |= ConditionDisarmed;
+            if (pawn->r_bIsFlashBang) conditions |= ConditionBlinded;
+            reading.conditions = conditions;
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return false;
