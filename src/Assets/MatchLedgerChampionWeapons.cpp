@@ -406,6 +406,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             const auto& rows = plain ? from.plainImpacts : from.roles;
             const auto found = rows.find(role);
             if (found == rows.end()) return nullptr;
+            // Terminus's axe throws sparks off a wall on its second swing alone (TgWeaponMeshActor_LazarusInhand).
+            if (impact && &from == &weapon && found->second.mode >= 0 && found->second.mode != static_cast<int>(modeIndex)) return nullptr;
             effects->roles[static_cast<std::size_t>(role)] = impact || role == Effects::Role::TalentBurst ? sized(found->second.systems) : found->second.systems;
             return &found->second;
         };
@@ -872,7 +874,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.burst.projectile = projectileId;
                 if (const auto apart = properties.find(BurstShotsApart); burst.count > 1 && apart != properties.end()) style.burst.secondsApart = (std::max)(apart->second, 0.0f);
             } else if (fire.valid && !throws) {
-                if (range > LongestMelee) style.kind = ShotKind::Line;
+                // An ability's blow is the body's, and shows none of the weapon it borrows, as Koga's claws none of his guns.
+                if (range > LongestMelee || !borrows) style.kind = ShotKind::Line;
                 style.ballistics.range = range * UnitsPerTableUnit;
                 style.ballistics.speed = speed;
                 lookOf(style, false, Json(), styles.size(), {}, start.marks);

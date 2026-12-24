@@ -290,7 +290,7 @@ namespace MatchLedger::ChampionAssets {
 
     enum class ShotKind {
         Unknown, // Not asked for yet, or still being read.
-        None,    // A melee weapon, or a mode that can't be read: it draws only its weapon's loop while it fires.
+        None,    // An ability's blow, or a mode that can't be read: it draws only its weapon's loop while it fires.
         Line,    // Instant, so it is at its end at once.
         Flying
     };
