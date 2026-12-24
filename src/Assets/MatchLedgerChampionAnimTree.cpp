@@ -1046,7 +1046,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     slot.overJoint = OnlyBranchOf(split);
                 }
             }
-            const int end = named({"end", "endpull", "outro", "outro_17", "hit outro", "final hit outro", "hitpostfire", "whirl", "execute", "punch", "slam", "fire", "throw", "miss"});
+            const int end = named({"end", "endpull", "outro", "outro_17", "hit outro", "final hit outro", "hitpostfire", "whirl", "execute", "punch", "slam", "fire", "throw", "miss", "put away"});
             if (end >= 0 && end != start && !byState) slot.end = FirstClip(end).first;
             slot.endsOnGeneric1 = node && node->className == "tganimnodeblendbyabilityfraggrenade";
             slot.aims = node && node->className == "tganimnodetargeting";
