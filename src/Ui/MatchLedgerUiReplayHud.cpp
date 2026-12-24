@@ -1230,7 +1230,23 @@ namespace MatchLedger::Ui::Detail {
             return true;
         }
 
-        bool ItemsArt(const HudStage& stage, const LoadoutRecord& loadout) {
+        // The mark of the credits, 17.4 by 24 with its shadow (hud.hud's shape 202).
+        void CreditsMark(ImVec2 at, float unit, float alpha) {
+            const auto draw = [&](float shift, ImU32 color) {
+                const auto point = [&](float x, float y) { return ImVec2(at.x + (x + shift) * unit, at.y + y * unit); };
+                const std::array bracket{point(11.1f, 7.6f), point(9.3f, 5.2f), point(4.45f, 12), point(9.3f, 18.8f), point(11.1f, 16.4f), point(13.75f, 16.4f), point(8.45f, 24), point(0, 12), point(8.45f, 0), point(13.75f, 7.6f)};
+                auto* list = ImGui::GetWindowDrawList();
+                list->AddConcavePolyFilled(bracket.data(), static_cast<int>(bracket.size()), color);
+                list->AddQuadFilled(point(14.9f, 9.05f), point(16.4f, 11.25f), point(6.8f, 11.25f), point(8.35f, 9.05f), color);
+                list->AddQuadFilled(point(6.8f, 12.75f), point(16.4f, 12.75f), point(14.9f, 14.95f), point(8.35f, 14.95f), color);
+            };
+
+            const float shown = alpha * ImGui::GetStyle().Alpha;
+            draw(1, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 63), shown));
+            draw(0, UiColor::ScaleAlpha(IM_COL32_WHITE, shown));
+        }
+
+        bool ItemsArt(const HudStage& stage, const LoadoutRecord& loadout, std::optional<int> credits) {
             using HudArt::Piece;
             const auto frame = HudArt::Get(Piece::ItemFrame);
             if (!frame) return false;
@@ -1239,14 +1255,20 @@ namespace MatchLedger::Ui::Detail {
             const float alpha = ImGui::GetStyle().Alpha;
             const int turnFrom = HudVertexCount();
             HudPicture(HudArt::Get(Piece::PlayerPlate), at(1438, 1020), at(1865, 1060), 0.85f, true);
-            HudPicture(HudArt::Get(Piece::ItemTrack), at(1520, 1013.1f), at(1836.5f, 1020));
+            if (credits) {
+                constexpr float Em = 20, LineTop = 987, MarkScale = 0.771f;
+                HudFieldText(stage.Right(1413.6f), stage.Right(1491.6f), stage.Bottom(LineTop + MovieAscent(HudFace::SemiBold) * Em), Em * stage.scale, HudAlign::Right, std::to_string(*credits), HudWhite);
+                CreditsMark(at(1504 - 8.7f * MarkScale, 1000 - 12 * MarkScale), MarkScale * stage.scale, 1);
+            }
+
             const auto on = HudArt::Get(Piece::ItemRankOn), off = HudArt::Get(Piece::ItemRankOff);
             for (std::size_t index = 0; index < 4; ++index) {
+                // Each item's own pixels, placed at a scale of 0.708, 80 apart, over a line that marks its place.
+                const float left = 1760 - 80 * static_cast<float>(index);
+                HudPicture(HudArt::Get(Piece::ItemTrack), at(left, 1013.1f), at(left + 76.5f, 1020));
                 const int id = loadout.items[index];
                 const auto icon = id > 0 ? HudArt::ItemIcon(id) : HudArt::Picture{};
                 if (!icon) continue;
-                // Each item's own pixels, placed at a scale of 0.708, 80 apart.
-                const float left = 1760 - 80 * static_cast<float>(index);
                 const auto item = [&](float x, float y) { return at(left + 0.708f * x, 975 + 0.708f * y); };
                 const ImRect window(item(3.4f, 4.8f), item(104.6f, 67.6f));
                 draw->AddRectFilled(window.Min, window.Max, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0xd9), alpha));
@@ -1596,7 +1618,7 @@ namespace MatchLedger::Ui::Detail {
         });
         if (hud.loadout)
             HudPart(shown, 3, {-60 * k, 0}, [&] {
-                if (ItemsArt(stage, *hud.loadout)) return;
+                if (ItemsArt(stage, *hud.loadout, hud.credits)) return;
                 const float alpha = ImGui::GetStyle().Alpha;
                 const float pixels = label(14), chipWidth = std::round(84 * k), chipHeight = std::round((std::max)(34 * k, pixels + 14)), pip = std::round((std::max)(5 * k, 3.0f));
                 float x = stage.Left(124);
@@ -1836,8 +1858,7 @@ namespace MatchLedger::Ui::Detail {
                 if (shape.shield > 0) draw->AddRectFilled({healthEnd, barTop}, {shieldEnd, barTop + sizes.bar}, UiColor::ScaleAlpha(IM_COL32(0xff, 0xcc, 0x33, 255), alpha));
             }
             if (tile.ult >= 0) {
-                const bool ready = tile.ult >= 1;
-                CenterText(icon.x, p, barTop + sizes.bar + 2, std::to_string(static_cast<int>(std::floor(tile.ult * 100))) + "%", ready ? Palette::Text : Palette::TextMuted, ready, UltScale);
+                CenterText(icon.x, p, barTop + sizes.bar + 2, std::to_string(tile.ult) + "%", tile.ultReady ? Palette::Text : Palette::TextMuted, tile.ultReady, UltScale);
             }
         }
     }
@@ -1947,9 +1968,8 @@ namespace MatchLedger::Ui::Detail {
             const ImVec2 half(HalfWidth * k, HalfHeight * k);
             const std::array<ImVec2, 6> hexagon{{{middle.x, middle.y - half.y}, {middle.x + half.x, middle.y - half.y * 0.5f}, {middle.x + half.x, middle.y + half.y * 0.5f}, {middle.x, middle.y + half.y}, {middle.x - half.x, middle.y + half.y * 0.5f}, {middle.x - half.x, middle.y - half.y * 0.5f}}};
             ImGui::GetWindowDrawList()->AddConvexPolyFilled(hexagon.data(), static_cast<int>(hexagon.size()), UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha));
-            const bool ready = tile.ult >= 1;
-            const float turned = Playback::EaseOut((std::min)((static_cast<float>(clock) - tile.ultSince) / TurnSeconds, 1.0f)), shown = ready ? turned : 1 - turned;
-            const float scale = k * ClipScale * (ready ? 1 + Larger * (1 - turned) : 1);
+            const float turned = Playback::EaseOut((std::min)((static_cast<float>(clock) - tile.ultSince) / TurnSeconds, 1.0f)), shown = tile.ultReady ? turned : 1 - turned;
+            const float scale = k * ClipScale * (tile.ultReady ? 1 + Larger * (1 - turned) : 1);
             if (shown <= 0) return;
             const auto part = [&](Piece piece, float left, float top) {
                 const auto art = HudArt::Get(piece);
@@ -2012,7 +2032,7 @@ namespace MatchLedger::Ui::Detail {
 
             if (tile.ult >= 0) {
                 UltMark(at(9.6f, 81.8f), k, ultMark, tile, left, picture.clock);
-                HudFieldText(at(21.2f, 0).x, at(74, 0).x, stage.Top(71.6f + ascent * 16), (std::max)(9.0f, 16 * k), HudAlign::Left, std::to_string(static_cast<int>(tile.ult * 100)) + "%", HudWhite);
+                HudFieldText(at(21.2f, 0).x, at(74, 0).x, stage.Top(71.6f + ascent * 16), (std::max)(9.0f, 16 * k), HudAlign::Left, std::to_string(tile.ult) + "%", HudWhite);
             }
             if (tile.streak.kills) StreakBadge(at(70, 20), 0.7f * k, tile, picture.clock);
         }
@@ -2398,22 +2418,6 @@ namespace MatchLedger::Ui::Detail {
                     return {"", "PAYLOAD CONTESTING", false};
             }
             return {};
-        }
-
-        // The mark of the credits, 17.4 by 24 with its shadow (hud.hud's shape 202).
-        void CreditsMark(ImVec2 at, float unit, float alpha) {
-            const auto draw = [&](float shift, ImU32 color) {
-                const auto point = [&](float x, float y) { return ImVec2(at.x + (x + shift) * unit, at.y + y * unit); };
-                const std::array bracket{point(11.1f, 7.6f), point(9.3f, 5.2f), point(4.45f, 12), point(9.3f, 18.8f), point(11.1f, 16.4f), point(13.75f, 16.4f), point(8.45f, 24), point(0, 12), point(8.45f, 0), point(13.75f, 7.6f)};
-                auto* list = ImGui::GetWindowDrawList();
-                list->AddConcavePolyFilled(bracket.data(), static_cast<int>(bracket.size()), color);
-                list->AddQuadFilled(point(14.9f, 9.05f), point(16.4f, 11.25f), point(6.8f, 11.25f), point(8.35f, 9.05f), color);
-                list->AddQuadFilled(point(6.8f, 12.75f), point(16.4f, 12.75f), point(14.9f, 14.95f), point(8.35f, 14.95f), color);
-            };
-
-            const float shown = alpha * ImGui::GetStyle().Alpha;
-            draw(1, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 63), shown));
-            draw(0, UiColor::ScaleAlpha(IM_COL32_WHITE, shown));
         }
 
         // It grows out of the crosshair as it goes.

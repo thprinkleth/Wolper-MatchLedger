@@ -937,7 +937,11 @@ namespace MatchLedger::Ui::Detail {
                     if (const auto* state = LastAt(states, clock)) {
                         if (state->flags & StateNearPayload) byPayload[side] = true;
                         tile.dead = Playback::DeadAt(states, clock);
-                        tile.ult = Playback::UltShareAt(states, clock);
+                        tile.ultReady = UltReady(*state);
+                        if (state->ultRequired > 0)
+                            tile.ult = state->ult;
+                        else if (tile.ultReady)
+                            tile.ult = 100;
                         tile.ultSince = Playback::UltSince(states, clock);
                         tile.respawnIn = Playback::RespawnInAt(states, clock);
                         tile.streak = Playback::StreakAt(states, clock);

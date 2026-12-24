@@ -242,14 +242,6 @@ namespace MatchLedger::Playback {
         bool active = false;
     };
 
-    // Ult charge as a share of what it needs. Without the charge recorded, 1 when the game says it is ready, else negative.
-    inline float UltShareAt(std::span<const PlayerStateRecord> states, float clock) {
-        const auto* state = LastAt(states, clock);
-        if (!state) return -1;
-        if (state->ultRequired > 0) return std::clamp(static_cast<float>(state->ult) / static_cast<float>(state->ultRequired), 0.0f, 1.0f);
-        return UltReady(*state) ? 1 : -1;
-    }
-
     // When the ultimate became ready, or not ready, as it is now. The match's start with no state recorded.
     inline float UltSince(std::span<const PlayerStateRecord> states, float clock) {
         const auto* state = LastAt(states, clock);

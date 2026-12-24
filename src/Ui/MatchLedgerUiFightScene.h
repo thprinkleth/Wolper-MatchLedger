@@ -160,6 +160,7 @@ namespace MatchLedger::Ui::Detail {
         std::optional<PlayerStateRecord> state;
         Playback::PanelStreak streak;
         std::optional<LoadoutRecord> loadout;
+        std::optional<int> credits;
         // Alternate fire, ultimate, Q and F.
         std::array<Playback::AbilityState, 4> abilities{};
         // How the game draws the square of a device, by what it asks in this order (UIComponent_HudSkillIcon).
@@ -274,7 +275,9 @@ namespace MatchLedger::Ui::Detail {
         bool hidden = false, dead = false;
         std::optional<VitalsRecord> vitals;
         float health = 0; // The share of the card's bar that is filled, which runs behind the vitals.
-        float ult = -1, respawnIn = -1;
+        float respawnIn = -1;
+        int ult = -1; // The charge in percent, negative when unknown. Some ultimates need less than 100.
+        bool ultReady = false;
         float ultSince = 0; // When the ultimate became ready, or not ready.
         Playback::StreakShown streak;
     };

@@ -2709,6 +2709,7 @@ namespace MatchLedger::Ui::Detail {
                 hud.ammoRecorded = true;
             }
             if (const auto* loadout = LastAt(streams->loadout.View(), clock)) hud.loadout = *loadout;
+            if (const auto* scores = LastAt(streams->scores.View(), clock)) hud.credits = scores->credits;
             constexpr std::array<unsigned, 4> Slots{16, 2, 3, 4};
             for (std::size_t index = 0; index < Slots.size(); ++index)
                 hud.abilities[index] = Playback::AbilityShownAt(streams->abilities[static_cast<std::size_t>(AbilityIndex(Slots[index]))].View(), acting, acting - clock);
