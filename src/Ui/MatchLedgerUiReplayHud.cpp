@@ -960,57 +960,79 @@ namespace MatchLedger::Ui::Detail {
             return static_cast<HudArt::Piece>(static_cast<int>(HudArt::Piece::TickBlood) + picture);
         }
 
-        bool PlayerPanelArt(const HudStage& stage, const Player& player, const VitalsRecord& vitals, const Playback::BarShape& shape, const Playback::PanelStreak& streak, bool ally, bool blueTeam, double clock) {
+        // White, with a glow of the bar's colour before it, at the end of what is left. It breathes over 32 frames at 30 a second.
+        void HealthTip(const HudStage& stage, const Playback::BarShape& shape, float left, float width, double clock) {
             using HudArt::Piece;
-            const auto health = HudArt::Get(ally && !shape.low ? Piece::TickBlue : Piece::TickRed), frame = HudArt::Get(Piece::PlayerFrame);
+            constexpr float Top = 969, GlowTop = 978.8f, GlowLeft = -14.5f, GlowWidth = 24, GlowHeight = 41, Left = -9, Width = 15, Height = 61;
+            constexpr double Period = 32.0 / 30;
+            constexpr float Faded = 0.4f;
+            const float alpha = 1 - Faded * (1 - std::abs(static_cast<float>(std::fmod(clock, Period) / Period) * 2 - 1));
+            const float x = left + width * (shape.health + shape.blood + shape.shield);
+            const auto part = [&](Piece piece, float from, float top, float wide, float tall) { HudPicture(HudArt::Get(piece), {stage.Left(x + from), stage.Bottom(top)}, {stage.Left(x + from + wide), stage.Bottom(top + tall)}, alpha); };
+            part(Piece::HealthTip, Left, Top, Width, Height);
+            part(shape.shield > 0 ? Piece::HealthTipShield : shape.low ? Piece::HealthTipRed : Piece::HealthTipBlue, GlowLeft, GlowTop, GlowWidth, GlowHeight);
+        }
+
+        // Under the bar, a line with crossed swords at its end.
+        void CombatBarOver(const HudStage& stage, const FightHud::CombatBar& bar) {
+            using HudArt::Piece;
+            constexpr float MaskLeft = 98, MaskWidth = 300;
+            constexpr ImU32 Green = IM_COL32(0, 254, 186, 255);
+            const auto at = [&](float x, float y) { return ImVec2(stage.Left(x), stage.Bottom(y)); };
+            HudPicture(HudArt::Get(Piece::CombatTrack), at(100, 1034.6f), at(397, 1053.6f), bar.alpha);
+            HudPicture(HudArt::Get(Piece::CombatFill), at(100, 1034.6f), at(395, 1051.6f), bar.alpha, false, ImRect(at(MaskLeft, 1030), at(MaskLeft + MaskWidth * bar.share, 1060)));
+            if (const auto sign = HudArt::Get(Piece::CombatSign)) ImGui::GetWindowDrawList()->AddImage(sign.texture, at(402.8f, 1031.2f), at(418.8f, 1046.4f), {0, 0}, {1, 1}, UiColor::ScaleAlpha(Green, bar.alpha * ImGui::GetStyle().Alpha));
+        }
+
+        bool PlayerPanelArt(const HudStage& stage, const Player& player, const FightHud& hud, bool blueTeam, double clock) {
+            using HudArt::Piece;
+            const Playback::BarShape& shape = hud.bar.shape;
+            const auto health = HudArt::Get(shape.low ? Piece::TickLow : Piece::TickBlue), frame = HudArt::Get(Piece::PlayerFrame);
             if (!health || !frame) return false;
             const float k = stage.scale;
             const auto at = [&](float x, float y) { return ImVec2(stage.Left(x), stage.Bottom(y)); };
-            auto* draw = ImGui::GetWindowDrawList();
-            const float alpha = ImGui::GetStyle().Alpha;
             const int turnFrom = HudVertexCount();
-            PanelStreakOver(stage, streak);
+            PanelStreakOver(stage, hud.streak);
             HudPicture(HudArt::Get(Piece::PlayerPlate), at(55, 1021.6f), at(482, 1061.6f), 0.85f);
-            if (const ImTextureID portrait = ChampionPortraits::Get(player.champion)) draw->AddImage(portrait, at(55, 921.6f), at(155, 1021.6f), {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha));
+            if (const ImTextureID portrait = ChampionPortraits::Get(player.champion)) ImGui::GetWindowDrawList()->AddImage(portrait, at(55, 921.6f), at(155, 1021.6f), {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, ImGui::GetStyle().Alpha));
             HudPicture(frame, at(45, 919.6f), at(164, 1047.6f));
 
             // One tick per 250 of the game's sum, each the 26 by 59 picture stretched to its share of the width.
             if (shape.ticks > 0) {
-                constexpr float Left = 161, Width = 315, Top = 970, Height = 59, Gap = 2;
-                // The pictures' top 5 and bottom 4 rows are a grey rim that showed as a line over the bar, so each picture
-                // reaches past its tick and is clipped to it.
-                constexpr float RimTop = 5, RimBottom = 4, Row = Height / (59 - RimTop - RimBottom);
+                constexpr float Left = 161, Width = 315, Top = 969.6f, Height = 59;
+                // Low health pulses in 34 frames at 30 a second: bright within 11, dark again from the 20th to the 33rd.
+                const float beat = static_cast<float>(std::fmod(clock * 30, 34.0));
+                const float bright = shape.low ? std::clamp((std::min)(beat / 11, (32 - beat) / 13), 0.0f, 1.0f) : 1;
                 const auto ticks = static_cast<float>(shape.ticks);
-                const float tickWidth = (Width - Gap * (ticks - 1)) / ticks;
                 const std::array<float, 5> ends = shape.Ends();
-                const auto missing = HudArt::Get(Piece::TickTrail);
-                const std::array<HudArt::Picture, 4> parts{health, HudArt::Get(BloodTick(clock)), HudArt::Get(Piece::TickShield), missing};
+                const std::array<HudArt::Picture, 3> parts{health, HudArt::Get(BloodTick(clock)), HudArt::Get(Piece::TickShield)};
                 for (int index = 0; index < shape.ticks; ++index) {
-                    const float tickLeft = Left + static_cast<float>(index) * (tickWidth + Gap);
-                    const ImVec2 from = at(tickLeft, Top), to = at(tickLeft + tickWidth, Top + Height);
-                    const ImVec2 pictureFrom = at(tickLeft, Top - RimTop * Row), pictureTo = at(tickLeft + tickWidth, Top + Height + RimBottom * Row);
-                    draw->AddRectFilled(from, to, UiColor::ScaleAlpha(IM_COL32(0x33, 0x33, 0x33, 0xff), alpha));
-                    HudPicture(missing, pictureFrom, pictureTo, 0.3f, false, ImRect(from, to));
-                    const float first = static_cast<float>(index) / ticks;
+                    const float first = static_cast<float>(index) / ticks, last = first + 1 / ticks;
+                    const ImVec2 from = at(Left + Width * first, Top), to = at(Left + Width * last, Top + Height);
+                    const auto x = [&](float share) { return stage.Left(Left + Width * share); };
                     float start = first;
+                    if (shape.low) HudPicture(HudArt::Get(Piece::TickLowDark), from, to, 1, false, ImRect(from, {x(std::clamp(shape.health, first, last)), to.y}));
                     for (std::size_t part = 0; part < parts.size(); ++part) {
-                        const float end = std::clamp(ends[part], first, first + 1 / ticks);
-                        if (end > start) HudPicture(parts[part], pictureFrom, pictureTo, 1, false, ImRect({from.x + (start - first) * ticks * (to.x - from.x), from.y}, {from.x + (end - first) * ticks * (to.x - from.x), to.y}));
+                        const float end = std::clamp(ends[part], first, last);
+                        if (end > start) HudPicture(parts[part], from, to, part == 0 ? bright : 1, false, ImRect({x(start), from.y}, {x(end), to.y}));
                         start = (std::max)(start, end);
                     }
+                    if (start < last) HudPicture(HudArt::Get(Piece::TickEmpty), from, to, 1, false, ImRect({x(start), from.y}, to));
                 }
+                HealthTip(stage, shape, Left, Width, clock);
             }
 
-            // The movie's Now and Max fields and the shield's pair over them, as placed in the panel's group at (55, 1021.65).
+            // The movie's Now and Max fields, as placed in the panel's group at (55, 1021.65), and over them the pair Torvald alone has.
             const auto field = [&](float left, float right, float lineTop, float em, HudAlign align, const std::string& text, ImU32 color) { HudFieldText(stage.Left(left), stage.Left(right), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * k, align, text, color); };
             HudPicture(HudArt::Get(Piece::HealthMark), at(170, 936.6f), at(199, 965.6f));
-            field(180.55f, 296.55f, 931.6f, 31, HudAlign::Right, std::to_string(vitals.health), shape.low ? Palette::Danger : HealthWhite);
-            field(300, 396, 943.65f, 18, HudAlign::Left, "/" + std::to_string(vitals.maxHealth), HealthWhite);
-            if (vitals.shield > 0) {
+            field(180.55f, 296.55f, 931.6f, 31, HudAlign::Right, std::to_string(hud.bar.points), HealthWhite);
+            field(300, 396, 943.65f, 18, HudAlign::Left, "/ " + std::to_string(hud.bar.most), HealthWhite);
+            if (hud.vitals->shield > 0 && player.champion == "Torvald") {
                 HudPicture(HudArt::Get(Piece::ShieldMark), at(178.2f, 913.2f), at(191.7f, 934.95f));
-                field(179.6f, 295.6f, 909.2f, 24, HudAlign::Right, std::to_string(vitals.shield), ShieldGold);
-                if (vitals.maxShield > 0) field(301.6f, 397.6f, 916.2f, 16, HudAlign::Left, "/" + std::to_string(vitals.maxShield), ShieldGold);
+                field(179.6f, 295.6f, 909.2f, 24, HudAlign::Right, std::to_string(hud.vitals->shield), ShieldGold);
+                if (hud.vitals->maxShield > 0) field(301.6f, 397.6f, 916.2f, 16, HudAlign::Left, "/ " + std::to_string(hud.vitals->maxShield), ShieldGold);
             }
+            if (hud.combat) CombatBarOver(stage, *hud.combat);
             SpectatorName(stage, player, blueTeam);
             TurnSince(turnFrom, stage, stage.Left(55), 28);
             return true;
@@ -1447,11 +1469,10 @@ namespace MatchLedger::Ui::Detail {
 
     void HealthPanelOver(const Snapshot& s, const Player& player, const FightHud& hud, const HudStage& stage, double clock) {
         if (!hud.vitals) return;
-        const VitalsRecord& vitals = *hud.vitals;
-        const Playback::BarShape shape = BarOf(player, vitals, hud.trail);
+        const Playback::BarShape& shape = hud.bar.shape;
         // The game's own panel, which its player sees in their team's colours.
         const bool blueTeam = player.team == Sides(s).first;
-        if (PlayerPanelArt(stage, player, vitals, shape, hud.streak, true, blueTeam, clock)) return;
+        if (PlayerPanelArt(stage, player, hud, blueTeam, clock)) return;
         const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
         auto* draw = ImGui::GetWindowDrawList();
         const float left = stage.Left(161), width = 315 * k, top = stage.Bottom(977), height = std::round(22 * k);
@@ -1475,11 +1496,10 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        const std::string now = std::to_string(vitals.health), most = "/" + std::to_string(vitals.maxHealth);
+        const std::string now = std::to_string(hud.bar.points), most = "/ " + std::to_string(hud.bar.most);
         const float nowEm = 30 * k, mostEm = 18 * k;
-        HudText({stage.Left(124), stage.Bottom(930)}, nowEm, now, shape.low ? Palette::Danger : Palette::Text);
+        HudText({stage.Left(124), stage.Bottom(930)}, nowEm, now, Palette::Text);
         HudText({stage.Left(124) + HudTextWidth(nowEm, now) + 4 * k, stage.Bottom(941)}, mostEm, most, Palette::TextMuted);
-        if (vitals.shield > 0) HudText({stage.Left(124), stage.Bottom(900)}, mostEm, "+" + std::to_string(vitals.shield), IM_COL32(0xff, 0xcc, 0x33, 255));
         PanelStreakOver(stage, hud.streak);
         SpectatorName(stage, player, blueTeam);
     }

@@ -39,9 +39,10 @@ namespace MatchLedger::HudArt {
         HealthMark,
         ShieldMark,
         TickBlue,
-        TickRed,
+        TickLow, // Comes and goes over the dark one.
+        TickLowDark,
         TickShield,
-        TickTrail,
+        TickEmpty,
         TickBlood, // The first picture of a loop.
         TickBloodLast = TickBlood + 8,
         ItemFrame,
@@ -118,6 +119,13 @@ namespace MatchLedger::HudArt {
         ObjectivePulse,
         ObjectivePulseBlue,
         ObjectivePulseRed,
+        HealthTip,
+        HealthTipBlue,
+        HealthTipShield,
+        HealthTipRed,
+        CombatTrack,
+        CombatFill,
+        CombatSign, // White, for a colour of its own.
         Count
     };
 

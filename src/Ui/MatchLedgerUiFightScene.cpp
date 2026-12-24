@@ -2673,7 +2673,20 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        void TakeHud(const Snapshot& s, const Fight& fight, FightPicture& picture) {
+        // What is left of the time without a fight until healing sets in. The game leaves out the first of it, brings the bar
+        // in over half a second and shows none to somebody unhurt.
+        std::optional<FightHud::CombatBar> CombatBarAt(std::span<const MeterRecord> meters, const FightHud& hud, float clock) {
+            constexpr float Whole = 5, Shown = 0.85f, FadeRate = 4;
+            const auto* record = LastAt(meters, clock);
+            if (!record || !hud.state || !(hud.state->flags & StateInCombat) || !hud.vitals || hud.vitals->health >= hud.vitals->maxHealth) return std::nullopt;
+            while (record != meters.data() && record[-1].nonce == record->nonce)
+                --record;
+            const float share = (record->combatTime - (clock - record->at)) / Whole;
+            if (share <= 0 || share >= Shown) return std::nullopt;
+            return FightHud::CombatBar{share, 1 - std::exp(-FadeRate * (Shown - share) * Whole)};
+        }
+
+        void TakeHud(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture) {
             const PlayerStreams* streams = picture.watching && !picture.watchedDead && s.streams ? s.StreamsOf(picture.watching) : nullptr;
             if (!streams) return;
             const auto clock = static_cast<float>(picture.clock);
@@ -2683,7 +2696,8 @@ namespace MatchLedger::Ui::Detail {
             FightHud hud;
             if (const auto* vitals = Playback::HealthAt(streams->vitals.View(), clock)) {
                 hud.vitals = *vitals;
-                hud.trail = Playback::TrailAt(streams->vitals.View(), clock);
+                const Player* watched = PlayerById(s, picture.watching);
+                hud.bar = Playback::PanelBarAt(streams->vitals.View(), clock, watched && watched->champion == "Lillith");
             }
             const auto states = streams->state.View();
             if (const auto* state = LastAt(states, clock)) {
@@ -2691,6 +2705,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto upTo = states.first(static_cast<std::size_t>(state - states.data()) + 1);
                 hud.ammoRecorded = std::any_of(upTo.rbegin(), upTo.rend(), [](const PlayerStateRecord& record) { return record.ammo != 0; });
             }
+            hud.combat = CombatBarAt(streams->meters.View(), hud, clock);
             const float ultSince = Playback::UltSince(states, clock);
             hud.ultAge = clock - ultSince;
             if (const auto* state = LastAt(states, ultSince)) hud.ultFrom = state->ult;
@@ -2714,6 +2729,8 @@ namespace MatchLedger::Ui::Detail {
             for (std::size_t index = 0; index < Slots.size(); ++index)
                 hud.abilities[index] = Playback::AbilityShownAt(streams->abilities[static_cast<std::size_t>(AbilityIndex(Slots[index]))].View(), acting, acting - clock);
             hud.reload = ReloadShownAt(doings, acting);
+            // The rounds are away while the player rides.
+            if (const auto track = tracks.find(picture.watching); track != tracks.end() && FightPose::MountedSince(track->second, picture.clock)) hud.reload.rounds = 0;
             if (const Player* watched = PlayerById(s, picture.watching)) {
                 hud.squares = AbilitySquaresAt(*streams, doings, hud, watched->profile, acting, acting - clock);
                 hud.castBars = CastBarsAt(s, *streams, slot, hud, watched->profile, acting);
@@ -4160,7 +4177,7 @@ namespace MatchLedger::Ui::Detail {
         TakeBars(s, picture, fades, outlines, enemiesShow, viewersTeam);
         if (picture.watching) TakeDeadMarks(s, dead, picture, viewersTeam);
         TakeNumbers(s, fight, tracks, picture);
-        TakeHud(s, fight, picture);
+        TakeHud(s, fight, tracks, picture);
         picture.top = TakeTop(s, fight, clock);
         picture.notices = TakeKillNotices(s, fight, picture, viewersTeam);
         picture.camera.rings = showRings.load(std::memory_order_relaxed);

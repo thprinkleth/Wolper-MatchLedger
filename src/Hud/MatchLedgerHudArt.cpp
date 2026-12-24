@@ -45,6 +45,7 @@ namespace MatchLedger::HudArt {
             const char* texture;
             float width;
             float height;
+            bool whitened = false;
         };
 
         // Texture names and 1920x1080 stage dimensions from hud.hud and worldoverlay.
@@ -60,7 +61,8 @@ namespace MatchLedger::HudArt {
             {"hud.hud_i558", 29, 29},
             {"hud.hud_i551", 18, 29},
             {"hud.hud_ida", 26, 59},
-            {"hud.hud_idc", 26, 59},
+            {"hud.hud_ief", 26, 59},
+            {"hud.hud_iec", 26, 59},
             {"hud.hud_ie2", 26, 59},
             {"hud.hud_ie4", 26, 59},
             // The blood's loop.
@@ -150,6 +152,13 @@ namespace MatchLedger::HudArt {
             {"hud.hud_i334", 49, 49},
             {"hud.hud_i829", 49, 49},
             {"hud.hud_i8da", 49, 49},
+            {"hud.hud_i2cb", 15, 61},
+            {"hud.hud_i538", 28, 41},
+            {"hud.hud_i53a", 28, 41},
+            {"hud.hud_i53c", 28, 41},
+            {"hud.hud_i55a", 297, 19},
+            {"hud.hud_i55d", 295, 17},
+            {"hud.hud_i55f", 21, 20, true},
         }};
 
         constexpr const char* HudPackage = "GameUI_SF.upk";
@@ -628,6 +637,9 @@ namespace MatchLedger::HudArt {
             auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / HudPackage, names);
             for (std::size_t index = 0; index < Pieces.size(); ++index) {
                 const auto image = images.find(Pieces[index].texture);
+                if (Pieces[index].whitened && image != images.end())
+                    for (std::size_t at = 0; at + 4 <= image->second.pixels.size(); at += 4)
+                        std::fill_n(image->second.pixels.begin() + static_cast<std::ptrdiff_t>(at), 3, std::uint8_t{0xff});
                 Finish({Kind::Piece, static_cast<int>(index)}, image == images.end() ? std::nullopt : WithLevels(std::move(image->second), Pieces[index].width, Pieces[index].height));
             }
         }

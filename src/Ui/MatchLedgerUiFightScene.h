@@ -156,7 +156,13 @@ namespace MatchLedger::Ui::Detail {
 
     struct FightHud {
         std::optional<VitalsRecord> vitals;
-        float trail = 0;
+        Playback::PanelBar bar;
+        // Under the health bar while in combat and hurt: how much of the time to healing is left, 0 to 1.
+        struct CombatBar {
+            float share = 0, alpha = 0;
+        };
+
+        std::optional<CombatBar> combat;
         std::optional<PlayerStateRecord> state;
         Playback::PanelStreak streak;
         std::optional<LoadoutRecord> loadout;

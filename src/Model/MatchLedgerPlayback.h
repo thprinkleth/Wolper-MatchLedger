@@ -91,6 +91,57 @@ namespace MatchLedger::Playback {
         return shape;
     }
 
+    // The bar on the player's own panel, which runs to every new value where those over heads jump, and the number beside
+    // it: health and shield together, out of as much as there is room for.
+    struct PanelBar {
+        BarShape shape;
+        int points = 0, most = 0;
+    };
+
+    // Twice a frame the game takes (what is left * 5 + 0.1) * dt off the way to a new value (UIComponent_HealthBar_Player).
+    inline PanelBar PanelBarAt(std::span<const VitalsRecord> vitals, float clock, bool armorIsBlood) {
+        constexpr float Rate = 10, Offset = 0.02f, SettledAfter = 1, LowHealth = 0.33f;
+        PanelBar bar;
+        const auto* target = LastAt(vitals, clock);
+        if (!target) return bar;
+        const auto sharesOf = [armorIsBlood](const VitalsRecord& record) {
+            const BarShape shape = BarOf(record, 0, armorIsBlood);
+            return std::array{shape.health, shape.blood, shape.shield, static_cast<float>(record.health + record.shield) / static_cast<float>((std::max)(1, record.maxHealth + record.shield))};
+        };
+
+        const auto recent = Window(vitals, clock - SettledAfter, clock);
+        const auto* last = LastAt(vitals, clock - SettledAfter);
+        if (!last) last = vitals.data();
+        auto shown = sharesOf(*last);
+        auto goal = shown;
+        float at = clock - SettledAfter;
+        const auto runTo = [&](float moment) {
+            const float left = std::exp(-Rate * (moment - at));
+            for (std::size_t part = 0; part < shown.size(); ++part) {
+                const float off = shown[part] - goal[part];
+                shown[part] = goal[part] + std::copysign((std::max)(0.0f, (std::abs(off) + Offset) * left - Offset), off);
+            }
+            at = moment;
+        };
+
+        for (const auto& record : recent) {
+            runTo(record.at);
+            goal = sharesOf(record);
+            if (last->health == 0) shown = goal;
+            last = &record;
+        }
+        runTo(clock);
+
+        bar.shape = BarOf(*target, 0, armorIsBlood);
+        bar.shape.health = shown[0];
+        bar.shape.blood = shown[1];
+        bar.shape.shield = shown[2];
+        bar.shape.low = !armorIsBlood && shown[0] + bar.shape.armor < LowHealth * (1 - shown[2]);
+        bar.most = target->maxHealth + target->shield;
+        bar.points = static_cast<int>(std::round(shown[3] * static_cast<float>(bar.most)));
+        return bar;
+    }
+
     // The overlay's size and opacity by horizontal distance from the eye, in engine units.
     inline float DistanceScale(float distance) {
         constexpr float Far = 3200, Smallest = 0.4f;
