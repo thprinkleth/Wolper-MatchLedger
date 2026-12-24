@@ -481,6 +481,24 @@ namespace MatchLedger::ChampionAssets {
         // has deployed: Viktor's Barrage marks where a shell will land, then its blast hits there (TgDeploy_Barrage.TriggerHitFX).
         std::vector<Effects::Placed> deploying, blast;
         float blastLead = 0;
+        // From secondAfter seconds after it was set down: the second blast of Octavia's ultimate, or the beam that takes the
+        // place of the deployed effects of Omen's (`secondInstead`).
+        std::vector<Effects::Placed> second;
+        float secondAfter = 0;
+        bool secondInstead = false;
+        // While the other one of a pair its owner set down stands (`paired`) or doesn't (`alone`), as Dredge's portals.
+        std::vector<Effects::Placed> paired, alone;
+        // As it fires (Fire), `shots` times, one each refire, and where something hits it (TakeHit). It fires firstFire after it
+        // has deployed, or as what it does first hurts somebody, or as it ends with an opponent within trapReach engine units.
+        std::vector<Effects::Placed> fired, struck;
+        int shots = 0;
+        bool firesOnHit = false;
+        float trapReach = 0;
+        // What its class's script shows for an owner with a talent, by its device, in place of the lists of the same names.
+        struct WithTalent {
+            int talent = 0;
+            std::vector<Effects::Placed> alive, deployed, gone;
+        } withTalent;
         // Its actor stays this long after its end, with its mesh unless the class hides that.
         float afterlife = 0;
         bool hiddenAtEnd = false;
@@ -526,16 +544,16 @@ namespace MatchLedger::ChampionAssets {
             return name.empty() && !body && !barrier && !ShowsEffects();
         }
 
-        std::array<std::span<const Effects::Placed>, 5> WhileThere() const {
-            return {always, alive, deployed, deploying, blast};
+        std::array<std::span<const Effects::Placed>, 12> WhileThere() const {
+            return {always, alive, deployed, deploying, blast, second, paired, alone, fired, struck, withTalent.alive, withTalent.deployed};
         }
 
-        std::array<std::span<const Effects::Placed>, 4> AtEnd() const {
-            return {fading, gone, killed, timedOut};
+        std::array<std::span<const Effects::Placed>, 5> AtEnd() const {
+            return {fading, gone, killed, timedOut, withTalent.gone};
         }
 
         bool ShowsEffects() const {
-            return !always.empty() || !alive.empty() || !deployed.empty();
+            return !always.empty() || !alive.empty() || !deployed.empty() || !alone.empty();
         }
     };
 

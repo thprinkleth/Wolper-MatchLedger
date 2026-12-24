@@ -33,6 +33,8 @@
 #include "FightView/MatchLedgerFightAim.h"
 #include "FightView/MatchLedgerMapEffects.h"
 #include "FightView/MatchLedgerShotFlight.h"
+#include "Product/MatchLedgerQuality.h"
+#include "Support/MatchLedgerMath.h"
 #include "src/Game/ChampionNames.h"
 
 namespace MatchLedger::Ui::Detail {
@@ -2458,6 +2460,12 @@ namespace MatchLedger::Ui::Detail {
             bool killed = false; // It was brought down, rather than its time being up or its owner putting it away.
             MeshPlace at{};      // Now, or where it ended.
             Effects::Stand actor;
+            std::optional<Carry> carry;
+        };
+
+        const auto placeAt = [&](const Life& life, float at) {
+            const auto there = life.carry ? carriedTo(*life.carry, at) : std::nullopt;
+            return there ? *there : place(*life.entry, at, life.look ? life.look->scale : 1.0f);
         };
 
         constexpr float ListedWithin = 2;
@@ -2545,9 +2553,8 @@ namespace MatchLedger::Ui::Detail {
             if (carry) life.ends = (std::min)(life.ends, carry->ends);
             life.killed = broughtDown(*last, entry, isDestroyed(after) ? after : nullptr, timeUp || (carry && life.ends == carry->ends));
 
-            const float at = (std::min)({clock, life.ends, seen});
-            const auto there = carry ? carriedTo(*carry, at) : std::nullopt;
-            life.at = there ? *there : place(entry, at, look ? look->scale : 1.0f);
+            life.carry = carry;
+            life.at = placeAt(life, (std::min)({clock, life.ends, seen}));
             life.actor = actorOf(life.pose, life.at);
             return life;
         };
@@ -2643,6 +2650,87 @@ namespace MatchLedger::Ui::Detail {
             return inItsOwn;
         };
 
+        // Since when the other one of a pair its owner set down is there too, FLT_MAX while it isn't.
+        const auto connectedAt = [&](const Life& life) {
+            const auto now = listOf(LastAt(index, clock));
+            const auto other = std::ranges::find_if(now, [&entry = *life.entry](const DeployableRecord& each) { return each.type == entry.type && each.owner == entry.owner && each.id != entry.id && !(each.flags & DeployableDestroyed); });
+            if (other == now.end()) return FLT_MAX;
+            const PieceRecord* pose = poseIn(piecesNow, other->id);
+            return pose ? (std::max)(life.born, pose->bornAt) : life.born;
+        };
+
+        // When it first fires, FLT_MAX for never. A mine's hits are recorded as coming from where it lies, and a trap that goes
+        // off is gone with whoever ran into it still beside it.
+        const auto firstShotOf = [&](const Life& life) {
+            constexpr double SamePlace = 5;
+            const ChampionAssets::PieceLook& look = *life.look;
+            if (look.firesOnHit) {
+                const auto hits = Window(streams.Combat().View(), life.born, (std::min)(clock, life.ends + ListedWithin));
+                const auto first = std::ranges::find_if(hits, [&lies = *life.entry](const CombatRecord& hit) { return hit.code == static_cast<std::uint8_t>(EventCode::DamageReceived) && std::hypot(hit.x - lies.x, hit.y - lies.y, hit.z - lies.z) < SamePlace; });
+                return first == hits.end() ? FLT_MAX : first->at;
+            }
+            if (look.trapReach > 0) {
+                const int team = teamOf(life.entry->owner, life.entry->team);
+                const bool ranInto = clock >= life.ends && !life.killed && std::ranges::any_of(tracks, [&](const auto& each) {
+                                         const Player* player = PlayerById(s, each.first);
+                                         const auto body = player && player->team != team && !DeadByLives(*player, life.ends) ? BodyAt(each.second, life.ends) : std::nullopt;
+                                         return body && std::hypot(body->at.x - life.at.x, body->at.y - life.at.y, body->at.z - life.at.z) < look.trapReach;
+                                     });
+                return ranInto ? life.ends : FLT_MAX;
+            }
+            return life.deployed + look.firstFire;
+        };
+
+        // Which way the shape of a shield faces under the place where a shot from `from` hit it (the collision's HitNormal).
+        // Straight at the shot where no face of the shape is under it.
+        const auto faceAt = [](const ChampionAssets::PieceMesh& shape, const MeshPlace& at, const Math::Vec3& hit, const Math::Vec3& from) {
+            const Effects::Stand axes = Turned({}, at.yaw, at.pitch, at.roll);
+            const Math::Vec3 ahead{axes.forward.x, axes.forward.y, axes.forward.z}, up{axes.up.x, axes.up.y, axes.up.z}, side = Math::Cross(up, ahead);
+            const auto inShape = [&](const Math::Vec3& way) { return Math::Vec3{Math::Dot(way, ahead), Math::Dot(way, up), Math::Dot(way, side)}; };
+            const Math::Vec3 place = inShape(hit - Math::Vec3{at.x, at.y, at.z}) * static_cast<float>(1 / (at.scale * UnitsPerMetre));
+            const Math::Vec3 back = Math::Normalized(inShape(from - hit));
+            const auto corner = [&shape](std::size_t index) {
+                const float* position = shape.vertices[shape.indices[index]].position;
+                return Math::Vec3{position[0], position[1], position[2]};
+            };
+
+            Math::Vec3 facing = back;
+            float nearest = FLT_MAX;
+            for (std::size_t i = 0; i + 2 < shape.indices.size(); i += 3) {
+                const Math::Vec3 a = corner(i), b = corner(i + 1), c = corner(i + 2);
+                const Math::Vec3 normal = Math::Normalized(Math::Cross(b - a, c - a));
+                const auto inside = [&](const Math::Vec3& one, const Math::Vec3& other) { return Math::Dot(Math::Cross(other - one, place - one), normal) >= 0; };
+                const float away = std::abs(Math::Dot(place - a, normal));
+                if (away >= nearest || !inside(a, b) || !inside(b, c) || !inside(c, a)) continue;
+                nearest = away;
+                facing = Math::Dot(normal, back) < 0 ? normal * -1 : normal;
+            }
+            const Math::Vec3 world = ahead * facing.x + up * facing.y + side * facing.z;
+            return Effects::Vec3{world.x, world.y, world.z};
+        };
+
+        // The flashes where shots hit a shield (TgDeployable.PlayGenericTakeHit), with every shot recorded as stopped by one.
+        const auto addStruck = [&](const Life& life, Effects::Relation relation) {
+            constexpr float FlashesFor = 2, Beside = 1;
+            const ChampionAssets::PieceLook& look = *life.look;
+            if (look.struck.empty() || !look.barrier) return;
+            if (mayLoad) Effects::Request(look.struck, GameFiles::Priority::Urgent);
+            const auto combat = streams.Combat().View();
+            for (const CombatRecord& hit : Window(combat, (std::max)(clock - FlashesFor, life.born), (std::min)(clock, life.ends + EndsBeforeFrame))) {
+                if (hit.target != NoStreamPlayer || !(hit.flags & CombatShieldHit) || !HitCode(hit)) continue;
+                const MeshPlace at = placeAt(life, hit.at);
+                const auto &low = look.barrier->low, &high = look.barrier->high;
+                const double reach = std::hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / 2 * at.scale + Beside;
+                if (std::hypot(hit.x - at.x, hit.y - at.y, hit.z - at.z) > reach * UnitsPerMetre) continue;
+                const Player* shooter = ownerOf(hit.source);
+                const auto track = shooter ? tracks.find(shooter->id) : tracks.end();
+                const auto body = track != tracks.end() ? BodyAt(track->second, hit.at) : std::nullopt;
+                const Math::Vec3 place{hit.x, hit.y, hit.z};
+                const Math::Vec3 from = body ? Math::Vec3{static_cast<float>(body->at.x), static_cast<float>(body->at.y), static_cast<float>(body->at.z)} : place;
+                AddEffects(look.struck, {{hit.x, hit.y, hit.z}, faceAt(*look.barrier, at, place, from)}, clock - hit.at, Effects::PlaysOut, 1, static_cast<std::uint32_t>(&hit - combat.data()) * 2654435761u, relation, picture.effects);
+            }
+        };
+
         // Its effects by when the game turns each group on and off. Most hang on it and go at once with its actor, or as its
         // mesh is hidden: only marks with a time of their own stay on the map. What it leaves behind plays on where it stood.
         // True once those that hang on it now are read.
@@ -2683,11 +2771,22 @@ namespace MatchLedger::Ui::Detail {
             const float sentAt = std::floor((std::min)(clock, life.ends) * ServerTicks) / ServerTicks;
             const float left = entry.lifespan > 0 ? std::clamp((entry.endsAt - sentAt) / entry.lifespan, 0.0f, 1.0f) : 1.0f;
             const float size = onShape ? life.at.scale : 1.0f;
+            const auto taken = look.withTalent.talent && entry.owner < ids.size() ? HeldLoadouts(streams.Of(entry.owner).loadout.View()) : std::span<const LoadoutRecord>();
+            const bool withTalent = !taken.empty() && taken.back().talent == look.withTalent.talent;
+            const auto ofTalent = [withTalent](const std::vector<Effects::Placed>& with, const std::vector<Effects::Placed>& without) -> const std::vector<Effects::Placed>& { return withTalent && !with.empty() ? with : without; };
+            // Octavia's strike comes by the server's count, Omen's beam by the actor's own timer.
+            const float second = look.secondInstead ? life.deployed + look.secondAfter : (std::max)(life.born, entry.endsAt - entry.lifespan + look.secondAfter);
             hang(look.always, size, life.born, FLT_MAX, meshShows, 0);
-            hang(look.alive, size, life.born, life.ends, meshShows, 0);
+            hang(ofTalent(look.withTalent.alive, look.alive), size, life.born, life.ends, meshShows, 0);
             hang(look.deploying, size, life.born, (std::min)(life.deployed, life.ends), meshShows, 0x3c6ef372u);
-            hang(look.deployed, size * std::lerp(look.lastSpread, look.firstSpread, left), life.deployed, life.ends, meshShows, 0xbb67ae85u);
+            hang(ofTalent(look.withTalent.deployed, look.deployed), size * std::lerp(look.lastSpread, look.firstSpread, left), life.deployed, look.secondInstead ? (std::min)(second, life.ends) : life.ends, meshShows, 0xbb67ae85u);
+            hang(look.second, size, second, life.ends, meshShows, 0x1f83d9abu);
             hang(look.fading, size, life.ends, FLT_MAX, actorShows, 0x510e527fu);
+            if (!look.paired.empty()) {
+                const float connected = connectedAt(life);
+                hang(look.alone, size, life.born, (std::min)(connected, life.ends), meshShows, 0x5be0cd19u);
+                hang(look.paired, size, connected, life.ends, meshShows, 0xcbbb9d5du);
+            }
 
             const auto leave = [&](const std::vector<Effects::Placed>& group, float from, std::uint32_t salt) {
                 if (group.empty() || clock < from) return;
@@ -2697,8 +2796,17 @@ namespace MatchLedger::Ui::Detail {
             };
 
             leave(look.blast, life.deployed - look.blastLead, 0xa54ff53au);
-            leave(look.gone, life.ends, 0x5bd1e995u);
+            leave(ofTalent(look.withTalent.gone, look.gone), life.ends, 0x5bd1e995u);
             leave(life.killed ? look.killed : look.timedOut, life.ends, 0x9b05688cu);
+            if (!look.fired.empty()) {
+                const float first = firstShotOf(life);
+                for (int shot = 0; shot < look.shots; ++shot) {
+                    const float at = first + static_cast<float>(shot) * look.refire;
+                    if (at > clock) break;
+                    if (clock - at < EffectsPlayOutWithin) leave(look.fired, at, 0x629a292au ^ static_cast<std::uint32_t>(shot) * 0x9e3779b9u);
+                }
+            }
+            addStruck(life, relation);
             return read;
         };
 

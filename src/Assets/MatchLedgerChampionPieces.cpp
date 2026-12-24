@@ -397,7 +397,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // Those of a deployable's own mesh, with what its class's script does otherwise.
     ShownGroups GroupsOfClass(const std::string& name, std::span<const std::string> chain, bool hiddenAtEnd) {
         ShownGroups groups{
-            {"alwayson", &PieceLook::always}, {"whilealive", &PieceLook::alive}, {"onwhendeployed", &PieceLook::deployed}, {"deploying", &PieceLook::deploying}, {"deployablefizzle", &PieceLook::fading}, {"destroyed", &PieceLook::gone}, {"destroyedbykill", &PieceLook::killed}, {"destroyedbytimeout", &PieceLook::timedOut},
+            {"alwayson", &PieceLook::always}, {"whilealive", &PieceLook::alive}, {"onwhendeployed", &PieceLook::deployed}, {"deploying", &PieceLook::deploying}, {"deployablefizzle", &PieceLook::fading}, {"destroyed", &PieceLook::gone}, {"destroyedbykill", &PieceLook::killed}, {"destroyedbytimeout", &PieceLook::timedOut}, {"takehit", &PieceLook::struck},
         };
         const auto isA = [chain](std::string_view parent) { return std::ranges::find(chain, parent) != chain.end(); };
         if (isA("tgdeploy_bomb") || isA("tgdeploy_explosion")) {
@@ -414,7 +414,30 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (name == "TgDeploy_Barrage") groups["generic1"] = groups["onwhendeployed"] = &PieceLook::blast;
         if (name == "TgDeploy_DeathStamp") groups["deathstampspawned"] = &PieceLook::deployed;
         if (name == "TgDeploy_MoonShardTween") groups["projectileexplosionhitwall"] = &PieceLook::gone;
+        if (name == "TgDeploy_BombQueenBombBag" || name.starts_with("TgDeploy_ProxyMine")) groups["fire"] = &PieceLook::fired;
+        // The end of a trap that somebody ran into.
+        if (name == "TgDeploy_KasumiTrap") groups["destroyed2"] = &PieceLook::fired;
+        // It fires as its time is up, and is gone.
+        if (name == "TgDeploy_DredgeUlt") groups["fire"] = &PieceLook::gone;
+        // It fires as a shot brings it down.
+        if (name == "TgDeploy_SaatiCoin") groups["fire"] = &PieceLook::killed;
+        if (name == "TgDeploy_DredgeF") {
+            groups["inactive"] = &PieceLook::alone;
+            groups["active"] = &PieceLook::paired;
+        }
+        if (name == "TgDeploy_CommanderUlt") groups["octaviault_partb"] = &PieceLook::second;
+        if (name == "TgDeploy_OmenUlt") groups["omenultbeamstart"] = &PieceLook::second;
         return groups;
+    }
+
+    // The groups a class's script turns on for an owner with a talent, by the talent's device, in place of the ordinary ones
+    // of the same lists.
+    std::pair<int, ShownGroups> GroupsByTalent(const std::string& name) {
+        if (name == "TgDeploy_ShieldSiegeUnit") return {18556, {{"whilealivealternate", &PieceLook::alive}, {"destroyedalternate", &PieceLook::gone}}};
+        if (name == "TgDeploy_HealingTotem") return {16377, {{"onwhendeployed", &PieceLook::deployed}, {"totem_windtotem", &PieceLook::deployed}}};
+        if (name == "TgDeploy_DistortionField") return {26958, {{"generic1", &PieceLook::deployed}}};
+        if (name == "TgDeploy_NyxClaw") return {31890, {{"whilealivealternate", &PieceLook::alive}}};
+        return {};
     }
 
     // Fernando's shield turns its own group on natively (FernandoAegis, Generic2, Generic3, one effect in all three), so a
@@ -681,7 +704,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         return 0;
     }
 
-    constexpr int EffectRadius = 6; // PROP_ID, in table units.
+    constexpr int EffectRadius = 6, EffectiveRadius = 343; // PROP_ID, in table units.
 
     // How much wider each level of a talent or card makes the area of what the ability it is for sets down: by the totem's
     // own script (TgDevice_WindTotem.ActivateTotemMod), as a multiple of the area's radius
@@ -716,7 +739,7 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // Omen's pool grows from one radius of the fire mode that sets it down to another.
     void ReadSpread(const Call& call, int type, PieceLook& look) {
-        constexpr int EffectiveRadius = 343, CustomValue1 = 1049;
+        constexpr int CustomValue1 = 1049;
         constexpr float RadiusInTable = 20;
         if (look.name != "TgDeploy_OmenAltfire") return;
         const std::vector<Json> modes = RowsWith(call, "DATA_SET_DEVICE_MODES", "DEPLOYABLE_ID", type);
@@ -758,6 +781,64 @@ namespace MatchLedger::ChampionAssets::Detail {
             look.firstFire = (std::max)(preHit, 0.0f);
             return;
         }
+    }
+
+    // A property of the fire modes that set a deployable down, the first one's that has it. 0 for none.
+    float PlacedByValue(const Call& call, int type, int propertyId) {
+        for (const Json& mode : RowsWith(call, "DATA_SET_DEVICE_MODES", "DEPLOYABLE_ID", type))
+            if (const float value = ModeValue(mode, propertyId); value > 0) return value;
+        return 0;
+    }
+
+    // When its second effects show, and how often and when it fires.
+    void ReadStages(const Call& call, int type, const Json& deployable, PieceLook& look) {
+        constexpr int PulseTime = 151, CustomValue2 = 1050, CustomValue3 = 1594;
+        constexpr float UnitsPerTableUnit = 16;
+        if (look.name == "TgDeploy_CommanderUlt") look.secondAfter = look.refire;
+        if (look.name == "TgDeploy_OmenUlt") {
+            look.secondAfter = PlacedByValue(call, type, CustomValue3);
+            look.secondInstead = true;
+        }
+        if (look.name == "TgDeploy_BombQueenBombBag") look.shots = static_cast<int>(BombBagBombs);
+        if (look.name.starts_with("TgDeploy_ProxyMine")) {
+            look.shots = (std::max)(1, static_cast<int>(DeployableModeValue(call, deployable, CustomValue2)));
+            look.refire = DeployableModeValue(call, deployable, PulseTime);
+            look.firesOnHit = true;
+        }
+        if (look.name == "TgDeploy_KasumiTrap") {
+            look.shots = 1;
+            look.trapReach = PlacedByValue(call, type, EffectiveRadius) * UnitsPerTableUnit;
+        }
+    }
+
+    // The sizes a class's script gives its effects by the area it was set down with (ScaleAbilityFX), once they are read.
+    void SizeEffects(const Call& call, int type, const Json& deployable, PieceLook& look) {
+        constexpr int CustomValue1 = 1049;
+        const bool roots = look.name == "TgDeploy_DeepRoots", bloodPool = look.name == "TgDeploy_VampireBloodPool";
+        if (!roots && !bloodPool) return;
+        if (roots) {
+            constexpr float ParameterPerRadius = 0.4325f;
+            const std::array<Effects::Parameter, 1> area{{{"effectiveradius", PlacedByValue(call, type, EffectiveRadius) * ParameterPerRadius}}};
+            for (auto& placed : look.deployed)
+                placed.system = Effects::WithParameters(placed.system, area);
+            for (auto& placed : look.always)
+                placed.scale *= DeployableModeValue(call, deployable, CustomValue1);
+            return;
+        }
+
+        constexpr float RadiusInTable = 25;
+        constexpr int WiderTalent = 30807;
+        const auto sized = [&look](float share) {
+            auto deployed = look.deployed;
+            for (auto& placed : deployed)
+                placed.scale *= share;
+            return deployed;
+        };
+        // The second fire mode is the one the talent sets it down by.
+        const std::vector<Json> modes = RowsWith(call, "DATA_SET_DEVICE_MODES", "DEPLOYABLE_ID", type);
+        if (modes.size() < 2) return;
+        look.withTalent = {WiderTalent, {}, sized(ModeValue(modes[1], EffectiveRadius) / RadiusInTable), {}};
+        look.deployed = sized(ModeValue(modes[0], EffectiveRadius) / RadiusInTable);
     }
 
     void ReadOutline(const Call& call, int classResource, const char* asksForOne, PieceLook& look) {
@@ -843,6 +924,14 @@ namespace MatchLedger::ChampionAssets::Detail {
         owner.weaponSkin = deployable.weaponSkin;
         const auto swaps = SkinEffectSwaps(call, owner);
         ReadGroupEffects(call, assembly, groups, swaps, look);
+        ReadStages(call, deployable.id, row, look);
+        SizeEffects(call, deployable.id, row, look);
+        if (const auto [talent, ofTalent] = GroupsByTalent(look.name); talent) {
+            PieceLook with;
+            with.radius = look.radius;
+            ReadGroupEffects(call, assembly, ofTalent, swaps, with);
+            look.withTalent = {talent, std::move(with.alive), std::move(with.deployed), std::move(with.gone)};
+        }
         // The mesh a destroyed one leaves draws nothing itself.
         if (const int destroyed = IntOf(assembly, "DESTROYED_ASM_ID")) {
             const Json left = wornAssembly(destroyed);
