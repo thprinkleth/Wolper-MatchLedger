@@ -76,6 +76,7 @@ namespace MatchLedger::ChampionMoves {
         // Clockwise from straight ahead. A direction without a clip uses the nearest that has one.
         std::array<int, RunDirections> run{-1, -1, -1, -1, -1, -1, -1, -1};
         int idle = -1;
+        float idleRate = 1;
         // The take-off plays once as they jump, then the rise until they sink, the fall until the ground and the landing once.
         int takeOff = -1, jumpUp = -1, jumpDown = -1, land = -1;
         std::array<int, MostFireClips> fire{-1, -1, -1, -1};
@@ -717,6 +718,8 @@ namespace MatchLedger::ChampionMoves {
         RollNames roll;                     // Third person only.
         std::vector<SpinnerNames> spinners; // Third person only.
         TurnNames turn;                     // Third person only.
+        // The rate each clip plays at that a node plays at one of its own, where nothing fits it to a time.
+        std::map<std::string, float> rates;
         // First person only.
         std::vector<AbilityRunNames> abilityRuns;
         std::string nodeClass; // The device-slot node's class, lowercase.
@@ -1002,6 +1005,7 @@ namespace MatchLedger::ChampionMoves {
         int setsOffBomb = -1;
         // What the tree's idle slot plays standing, running and in a jump, -1 where it names no clip of the set.
         Stance stance;
+        std::vector<std::pair<int, float>> rates;         // As TreeSlots's.
         std::vector<std::pair<float, int>> stanceBySpeed; // As TreeSlots's.
         int introduction = -1;                            // As TreeSlots's.
         int destroyed = -1;                               // As TreeSlots's.

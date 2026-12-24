@@ -237,7 +237,7 @@ namespace MatchLedger::FightPose {
                     share *= over;
                     into -= seconds;
                 }
-                mixture.Add(stance.idle, Looped(SecondsOf(clips, stance.idle), into), share * (1 - standing.broken));
+                mixture.Add(stance.idle, Looped(SecondsOf(clips, stance.idle), into * stance.idleRate), share * (1 - standing.broken));
                 mixture.Add(standing.breakClip, standing.breakTime, share * standing.broken);
             }
         } // namespace
@@ -907,7 +907,7 @@ namespace MatchLedger::FightPose {
         Standing StandingSince(const Clips& clips, const Stance& stance, const Doings& doings, bool firstPerson, float since, float clock) {
             Standing standing{clock - since - SettlingSeconds(clips, stance)};
             const ChampionMoves::IdleBreaks& breaks = stance.breaks;
-            const float round = SecondsOf(clips, stance.idle);
+            const float round = SecondsOf(clips, stance.idle) / stance.idleRate;
             if (breaks.choices.empty() || round <= 0) return standing;
             // Only the recording player's hands are on record, and those from their first moment.
             const auto ofTree = [firstPerson](const IdleMoveRecord& move) { return (move.firstPerson != 0) == firstPerson; };

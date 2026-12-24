@@ -2647,6 +2647,23 @@ namespace MatchLedger::ChampionAssets::Detail {
         return spinners;
     }
 
+    // Of several nodes that play one clip the first counts, as for the gaits. Whatever fits a clip to a time sets the rate
+    // of the node, which then only holds what the package was saved with.
+    void CollectRates(PackageFile& file, int index, std::set<int>& seen, std::map<std::string, float>& rates) {
+        const auto* node = file.At(index);
+        if (!node || node->className == "tganimnodefittoduration" || node->className == "tganimblendbyprogressivereload" || !seen.insert(index).second) return;
+        if (node->className.ends_with("animnodesequence")) rates.try_emplace(file.NameIn(Field(node->properties, "animseqname")), NumberIn(Field(node->properties, "rate"), 1));
+        for (const auto& child : ChildrenOf(file, node))
+            CollectRates(file, child.index, seen, rates);
+    }
+
+    std::map<std::string, float> ReadRates(PackageFile& file, const Found& tree) {
+        std::set<int> seen;
+        std::map<std::string, float> rates;
+        CollectRates(file, tree.index, seen, rates);
+        std::erase_if(rates, [](const auto& each) { return each.second == 1 || each.second <= 0; });
+        return rates;
+    }
     // What a champion's own device-slot node draws the weapon with after an ability (its OnRetrieve).
     struct OwnDrawRule {
         std::string_view nodeClass;
@@ -2756,6 +2773,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             const int idle = holderOf(ChampionMoves::TreeSlot::Idle).second, fire = holderOf(ChampionMoves::TreeSlot::Fire).second, reload = holderOf(ChampionMoves::TreeSlot::Reload).second;
             reader.StandsOn(idle);
             slots.stance = reader.Stance(idle);
+            slots.rates = ReadRates(file, *found);
             std::tie(slots.climb, slots.swappedClimb) = ReadClimb(file, reader, found->index);
             if (!hands) {
                 slots.calm = reader.Calm(idle);

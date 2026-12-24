@@ -625,6 +625,8 @@ namespace MatchLedger::ChampionMoves {
             plays.stance.jumpUp = find(slots.stance.jumpUp);
             plays.stance.jumpDown = find(slots.stance.jumpDown);
             plays.stance.land = find(slots.stance.land);
+            for (const auto& [name, rate] : slots.rates)
+                if (const int clip = find(name); clip >= 0) plays.rates.emplace_back(clip, rate);
             for (const auto& [speed, name] : slots.stanceBySpeed)
                 if (const int clip = find(name); clip >= 0) plays.stanceBySpeed.emplace_back(speed, clip);
             plays.introduction = find(slots.introduction);
@@ -696,6 +698,11 @@ namespace MatchLedger::ChampionMoves {
                 if (const int clip = clips.Find(choice.clip); clip >= 0) stance.breaks.choices.push_back({clip, clips.Find(choice.loop), choice.chance, child});
                 ++child;
             }
+        }
+
+        void TakeIdleRate(Stance& stance, const std::vector<std::pair<int, float>>& rates) {
+            const auto own = std::ranges::find(rates, stance.idle, &std::pair<int, float>::first);
+            if (own != rates.end()) stance.idleRate = own->second;
         }
     } // namespace
 
@@ -820,8 +827,10 @@ namespace MatchLedger::ChampionMoves {
         ShootByTree(moves.stance, moves.tree);
         moves.calm = ReadCalm(clips, slots.calm, moves.stance);
         TakeGaits(moves, clips, slots.gaits);
-        for (Stance* each : {&moves.stance, &moves.swapped, &moves.calm.stance, &moves.tree.toggled.stance})
+        for (Stance* each : {&moves.stance, &moves.swapped, &moves.calm.stance, &moves.tree.toggled.stance}) {
             TakeIdleBreaks(*each, clips, slots.idleBreaks);
+            TakeIdleRate(*each, moves.tree.rates);
+        }
         moves.fallBlends = slots.fallBlends;
         moves.roll = {slots.roll.joint.empty() ? -1 : clips.FindJoint(slots.roll.joint), slots.roll.axis, slots.roll.degreesPerSecond};
         for (const std::string& name : slots.roll.clips)

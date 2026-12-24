@@ -737,11 +737,11 @@ namespace MatchLedger::FightPose {
             return warming;
         }
 
-        Pace PaceOf(const Doings& doings, std::uint8_t equip, const ChampionMoves::SlotPlay& play, float started) {
-            if (!play.fitsDuration) return {};
+        Pace PaceOf(const Doings& doings, std::uint8_t equip, const ChampionMoves::SlotPlay& play, float started, std::span<const std::pair<int, float>> rates) {
+            if (!play.fitsDuration) return {0, rates};
             for (const FlashRecord& record : Window(doings.flash, started - SameMoment, started + SameMoment))
                 if (record.player == doings.slot && record.slot == equip && record.value > 0 && (play.startsOnFire ? IsFire(record) : Is(record, EventCode::Start))) return {record.value / play.rateScale};
-            return {};
+            return {0, rates};
         }
 
         namespace {
@@ -1211,7 +1211,7 @@ namespace MatchLedger::FightPose {
                 shot.start = stanceOf((std::max)(row.count, 1) - 1);
                 before = stanceOf(row.count + static_cast<int>(stances.size()) - 2);
             }
-            const Pace pace = PaceOf(doings, ChampionMoves::SupportEquipSlot, play, start);
+            const Pace pace = PaceOf(doings, ChampionMoves::SupportEquipSlot, play, start, tree.rates);
             if (row.count >= 2 && before >= 0 && start - row.previous < pace.LengthOf(clips, before)) play.blendIn = 0;
             const Use use{start, (std::max)(start, used->end)};
             ChainClip clip = ChainAt(clips, shot, play, use, use.end, clock, pace);
@@ -1250,7 +1250,7 @@ namespace MatchLedger::FightPose {
                 use.start = started = start->at;
             }
 
-            const Pace pace = PaceOf(doings, EquipOf(ability), play, started);
+            const Pace pace = PaceOf(doings, EquipOf(ability), play, started, tree.rates);
             ChainClip clip = ChainAt(clips, chain, play, use, stopped, clock, pace);
             if (clip.clip < 0) return clip;
             clip.ability = ability;
