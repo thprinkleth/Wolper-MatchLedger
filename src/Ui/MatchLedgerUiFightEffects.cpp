@@ -1559,10 +1559,25 @@ namespace MatchLedger::Ui::Detail {
         return spans;
     }
 
+    namespace {
+        // A little over the time between two reads of a player's statuses.
+        constexpr float StatusesReadApart = 0.25f;
+
+        // When a status listed or gone at a moment really came or went: what it does to the body shows in the track sooner.
+        float BodyChangedBy(std::span<const TrackRecord> points, float moment) {
+            constexpr std::uint32_t Body = (TrackPostureMask << TrackPostureShift) | (TrackPolymorphMask << TrackPolymorphShift);
+            const auto recent = Window(points, moment - StatusesReadApart, moment);
+            for (std::size_t each = recent.size(); each-- > 1;)
+                if ((recent[each].flags ^ recent[each - 1].flags) & Body) return (recent[each - 1].at + recent[each].at) / 2;
+            return moment;
+        }
+    } // namespace
+
     void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans) {
-        for (const StatusSpan& status : StatusesAround(own.effectIndex.View(), own.effects.View(), clock)) {
+        const auto points = own.tracks.View();
+        for (const StatusSpan& status : StatusesAround(own.effectIndex.View(), own.effects.View(), clock + StatusesReadApart)) {
             if (mayLoad) ChampionAssets::RequestStatusLooks({&status.entry.group, 1});
-            if (ChampionAssets::ForcesThirdPerson(status.entry.group)) spans.push_back({status.start + later, status.start + status.lasted + later});
+            if (ChampionAssets::ForcesThirdPerson(status.entry.group)) spans.push_back({BodyChangedBy(points, status.start) + later, BodyChangedBy(points, status.start + status.lasted) + later});
         }
     }
 
