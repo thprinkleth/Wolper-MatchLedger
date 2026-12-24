@@ -126,6 +126,7 @@ namespace MatchLedger::HudArt {
         CombatTrack,
         CombatFill,
         CombatSign, // White, for a colour of its own.
+        KillCross,
         Count
     };
 

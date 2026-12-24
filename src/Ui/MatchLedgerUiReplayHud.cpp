@@ -631,10 +631,6 @@ namespace MatchLedger::Ui::Detail {
             HudTextOn(middleX - HudTextWidth(em, text, face) * 0.5f, middleY + 0.28f * em, em, text, color, alpha, face);
         }
 
-        void HudTextRight(float rightX, float middleY, float em, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold) {
-            HudTextOn(rightX - HudTextWidth(em, text, face), middleY + 0.28f * em, em, text, color, alpha, face);
-        }
-
         constexpr ImU32 FlameYellow = IM_COL32(0xff, 0xe4, 0x10, 0xff), FlameHollow = IM_COL32(0x29, 0x1d, 0x19, 0xff);
 
         // Around the middle of the flame's disc, where the game shows it: the movies' own text places are up to 2 off it.
@@ -1693,7 +1689,7 @@ namespace MatchLedger::Ui::Detail {
             rects.push_back({{at.x, at.y}, {stage.Left(470), cards}});
             rects.push_back({{stage.Right(1450), at.y}, {at.x + size.x, cards}});
             rects.push_back({{stage.Middle(760), at.y}, {stage.Middle(1160), stage.Top(166)}});
-            if (!picture.notices.feed.empty()) rects.push_back({{stage.Right(1150), cards}, {at.x + size.x, stage.Top(280)}});
+            if (!picture.notices.feed.empty()) rects.push_back({{stage.Right(1150), stage.Bottom(110)}, {at.x + size.x, stage.Bottom(280)}});
         }
 
         const float bottom = at.y + size.y;
@@ -2330,7 +2326,7 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        constexpr ImU32 NoticeWhite = IM_COL32(0xec, 0xe6, 0xda, 0xff), NoticeOwn = IM_COL32(0xe6, 0xc4, 0x6a, 0xff);
+        constexpr ImU32 NoticeOwn = IM_COL32(0xff, 0xcc, 0x00, 0xff);
 
         ImU32 NoticeColor(const Snapshot& s, const Player& player, const KillNotices& notices, int watching) {
             if (player.id == watching) return NoticeOwn;
@@ -2341,7 +2337,9 @@ namespace MatchLedger::Ui::Detail {
     } // namespace
 
     float KillFeedOver(const Snapshot& s, const FightPicture& picture, const ImRect& area) {
-        constexpr float NewestTop = 235, NameEnd = 1733, Lowest = NewestTop + Playback::FeedRise + Playback::FeedSpacing;
+        // Every line keeps its middle in one place, and the names go outward from it.
+        constexpr float NewestTop = 235, KillerEnd = 1493, KillerRight = 1555, CrossRight = 1605, VictimRight = 1655, VictimStart = 1663;
+        constexpr float Lowest = NewestTop + Playback::FeedRise + Playback::FeedSpacing;
         const HudStage stage{area.Min, area.GetSize(), HudScale(area.GetSize())};
         const float k = stage.scale, styleAlpha = ImGui::GetStyle().Alpha, em = (std::max)(8.0f, 18 * k);
         auto* draw = ImGui::GetWindowDrawList();
@@ -2350,29 +2348,23 @@ namespace MatchLedger::Ui::Detail {
             const Player* killer = PlayerById(s, line.killer);
             const Player* victim = PlayerById(s, line.victim);
             if (!killer || !victim || line.alpha <= 0) continue;
-            const std::string killerName = HudName(*killer), victimName = HudName(*victim);
-            const float victimWidth = HudTextWidth(em, victimName) / k, end = NameEnd + victimWidth * 0.5f, top = NewestTop + line.y;
-            const auto at = [&](float x, float y) { return ImVec2(std::round(stage.Right(x)), std::round(stage.Top(y))); };
-            const float textMiddle = stage.Top(top + 15);
+            const float top = NewestTop + line.y, baseline = stage.Bottom(top + 21);
+            const auto at = [&](float x, float y) { return ImVec2(std::round(stage.Right(x)), std::round(stage.Bottom(y))); };
             const auto portrait = [&](const Player& player, float right) {
                 const ImVec2 from = at(right - 50, top + 3.35f), to = at(right, top + 39.35f);
                 if (const ImTextureID texture = ChampionPortraits::Get(player.champion)) draw->AddImage(texture, from, to, {0, 7.0f / 50}, {1, 43.0f / 50}, UiColor::ScaleAlpha(IM_COL32_WHITE, line.alpha * styleAlpha));
-                draw->AddRect({from.x - 0.5f, from.y - 0.5f}, {to.x + 0.5f, to.y + 0.5f}, UiColor::ScaleAlpha(NoticeColor(s, player, picture.notices, 0), line.alpha * styleAlpha));
+                draw->AddRect({from.x - 0.5f, from.y - 0.5f}, {to.x + 0.5f, to.y + 0.5f}, UiColor::ScaleAlpha(NoticeColor(s, player, picture.notices, picture.watching), line.alpha * styleAlpha));
             };
 
-            HudTextRight(stage.Right(end), textMiddle, em, victimName, NoticeColor(s, *victim, picture.notices, picture.watching), line.alpha);
-            portrait(*victim, end - victimWidth - 10);
-            const ImVec2 crossFrom = at(end - victimWidth - 94, top + 12), crossTo = at(end - victimWidth - 72, top + 32);
-            const ImU32 cross = UiColor::ScaleAlpha(NoticeWhite, line.alpha * styleAlpha);
-            const float stroke = (std::max)(1.5f, 3.5f * k);
-            draw->AddLine(crossFrom, crossTo, cross, stroke);
-            draw->AddLine({crossFrom.x, crossTo.y}, {crossTo.x, crossFrom.y}, cross, stroke);
-            portrait(*killer, end - victimWidth - 110);
-            HudTextRight(stage.Right(end - victimWidth - 170), textMiddle, em, killerName, NoticeColor(s, *killer, picture.notices, picture.watching), line.alpha);
+            HudFieldText(0, stage.Right(KillerEnd), baseline, em, HudAlign::Right, HudName(*killer), NoticeColor(s, *killer, picture.notices, picture.watching), line.alpha);
+            portrait(*killer, KillerRight);
+            HudPicture(HudArt::Get(HudArt::Piece::KillCross), at(CrossRight - 50, top + 10), at(CrossRight, top + 34.25f), line.alpha);
+            portrait(*victim, VictimRight);
+            HudTextOn(stage.Right(VictimStart), baseline, em, HudName(*victim), NoticeColor(s, *victim, picture.notices, picture.watching), line.alpha);
         }
 
         draw->PopClipRect();
-        return stage.Top(Lowest);
+        return stage.Bottom(Lowest);
     }
 
     std::string AccoladeText(Accolade what) {
