@@ -111,7 +111,7 @@ namespace MatchLedger::ChampionAssets {
         // onDemand for a model whose on-demand sections are drawn in an effect's see-through material.
         // loadedEarlier is ChampionLook::Read's, a path as the tool gives it or none.
         ChampionModel::LookOf LookFrom(const Found& mesh, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool onDemand = false, const std::string& loadedEarlier = {}) {
-            return [path = MaterialPackage(mesh), earlier = std::filesystem::path(std::u8string(loadedEarlier.begin(), loadedEarlier.end())), sizing, materialQuality, skyLight, onDemand](std::span<const std::string> materials) { return ChampionLook::Read(path, materials, sizing, materialQuality, skyLight, onDemand, onDemand, earlier); };
+            return [path = MaterialPackage(mesh), earlier = std::filesystem::path(std::u8string(loadedEarlier.begin(), loadedEarlier.end())), sizing, materialQuality, skyLight, onDemand](std::span<const std::string> materials) { return ChampionLook::Read(path, materials, sizing, materialQuality, skyLight, onDemand, earlier); };
         }
 
         // The mesh file's own images are uncompressed, kept in memory beside the game's, and only drawn where the game's look

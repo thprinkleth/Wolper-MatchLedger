@@ -100,7 +100,7 @@ namespace MatchLedger::PackageObjects {
         std::vector<std::pair<std::string, std::array<float, 4>>> vectors;
         std::vector<std::pair<std::string, std::int32_t>> textures; // Package indices.
         std::string blendMode;                                      // Empty when this object doesn't set it.
-        std::optional<bool> twoSided;
+        std::optional<bool> twoSided, depthFirst;                   // depthFirst: bUseLitTranslucencyDepthPass.
         bool hasResource = false;
         bool usesSceneColor = false, usesSceneDepth = false; // The compiled resource's, as its shaders read the frame behind.
         GameShaders::Permutation permutation;

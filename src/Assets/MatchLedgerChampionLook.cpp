@@ -78,12 +78,17 @@ Out main(In input) {
 }
 )";
         // What a shader may read of its interpolants. Any other it reads makes the material fall back. An unlit one reads the
-        // vertex fog where a lit one reads its light (TEXCOORD4), as the map's and the effects' shaders do: none here.
-        std::optional<std::string> VertexOutput(const Shaders::ShaderInput& input, bool lit) {
+        // vertex fog where a lit one reads its light (TEXCOORD4), as the map's and the effects' shaders do: none here. One both
+        // lit and see-through reads the fog there too, and its light before it.
+        std::optional<std::string> VertexOutput(const Shaders::ShaderInput& input, bool lit, bool seeThrough) {
+            constexpr const char* TowardsLight = "float4(dot(t, light), dot(b, light), dot(n, light), 0)";
             if (input.semantic == "TEXCOORD" && !lit) {
-                if (input.index == 4) return "float4(0, 0, 0, 1)";
                 if (input.index == 6) return "float4(dot(t, toEye), dot(b, toEye), dot(n, toEye), 1)";
                 if (input.index == 7) return "float4(0, 0, 1, 0)";
+            }
+            if (input.semantic == "TEXCOORD" && (!lit || seeThrough)) {
+                if (input.index == 3 && lit) return TowardsLight;
+                if (input.index == 4) return "float4(0, 0, 0, 1)";
             }
             if (input.semantic == "TEXCOORD") {
                 switch (input.index) {
@@ -96,7 +101,7 @@ Out main(In input) {
                     case 11:
                         return "float4(t.z, b.z, n.z, handed)";
                     case 4:
-                        return "float4(dot(t, light), dot(b, light), dot(n, light), 0)";
+                        return TowardsLight;
                     case 7:
                         // Up, which the sky light's upper colour comes from.
                         return "float4(t.z, b.z, n.z, 0)";
@@ -114,10 +119,10 @@ Out main(In input) {
         }
 
         // One for each set of inputs, shared by every look: there are only a few.
-        std::optional<std::vector<std::uint8_t>> VertexShaderFor(const std::vector<Shaders::ShaderInput>& inputs, bool lit) {
-            std::string signature = lit ? "lit;" : "unlit;", outputs, assigns;
+        std::optional<std::vector<std::uint8_t>> VertexShaderFor(const std::vector<Shaders::ShaderInput>& inputs, bool lit, bool seeThrough) {
+            std::string signature = !lit ? "unlit;" : seeThrough ? "lit through;" : "lit;", outputs, assigns;
             for (std::size_t i = 0; i < inputs.size(); ++i) {
-                const auto value = VertexOutput(inputs[i], lit);
+                const auto value = VertexOutput(inputs[i], lit, seeThrough);
                 if (!value) return std::nullopt;
                 const std::string name = "a" + std::to_string(i);
                 signature += inputs[i].semantic + std::to_string(inputs[i].index) + ";";
@@ -238,7 +243,7 @@ Out main(In input) {
             std::vector<TextureRef> uniformTextures;
             const Shaders::MaterialMap* shaders = nullptr;
             bool usesSceneColor = false, usesSceneDepth = false;
-            bool twoSided = false;
+            bool twoSided = false, depthFirst = false;
             Blend blend = Blend::Opaque;
             std::string reason;
         };
@@ -246,7 +251,7 @@ Out main(In input) {
         class Loader {
         public:
             // Without the shaders, only what is imported can be asked.
-            Loader(const std::filesystem::path& path, const Quality::TextureSizing& sizing, int materialQuality, Look& look, bool withShaders = true, bool seeThroughToo = false, bool unlitFirst = false, bool skyLight = false, const std::filesystem::path& loadedEarlier = {}) : sizing_(sizing), materialQuality_(materialQuality), seeThroughToo_(seeThroughToo), unlitFirst_(seeThroughToo && unlitFirst), skyLight_(skyLight), look_(look) {
+            Loader(const std::filesystem::path& path, const Quality::TextureSizing& sizing, int materialQuality, Look& look, bool withShaders = true, bool seeThroughToo = false, bool skyLight = false, const std::filesystem::path& loadedEarlier = {}) : sizing_(sizing), materialQuality_(materialQuality), seeThroughToo_(seeThroughToo), skyLight_(skyLight), look_(look) {
                 if (!package_.Open(path)) throw std::runtime_error("its package could not be opened");
                 if ((package_.version & 0xFFFF) != PackageVersion) throw std::runtime_error("the game's files have changed");
                 packageName_ = Lower(GameFiles::Utf8(path.stem()));
@@ -320,9 +325,7 @@ Out main(In input) {
                     const auto& lit = skyLight_ && sky ? sky : resolved->shaders->skinnedShader;
                     const auto& unlit = resolved->shaders->unlitSkinnedShader;
                     if (!lit && !(seeThroughToo_ && unlit)) continue;
-                    // Lit translucency's skinned shader draws Androxus's dragon in noise where its unlit one draws it.
-                    const bool unlitFirst = unlitFirst_ && unlit && resolved->blend >= Blend::Translucent;
-                    pending[m] = {resolved, unlitFirst || !lit ? &*unlit : &*lit};
+                    pending[m] = {resolved, lit ? &*lit : &*unlit};
                     wanted.push_back(pending[m].shader->guid);
                 }
                 if (wanted.empty()) return;
@@ -392,7 +395,7 @@ Out main(In input) {
                 Resolved& result = known->second;
                 if (!added) return result;
                 std::optional<std::string> blendMode;
-                std::optional<bool> twoSided;
+                std::optional<bool> twoSided, depthFirst;
                 int blendOverride = -1;
                 int at = start;
                 // A lobby instance's own images, for those its match instance's chain can't give.
@@ -427,6 +430,7 @@ Out main(In input) {
                         result.values.vectors.try_emplace(name, value);
                     if (!blendMode && !object->blendMode.empty()) blendMode = object->blendMode;
                     if (!twoSided) twoSided = object->twoSided;
+                    if (!depthFirst) depthFirst = object->depthFirst;
                     if (!result.shaders && object->hasResource) {
                         if (const auto map = maps_.find(object->permutation); map != maps_.end()) {
                             result.shaders = &map->second;
@@ -444,6 +448,7 @@ Out main(In input) {
                     if (auto& kept = result.textures[name]; !kept) kept = image;
                 result.blend = BlendOf(blendMode.value_or(std::string()), blendOverride);
                 result.twoSided = twoSided.value_or(false);
+                result.depthFirst = depthFirst.value_or(false);
                 if (!result.shaders) result.reason = "no compiled shaders for it in its package";
                 return result;
             }
@@ -516,9 +521,10 @@ Out main(In input) {
                     if (cube.base >= 32 || cube.count != 1 || cube.extra >= 32 || cube.expression >= table.cubes.size()) return "its reflection slots don't add up";
                     boundCube |= 1u << cube.base;
                 }
-                // An on-demand see-through material may read the frame behind it, in the slot effects' shaders read the frame's
-                // depth in: its depth for soft edges, or its colour, as Androxus's dragon fades into what is behind it.
-                const bool readsFrame = unlitFirst_ && declared->textures2d == (bound2d | FrameDepthSlot) && !(bound2d & FrameDepthSlot);
+                // A see-through material may read the frame behind it, in the slot effects' shaders read the frame's depth in:
+                // its depth for soft edges, or its colour, as Androxus's dragon fades into what is behind it.
+                const bool seeThrough = resolved.blend >= Blend::Translucent;
+                const bool readsFrame = seeThrough && declared->textures2d == (bound2d | FrameDepthSlot) && !(bound2d & FrameDepthSlot);
                 material.readsSceneColor = readsFrame && resolved.usesSceneColor && !resolved.usesSceneDepth;
                 material.readsFrameDepth = readsFrame && !material.readsSceneColor;
                 if ((bound2d != declared->textures2d && !readsFrame) || boundCube != declared->texturesCube) return "its declared textures aren't its table's";
@@ -552,6 +558,7 @@ Out main(In input) {
                 material.lit = shader.lit;
                 material.blend = resolved.blend;
                 material.twoSided = resolved.twoSided;
+                material.depthFirst = resolved.depthFirst;
                 for (const auto& vector : shader.vectors) {
                     const auto reg = registerOf(vector.base);
                     if (!reg || vector.expression >= table.vectors.size()) return "its constants don't add up";
@@ -603,8 +610,8 @@ Out main(In input) {
                 material.samplers = declared->samplers;
 
                 for (const auto& input : declared->inputs)
-                    if (!VertexOutput(input, shader.lit)) return "it reads " + input.semantic + std::to_string(input.index) + ", which the view's skinning doesn't give";
-                auto vertex = VertexShaderFor(declared->inputs, shader.lit);
+                    if (!VertexOutput(input, shader.lit, seeThrough)) return "it reads " + input.semantic + std::to_string(input.index) + ", which the view's skinning doesn't give";
+                auto vertex = VertexShaderFor(declared->inputs, shader.lit, seeThrough);
                 if (!vertex) return "its vertex shader could not be made";
                 const auto [vertexAt, newVertex] = vertexIndex.try_emplace(*vertex, static_cast<int>(look_.vertexShaders.size()));
                 if (newVertex) look_.vertexShaders.push_back(std::move(*vertex));
@@ -623,7 +630,6 @@ Out main(In input) {
             Quality::TextureSizing sizing_;
             int materialQuality_ = 0;
             bool seeThroughToo_ = false;
-            bool unlitFirst_ = false;
             bool skyLight_ = false;
             Look& look_;
             Shaders::MaterialMaps maps_;
@@ -712,11 +718,11 @@ Out main(In input) {
         }
     }
 
-    std::shared_ptr<const Look> Read(const std::filesystem::path& package, std::span<const std::string> materials, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool seeThroughToo, bool unlitFirst, const std::filesystem::path& loadedEarlier) {
+    std::shared_ptr<const Look> Read(const std::filesystem::path& package, std::span<const std::string> materials, const Quality::TextureSizing& sizing, int materialQuality, bool skyLight, bool seeThroughToo, const std::filesystem::path& loadedEarlier) {
         auto look = std::make_shared<Look>();
         look->materials.resize(materials.size());
         try {
-            Loader(package, sizing, materialQuality, *look, true, seeThroughToo, unlitFirst, skyLight, loadedEarlier).ReadAll(materials);
+            Loader(package, sizing, materialQuality, *look, true, seeThroughToo, skyLight, loadedEarlier).ReadAll(materials);
         } catch (const std::exception&) {
             *look = {};
             look->materials.resize(materials.size());

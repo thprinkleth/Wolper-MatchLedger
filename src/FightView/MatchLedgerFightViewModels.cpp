@@ -418,11 +418,17 @@ namespace MatchLedger::FightView::Detail {
             AddGlowRect(GlowRect({root[0][3], root[1][3], root[2][3]}, radius * scale));
         };
 
+        // The game outlines nothing in a see-through material.
+        const auto seeThrough = [this](const PosedActor& posed) {
+            if (!posed.Overlaid()) return false;
+            const GameSection* game = posed.overlay.look ? OverlaySection(posed.overlay.look) : nullptr;
+            return !game || game->material->blend >= ChampionLook::Blend::Translucent;
+        };
         UINT instance = 0;
         for (const PosedActor& posed : posed_) {
             if (!posed.gpu) continue;
             const UINT own = instance++;
-            if (!posed.outline) continue;
+            if (!posed.outline || seeThrough(posed)) continue;
             outlined_.push_back({*posed.outline, own, &posed, nullptr});
             if (*posed.outline == Outline{}) continue;
             // Bodies stand on their origin, so twice their radius at rest from it covers them, posed or not.
@@ -716,11 +722,13 @@ namespace MatchLedger::FightView::Detail {
     }
 
     void Renderer::DrawOverlaid(const Overlay& overlay, const MapLight::Light& light, ID3D11Buffer* instances, std::span<const std::pair<const GpuBody*, UINT>> parts) {
+        const GameSection* game = overlay.look ? OverlaySection(overlay.look) : nullptr;
+        if (game && game->material->readsSceneColor && behind_) CopyPicture();
         context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
         RestoreLitInputs();
-        const GameSection* game = overlay.look ? OverlaySection(overlay.look) : nullptr;
         context_->OMSetBlendState(GameBlend(game ? game->material->blend : ChampionLook::Blend::Additive), nullptr, 0xffffffff);
         if (game) {
+            context_->RSSetState(game->material->twoSided ? raster_.Get() : handsRaster_.Get());
             BindGameSection(*game, light, {});
         } else {
             context_->PSSetShader(overlayPs_.Get(), nullptr, 0);
@@ -728,16 +736,25 @@ namespace MatchLedger::FightView::Detail {
             context_->UpdateSubresource(stealthConstants_.Get(), 0, nullptr, &constants, 0, 0);
             context_->PSSetConstantBuffers(5, 1, stealthConstants_.GetAddressOf());
         }
-        for (const auto& [gpu, at] : parts) {
-            if (!gpu) continue;
-            BindModel(*gpu, instances);
-            const auto indexCount = static_cast<UINT>(gpu->body->steadyIndices);
-            context_->DrawIndexedInstanced(indexCount, 1, 0, 0, at);
-            modelDraws_ += 1;
-            modelTriangles_ += indexCount / 3;
+        const auto draw = [&] {
+            for (const auto& [gpu, at] : parts) {
+                if (!gpu) continue;
+                BindModel(*gpu, instances);
+                const auto indexCount = static_cast<UINT>(gpu->body->steadyIndices);
+                context_->DrawIndexedInstanced(indexCount, 1, 0, 0, at);
+                modelDraws_ += 1;
+                modelTriangles_ += indexCount / 3;
+            }
+        };
+        if (game && game->material->depthFirst) {
+            context_->PSSetShader(nullptr, nullptr, 0);
+            draw();
+            context_->PSSetShader(game->pixel, nullptr, 0);
         }
+        draw();
 
         RestoreLitInputs();
+        context_->RSSetState(raster_.Get());
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
         ID3D11Buffer* const noBlock = nullptr;
@@ -758,17 +775,27 @@ namespace MatchLedger::FightView::Detail {
             readsPicture = readsPicture || (drawable(at) && gpu.game[at]->material->readsSceneColor);
         if (readsPicture) CopyPicture();
         context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
-        context_->OMSetDepthStencilState(depthInFront_.Get(), 0);
         BindModel(gpu, instances);
         for (std::size_t at = 0; at < mesh.sections.size(); ++at) {
             const auto& section = mesh.sections[at];
             if (!drawable(at)) continue;
-            context_->RSSetState(gpu.game[at]->material->twoSided ? raster_.Get() : handsRaster_.Get());
-            context_->OMSetBlendState(GameBlend(gpu.game[at]->material->blend), nullptr, 0xffffffff);
-            BindGameSection(*gpu.game[at], light, settings);
-            context_->DrawIndexedInstanced(section.indexCount, 1, section.firstIndex, 0, instance);
-            modelDraws_ += 1;
-            modelTriangles_ += section.indexCount / 3;
+            const GameSection& game = *gpu.game[at];
+            const auto draw = [&] {
+                context_->DrawIndexedInstanced(section.indexCount, 1, section.firstIndex, 0, instance);
+                modelDraws_ += 1;
+                modelTriangles_ += section.indexCount / 3;
+            };
+            context_->RSSetState(game.material->twoSided ? raster_.Get() : handsRaster_.Get());
+            context_->OMSetBlendState(GameBlend(game.material->blend), nullptr, 0xffffffff);
+            BindGameSection(game, light, settings);
+            if (game.material->depthFirst) {
+                context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
+                context_->PSSetShader(nullptr, nullptr, 0);
+                draw();
+                context_->PSSetShader(game.pixel, nullptr, 0);
+            }
+            context_->OMSetDepthStencilState(depthInFront_.Get(), 0);
+            draw();
         }
         RestoreLitInputs();
         context_->RSSetState(raster_.Get());

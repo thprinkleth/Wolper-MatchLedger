@@ -553,6 +553,8 @@ namespace MatchLedger::PackageObjects {
                 material.blendMode = readName(property.value);
             } else if (property.name == "twosided") {
                 material.twoSided = property.flag;
+            } else if (property.name == "buselittranslucencydepthpass") {
+                material.depthFirst = property.flag;
             } else if (property.name == "bhasstaticpermutationresource") {
                 hasPermutation = property.flag;
             } else if (property.name == "bhasqualityswitch") {
