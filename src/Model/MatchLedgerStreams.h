@@ -489,6 +489,9 @@ namespace MatchLedger {
         return static_cast<int>(hit.requested);
     }
 
+    // In EffectRecord::extra: its cause is no enemy of whoever is under it (UTgEffectGroup::IsBuff).
+    constexpr std::int32_t EffectFromFriend = 1 << 24;
+
     // Active gameplay effect entry; endsAt and length are 0 when untimed. The top four bits of extra are the number its cause
     // has in the match (TgRepInfo_Player.r_nPlayerGameID), 0 for none.
     struct EffectRecord {

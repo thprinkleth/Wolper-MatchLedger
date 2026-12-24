@@ -787,6 +787,8 @@ namespace MatchLedger::Effects {
     // Adds what the effect shows at its age to an eye there, or without one all it has, turned to nothing and meeting no map.
     // The system must stay alive while the frame is used.
     void Simulate(const System& system, const Placement& placement, const Eye* eye, Frame& frame);
+    // Whether it has anything that only its owner sees, who is shown one side or the other of it without.
+    bool HasOwnersSide(const System& system);
     // Whether an effect of this system is over at this age, having stopped spawning after activeFor.
     bool Over(const System& system, float age, float activeFor);
     // Whether every effect of it comes to an end with nothing to stop it.

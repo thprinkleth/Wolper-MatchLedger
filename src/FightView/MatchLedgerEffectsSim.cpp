@@ -1560,6 +1560,10 @@ namespace MatchLedger::Effects {
         return true;
     }
 
+    bool HasOwnersSide(const System& system) {
+        return std::any_of(system.emitters.begin(), system.emitters.end(), [](const Emitter& emitter) { return emitter.channels & static_cast<std::uint8_t>(Channel::Owner); });
+    }
+
     bool RunsOut(const System& system) {
         return std::none_of(system.emitters.begin(), system.emitters.end(), [](const Emitter& emitter) { return emitter.loops <= 0 || emitter.endless; });
     }
@@ -1597,8 +1601,7 @@ namespace MatchLedger::Effects {
         const Placement& placement = ahead != 0 ? started : given;
         const float now = placement.age;
         // An owner is on their own team: a system with nothing of its own for them shows them its friendly side, as Khan's held shield does.
-        const bool ownerHasOwn = std::any_of(system.emitters.begin(), system.emitters.end(), [](const Emitter& emitter) { return emitter.channels & static_cast<std::uint8_t>(Channel::Owner); });
-        const Relation relation = placement.relation == Relation::Owner && !ownerHasOwn ? Relation::Friendly : placement.relation;
+        const Relation relation = placement.relation == Relation::Owner && !HasOwnersSide(system) ? Relation::Friendly : placement.relation;
         const auto world = system.collides ? ShotFlight::WorldCollision() : nullptr;
         const Basis here = BasisAt(placement, now);
         const Vec3 scale = placement.lens == 1 ? placement.stretch * placement.scale : Vec3{Length(here.x), Length(here.y), Length(here.z)} * placement.scale;

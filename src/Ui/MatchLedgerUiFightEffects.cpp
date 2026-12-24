@@ -1842,6 +1842,7 @@ namespace MatchLedger::Ui::Detail {
             for (const int group : view.firedGroups[shot.mode]) {
                 EffectRecord entry{};
                 entry.group = group;
+                entry.extra = EffectFromFriend;
                 spans.push_back({entry, shot.at, OnceFor});
             }
         }
@@ -1893,6 +1894,15 @@ namespace MatchLedger::Ui::Detail {
         }
         const float since = static_cast<float>(picture.clock) - span.start;
         if (span.lasted < UntilItGoes && (!loaded.system || Effects::Over(*loaded.system, since, span.lasted))) return;
+        // A status shows the side of whoever caused it (UTgSpecialFx::GetLocalPlayerPSCChannels).
+        if (!(span.entry.extra & EffectFromFriend)) {
+            using Effects::Relation;
+            if (relation != Relation::Owner) {
+                relation = relation == Relation::Friendly ? Relation::Enemy : Relation::Friendly;
+            } else if (loaded.system && !Effects::HasOwnersSide(*loaded.system)) {
+                relation = Relation::Enemy;
+            }
+        }
         AddEffects(std::span(&shown.placed, 1), stand, since, span.lasted, 1, seed, relation, picture.effects, &carrier, socket);
     }
 
