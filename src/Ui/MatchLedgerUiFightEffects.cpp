@@ -914,6 +914,7 @@ namespace MatchLedger::Ui::Detail {
         TopBar top;
         const auto clock = static_cast<float>(moment);
         const auto rows = TeamRows(s);
+        std::array<bool, 2> byPayload{};
         for (std::size_t side = 0; side < rows.size(); ++side) {
             if (!rows[side].empty()) top.teams[side] = rows[side].front()->team;
             for (const Player* p : rows[side]) {
@@ -927,7 +928,8 @@ namespace MatchLedger::Ui::Detail {
                         tile.vitals = *vitals;
                         tile.health = Playback::CardHealthAt(streams->vitals.View(), clock);
                     }
-                    if (LastAt(states, clock)) {
+                    if (const auto* state = LastAt(states, clock)) {
+                        if (state->flags & StateNearPayload) byPayload[side] = true;
                         tile.dead = Playback::DeadAt(states, clock);
                         tile.ult = Playback::UltShareAt(states, clock);
                         tile.ultSince = Playback::UltSince(states, clock);
@@ -956,7 +958,26 @@ namespace MatchLedger::Ui::Detail {
                 if (const int side = sideOf(point.team); side >= 0) ++top.points[static_cast<std::size_t>(side)];
             }
         }
-        if (const auto* objective = HasObjective(s) ? LastAt(s.streams->Objective().View(), clock) : nullptr) top.objective = *objective;
+        if (!HasObjective(s)) return top;
+        const auto records = s.streams->Objective().View();
+        if (const auto* objective = LastAt(records, clock)) {
+            const auto payload = Playback::PayloadAt(records, clock);
+            top.objective = *objective;
+            top.payload = payload ? payload->share : Playback::TrackShare(objective->payload);
+        }
+        top.setupSeconds = Playback::SetupSecondsAt(records, clock);
+        // A round is set up for a second longer than its gates stay shut, and the capture waits for that to end.
+        constexpr float SetUpAfterGates = 1;
+        const auto hasPoint = [](const ObjectiveRecord& record) { return std::any_of(std::begin(record.points), std::end(record.points), [](const CapturePointRecord& point) { return point.status != 0; }); };
+        top.captureShown = Playback::ObjectiveClipAt(records, clock, hasPoint) * Playback::ObjectiveClipAt(records, clock, Playback::GatesOpen, SetUpAfterGates);
+        top.pushShown = Playback::ObjectiveClipAt(records, clock, [](const ObjectiveRecord& record) { return record.attackers != Playback::NoTeam || record.secondState != 0; });
+        top.overtimeShown = Playback::ObjectiveClipAt(records, clock, [](const ObjectiveRecord& record) { return record.flags & (ObjectiveOvertime | ObjectivePointOvertime); });
+        top.overtimeLeft = Playback::OvertimeLeftAt(records, clock);
+        // The payload also creeps on with nobody beside it, which the game's bar doesn't mark.
+        top.payloadContested = byPayload[0] && byPayload[1];
+        const int rolls = Playback::PayloadRollsAt(records, clock);
+        const bool pushers = top.objective && ((top.objective->attackers == top.teams[0] && byPayload[0]) || (top.objective->attackers == top.teams[1] && byPayload[1]));
+        if (!top.payloadContested && (rolls < 0 || pushers)) top.payloadPushed = rolls;
         return top;
     }
 

@@ -170,7 +170,8 @@ namespace MatchLedger::Ui::Detail {
     ImU32 SideColor(std::size_t side);
     void TeamRowOver(const Snapshot& s, const FightPicture& picture, std::size_t side, float x, float y, bool fromRight, bool keys);
     void TeamCardsArt(const Snapshot& s, const FightPicture& picture, const HudStage& stage, std::size_t side, bool keys);
-    std::pair<float, float> TopOver(const Snapshot& s, const FightPicture& picture, const ImRect& area, bool keys);
+    // Gives where the teams' cards end.
+    float TopOver(const Snapshot& s, const FightPicture& picture, const ImRect& area, bool keys);
     float KillFeedOver(const Snapshot& s, const FightPicture& picture, const ImRect& area);
     std::string AccoladeText(Accolade what);
     void KillRewardsOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot, float lowest);

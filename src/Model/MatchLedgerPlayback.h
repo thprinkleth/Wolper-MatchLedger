@@ -380,18 +380,22 @@ namespace MatchLedger::Playback {
         return {glow(0, 1 + grown * 0.5f, 0.05f, 0.1f), glow(3, 1 + grown, 0.1f, 0.2f)};
     }
 
-    // The timer the game shows at a moment, 0 for none: a running one counts down to its end, a stopped one holds what it
-    // showed. Modes without a round timer keep the main clock at the match's 4-hour default; Siege's push and team
-    // deathmatch count down on the second clock instead.
+    // A running timer counts down to its end, a stopped one holds what it showed.
+    inline float MainTimerLeft(const ObjectiveRecord& record, float clock) {
+        return record.clockEndsAt > 0 ? (std::max)(0.0f, record.clockEndsAt - clock) : record.clockLeft;
+    }
+
+    inline float SecondTimerLeft(const ObjectiveRecord& record, float clock) {
+        return record.secondEndsAt > 0 ? (std::max)(0.0f, record.secondEndsAt - clock) : record.secondLeft;
+    }
+
+    // The round's timer at a moment, 0 for none. Modes without one keep the main clock at the match's 4-hour default;
+    // Siege's push and team deathmatch count down on the second clock instead.
     inline float TimerAt(const ObjectiveRecord& record, float clock) {
         constexpr float LongestRoundTimer = 600;
-        const auto shown = [clock](float endsAt, float left, float length) {
-            const float value = endsAt > 0 ? (std::max)(0.0f, endsAt - clock) : left;
-            return value > LongestRoundTimer || length > LongestRoundTimer + 1 ? 0.0f : value;
-        };
-
-        if (const float main = shown(record.clockEndsAt, record.clockLeft, record.clockLength); main > 0) return main;
-        return shown(record.secondEndsAt, record.secondLeft, record.secondLength);
+        const auto shown = [](float left, float length) { return left > LongestRoundTimer || length > LongestRoundTimer + 1 ? 0.0f : left; };
+        if (const float main = shown(MainTimerLeft(record, clock), record.clockLength); main > 0) return main;
+        return shown(SecondTimerLeft(record, clock), record.secondLength);
     }
 
     // Payload progress and checkpoints are shares of the track in script. No match has shown them, so a value
@@ -465,6 +469,32 @@ namespace MatchLedger::Playback {
         return record.flags & (ObjectiveOvertime | ObjectivePointOvertime | ObjectiveSuddenDeath);
     }
 
+    // From this phase on (EGameTimerState) the main timer runs down over the match; before it, until the match starts.
+    constexpr std::uint8_t MatchRuns = 3;
+
+    // The seconds counted over the middle while a round is set up (UIHudScore's Activation), 0 for none. The count ends as
+    // the round's gates open.
+    inline int SetupSecondsAt(std::span<const ObjectiveRecord> stream, float clock) {
+        const ObjectiveRecord* now = LastAt(stream, clock);
+        if (!now || now->phase < MatchRuns || GatesOpen(*now) || (now->flags & (ObjectiveRoundEnding | ObjectiveMatchOver))) return 0;
+        const auto opens = std::find_if(stream.begin() + (now - stream.data()), stream.end(), GatesOpen);
+        return opens == stream.end() ? 0 : static_cast<int>(opens->at + 1 - clock);
+    }
+
+    // How far a clip of the top bar has come in or gone, 0 to 1, by whether the objective's records have it shown. It turns
+    // some time after they change.
+    template<class Shown>
+    float ObjectiveClipAt(std::span<const ObjectiveRecord> stream, float clock, Shown&& shown, float after = 0) {
+        constexpr float TurnSeconds = 0.25f;
+        const ObjectiveRecord* since = LastAt(stream, clock);
+        if (!since) return 0;
+        const bool now = shown(*since);
+        while (since != stream.data() && clock - since->at < after + TurnSeconds && shown(since[-1]) == now)
+            --since;
+        const float turned = since == stream.data() ? 1 : EaseOut(std::clamp((clock - since->at - after) / TurnSeconds, 0.0f, 1.0f));
+        return now ? turned : 1 - turned;
+    }
+
     // Where the payload is while a push runs: its share of the attackers' route. The game sends progress about once a
     // second while the cart rolls on smoothly, so it goes in a straight line from one value to the next, taking at most a
     // second before the next arrived. A push starts with the last one's value until the game resets it, and the cart is
@@ -524,6 +554,26 @@ namespace MatchLedger::Playback {
         const float from = (std::max)(arrived->at, next->at - StepSeconds);
         if (clock > from) place.share += (shareOf(next) - place.share) * std::clamp((clock - from) / (next->at - from), 0.0f, 1.0f);
         return place;
+    }
+
+    // 1 while the payload rolls forward, -1 while it rolls back, 0 while it stands.
+    inline int PayloadRollsAt(std::span<const ObjectiveRecord> stream, float clock) {
+        constexpr float Around = 0.25f;
+        const auto before = PayloadAt(stream, clock - Around), after = PayloadAt(stream, clock + Around);
+        if (!before || !after || before->attackers != after->attackers || before->share == after->share) return 0;
+        return after->share > before->share ? 1 : -1;
+    }
+
+    // The share of an overtime that is left. While the attackers hold on, the game puts its end off several times a second,
+    // and it stays whole.
+    inline float OvertimeLeftAt(std::span<const ObjectiveRecord> stream, float clock) {
+        constexpr float PutOffWithin = 0.5f;
+        const ObjectiveRecord* now = LastAt(stream, clock);
+        const float lasts = now ? (std::max)(now->pointOvertime, now->payloadOvertime) : 0;
+        if (lasts <= 0) return 0;
+        for (const auto* later = now + 1; later != stream.data() + stream.size() && later->at - now->at <= PutOffWithin; ++later)
+            if (later->overtimeEndsAt > now->overtimeEndsAt) return 1;
+        return std::clamp((now->overtimeEndsAt - clock) / lasts, 0.0f, 1.0f);
     }
 
     // A change in the objective worth a mark on a timeline. Starts of rounds and pushes are where skipping lands.

@@ -1791,7 +1791,7 @@ namespace MatchLedger::Ui::Detail {
             return {state, stateColor};
         }
 
-        float TopCenterOver(const FightPicture& picture, float middleX, float top) {
+        void TopCenterOver(const FightPicture& picture, float middleX, float top) {
             const TopBar& bar = picture.top;
             const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight(), pad = std::round(font * 0.45f);
             const float width = std::round(font * 17), column = std::round(width * 0.27f);
@@ -1812,7 +1812,7 @@ namespace MatchLedger::Ui::Detail {
             CenterText(at.x + column, width - column * 2, at.y + pad, Duration(picture.clock), Palette::Text, true, BigScale);
             const auto [state, stateColor] = ObjectiveLabel(picture);
             CenterText(at.x + column, width - column * 2, at.y + pad + bigLine, state, stateColor, false, SmallScale);
-            if (!progress) return at.y + height;
+            if (!progress) return;
 
             const ObjectiveRecord& objective = *bar.objective;
             const float rowY = at.y + pad + bigLine + smallLine + 4, barY = std::round(rowY + (smallLine - barHeight) * 0.5f);
@@ -1847,7 +1847,6 @@ namespace MatchLedger::Ui::Detail {
                 }
                 RightText(at.x + width - pad, rowY, percent(share), SideColor(side), true, SmallScale);
             }
-            return at.y + height;
         }
 
         // A hexagon in the team's colour, and over it, once the ultimate is ready, UIHudTeam's UltReady clip: a gem in a
@@ -1930,92 +1929,285 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        float TopCenterArt(const FightPicture& picture, const HudStage& stage) {
-            using HudArt::Piece;
-            const TopBar& bar = picture.top;
-            const float k = stage.scale;
-            const auto at = [&](float x, float y) { return ImVec2(stage.Middle(x), stage.Top(y)); };
+        constexpr float MovieFrames = 30; // A second.
+
+        // A clip of the top bar (UIHudScore) by its place on the movie's stage. One shrinks from twice its size as it comes
+        // in, and grows back as it goes.
+        SceneStage TopClip(const HudStage& stage, float x, float y, float shown = 1) {
+            return {stage.Middle(x), stage.Top(y), stage.scale * (2 - shown)};
+        }
+
+        // No smaller than half its size at 1080p, so it can still be read in a small picture.
+        void ClipText(const SceneStage& clip, float left, float right, float lineTop, float em, HudAlign align, const std::string& text, ImU32 color = HudWhite, float alpha = 1) {
+            HudFieldText(clip.At(left, 0).x, clip.At(right, 0).x, clip.At(0, lineTop + MovieAscent(HudFace::SemiBold) * em).y, (std::max)(em * 0.5f, em * clip.k), align, text, color, alpha);
+        }
+
+        void ClipPicture(const SceneStage& clip, HudArt::Piece piece, float left, float top, float alpha = 1, bool mirrored = false) {
+            const auto art = HudArt::Get(piece);
+            HudPicture(art, clip.At(left, top), clip.At(left + art.width, top + art.height), alpha, mirrored);
+        }
+
+        // What a movie's clip of the "add" blend shows.
+        template<class Draw>
+        void Added(Draw&& clip) {
             auto* draw = ImGui::GetWindowDrawList();
-            const float alpha = ImGui::GetStyle().Alpha;
+            draw->AddCallback(HudArt::AddBlend, nullptr);
+            clip();
+            draw->AddCallback(HudArt::EndAddBlend, nullptr);
+        }
+
+        // Whole seconds alone below a limit, minutes and seconds from there on.
+        std::string HudTime(float seconds, int minutesFrom) {
+            return seconds < static_cast<float>(minutesFrom) ? std::to_string(static_cast<int>(seconds)) : Duration(seconds);
+        }
+
+        // The glow over the tips of the bars, 32 frames there and back.
+        float TipGlow(float clock) {
+            constexpr float Frames = 32, Least = 0.25f;
+            return Least + (1 - Least) * std::abs(1 - 2 * std::fmod(clock * MovieFrames, Frames) / Frames);
+        }
+
+        void CaptureClip(const HudStage& stage, const TopBar& bar, float clock) {
+            using HudArt::Piece;
+            constexpr float IconAlpha = 0.35f, TrackAlpha = 0.75f, HalfWidth = 200;
+            constexpr float FillLeft = 3.2f, FillTop = 1.8f, FillRight = 184.2f, FillFoot = 35.8f;
+            const float shown = bar.captureShown;
+            const SceneStage clip = TopClip(stage, 960, 60, shown);
+            const ObjectiveRecord& objective = *bar.objective;
+            const auto point = std::find_if(std::begin(objective.points), std::end(objective.points), [](const CapturePointRecord& each) { return each.status != 0; });
+            const int holder = point == std::end(objective.points) ? 0 : point->controlling;
+            ClipPicture(clip, holder == bar.teams[0] ? Piece::CapturePointBlue : holder == bar.teams[1] ? Piece::CapturePointRed : Piece::CapturePoint, -25, 25, IconAlpha * shown);
+            if (point != std::end(objective.points) && point->count) ClipText(clip, -23, 23, 40.4f, 16, HudAlign::Center, std::to_string(point->count), HudWhite, shown);
+            // Both bars fill from their outer ends toward the point, the right one a mirror of the left but for the pictures
+            // of its fill and its tip, which are drawn for the right.
+            for (std::size_t side = 0; side < 2; ++side) {
+                const float share = Playback::CaptureShareOf(objective, bar.teams[side]);
+                if (share < 0) continue;
+                const bool right = side == 1;
+                const auto at = [&](float x, float y) { return clip.At(right ? HalfWidth - x : x - HalfWidth, y); };
+                const auto place = [&](Piece piece, float left, float top, float size, float alpha, bool mirrored = false) {
+                    const auto art = HudArt::Get(piece);
+                    const float end = left + art.width * size;
+                    HudPicture(art, at(right ? end : left, top), at(right ? left : end, top + art.height * size), alpha * shown, mirrored);
+                };
+
+                place(Piece::CaptureTrack, 0, 0, 1, TrackAlpha, right);
+                const float percent = std::floor(share * 100);
+                if (percent < 1) continue;
+                // The clip has a frame for each percent. Its mask's slanted edge runs from the first pair of corners to the
+                // second, and the tip over it from its first place and size to its last.
+                const float run = (std::min)((percent - 1) / 98, 1.0f);
+                const auto along = [run](float first, float last) { return first + (last - first) * run; };
+                const ImVec2 upper(along(13.7f, 190), along(0, 20.5f)), lower(along(3.7f, 167.75f), along(10.3f, 41.8f));
+                const auto edge = [&](float y) { return std::clamp(upper.x + (lower.x - upper.x) * (y - upper.y) / (lower.y - upper.y), FillLeft, FillRight); };
+                const std::array<ImVec2, 4> filled{at(FillLeft, FillTop), at(edge(FillTop), FillTop), at(edge(FillFoot), FillFoot), at(FillLeft, FillFoot)};
+                HudPictureWithin(HudArt::Get(right ? Piece::CaptureRed : Piece::CaptureBlue), filled, at(right ? FillRight : FillLeft, FillTop), at(right ? FillLeft : FillRight, FillFoot), shown);
+                const float tipLeft = along(-2.9f, 164.1f), tipTop = along(-2.2f, 17.9f), tipSize = along(0.625f, 1);
+                place(right ? Piece::CaptureTipRed : Piece::CaptureTipBlue, tipLeft, tipTop, tipSize, 1);
+                Added([&] { place(right ? Piece::CaptureTipGlowRed : Piece::CaptureTipGlowBlue, tipLeft - 1.9f * tipSize, tipTop - 2.2f * tipSize, tipSize, TipGlow(clock)); });
+                ClipText(clip, right ? 39 : -85, right ? 85 : -39, 40, 18, right ? HudAlign::Left : HudAlign::Right, std::to_string(static_cast<int>(percent)) + "%", HudWhite, shown);
+            }
+        }
+
+        void OvertimeClip(const HudStage& stage, const TopBar& bar, float top, float clock) {
+            constexpr float Frames = 30, Brightest = 14;
+            constexpr ImVec4 Dark{1, 0.25f, 0, 1}, Bright{1, 0.62f, 0.49f, 1};
+            const float shown = bar.overtimeShown;
+            if (shown <= 0) return;
+            const SceneStage clip = TopClip(stage, 960, top, shown);
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = shown * ImGui::GetStyle().Alpha;
+            ClipText(clip, -119, 119, 2, 24, HudAlign::Center, "OVERTIME", HudWhite, shown);
+            draw->AddRectFilled(clip.At(-121, 40), clip.At(121, 54), UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0x3f), alpha));
+            const float frame = std::fmod(clock * MovieFrames, Frames);
+            const ImVec4 color = ImLerp(Dark, Bright, frame < Brightest ? frame / Brightest : (Frames - frame) / (Frames - Brightest));
+            if (bar.overtimeLeft > 0) draw->AddRectFilled(clip.At(-120, 41), clip.At(-120 + 240 * bar.overtimeLeft, 53), UiColor::ScaleAlpha(ImGui::ColorConvertFloat4ToU32(color), alpha));
+        }
+
+        // The movie's arrowhead, pointing right or, at a size below zero, left.
+        void Arrowhead(const SceneStage& clip, float x, float y, float size, float alpha) {
+            constexpr std::array<ImVec2, 6> Corners{{{0.15f, -4.25f}, {4.4f, 0}, {0.15f, 4.25f}, {-4.4f, 4.25f}, {-0.15f, 0}, {-4.4f, -4.25f}}};
+            std::array<ImVec2, Corners.size()> corners;
+            for (std::size_t index = 0; index < corners.size(); ++index)
+                corners[size < 0 ? corners.size() - 1 - index : index] = clip.At(x + Corners[index].x * size, y + Corners[index].y * std::abs(size));
+            ImGui::GetWindowDrawList()->AddConcavePolyFilled(corners.data(), static_cast<int>(corners.size()), UiColor::ScaleAlpha(IM_COL32(0xed, 0xed, 0xed, 0xff), alpha * ImGui::GetStyle().Alpha));
+        }
+
+        // Which way the payload goes, over the push's tip: its ring takes the attackers' colour while it rolls forward.
+        void PayloadStatus(const SceneStage& clip, const TopBar& bar, bool red, float x, float shown) {
+            constexpr float Size = 0.7f, Outer = 15.72f, Inner = 7.12f, RingY = -1.6f, ArrowX = 22, ArrowSize = 1.5f;
+            constexpr ImU32 Still = IM_COL32(0xe4, 0xe4, 0xe4, 0xff), Blue = IM_COL32(48, 164, 217, 0xff), Red = IM_COL32(211, 46, 50, 0xff);
+            const ImVec2 middle = clip.At(x, -16.4f);
+            const SceneStage status{middle.x, middle.y, clip.k * Size};
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = shown * ImGui::GetStyle().Alpha;
+            const ImU32 ring = UiColor::ScaleAlpha(bar.payloadPushed <= 0 ? Still : red ? Red : Blue, alpha);
+            for (const auto [side, down] : {std::pair{-1.0f, -1.0f}, std::pair{1.0f, -1.0f}, std::pair{1.0f, 1.0f}, std::pair{-1.0f, 1.0f}})
+                draw->AddQuadFilled(status.At(side * Outer, RingY), status.At(0, RingY + down * Outer), status.At(0, RingY + down * Inner), status.At(side * Inner, RingY), ring);
+            const std::array<ImVec2, 5> mark{status.At(-2.3f, 16.4f), status.At(2.5f, 16.4f), status.At(2.5f, 18), status.At(0, 20.1f), status.At(-2.3f, 18)};
+            draw->AddConvexPolyFilled(mark.data(), static_cast<int>(mark.size()), UiColor::ScaleAlpha(IM_COL32(0xed, 0xed, 0xed, 0xff), alpha));
+            if (bar.payloadPushed) Arrowhead(status, ArrowX * static_cast<float>(bar.payloadPushed), RingY, ArrowSize * static_cast<float>(bar.payloadPushed), shown);
+        }
+
+        // Arrowheads beside the word run in on it and back out, 20 frames each time.
+        void ContestingClip(const HudStage& stage, float y, float clock, float shown) {
+            constexpr float Frames = 20, Gap = 2;
+            constexpr std::array<std::array<float, 3>, 5> Steps{{{0, -4.4f, 1}, {7, -13.7f, 0.5f}, {10, -15, 0.5f}, {17, -2.4f, 1}, {Frames, -4.4f, 1}}}; // Frame, x and alpha.
+            const std::string text = "CONTESTING";
+            const SceneStage clip = TopClip(stage, 960, y);
+            ClipText(clip, -103, 103, -9.8f, 16, HudAlign::Center, text, HudWhite, shown);
+            const float frame = std::fmod(clock * MovieFrames, Frames), side = HudTextWidth(16 * clip.k, text) * 0.5f / clip.k + Gap;
+            const auto next = std::find_if(Steps.begin() + 1, Steps.end() - 1, [frame](const auto& step) { return frame < step[0]; });
+            const auto& last = *(next - 1);
+            const float share = (frame - last[0]) / ((*next)[0] - last[0]), x = last[1] + ((*next)[1] - last[1]) * share, alpha = last[2] + ((*next)[2] - last[2]) * share;
+            Arrowhead(clip, x - side, 0, 1, alpha * shown);
+            Arrowhead(clip, side - x, 0, -1, alpha * shown);
+        }
+
+        void PushClip(const HudStage& stage, const TopBar& bar, float y, float clock, bool timed) {
+            using HudArt::Piece;
+            constexpr float BarLeft = -162, BarWidth = 324, TipMiddle = 9;
+            const float shown = bar.pushShown;
+            const SceneStage clip = TopClip(stage, 960, y, shown);
+            const ObjectiveRecord& objective = *bar.objective;
+            const bool red = (objective.attackers == Playback::NoTeam ? objective.lastAttacker : objective.attackers) == bar.teams[1];
+            ClipPicture(clip, red ? Piece::PushTrackRed : Piece::PushTrackBlue, -166, 0, shown);
+            const float tip = BarLeft + BarWidth * bar.payload;
+            const ImVec2 from = clip.At(BarLeft, 2.8f), to = clip.At(BarLeft + BarWidth, 15.8f);
+            HudPicture(HudArt::Get(red ? Piece::PushRed : Piece::PushBlue), from, to, shown, false, ImRect(from, clip.At(tip, 15.8f)));
+            ClipPicture(clip, Piece::PushTip, tip - TipMiddle, -1, shown);
+            Added([&] { ClipPicture(clip, red ? Piece::PushTipGlowRed : Piece::PushTipGlowBlue, tip - TipMiddle, -3, shown * TipGlow(clock)); });
+            // How far the other team had got, in a match of pushes that has had one.
+            if (!timed && objective.pushDistance > 0) {
+                constexpr float MarkerFoot = 30;
+                const float marker = BarLeft + BarWidth * Playback::TrackShare(objective.pushDistance);
+                HudPicture(HudArt::Get(Piece::PushTip), clip.At(marker - TipMiddle, -10), clip.At(marker + TipMiddle, MarkerFoot), shown);
+            }
+
+            if (objective.attackers != Playback::NoTeam) PayloadStatus(clip, bar, red, tip, shown);
+            if (bar.payloadContested) ContestingClip(stage, y + 30.2f, clock, shown);
+            OvertimeClip(stage, bar, y + 36.5f, clock);
+            if (!timed || bar.overtimeShown >= 1) return;
+            // The time jumps at each second it counts loud: two minutes, one, a half, and the last ten.
+            constexpr float JumpSeconds = 0.25f;
+            const float left = Playback::SecondTimerLeft(objective, clock);
+            const int whole = static_cast<int>(left);
+            const bool loud = whole <= 10 || whole == 30 || whole == 60 || whole == 120;
+            const float settled = loud ? Playback::EaseOut((std::min)((static_cast<float>(whole + 1) - left) / JumpSeconds, 1.0f)) : 1;
+            ClipText(TopClip(stage, 960, y + 28, settled), -164, 164, 2, 40, HudAlign::Center, HudTime(left, 61), HudWhite, shown * (1 - bar.overtimeShown));
+        }
+
+        // A box leaning on the middle for each side, filling from there toward its outer edge with its share of the kills
+        // that win.
+        void KillsBoxes(const HudStage& stage, const TopBar& bar) {
+            using HudArt::Piece;
+            constexpr float Width = 140, Height = 44, Lean = 0.174f, Flat = 0.985f;
+            auto* draw = ImGui::GetWindowDrawList();
+            const ImU32 white = UiColor::ScaleAlpha(IM_COL32_WHITE, ImGui::GetStyle().Alpha);
+            for (std::size_t side = 0; side < 2; ++side) {
+                const bool right = side == 1;
+                const auto team = std::find_if(std::begin(bar.objective->teams), std::end(bar.objective->teams), [&](const TeamObjectiveRecord& each) { return each.team == bar.teams[side]; });
+                if (team == std::end(bar.objective->teams)) continue;
+                const int kills = bar.goal - team->score;
+                const SceneStage clip = right ? TopClip(stage, 1016.8f, 25.5f) : TopClip(stage, 903.7f, 25.1f);
+                const auto at = [&](float x, float y) { return right ? clip.At(-x - Lean * y, y * Flat) : clip.At(x + Lean * y, y * Flat); };
+                // From the box's inner edge outward x falls, on either side.
+                const auto picture = [&](Piece piece, float left, float end, float top, float foot, float outer, float inner) {
+                    if (const auto art = HudArt::Get(piece)) draw->AddImageQuad(art.texture, at(left, top), at(end, top), at(end, foot), at(left, foot), {outer, 0}, {inner, 0}, {inner, 1}, {outer, 1}, white);
+                };
+
+                picture(right ? Piece::KillsBoxRed : Piece::KillsBoxBlue, -Width, 0, 0, Height, right ? 1.0f : 0.0f, right ? 0.0f : 1.0f);
+                const float reach = (Width - 1) * std::clamp(static_cast<float>(kills) / static_cast<float>((std::max)(bar.goal, 1)), 0.0f, 1.0f), shown = (reach - 1) / (Width - 2);
+                if (reach > 1) picture(right ? Piece::KillsFillRed : Piece::KillsFillBlue, -reach, -1, 1, Height - 1, right ? 1.0f : 0.0f, right ? 1 - shown : shown);
+                ClipText(TopClip(stage, right ? 1025 : 895, 32.2f), 0, 0, 0, 24, right ? HudAlign::Left : HudAlign::Right, std::to_string(kills), IM_COL32(242, 253, 253, 0xff));
+            }
+        }
+
+        void TopCenterArt(const FightPicture& picture, const HudStage& stage) {
+            using HudArt::Piece;
+            // TgObject.TG_GAME_TYPE.
+            constexpr int Payload = 26, PayloadPractice = 27, TeamDeathmatch = 38;
+            constexpr ImU32 Title = IM_COL32(164, 255, 250, 0xff);
+            const TopBar& bar = picture.top;
+            const ObjectiveRecord* objective = bar.objective ? &*bar.objective : nullptr;
+            const auto clock = static_cast<float>(picture.clock);
+            const int mode = objective ? objective->gameType : 0;
+            const bool pushes = mode == Payload || mode == PayloadPractice;
+            const SceneStage clip = TopClip(stage, 960, 0);
+            if (bar.setupSeconds) {
+                constexpr float GlowSize = 0.6f;
+                const NumberStyle glowing{.color = HudWhite, .glow = IM_COL32(0x80, 0xff, 0xff, 0xff)};
+                const auto line = [&](float lineTop, float em, const std::string& text) {
+                    const ImVec2 at = TopClip(stage, 960, 93.5f).At(0, lineTop + MovieAscent(HudFace::SemiBold) * em);
+                    NumberText(at.x - HudTextWidth(em * stage.scale, text) * 0.5f, at.y, GlowSize * stage.scale, em * stage.scale, text, glowing, 1);
+                };
+
+                line(2, 24, pushes ? "PAYLOAD SPAWNING IN" : "MATCH STARTING IN");
+                line(22, 72, std::to_string(bar.setupSeconds));
+            }
+            if (mode == TeamDeathmatch) {
+                KillsBoxes(stage, bar);
+                ClipText(clip, -148, 148, 5.8f, 14, HudAlign::Center, "TIME REMAINING", Title);
+                ClipText(clip, -48, 48, 27.1f, 32, HudAlign::Center, HudTime(Playback::SecondTimerLeft(*objective, clock), 60));
+                ClipText(clip, -248, 248, 71.8f, 16, HudAlign::Center, std::to_string(bar.goal) + " to Win", IM_COL32(235, 235, 235, 0xff));
+                return;
+            }
+
+            ClipPicture(clip, Piece::ScoreWings, -193, pushes ? 4.5f : 0.0f, 0.5f);
+            if (pushes) {
+                ClipText(clip, -148, 148, 5.8f, 14, HudAlign::Center, "TIME REMAINING", Title);
+                const float left = Playback::SecondTimerLeft(*objective, clock);
+                ClipText(clip, -48, 48, 21.5f, 32, HudAlign::Center, left >= 1 ? HudTime(left, 60) : "-");
+                const bool ours = objective->attackers == bar.teams[0];
+                for (const bool attacks : {true, false}) {
+                    const float way = attacks ? objective->payload : objective->pushDistance;
+                    const float from = attacks == ours ? -138.0f : 67.0f;
+                    ClipText(clip, from, from + 76, 28.5f, 18, HudAlign::Center, way > 0 ? std::to_string(static_cast<int>(Playback::TrackShare(way) * 100)) + "%" : "-", IM_COL32(238, 238, 238, 0xff));
+                }
+                if (bar.pushShown > 0) PushClip(stage, bar, 100, clock, false);
+                return;
+            }
+
+            ClipPicture(clip, Piece::ScoreShade, -64, 4, 0.215f);
+            if (!objective) {
+                ClipText(clip, -48, 48, 9, 18, HudAlign::Center, Duration(picture.clock));
+            } else if (!bar.setupSeconds) {
+                const float left = Playback::MainTimerLeft(*objective, clock);
+                ClipText(clip, -48, 48, 9, 18, HudAlign::Center, objective->phase >= Playback::MatchRuns ? HudTime(objective->clockLength - left, 60) : left >= 1 ? std::to_string(static_cast<int>(left)) : "-");
+            }
+
             const bool points = bar.points[0] >= 0;
-            const auto phase = bar.objective ? Playback::PhaseOf(*bar.objective) : Playback::Phase::None;
-            const float foot = phase == Playback::Phase::Capture ? 162 : phase == Playback::Phase::Payload ? 148 : points ? 116 : 92;
-            HudPicture(HudArt::Get(Piece::ScoreWings), at(767, 0), at(1152, 63), 0.5f);
-            HudPicture(HudArt::Get(Piece::ScoreShade), at(895.5f, 4), at(1023.5f, 36), 0.215f);
-            // The Siege clip's fields, from its place at (960, 0): Time in 18 centred from a line top of 9, each side's Score
-            // in 36 ending at 900 or 1020 from 14, its "/" in 14 ending at 909 or 1029 from 33.5, and what wins in 18 from
-            // 912 or 1032 at 31.
-            const float ascent = MovieAscent(HudFace::SemiBold);
-            const auto field = [&](float left, float right, float lineTop, float em, HudAlign align, const std::string& text) { HudFieldText(stage.Middle(left), stage.Middle(right), stage.Top(lineTop + ascent * em), (std::max)(em * 0.5f, em * k), align, text, HudWhite); };
-            field(912, 1008, 9, 18, HudAlign::Center, Duration(picture.clock));
             const auto& big = points ? bar.points : bar.kills;
             for (std::size_t side = 0; side < 2; ++side) {
                 const float shift = side == 0 ? 0.0f : 120.0f;
-                field(872 + shift, 900 + shift, 14, 36, HudAlign::Right, std::to_string(big[side]));
+                ClipText(clip, -88 + shift, -60 + shift, 14, 36, HudAlign::Right, std::to_string(big[side]));
                 if (!points || bar.goal <= 0) continue;
-                field(897 + shift, 909 + shift, 33.5f, 14, HudAlign::Right, "/");
-                field(912 + shift, 940 + shift, 31, 18, HudAlign::Left, std::to_string(bar.goal));
+                ClipText(clip, -63 + shift, -51 + shift, 33.5f, 14, HudAlign::Right, "/");
+                ClipText(clip, -48 + shift, -20 + shift, 31, 18, HudAlign::Left, std::to_string(bar.goal));
             }
-            const auto [state, stateColor] = ObjectiveLabel(picture);
-            const float labelEm = (std::max)(9.0f, 13.5f * k);
-            if (phase == Playback::Phase::Capture) {
-                const ObjectiveRecord& objective = *bar.objective;
-                HudPicture(HudArt::Get(Piece::CapturePoint), at(935, 85), at(985, 135));
-                // Both bars fill from their outer ends toward the point, the right one a mirror of the left.
-                for (std::size_t side = 0; side < 2; ++side) {
-                    const float share = Playback::CaptureShareOf(objective, bar.teams[side]);
-                    if (share < 0) continue;
-                    const bool right = side == 1;
-                    HudPicture(HudArt::Get(Piece::CaptureTrack), at(right ? 972 : 760, 60), at(right ? 1160 : 948, 98), 1, right);
-                    const ImVec2 from = at(right ? 975.8f : 763.2f, 61.8f), to = at(right ? 1156.8f : 944.2f, 95.8f);
-                    const float filled = (to.x - from.x) * share;
-                    // The red fill is drawn for the right in the game's art already, so unlike the track it isn't mirrored.
-                    HudPicture(HudArt::Get(right ? Piece::CaptureRed : Piece::CaptureBlue), from, to, 1, false, right ? ImRect({to.x - filled, from.y}, to) : ImRect(from, {from.x + filled, to.y}));
-                    HudTextCentered(stage.Middle(right ? 1022 : 898), stage.Top(112), labelEm, std::to_string(static_cast<int>(std::floor(share * 100))) + "%", HudWhite);
-                }
-                HudTextCentered(stage.Middle(960), stage.Top(150), labelEm, state, stateColor);
-                return stage.Top(foot);
-            }
-            if (phase == Playback::Phase::Payload) {
-                const ObjectiveRecord& objective = *bar.objective;
-                const std::size_t side = objective.attackers == bar.teams[1] ? 1 : 0;
-                const float share = Playback::TrackShare(objective.payload);
-                HudPicture(HudArt::Get(Piece::PushTrack), at(794, 94), at(1126, 113));
-                const ImVec2 from = at(798, 96.8f), to = at(1122, 109.8f);
-                HudPicture(HudArt::Get(side == 1 ? Piece::PushRed : Piece::PushBlue), from, to, 1, false, ImRect(from, {from.x + (to.x - from.x) * share, to.y}));
-                const std::array<std::pair<float, std::uint32_t>, 2> checkpoints{std::pair{objective.checkpoint1, static_cast<std::uint32_t>(ObjectiveCheckpoint1)}, std::pair{objective.checkpoint2, static_cast<std::uint32_t>(ObjectiveCheckpoint2)}};
-                for (const auto& [where, reached] : checkpoints) {
-                    if (where <= 0) continue;
-                    const float x = std::round(stage.Middle(798 + 324 * Playback::TrackShare(where)));
-                    draw->AddRectFilled({x - 1, stage.Top(92)}, {x + 1, stage.Top(115)}, UiColor::ScaleAlpha(objective.flags & reached ? HudWhite : HudMuted, alpha));
-                }
-                const float tip = 798 + 324 * share;
-                HudPicture(HudArt::Get(Piece::PushTip), at(tip - 11, 93), at(tip + 7, 114));
-                HudTextCentered(stage.Middle(960), stage.Top(136), labelEm, state + " " + std::to_string(static_cast<int>(std::floor(share * 100))) + "%", stateColor);
-                return stage.Top(foot);
-            }
-            if (points)
-                for (std::size_t side = 0; side < 2; ++side)
-                    HudTextCentered(stage.Middle(side == 0 ? 888 : 1027), stage.Top(80), labelEm, Counted(static_cast<std::uint64_t>(bar.kills[side]), "kill", "kills"), HudMuted);
-            HudTextCentered(stage.Middle(960), stage.Top(points ? 104 : 80), labelEm, state, stateColor);
-            return stage.Top(foot);
+            if (bar.captureShown > 0) CaptureClip(stage, bar, clock);
+            if (bar.pushShown > 0)
+                PushClip(stage, bar, 94, clock, true);
+            else if (objective)
+                OvertimeClip(stage, bar, 150, clock);
         }
 
     } // namespace
 
-    std::pair<float, float> TopOver(const Snapshot& s, const FightPicture& picture, const ImRect& area, bool keys) {
+    float TopOver(const Snapshot& s, const FightPicture& picture, const ImRect& area, bool keys) {
         const HudStage stage{area.Min, area.GetSize(), HudScale(area.GetSize())};
         if (HudArt::Get(HudArt::Piece::TeamHealthBlue) && HudArt::Get(HudArt::Piece::TeamHealthRed) && HudArt::Get(HudArt::Piece::ScoreWings)) {
             TeamCardsArt(s, picture, stage, 0, keys);
             TeamCardsArt(s, picture, stage, 1, keys);
-            return {TopCenterArt(picture, stage), stage.Top(98)};
+            TopCenterArt(picture, stage);
+            return stage.Top(98);
         }
 
         const float inset = std::round(ImGui::GetFontSize() * 0.8f);
         TeamRowOver(s, picture, 0, area.Min.x + inset, area.Min.y + inset, false, keys);
         TeamRowOver(s, picture, 1, area.Max.x - inset, area.Min.y + inset, true, keys);
-        const float middle = TopCenterOver(picture, std::round((area.Min.x + area.Max.x) * 0.5f), area.Min.y + inset);
-        return {middle, area.Min.y + inset + TeamTileSizes(picture.top).height};
+        TopCenterOver(picture, std::round((area.Min.x + area.Max.x) * 0.5f), area.Min.y + inset);
+        return area.Min.y + inset + TeamTileSizes(picture.top).height;
     }
 
     namespace {

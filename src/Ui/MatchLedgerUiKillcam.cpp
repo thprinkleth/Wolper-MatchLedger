@@ -352,7 +352,7 @@ namespace MatchLedger::Ui {
                     if (picture.watching && !picture.watchedDead) FightCrosshair({area.Min.x + size.x * 0.5f, area.Min.y + size.y * 0.5f});
                     // The view covers the game's own top bar, and with it the teams, the objective and the respawn timers. Whose
                     // eyes these are is the ringed icon there; the death recap names the killer.
-                    teamsFoot = (std::max)(TopOver(s, picture, area, false).second, KillFeedOver(s, picture, area));
+                    teamsFoot = (std::max)(TopOver(s, picture, area, false), KillFeedOver(s, picture, area));
                     EyeOverlays(picture, area.Min, size);
                     ImGui::PopStyleVar();
                 }

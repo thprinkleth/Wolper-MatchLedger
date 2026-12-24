@@ -268,6 +268,13 @@ namespace MatchLedger::Ui::Detail {
         int goal = 0; // The points that win.
         std::array<int, 2> teams{-1, -1};
         std::optional<ObjectiveRecord> objective;
+        int setupSeconds = 0; // Counted until the gates open, 0 for none.
+        // How far the clips of the capture, the push and the overtime have come in, 0 to 1.
+        float captureShown = 0, pushShown = 0, overtimeShown = 0;
+        float overtimeLeft = 0; // Its share.
+        float payload = 0;      // The share of its way it has come.
+        int payloadPushed = 0;  // 1 forward by the attackers, -1 while it rolls back.
+        bool payloadContested = false;
     };
 
     enum class Accolade : std::uint8_t {

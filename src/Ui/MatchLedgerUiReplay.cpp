@@ -911,7 +911,7 @@ namespace MatchLedger::Ui {
                     const bool intro = PlayIntroShows();
                     if (intro) PlayIntroOver(s, area, frame.models, rendered);
                     const bool topShows = !intro && !pictureAlone;
-                    const float topFoot = topShows ? TopOver(s, fightPicture, area, true).second : area.Min.y;
+                    const float topFoot = topShows ? TopOver(s, fightPicture, area, true) : area.Min.y;
                     const float teamsFoot = topShows ? (std::max)(topFoot, KillFeedOver(s, fightPicture, area)) : area.Min.y;
                     if (!pictureAlone) EyeOverlays(fightPicture, area.Min, area.GetSize());
 #ifndef _WIN32
