@@ -2608,27 +2608,28 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // What shows round the crosshair of the hits the player in this slot landed and took.
-        void TakeHits(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const FightPicture& picture, int slot, FightHud& hud) {
-            constexpr float LongestShown = 2.75f, MarkerSeconds = 0.5f, SameHit = 0.1f, Pi = 3.14159265f, SameWay = 3 * Pi / 180;
+        void TakeHits(const Snapshot& s, const Fight& fight, const FightPicture& picture, int slot, FightHud& hud) {
+            constexpr float LongestShown = 2.75f, MarkerSeconds = 0.5f, SameHit = 0.1f, SameDamage = 0.2f, Pi = 3.14159265f, SameWay = 3 * Pi / 180;
             constexpr std::uint8_t Headshot = 2;
             const auto clock = static_cast<float>(picture.clock);
             const Position eye = FightView::EyeOf(picture.camera);
             const auto combat = s.streams->Combat().View();
             for (const CombatRecord& record : Window(combat, clock - LongestShown, clock)) {
-                // A summon's hits show nothing on its owner's screen, and their direction would be the summon's, not the owner's.
-                if (!HitCode(record) || record.source == record.target || SummonOf(record)) continue;
                 const float age = clock - record.at;
-                if (record.source == slot && record.target != NoStreamPlayer && age < MarkerSeconds) hud.hit = FightHud::HitMarker{age, record.amount + (hud.hit ? hud.hit->damage : 0), (record.flags & Headshot) != 0};
-                if (record.target != slot || record.source == NoStreamPlayer) continue;
-                const auto view = ChampionAssets::ReadDeviceView(record.device);
-                if (!view.known) ChampionAssets::RequestDeviceViews({&record.device, 1});
+                // A summon's hits show nothing on its owner's screen.
+                if (HitCode(record) && !SummonOf(record) && record.source == slot && record.target != slot && record.target != NoStreamPlayer && age < MarkerSeconds) hud.hit = FightHud::HitMarker{age, record.amount + (hud.hit ? hud.hit->damage : 0), (record.flags & Headshot) != 0};
+                // The mark points to the place their own pawn is told, which for a blast is the blast's and not its thrower's.
+                if (record.code != static_cast<std::uint8_t>(EventCode::DamageReceived) || record.target != slot || record.amount <= 0) continue;
+                const auto around = Window(combat, record.at - SameDamage, record.at + SameDamage);
+                const auto dealt = std::find_if(around.begin(), around.end(), [&](const CombatRecord& other) { return HitCode(other) && other.target == slot && other.amount == record.amount; });
+                const Player* attacker = dealt != around.end() ? PlayerById(s, PlayerOfSlot(s, dealt->source)) : nullptr;
+                if (attacker ? HiddenWhileFightRuns(s, fight, *attacker) : FightStillRunning(s, fight)) continue;
+                const int device = dealt != around.end() ? dealt->device : 0;
+                const auto view = ChampionAssets::ReadDeviceView(device);
+                if (device && !view.known) ChampionAssets::RequestDeviceViews({&device, 1});
                 const auto kind = Playback::HitBearingOf(record.amount, view.explodes);
                 if (age >= kind.life) continue;
-                const Player* attacker = PlayerById(s, PlayerOfSlot(s, record.source));
-                const auto track = attacker && !HiddenWhileFightRuns(s, fight, *attacker) ? tracks.find(attacker->id) : tracks.end();
-                const auto where = track != tracks.end() ? StandingAt(track->second, record.at) : std::nullopt;
-                if (!where) continue;
-                auto angle = static_cast<float>(std::remainder(std::atan2(where->y - eye.y, where->x - eye.x) - picture.camera.yaw, 2.0 * Pi));
+                auto angle = static_cast<float>(std::remainder(std::atan2(record.y - eye.y, record.x - eye.x) - picture.camera.yaw, 2.0 * Pi));
                 // The lighter ones are thrown a little off, by up to 12, 6 and 3 degrees.
                 if (!view.explodes) {
                     Playback::Random random(static_cast<std::uint64_t>(&record - combat.data()));
@@ -2641,7 +2642,7 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        void TakeHud(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture) {
+        void TakeHud(const Snapshot& s, const Fight& fight, FightPicture& picture) {
             const PlayerStreams* streams = picture.watching && !picture.watchedDead && s.streams ? s.StreamsOf(picture.watching) : nullptr;
             if (!streams) return;
             const auto clock = static_cast<float>(picture.clock);
@@ -2695,7 +2696,7 @@ namespace MatchLedger::Ui::Detail {
             }
             hud.statusSigns = FadedStatusSigns(*streams, clock);
             hud.healFeed = HealFeedOf(s, slot, clock);
-            TakeHits(s, fight, tracks, picture, slot, hud);
+            TakeHits(s, fight, picture, slot, hud);
             picture.hud = std::move(hud);
         }
 
@@ -3317,14 +3318,15 @@ namespace MatchLedger::Ui::Detail {
             };
 
             for (const CombatRecord& record : Window(combat, now - longest, now)) {
-                const auto side = HitSideOf(s, tracks, slot, record);
-                if (!side) continue;
+                if (record.target != slot) continue;
                 const auto seed = SeedOfHit(combat, record);
-                if (axeHit(record)) {
+                if (HitCode(record) && axeHit(record)) {
                     const auto before = Window(combat, record.at - AxeHitsFresh, std::nextafter(record.at, -FLT_MAX));
                     const bool fresh = std::none_of(before.begin(), before.end(), [&](const CombatRecord& other) { return HitCode(other) && other.source == record.source && other.target == record.target && other.device == record.device; });
                     FightPose::AddShake(fresh ? shakes->axeFirstHit : shakes->axeHit, now - record.at, 1, seed ^ 0x4100u, shake);
                 }
+                const auto side = HitSideOf(s, tracks, slot, record);
+                if (!side) continue;
                 const float scale = std::clamp(record.amount / FullShakeDamage, Weakest, 1.0f);
                 FightPose::AddShake(shakes->hits[static_cast<std::size_t>(*side)], now - record.at, scale, seed, shake);
             }
@@ -4117,7 +4119,7 @@ namespace MatchLedger::Ui::Detail {
         TakeBars(s, picture, fades, outlines, enemiesShow, viewersTeam);
         if (picture.watching) TakeDeadMarks(s, dead, picture, viewersTeam);
         TakeNumbers(s, fight, tracks, picture);
-        TakeHud(s, fight, tracks, picture);
+        TakeHud(s, fight, picture);
         picture.top = TakeTop(s, fight, clock);
         picture.notices = TakeKillNotices(s, fight, picture, viewersTeam);
         picture.camera.rings = showRings.load(std::memory_order_relaxed);

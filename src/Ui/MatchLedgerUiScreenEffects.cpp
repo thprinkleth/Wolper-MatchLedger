@@ -446,14 +446,12 @@ namespace MatchLedger::Ui::Detail {
 
     std::optional<int> HitSideOf(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int slot, const CombatRecord& record) {
         constexpr float Sector = std::numbers::pi_v<float> / 4, Aspect = 1.77778f;
-        if (!HitCode(record) || record.target != slot || record.source == record.target || record.amount <= 0) return std::nullopt;
-        const auto own = tracks.find(PlayerOfSlot(s, record.target)), source = tracks.find(PlayerOfSlot(s, record.source));
-        if (own == tracks.end() || source == tracks.end()) return std::nullopt;
-        const TrackRecord* from = FightPose::PointAt(source->second, record.at);
-        const TrackRecord* eye = FightPose::PointAt(own->second, record.at);
-        if (!from || !eye) return std::nullopt;
+        if (record.code != static_cast<std::uint8_t>(EventCode::DamageReceived) || record.target != slot || record.amount <= 0) return std::nullopt;
+        const auto own = tracks.find(PlayerOfSlot(s, slot));
+        const TrackRecord* eye = own == tracks.end() ? nullptr : FightPose::PointAt(own->second, record.at);
+        if (!eye) return std::nullopt;
         const float yaw = static_cast<float>(eye->yaw) * std::numbers::pi_v<float> / 180;
-        const float dx = from->x - eye->x, dy = from->y - eye->y;
+        const float dx = record.x - eye->x, dy = record.y - eye->y;
         const float ahead = dx * std::cos(yaw) + dy * std::sin(yaw), right = dy * std::cos(yaw) - dx * std::sin(yaw);
         const float turned = std::atan2(ahead * Aspect, right) / Sector;
         const int below = static_cast<int>(std::floor(turned));

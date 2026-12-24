@@ -17,6 +17,7 @@ namespace MatchLedger::Effects {
         using Detail::GameFrame;
         using Detail::LastSpawn;
         using Detail::Length;
+        using Detail::LensFrame;
         using Detail::LivesUntilStopped;
         using Detail::LongestLife;
         using Detail::MostBeams;
@@ -689,7 +690,8 @@ namespace MatchLedger::Effects {
 
             const Basis axes = scene.At(emitter.localSpace ? at : birth.born);
             particle.at = PlaceInWorld(emitter, axes, motion.at);
-            particle.step = (emitter.localSpace ? axes.ToWorld(motion.velocity) : motion.velocity) * GameFrame;
+            const float frame = placement.foreground ? LensFrame : GameFrame;
+            particle.step = (emitter.localSpace ? axes.ToWorld(motion.velocity) : motion.velocity) * frame;
             if (!emitter.bounds.empty()) {
                 const bool byWay = std::any_of(emitter.bounds.begin(), emitter.bounds.end(), [](const Emitter::Bound& bound) { return bound.endsInside; });
                 if (OutOfBounds(instance, scene.At(at), byWay ? StartedAt(instance, birth, at) : particle.at, particle.at)) return std::nullopt;
@@ -700,7 +702,7 @@ namespace MatchLedger::Effects {
                 particle.at = particle.at + orbited;
                 if (emitter.facing == Facing::Velocity) {
                     // The engine doesn't turn the last frame's offset of one in the world to the effect, which bends its streak.
-                    const Vec3 before = OrbitAt(instance, birth, at - GameFrame);
+                    const Vec3 before = OrbitAt(instance, birth, at - frame);
                     particle.step = particle.step + orbited - (emitter.localSpace ? turned.ToWorld(before) : before);
                 }
             }

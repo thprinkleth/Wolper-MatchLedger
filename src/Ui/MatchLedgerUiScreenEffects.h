@@ -26,7 +26,8 @@ namespace MatchLedger::Ui::Detail {
     std::span<const Effects::Placed> CommonScreenEffects();
 
     // The eighth of a turn a hit on the player of a slot came from, counted from the right round by the front, as their
-    // camera sorts it (TgPlayerCamera.TakeHit). None for any other record, or where one of the two places isn't known.
+    // camera sorts it (TgPlayerCamera.TakeHit). It goes by the place their own pawn is told, which for a blast is the blast's
+    // and not its thrower's. None for any other record; ticks of damage over time have none.
     std::optional<int> HitSideOf(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int slot, const CombatRecord& record);
     // What everything drawn at random for a hit comes from.
     std::uint32_t SeedOfHit(std::span<const CombatRecord> combat, const CombatRecord& record);

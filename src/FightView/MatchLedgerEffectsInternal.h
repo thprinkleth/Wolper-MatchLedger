@@ -29,6 +29,9 @@ namespace MatchLedger::Effects::Detail {
     inline constexpr float Never = 1e9f;
     // The time between two frames of the game: a fast PC's, as a recording doesn't hold the match's.
     inline constexpr float GameFrame = 0.001f;
+    // The same for what hangs before the eye. Only so long a frame shows it as it is meant to be: the red along the edge that
+    // a hit came from is a thin line at a fast PC's frames.
+    inline constexpr float LensFrame = 1.0f / 60;
     inline constexpr int LifeIntegralSteps = 32;
     inline constexpr int MostBeamPieces = 64;
     inline constexpr int MostBeams = 16; // Alive at once in an emitter.
