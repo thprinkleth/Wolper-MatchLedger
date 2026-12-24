@@ -231,7 +231,7 @@ namespace MatchLedger::Playback {
     // An ability's state at a moment: time left on its cooldown, and whether it is in use.
     struct AbilityState {
         float cooldownLeft = 0, cooldownLength = 0;
-        int charges = 0, device = 0;
+        int device = 0;
         bool active = false;
     };
 
@@ -883,11 +883,23 @@ namespace MatchLedger::Playback {
         const auto* record = LastAt(stream, clock);
         if (!record) return state;
         state.device = record->device;
-        state.charges = record->charges;
         state.active = (record->flags & AbilityActive) && ((record->flags & AbilityOpenEnded) || clock < record->activeEnds);
         if (clock < record->cooldownEnds && record->cooldownEnds > record->cooldownStart) {
             state.cooldownLeft = record->cooldownEnds - clock;
             state.cooldownLength = record->cooldownEnds - record->cooldownStart;
+        }
+        return state;
+    }
+
+    // As their own screen has it: they use it at acting, `lead` seconds ahead of the server's word, by which its cooldown runs.
+    inline AbilityState AbilityShownAt(std::span<const AbilityRecord> stream, float acting, float lead) {
+        AbilityState state = AbilityAt(stream, acting);
+        const AbilityState told = AbilityAt(stream, acting - lead);
+        if (told.cooldownLeft > 0) {
+            state.cooldownLeft = told.cooldownLeft;
+            state.cooldownLength = told.cooldownLength;
+        } else if (state.cooldownLeft > 0) {
+            state.cooldownLeft += lead;
         }
         return state;
     }

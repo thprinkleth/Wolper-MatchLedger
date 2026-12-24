@@ -52,6 +52,8 @@ namespace MatchLedger::HudArt {
             {"hud.hud_i257", 87, 86},
             {"hud.hud_i3de", 114, 131},
             {"hud.hud_i3f0", 138, 159},
+            {"hud.hud_i40d", 100, 100},
+            {"hud.hud_i3da", 174, 192},
             {"hud.hud_i549", 119, 128},
             {"hud.hud_i532", 427, 40},
             {"hud.hud_i558", 29, 29},

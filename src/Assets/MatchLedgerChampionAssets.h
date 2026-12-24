@@ -594,6 +594,36 @@ namespace MatchLedger::ChampionAssets {
         float clip = 0;
         float ammoPerShot = 0;
         float ammoPerSecond = 0;
+
+        // Its kind (DATA_SET_DEVICES.SLOT_USED_VALUE_ID), and whether it is held in the hand, as every weapon and a few
+        // alternate fires are.
+        static constexpr int Movement = 11070, WeaponKind = -1;
+        int kind = 0;
+        bool inHand = false;
+        // Which other devices its class keeps its user from while it is in use (the classes' own TgDevice.ShouldLockFiring):
+        // the first rule that fits the other one decides. With none that fits it locks every other one until `lockPast` after
+        // it stops, and one held in the hand only the others held there until it stops.
+        struct LockRule {
+            enum class Until : std::uint8_t {
+                Never,
+                Fired, // And for `past` seconds more.
+                Stopped
+            };
+
+            int device = 0; // This one alone, or 0.
+            int kind = 0;   // Those of this kind, WeaponKind for the ones held in the hand, or 0.
+            Until until = Until::Stopped;
+            float past = 0;
+        };
+
+        std::vector<LockRule> lockRules;
+        float lockPast = 0.1f; // TgDevice.GetLockoutExtensionTime, or the class's own outro lockout.
+
+        // The uses it can hold at once before cards and talents change it, 0 for a weapon or an ability that holds a single
+        // one, and the seconds until one comes back.
+        int charges = 0;
+        float chargeSeconds = 0;
+        bool setsOffShots = false; // Bomb King's Detonate, of no use until the weapon has thrown a bomb since the last one.
     };
 
     // Ahead of any models waiting, like shot styles, unless read ahead of need.
@@ -831,7 +861,15 @@ namespace MatchLedger::ChampionAssets {
         // does to them while in use: their game ends that with the device, before the server's list does (DeviceView::thirdPerson).
         bool forcesThirdPerson = false;
         bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.
+        std::uint8_t locks = 0;        // Which devices whoever it is on can't use (StatusLock).
         bool known = false;            // Read, whether or not it shows anything.
+    };
+
+    enum StatusLock : std::uint8_t {
+        LocksAll = 1,       // Stunned, grabbed, frozen in time and the like.
+        LocksAbilities = 2, // Silenced: all but the weapon.
+        LocksWeapon = 4,    // Disarmed.
+        LocksMovement = 8   // Rooted or crippled: the movement abilities.
     };
 
     // Behind anything the tool is doing. Asking again only brings one read ahead of need forward.
@@ -842,10 +880,11 @@ namespace MatchLedger::ChampionAssets {
     bool SeenThroughWalls(int group);
     bool ForcesThirdPerson(int group);
 
-    // StatusLook::behavior and StatusLook::cutsHealing alone.
+    // StatusLook::behavior, StatusLook::cutsHealing and StatusLook::locks alone.
     struct StatusKind {
         int behavior = 0;
         bool cutsHealing = false;
+        std::uint8_t locks = 0;
     };
 
     StatusKind KindOfStatus(int group);

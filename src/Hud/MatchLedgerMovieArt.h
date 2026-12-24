@@ -29,6 +29,7 @@ namespace MatchLedger::MovieArt {
         PlayOfTheGame,
         ChampionFrame,
         Moonlight,
+        SkillStates,
         Count
     };
 
@@ -82,6 +83,17 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace MoonlightParts
+
+    // What an ability square of UIHudSkills shows over its icon, as the ultimate's places it: the shine as it gets ready, the
+    // ring that turns while it is in use, and the red over one that can't be used.
+    namespace SkillStatesParts {
+        enum : int {
+            Ready,
+            Active,
+            Shadow,
+            Count
+        };
+    } // namespace SkillStatesParts
 
     using SwfShapes::Outline;
 

@@ -470,7 +470,7 @@ namespace MatchLedger::ChampionAssets {
             StatusKind KindOfStatus(int group) {
                 std::scoped_lock lock(mutex_);
                 const auto look = statusLooks_.find(group);
-                return look == statusLooks_.end() ? StatusKind{} : StatusKind{look->second.behavior, look->second.cutsHealing};
+                return look == statusLooks_.end() ? StatusKind{} : StatusKind{look->second.behavior, look->second.cutsHealing, look->second.locks};
             }
 
             void RequestOverlay(const std::string& material) {
@@ -1807,9 +1807,13 @@ namespace MatchLedger::ChampionAssets {
                 const bool usersOwn = std::ranges::find(UsersGroups, IntOf(row, "EFFECT_GROUP_TYPE_VALUE_ID")) != UsersGroups.end();
                 const Json effects = row.value("DATA_SET_EFFECTS", Json::array());
                 look.cutsHealing = !effects.empty() && IntOf(effects.front(), "PROP_ID") == HealingTaken;
+                // The properties TgDevice.CanDeviceFireNow asks the pawn about.
+                static constexpr std::array<std::pair<int, StatusLock>, 13> Locks{{{166, LocksAll}, {1653, LocksAll}, {1673, LocksAll}, {1051, LocksAll}, {1418, LocksAll}, {1555, LocksAll}, {2019, LocksAll}, {1841, LocksAll}, {2075, LocksAll}, {1023, LocksAbilities}, {303, LocksWeapon}, {338, LocksMovement}, {1523, LocksMovement}}};
                 for (const auto& effect : effects) {
                     if (FloatOf(effect, "BASE_VALUE", 0) <= 0) continue;
                     const int property = IntOf(effect, "PROP_ID");
+                    for (const auto& [locking, lock] : Locks)
+                        if (property == locking) look.locks |= lock;
                     if (property == VisibleThroughWalls) look.seenThroughWalls = true;
                     if (property == Dazed) look.dazes = true;
                     if ((property == ForceThirdPerson && !usersOwn) || property == Stasis) look.forcesThirdPerson = true;

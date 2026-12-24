@@ -1623,10 +1623,15 @@ namespace MatchLedger::FightPose {
                 ammo = clip;
             }
 
-            // A weapon that refills without a reload says so only in the recorded count, which comes up to a second late.
+            // A weapon that refills without a reload says so only in the recorded count, which comes up to a second late: one
+            // no higher than what the shots of that second found may be from before them.
             constexpr float CountLate = 1;
-            const auto* counted = LastAt(doings.states, clock);
-            if (counted && counted->at > since + CountLate && counted->ammo > 0) ammo = counted->ammo;
+            if (const auto* counted = LastAt(doings.states, clock); counted && counted->at > since) {
+                int old = 0;
+                for (const FlashRecord& each : Window(doings.flash, counted->at - CountLate, since))
+                    if (OfWeapon(each, doings) && Is(each, EventCode::Start)) old = (std::max)(old, static_cast<int>(each.packed >> 24));
+                if (counted->ammo > old) ammo = counted->ammo;
+            }
             return clip > 0 ? (std::min)(ammo, clip) : ammo;
         }
         return std::nullopt;

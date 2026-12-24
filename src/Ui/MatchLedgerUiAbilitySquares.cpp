@@ -1,0 +1,280 @@
+#include "Ui/MatchLedgerUiAbilitySquares.h"
+
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <iterator>
+#include <vector>
+
+namespace MatchLedger::Ui::Detail {
+    namespace {
+        using Square = FightHud::Square;
+        using DeviceView = ChampionAssets::DeviceView;
+
+        // By square, then the mount, which locks them all as it is called and ridden.
+        constexpr std::array<std::uint8_t, 6> Equips{1, 16, 2, 3, 4, 23};
+        constexpr std::size_t Weapon = 0, Ult = 2, Mount = 5;
+        constexpr float MountLockPast = 0.3f; // TgDevice_Mount's outro lockout.
+
+        // Of a FlashRecord or an AbilityRecord.
+        bool Is(const auto& record, EventCode code) {
+            return record.code == static_cast<std::uint8_t>(code);
+        }
+
+        bool Fires(const auto& record) {
+            return Is(record, EventCode::Fire) || Is(record, EventCode::FireNoSim) || Is(record, EventCode::FireMulti);
+        }
+
+        bool Stops(const FlashRecord& record) {
+            return Is(record, EventCode::Stop) || Is(record, EventCode::Interrupt) || Is(record, EventCode::InterruptAlternate);
+        }
+
+        std::size_t SquareOf(const FlashRecord& record) {
+            return static_cast<std::size_t>(std::find(Equips.begin(), Equips.end(), record.slot) - Equips.begin());
+        }
+
+        // The uses an ability has left, 0 for one that holds a single one. Only its starts are recorded with their number, so
+        // in between one is gone from its fire on, and those that came back until the next start did so one after another,
+        // chargeSeconds apart at most.
+        int ChargesAt(std::span<const AbilityRecord> stream, const DeviceView& device, float acting, float lead) {
+            constexpr float Around = 60;
+            const auto starts = [](const AbilityRecord& record) { return Is(record, EventCode::Start); };
+            // Cards and talents change how many it holds, or give it more than one at all.
+            int most = device.charges;
+            for (const AbilityRecord& record : Window(stream, acting - Around, acting + Around))
+                if (starts(record)) most = (std::max<int>)(most, record.charges);
+            const auto after = std::upper_bound(stream.begin(), stream.end(), acting, [](float at, const AbilityRecord& record) { return at < record.at; });
+            const auto last = std::find_if(std::reverse_iterator(after), stream.rend(), starts);
+            if (!most || last == stream.rend()) return most;
+            const auto start = std::prev(last.base());
+            // A use without wind-up can have its fire told before its start, at the same moment. A start without either was
+            // refused.
+            const auto from = std::find_if(std::reverse_iterator(start), stream.rend(), [&](const AbilityRecord& record) { return record.at < start->at; }).base();
+            auto spent = std::find_if(from, after, [](const AbilityRecord& record) { return Fires(record); });
+            if (spent == after) spent = std::find_if(start, after, [](const AbilityRecord& record) { return Is(record, EventCode::Stop); });
+
+            const int left = (std::max)(start->charges - (spent != after ? 1 : 0), 0);
+            const auto next = std::find_if(after, stream.end(), starts);
+            const int back = (next != stream.end() ? next->charges : most) - left;
+            if (back <= 0 || device.chargeSeconds <= 0) return left;
+            // With none left it is on cooldown until one is back.
+            float begins = spent != after ? (std::max)(spent->at, start->at) : start->at, every = device.chargeSeconds;
+            int counted = 0;
+            if (const auto* told = LastAt(stream, acting - lead); !left && told && told->cooldownEnds > begins) {
+                if (acting - lead < told->cooldownEnds) return 0;
+                begins = told->cooldownEnds + lead;
+                counted = 1;
+            }
+            if (next != stream.end() && back > counted) every = (std::min)(every, (next->at - begins) / static_cast<float>(back - counted));
+            return left + (std::min)(counted + (every > 0 ? static_cast<int>((acting - begins) / every) : back), back);
+        }
+
+        class Squares {
+        public:
+            Squares(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, int magazine, float acting, float lead) : streams_(streams), doings_(doings), magazine_(magazine), acting_(acting), lead_(lead) {
+                constexpr float LongestUse = 30;
+                const HudArt::ChampionDevices table = HudArt::DevicesOf(champion);
+                const std::array<int, 5> known{hud.weapon, hud.abilities[0].device, hud.abilities[1].device, hud.abilities[2].device, hud.abilities[3].device};
+                const std::array<int, 5> usual{table.weapon, table.altFire, table.ultimate, table.q, table.f};
+                for (std::size_t square = 0; square < devices_.size(); ++square) {
+                    devices_[square] = known[square] ? known[square] : usual[square];
+                    views_[square] = ChampionAssets::ReadDeviceView(devices_[square]);
+                }
+                ChampionAssets::RequestDeviceViews(devices_);
+                views_[Weapon].inHand = true;
+                events_ = Window(doings.flash, acting - LongestUse, acting);
+            }
+
+            std::array<Square, 5> Read() const {
+                constexpr float FlashSeconds = 0.5f, JustBefore = 0.001f;
+                std::array<Square, 5> squares;
+                const Moment now = At(acting_);
+                std::size_t waiting = 0;
+                for (std::size_t square = 0; square < squares.size(); ++square) {
+                    squares[square].state = StateOf(square, now, acting_);
+                    // Io's heal holds her Moonlight that way, which her crescent shows, not a count.
+                    if (square != Weapon && square != Ult && !views_[square].moonlight) squares[square].charges = ChargesAt(AbilityOf(square), views_[square], acting_, lead_);
+                    waiting += Flashes(square, squares[square]);
+                }
+                if (!waiting) return squares;
+                static std::vector<float> changes;
+                changes.clear();
+                FindChanges(changes, acting_ - FlashSeconds);
+                std::sort(changes.begin(), changes.end(), std::greater{});
+                for (const float at : changes) {
+                    const Moment before = At(at - JustBefore);
+                    for (std::size_t square = 0; square < squares.size(); ++square) {
+                        if (!Flashes(square, squares[square]) || StateOf(square, before, at - JustBefore) == Square::State::Ready) continue;
+                        squares[square].readyFor = acting_ - at;
+                        --waiting;
+                    }
+                    if (!waiting) break;
+                }
+                return squares;
+            }
+
+        private:
+            struct Use {
+                bool running = false;
+                float fired = -1, stopped = 0;
+            };
+
+            struct Moment {
+                std::array<Use, Equips.size()> uses{};
+                std::uint8_t locks = 0;
+                bool mounted = false, charged = false, empty = false;
+            };
+
+            // The ultimate's own flash follows its charge alone (FightHud::ultAge).
+            static bool Flashes(std::size_t square, const Square& shown) {
+                return square != Ult && shown.state == Square::State::Ready && shown.readyFor < 0;
+            }
+
+            std::span<const AbilityRecord> AbilityOf(std::size_t square) const {
+                return streams_.abilities[static_cast<std::size_t>(AbilityIndex(Equips[square]))].View();
+            }
+
+            Moment At(float at) const {
+                Moment moment;
+                std::array<bool, Equips.size()> found{};
+                std::size_t left = Equips.size();
+                for (auto event = std::upper_bound(events_.begin(), events_.end(), at, [](float when, const FlashRecord& record) { return when < record.at; }); left && event != events_.begin();) {
+                    --event;
+                    const std::size_t square = SquareOf(*event);
+                    if (event->player != doings_.slot || square >= Equips.size() || found[square]) continue;
+                    Use& use = moment.uses[square];
+                    if (Fires(*event)) use.fired = event->at;
+                    const bool starts = Is(*event, EventCode::Start);
+                    if (!starts && !Stops(*event)) continue;
+                    use.running = starts;
+                    if (!starts) use.stopped = event->at;
+                    found[square] = true;
+                    --left;
+                }
+                for (std::size_t square = Weapon + 1; square < Mount; ++square) {
+                    Use& use = moment.uses[square];
+                    // One that fired goes on until its stop, whatever time its start gave it.
+                    use.running = (use.running && use.fired >= 0) || Playback::AbilityAt(AbilityOf(square), at).active;
+                    if (const auto* record = LastAt(AbilityOf(square), at)) use.stopped = record->activeEnds;
+                }
+
+                if (const auto* state = LastAt(streams_.state.View(), at - lead_)) {
+                    moment.mounted = state->mount != 0;
+                    moment.charged = UltReady(*state);
+                }
+                constexpr std::int32_t Active = 1 << 25;
+                for (const EffectRecord& effect : ListAt(streams_.effectIndex.View(), streams_.effects.View(), at - lead_))
+                    if (effect.extra & Active) moment.locks |= ChampionAssets::KindOfStatus(effect.group).locks;
+                moment.empty = ReloadAt(doings_, at) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_) == 0);
+                return moment;
+            }
+
+            Square::State StateOf(std::size_t square, const Moment& moment, float at) const {
+                if (square == Ult) {
+                    if (!moment.charged) return Square::State::Cooling;
+                    return Locked(square, moment, at) ? Square::State::Locked : Square::State::Ready;
+                }
+                if (square != Weapon && Playback::AbilityShownAt(AbilityOf(square), at, lead_).cooldownLeft > 0) return Square::State::Cooling;
+                if (moment.uses[square].running) return Square::State::InUse;
+                return Locked(square, moment, at) ? Square::State::Locked : Square::State::Ready;
+            }
+
+            bool Locked(std::size_t square, const Moment& moment, float at) const {
+                const DeviceView& device = views_[square];
+                if (moment.mounted || moment.uses[Mount].running || at < moment.uses[Mount].stopped + MountLockPast || (moment.locks & ChampionAssets::LocksAll)) return true;
+                if ((moment.locks & ChampionAssets::LocksAbilities) && square != Weapon) return true;
+                if ((moment.locks & ChampionAssets::LocksMovement) && device.kind == DeviceView::Movement) return true;
+                if (square == Weapon && (moment.empty || (moment.locks & ChampionAssets::LocksWeapon))) return true;
+                if (device.setsOffShots && LastShotAt(at) <= moment.uses[square].stopped) return true;
+                for (std::size_t other = 0; other < Mount; ++other)
+                    if (other != square && LockedBy(other, square, moment.uses[other], at)) return true;
+                return false;
+            }
+
+            // Of the weapon, 0 before any.
+            float LastShotAt(float at) const {
+                const auto shots = streams_.shots.View();
+                const auto after = std::upper_bound(shots.begin(), shots.end(), at, [](float when, const ShotRecord& shot) { return when < shot.at; });
+                const auto last = std::find_if(std::reverse_iterator(after), shots.rend(), [](const ShotRecord& shot) { return shot.slot == Equips[Weapon]; });
+                return last == shots.rend() ? 0 : last->at;
+            }
+
+            bool LockedBy(std::size_t other, std::size_t square, const Use& use, float at) const {
+                using Until = DeviceView::LockRule::Until;
+                const DeviceView &user = views_[other], &device = views_[square];
+                for (const DeviceView::LockRule& rule : user.lockRules) {
+                    if (rule.device && rule.device != devices_[square]) continue;
+                    if (rule.kind && !(rule.kind == DeviceView::WeaponKind ? device.inHand : device.kind == rule.kind)) continue;
+                    if (rule.until == Until::Fired) return (use.running && use.fired < 0) || at < use.fired + rule.past;
+                    return use.running && rule.until == Until::Stopped;
+                }
+                if (user.inHand) return use.running && device.inHand;
+                return use.running || at < use.stopped + user.lockPast;
+            }
+
+            // Every moment since `from` at which a square may have changed.
+            void FindChanges(std::vector<float>& changes, float from) const {
+                const auto add = [&](float at) {
+                    if (at > from && at <= acting_) changes.push_back(at);
+                };
+                constexpr float LongestLockPast = 1;
+                for (const FlashRecord& event : Window(events_, from - LongestLockPast, acting_)) {
+                    const std::size_t square = SquareOf(event);
+                    if (event.player != doings_.slot || square >= Equips.size() || !(Is(event, EventCode::Start) || Fires(event) || Stops(event))) continue;
+                    add(event.at);
+                    if (square == Mount) {
+                        add(event.at + MountLockPast);
+                    } else if (Fires(event)) {
+                        for (const DeviceView::LockRule& rule : views_[square].lockRules)
+                            add(event.at + rule.past);
+                    }
+                }
+                for (std::size_t square = Weapon + 1; square < Mount; ++square) {
+                    const auto addEnds = [&](const AbilityRecord& record) {
+                        add(record.cooldownEnds + lead_);
+                        add(record.activeEnds);
+                        add(record.activeEnds + views_[square].lockPast);
+                    };
+                    if (const auto* before = LastAt(AbilityOf(square), from - lead_)) addEnds(*before);
+                    for (const AbilityRecord& record : Window(AbilityOf(square), from - lead_, acting_)) {
+                        add(record.at);
+                        addEnds(record);
+                    }
+                }
+                for (const PlayerStateRecord& state : Window(streams_.state.View(), from - lead_, acting_ - lead_))
+                    add(state.at + lead_);
+                for (const ListIndexRecord& list : Window(streams_.effectIndex.View(), from - lead_, acting_ - lead_))
+                    add(list.at + lead_);
+                constexpr float LongestReload = 5;
+                for (const FlashRecord& event : Window(events_, from - LongestReload, acting_))
+                    if (event.player == doings_.slot && Is(event, EventCode::Reload)) add(event.at + event.value);
+            }
+
+            const PlayerStreams& streams_;
+            const FightPose::Doings& doings_;
+            int magazine_;
+            float acting_, lead_;
+            std::array<int, 5> devices_{};
+            std::array<DeviceView, 5> views_;
+            std::span<const FlashRecord> events_;
+        };
+    } // namespace
+
+    std::optional<ReloadUnderway> ReloadAt(const FightPose::Doings& doings, float clock) {
+        constexpr float LongestReload = 5;
+        const auto recent = Window(doings.flash, clock - LongestReload, clock);
+        for (auto event = recent.rbegin(); event != recent.rend(); ++event) {
+            if (event->player != doings.slot) continue;
+            if (Is(*event, EventCode::Start) && event->slot == Equips[Weapon]) return std::nullopt;
+            if (!Is(*event, EventCode::Reload)) continue;
+            if (event->value <= 0 || event->value >= LongestReload || clock >= event->at + event->value) return std::nullopt;
+            return ReloadUnderway{event->at, event->value};
+        }
+        return std::nullopt;
+    }
+
+    std::array<FightHud::Square, 5> AbilitySquaresAt(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, int magazine, float acting, float lead) {
+        return Squares(streams, doings, hud, champion, magazine, acting, lead).Read();
+    }
+
+} // namespace MatchLedger::Ui::Detail

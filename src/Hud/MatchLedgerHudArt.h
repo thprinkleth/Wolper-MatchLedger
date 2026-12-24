@@ -30,6 +30,8 @@ namespace MatchLedger::HudArt {
         SkillFrame,
         UltBase,
         UltFrame,
+        SkillPulse,
+        UltGlow,
         PlayerFrame,
         PlayerPlate,
         HealthMark,

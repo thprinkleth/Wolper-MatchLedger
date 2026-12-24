@@ -582,33 +582,27 @@ namespace MatchLedger::Ui::Detail {
             return ImGui::GetWindowDrawList()->VtxBuffer.Size;
         }
 
-        void HudPictureWithin(const HudArt::Picture& picture, std::span<const ImVec2> outline, ImVec2 from, ImVec2 to, float alpha) {
+        // `turn` turns the picture clockwise about its middle under the outline, in radians.
+        void HudPictureWithin(const HudArt::Picture& picture, std::span<const ImVec2> outline, ImVec2 from, ImVec2 to, float alpha, float turn = 0) {
             if (!picture || outline.size() < 3) return;
             auto* draw = ImGui::GetWindowDrawList();
             const ImU32 color = UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * ImGui::GetStyle().Alpha);
             const int count = static_cast<int>(outline.size());
+            const ImVec2 middle((from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f);
+            const float across = std::cos(turn), down = std::sin(turn);
             draw->PushTexture(picture.texture);
             draw->PrimReserve((count - 2) * 3, count);
             const auto first = static_cast<ImDrawIdx>(draw->_VtxCurrentIdx);
-            for (const ImVec2& point : outline)
-                draw->PrimWriteVtx(point, {(point.x - from.x) / (to.x - from.x), (point.y - from.y) / (to.y - from.y)}, color);
+            for (const ImVec2& point : outline) {
+                const ImVec2 out(point.x - middle.x, point.y - middle.y);
+                draw->PrimWriteVtx(point, {0.5f + (out.x * across + out.y * down) / (to.x - from.x), 0.5f + (out.y * across - out.x * down) / (to.y - from.y)}, color);
+            }
             for (int index = 1; index + 1 < count; ++index) {
                 draw->PrimWriteIdx(first);
                 draw->PrimWriteIdx(static_cast<ImDrawIdx>(first + index));
                 draw->PrimWriteIdx(static_cast<ImDrawIdx>(first + index + 1));
             }
             draw->PopTexture();
-        }
-
-        std::vector<ImVec2> OutlinePart(std::span<const ImVec2> outline, float cut, bool below) {
-            std::vector<ImVec2> kept;
-            const auto inside = [&](const ImVec2& point) { return below ? point.y >= cut : point.y <= cut; };
-            for (std::size_t index = 0; index < outline.size(); ++index) {
-                const ImVec2 a = outline[index], b = outline[(index + 1) % outline.size()];
-                if (inside(a)) kept.push_back(a);
-                if (inside(a) != inside(b)) kept.push_back({a.x + (b.x - a.x) * (cut - a.y) / (b.y - a.y), cut});
-            }
-            return kept;
         }
 
         void HudTextCentered(float middleX, float middleY, float em, const std::string& text, ImU32 color, float alpha = 1, HudFace face = HudFace::SemiBold) {
@@ -682,13 +676,15 @@ namespace MatchLedger::Ui::Detail {
             line(946.65f, 14, "STREAK", 1);
         }
 
+        // The game counts a tenth of a second less than is left, and shows nothing for that last tenth.
         std::string CooldownText(float left) {
-            constexpr float TenthsBelow = 3;
+            constexpr float Early = 0.1f, TenthsBelow = 3;
+            if (left <= Early) return {};
             char text[16];
             if (left < TenthsBelow)
-                std::snprintf(text, sizeof(text), "%.1f", left);
+                std::snprintf(text, sizeof(text), "%.1f", left - Early);
             else
-                std::snprintf(text, sizeof(text), "%.0f", std::ceil(left));
+                std::snprintf(text, sizeof(text), "%.0f", std::ceil(left - Early));
             return text;
         }
 
@@ -920,13 +916,13 @@ namespace MatchLedger::Ui::Detail {
             return true;
         }
 
-        void AbilityKey(const HudStage& stage, float left, float right, float baseline, float em, const char* key, ImU32 color) {
+        void AbilityKey(const HudStage& stage, float left, float right, float baseline, float em, const char* key, float alpha) {
             const float pixels = em * stage.scale;
-            if (pixels >= AbilityBar::SmallestKey) HudFieldText(stage.Middle(left), stage.Middle(right), stage.Bottom(baseline), pixels, HudAlign::Center, key, color);
+            if (pixels >= AbilityBar::SmallestKey) HudFieldText(stage.Middle(left), stage.Middle(right), stage.Bottom(baseline), pixels, HudAlign::Center, key, HudWhite, alpha);
         }
 
-        void MouseKey(const HudStage& stage, float middleX, float middleY, bool rightButton) {
-            const float k = stage.scale, alpha = ImGui::GetStyle().Alpha;
+        void MouseKey(const HudStage& stage, float middleX, float middleY, bool rightButton, float shown) {
+            const float k = stage.scale, alpha = shown * ImGui::GetStyle().Alpha;
             if (AbilityBar::SmallestKey > 18 * k) return;
             auto* draw = ImGui::GetWindowDrawList();
             const ImVec2 middle(stage.Middle(middleX), stage.Bottom(middleY)), radius(6 * k, 9.45f * k);
@@ -997,7 +993,7 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        bool AbilitiesArt(const HudStage& stage, const FightHud& hud, int champion) {
+        bool AbilitiesArt(const HudStage& stage, const FightHud& hud, int champion, double clock) {
             using HudArt::Piece;
             const auto tile = HudArt::Get(Piece::SkillTile), frame = HudArt::Get(Piece::SkillFrame);
             if (!tile || !frame) return false;
@@ -1017,12 +1013,36 @@ namespace MatchLedger::Ui::Detail {
                 float x;
                 const char* key;
                 const Playback::AbilityState* ability;
+                const FightHud::Square& shown;
                 HudArt::Picture icon;
             };
 
+            struct Placed {
+                float x, y, scale;
+            };
+
+            // The pictures of a square's states are read off the ultimate's clip, which has them placed so.
+            namespace States = MovieArt::SkillStatesParts;
+            constexpr std::array<Placed, States::Count> InUltimate{{{0, 0, 1.736f}, {0, 80, 0.853f}, {-64, 16, 1.6f}}};
+            const auto states = HudArt::MovieLayers(MovieArt::Art::SkillStates);
+            const auto stateOver = [&](int part, std::span<const ImVec2> outline, const auto& own, Placed to, float turn = 0) {
+                const Placed& read = InUltimate[static_cast<std::size_t>(part)];
+                const float grown = to.scale / read.scale;
+                for (const auto& layer : states) {
+                    if (layer.part != part) continue;
+                    const float left = to.x + (layer.left - read.x) * grown, top = to.y + (layer.top - read.y) * grown;
+                    HudPictureWithin(layer.picture, outline, own(left, top), own(left + layer.picture.width * grown, top + layer.picture.height * grown), 1, turn);
+                }
+            };
+            constexpr float UnreadyKey = 0.25f;
+            // The ring of the one in use turns once a second.
+            const float ringTurn = static_cast<float>(clock - std::floor(clock)) * 2 * IM_PI;
+
             // Loadout devices are weapon, ultimate, Q, F and alternate fire. A square's own pixels: the icon covers 80 by 80 from
             // its corner and shows through the 72 by 72 window of the tile.
-            const std::array<Square, 4> squares{{{AbilityBar::Lmb, "LMB", nullptr, iconOf(nullptr, 0, table.weapon)}, {AbilityBar::Q, "Q", &hud.abilities[2], iconOf(&hud.abilities[2], 2, table.q)}, {AbilityBar::F, "F", &hud.abilities[3], iconOf(&hud.abilities[3], 3, table.f)}, {AbilityBar::Rmb, "RMB", &hud.abilities[0], iconOf(&hud.abilities[0], 4, table.altFire)}}};
+            using enum FightHud::Square::State;
+            const Playback::AbilityState &rmb = hud.abilities[0], &q = hud.abilities[2], &f = hud.abilities[3];
+            const std::array<Square, 4> squares{{{AbilityBar::Lmb, "LMB", nullptr, hud.squares[0], iconOf(nullptr, 0, table.weapon)}, {AbilityBar::Q, "Q", &q, hud.squares[3], iconOf(&q, 2, table.q)}, {AbilityBar::F, "F", &f, hud.squares[4], iconOf(&f, 3, table.f)}, {AbilityBar::Rmb, "RMB", &rmb, hud.squares[1], iconOf(&rmb, 4, table.altFire)}}};
             constexpr float Top = AbilityBar::Top, Icon = 80, Middle = AbilityBar::IconMiddle;
             // For a ready ultimate the hexagon grows and the squares on either side make room.
             const bool ready = hud.state && UltReady(*hud.state);
@@ -1032,35 +1052,46 @@ namespace MatchLedger::Ui::Detail {
                 const bool right = square.x > 960;
                 const float apart = (right ? 20 : -20) * opened, x = square.x + apart;
                 const int turnFrom = HudVertexCount();
-                const ImRect window(at(x + 3, Top + 3.5f), at(x + 75, Top + 75.5f));
-                HudPicture(tile, at(x + 2.35f, Top + 2.4f), at(x + 75.35f, Top + 75.4f));
+                const auto own = [&](float ownX, float ownY) { return at(x + ownX, Top + ownY); };
+                const ImRect window(own(3, 3.5f), own(75, 75.5f));
+                const std::array<ImVec2, 4> outline{window.GetTL(), window.GetTR(), window.GetBR(), window.GetBL()};
+                // As it gets ready a glow opens behind the square and a shine runs over it.
+                constexpr float FlashSeconds = 0.5f, GlowX = 38, GlowY = 39, GlowFrom = 77, GlowTo = 160, ShineAcross = 110;
+                const float flash = square.shown.readyFor >= 0 ? square.shown.readyFor / FlashSeconds : 1;
+                if (flash < 1) {
+                    const float opening = Playback::EaseOut(flash), half = (GlowFrom + (GlowTo - GlowFrom) * opening) * 0.5f;
+                    HudPicture(HudArt::Get(Piece::SkillPulse), own(GlowX - half, GlowY - half), own(GlowX + half, GlowY + half), 1 - opening);
+                }
+
+                HudPicture(tile, own(2.35f, 2.4f), own(75.35f, 75.4f));
                 const auto& icon = square.icon;
                 const bool cooling = square.ability && square.ability->cooldownLeft > 0 && square.ability->cooldownLength > 0;
                 // The square's text fields in its own pixels: Timer in $Monotserrat 48 centred over 6.35 to 69.8 from a line
                 // top of 19.15, Ammo (charges, or the weapon's ammo) in $MontserratRegular 28 from 8 at 44.6, Key in 18 over
                 // 2 to 78 at 92, and the mouse at (40, 106).
                 if (icon) {
-                    HudPicture(icon, at(x, Top), at(x + Icon, Top + Icon), 1, false, window);
+                    HudPicture(icon, own(0, 0), own(Icon, Icon), cooling ? 0.5f : 1, false, window);
                 } else if (!cooling) {
                     HudTextCentered(stage.Middle(x + Middle), stage.Bottom(Top + Middle), 20 * k, square.key, HudWhite);
                 }
                 if (cooling) {
-                    // Greyed while cooling down, as the game does: a neutral wash takes most of the colour and some light out of the whole icon.
-                    if (icon) draw->AddRectFilled(window.Min, window.Max, UiColor::ScaleAlpha(IM_COL32(0x3c, 0x3c, 0x3c, 0x9c), alpha));
                     const float share = std::clamp(square.ability->cooldownLeft / square.ability->cooldownLength, 0.0f, 1.0f);
-                    ImRect dark(at(x, Top + Icon * (1 - share)), at(x + Icon, Top + Icon));
+                    ImRect dark(own(0, Icon * (1 - share)), own(Icon, Icon));
                     dark.ClipWithFull(window);
                     if (dark.Min.y < dark.Max.y) draw->AddRectFilled(dark.Min, dark.Max, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0xbf), alpha));
-                    HudFieldText(stage.Middle(x + 6.35f), stage.Middle(x + 69.8f), stage.Bottom(Top + 19.15f + MovieAscent(HudFace::Timer) * 48), 48 * k, HudAlign::Center, CooldownText(square.ability->cooldownLeft), HudWhite, 1, HudFace::Timer);
                 }
-                if (square.ability && square.ability->active) draw->AddRect(window.Min, window.Max, UiColor::ScaleAlpha(IM_COL32(0xff, 0xff, 0xff, 0xa0), alpha), 0, ImDrawFlags_None, (std::max)(1.5f, 2.5f * k));
+                if (flash < 1) stateOver(States::Ready, outline, own, {flash * ShineAcross, flash * ShineAcross, 1.488f});
+                if (square.shown.state == InUse) stateOver(States::Active, outline, own, {40, 40, 0.68f}, ringTurn);
+                if (square.shown.state == Locked) stateOver(States::Shadow, outline, own, {-0.5f, 0, 1});
+                if (cooling) HudFieldText(stage.Middle(x + 6.35f), stage.Middle(x + 69.8f), stage.Bottom(Top + 19.15f + MovieAscent(HudFace::Timer) * 48), 48 * k, HudAlign::Center, CooldownText(square.ability->cooldownLeft), HudWhite, 1, HudFace::Timer);
                 HudPicture(frame, at(right ? x - 3 : x - 6, Top - 3), at(right ? x + 84 : x + 81, Top + 83), 1, right);
-                const int count = square.ability ? (square.ability->charges > 1 ? square.ability->charges : -1) : (hud.state && hud.ammoRecorded ? (std::max)(0, static_cast<int>(hud.state->ammo)) : -1);
-                if (count >= 0) HudFieldText(stage.Middle(x + 8), stage.Middle(x + 73.3f), stage.Bottom(Top + 44.6f + MovieAscent(HudFace::Regular) * 28), 28 * k, HudAlign::Left, std::to_string(count), HudWhite, 1, HudFace::Regular);
+                const int count = square.ability ? square.shown.charges : (hud.state && hud.ammoRecorded ? static_cast<int>(hud.state->ammo) : 0);
+                if (count > 0) HudFieldText(stage.Middle(x + 8), stage.Middle(x + 73.3f), stage.Bottom(Top + 44.6f + MovieAscent(HudFace::Regular) * 28), 28 * k, HudAlign::Left, std::to_string(count), HudWhite, 1, HudFace::Regular);
+                const float keyShown = square.shown.state == Ready ? 1 : UnreadyKey;
                 if (square.ability == &hud.abilities[0] || !square.ability) {
-                    MouseKey(stage, x + 40, Top + 106, square.ability != nullptr);
+                    MouseKey(stage, x + 40, Top + 106, square.ability != nullptr, keyShown);
                 } else {
-                    AbilityKey(stage, x + 2, x + 78, Top + 92 + MovieAscent(HudFace::SemiBold) * 18, 18, square.key, HudMuted);
+                    AbilityKey(stage, x + 2, x + 78, Top + 92 + MovieAscent(HudFace::SemiBold) * 18, 18, square.key, keyShown);
                 }
                 TurnSince(turnFrom, stage, stage.Middle((right ? 1201.2f : 721.2f) + apart), right ? -25 : 25);
             }
@@ -1068,33 +1099,34 @@ namespace MatchLedger::Ui::Detail {
             // The ultimate's own pixels. Without its charge recorded it shows dimmed, with no percentage.
             const float ultTop = 895 - 25 * opened, ultScale = 0.78f + 0.12f * opened;
             const auto ult = [&](float x, float y) { return at(960 + ultScale * x, ultTop + ultScale * y); };
-            HudPicture(HudArt::Get(Piece::UltBase), ult(-57, 13.6f), ult(57, 144.6f));
-            const std::array<ImVec2, 6> hexagon{ult(-56.8f, 113.3f), ult(-56.8f, 46.95f), ult(-0.3f, 11.95f), ult(58.7f, 45.75f), ult(56.2f, 112.55f), ult(-0.1f, 145.05f)};
-            const bool charged = hud.state && hud.state->ultRequired > 0;
-            const float share = charged ? std::clamp(static_cast<float>(hud.state->ult) / static_cast<float>(hud.state->ultRequired), 0.0f, 1.0f) : 0;
-            const auto icon = iconOf(&hud.abilities[1], 1, table.ultimate);
-            const ImVec2 iconFrom = ult(-60, 18), iconTo = ult(60, 138);
-            if (icon && ready) {
-                HudPictureWithin(icon, hexagon, iconFrom, iconTo, 1);
-            } else if (icon) {
-                // The movie shows the icon at half strength until the ultimate is ready.
-                const float cut = std::round(hexagon[5].y - (hexagon[5].y - hexagon[2].y) * share);
-                HudPictureWithin(icon, OutlinePart(hexagon, cut, false), iconFrom, iconTo, 0.35f);
-                HudPictureWithin(icon, OutlinePart(hexagon, cut, true), iconFrom, iconTo, 0.75f);
-                // Alpha alone keeps the icon's colours; the game washes it grey until the ultimate is ready.
-                draw->AddConvexPolyFilled(hexagon.data(), static_cast<int>(hexagon.size()), UiColor::ScaleAlpha(IM_COL32(0x6b, 0x70, 0x78, 0x99), alpha));
+            const auto glow = [&](float scale, float strength) {
+                constexpr float HalfWidth = 87, HalfHeight = 96, GlowMiddle = 79.5f;
+                HudPicture(HudArt::Get(Piece::UltGlow), ult(-HalfWidth * scale, GlowMiddle - HalfHeight * scale), ult(HalfWidth * scale, GlowMiddle + HalfHeight * scale), strength);
+            };
+            // As it gets ready its glow also grows out from behind it, over a second of which the game shows half.
+            constexpr float PulseShown = 0.5f;
+            if (ready && hud.ultAge < PulseShown) {
+                const float opening = Playback::EaseOut(hud.ultAge);
+                glow(1 + 0.5f * opening, 1 - opening);
             }
 
-            // Its Timer field in $MontserratSemiBold 48 centred over -48 to 48 from a line top of 48.75, the "%" in 14 from
-            // 31.55 at 87, and its key in 18 at 163.75, all at the hexagon's scale.
-            const float ascent = MovieAscent(HudFace::SemiBold);
-            if (!ready && charged) {
-                HudFieldText(ult(-48, 0).x, ult(48, 0).x, ult(0, 48.75f + ascent * 48).y, 48 * ultScale * k, HudAlign::Center, std::to_string(static_cast<int>(std::floor(share * 100))), HudWhite);
-                HudFieldText(ult(31.55f, 0).x, ult(50, 0).x, ult(0, 87 + ascent * 14).y, 14 * ultScale * k, HudAlign::Left, "%", HudWhite);
+            HudPicture(HudArt::Get(Piece::UltBase), ult(-57, 13.6f), ult(57, 144.6f));
+            const std::array<ImVec2, 6> hexagon{ult(-56.8f, 113.3f), ult(-56.8f, 46.95f), ult(-0.3f, 11.95f), ult(58.7f, 45.75f), ult(56.2f, 112.55f), ult(-0.1f, 145.05f)};
+            HudPictureWithin(iconOf(&hud.abilities[1], 1, table.ultimate), hexagon, ult(-60, 18), ult(60, 138), ready ? 1 : 0.35f);
+
+            // Its Timer field in $MontserratSemiBold 48 centred over -48 to 48 from a line top of 48.75, the "%" in 14 at 87,
+            // where the number it started from ended, and its key in 18 at 163.75, all at the hexagon's scale.
+            // The number is the charge itself, which a card or talent can make enough before it is full.
+            const float ascent = MovieAscent(HudFace::SemiBold), numberEm = 48 * ultScale * k;
+            constexpr int FullCharge = 100;
+            if (hud.state && hud.state->ultRequired > 0 && hud.state->ult < FullCharge) {
+                HudFieldText(ult(-48, 0).x, ult(48, 0).x, ult(0, 48.75f + ascent * 48).y, numberEm, HudAlign::Center, std::to_string(static_cast<int>(hud.state->ult)), HudWhite);
+                HudTextOn(ult(0, 0).x + HudTextWidth(numberEm, std::to_string(hud.ultFrom)) * 0.5f, ult(0, 87 + ascent * 14).y, 14 * ultScale * k, "%", HudWhite);
             }
-            if (hud.abilities[1].active) draw->AddPolyline(hexagon.data(), static_cast<int>(hexagon.size()), UiColor::ScaleAlpha(IM_COL32(0xff, 0xff, 0xff, 0xa0), alpha), ImDrawFlags_Closed, (std::max)(1.5f, 2.5f * k));
+            if (ready) glow(1, 1);
+            if (hud.squares[2].state == Locked) stateOver(States::Shadow, hexagon, ult, InUltimate[States::Shadow]);
             HudPicture(HudArt::Get(Piece::UltFrame), ult(-69, 0), ult(69, 159));
-            AbilityKey(stage, 960 - 48 * ultScale, 960 + 48 * ultScale, ultTop + ultScale * (163.75f + ascent * 18), 18 * ultScale, "E", ready ? HudWhite : HudMuted);
+            AbilityKey(stage, 960 - 48 * ultScale, 960 + 48 * ultScale, ultTop + ultScale * (163.75f + ascent * 18), 18 * ultScale, "E", 1);
             return true;
         }
 
@@ -1349,15 +1381,15 @@ namespace MatchLedger::Ui::Detail {
                 } else {
                     HudTextCentered((from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f, 20 * k, key, Palette::Text);
                 }
-                if (ability && ability->charges > 1) {
-                    const std::string charges = std::to_string(ability->charges);
+                if (const int held = ability ? hud.squares[static_cast<std::size_t>(ability - hud.abilities.data()) + 1].charges : 0; held > 0) {
+                    const std::string charges = std::to_string(held);
                     const float em = label(16) / MovieEm;
                     HudText({to.x - HudTextWidth(em, charges) - 6 * k, from.y + 4 * k}, em, charges, Palette::Text);
                 }
                 if (ability && ability->active) draw->AddRect({from.x + 1, from.y + 1}, {to.x - 1, to.y - 1}, UiColor::ScaleAlpha(Palette::Accent, alpha), rounding, ImDrawFlags_None, 2);
             };
 
-            const bool flatAbilities = !AbilitiesArt(stage, hud, player->profile);
+            const bool flatAbilities = !AbilitiesArt(stage, hud, player->profile, picture.clock);
             CastBars(stage, hud);
             if (flatAbilities) {
                 tile(AbilityBar::Lmb, "LMB", nullptr);

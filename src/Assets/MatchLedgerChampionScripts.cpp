@@ -743,6 +743,120 @@ namespace MatchLedger::ChampionAssets::Detail {
             call("package.close", {{"path", found->package}});
             return angle;
         }
+
+        struct ClassLock {
+            std::string_view deviceClass; // Without its "tgdevice_".
+            DeviceView::LockRule rule;
+        };
+
+        // The classes that don't lock the other devices the way TgDevice does, from their native ShouldLockFiring. Left out
+        // are the ones that differ only in what they do about mounts and emotes, which have no square.
+        std::vector<DeviceView::LockRule> LockRulesOf(std::span<const std::string> chain) {
+            using Until = DeviceView::LockRule::Until;
+            constexpr int Weapon = DeviceView::WeaponKind, Movement = DeviceView::Movement;
+            constexpr int RuckusEmitter = 11434, RuckusRepulsor = 15170, FernandoShield = 11059, TorvaldProtection = 15793, TorvaldRecharge = 15794, MakoaShield = 14844, MakoaSpin = 14191, DrogozThrust = 13328, ShaLinPlanted = 14988, LillithSwarm = 30612, IoHeal = 24293;
+            static constexpr auto Rules = std::to_array<ClassLock>({
+                {"healingtotem", {0, 0, Until::Never}},
+                {"midnight", {0, 0, Until::Never}},
+                {"nyxq", {0, 0, Until::Never}},
+                {"stim", {0, 0, Until::Never}},
+                {"vampiremovement", {0, 0, Until::Never}},
+                {"yagoaciddeploy", {0, 0, Until::Never}},
+                {"yagotravel", {0, 0, Until::Never}},
+                {"heroicleap", {0, 0, Until::Never}},
+                {"scout", {0, 0, Until::Never}},
+                {"repulsorfield", {0, 0, Until::Never}},
+                {"emitter", {0, 0, Until::Never}},
+                {"caspianult", {0, 0, Until::Never}},
+                {"druidleap", {0, 0, Until::Never}},
+                {"ninjaf", {0, 0, Until::Never}},
+                {"rideralt", {0, 0, Until::Never}},
+                {"commanderleap", {0, 0, Until::Never}},
+                {"bunnydefense", {0, 0, Until::Never}},
+                {"owlstealth", {0, 0, Until::Never}},
+                {"owlinhand", {0, 0, Until::Never}},
+                {"snipermode", {0, 0, Until::Never}},
+                {"scope", {0, 0, Until::Never}},
+                {"toggleads", {0, 0, Until::Never}},
+                {"minigunspinup", {0, 0, Until::Never}},
+                {"raumsuck", {0, 0, Until::Never}},
+                {"tiberiusleap", {0, 0, Until::Never}},
+                {"toggleinhandfiremode", {0, Weapon, Until::Stopped}},
+                {"toggleinhandfiremode", {0, 0, Until::Never}},
+                {"weightless", {0, Weapon, Until::Stopped}},
+                {"weightless", {0, 0, Until::Never}},
+                {"lightspeed", {0, Weapon, Until::Stopped}},
+                {"lightspeed", {0, 0, Until::Never}},
+                {"hustle", {0, Weapon, Until::Stopped}},
+                {"hustle", {0, 0, Until::Never}},
+                {"vampireult", {0, Weapon, Until::Stopped}},
+                {"vampireult", {0, 0, Until::Never}},
+                {"togglewithlockout", {0, Weapon, Until::Fired}},
+                {"togglewithlockout", {0, 0, Until::Never}},
+                {"caspianaltfire", {0, Weapon, Until::Fired}},
+                {"caspianaltfire", {0, 0, Until::Never}},
+                {"presence", {0, 0, Until::Stopped}},
+                {"princessrmb", {0, 0, Until::Stopped}},
+                {"princessinhand", {0, 0, Until::Never}},
+                {"druidinhand", {IoHeal, 0, Until::Stopped}},
+                {"longbowplanted", {0, Weapon, Until::Fired}},
+                {"thrust", {0, Weapon, Until::Never}},
+                {"firespit", {DrogozThrust, 0, Until::Fired}},
+                {"salvo", {0, Movement, Until::Never}},
+                {"salvo", {0, 0, Until::Fired}},
+                {"recovery", {0, Movement, Until::Never}},
+                {"protection", {0, Weapon, Until::Never}},
+                {"protection", {TorvaldRecharge, 0, Until::Never}},
+                {"recharge", {TorvaldProtection, 0, Until::Never}},
+                {"druidrmb", {0, Weapon, Until::Never}},
+                {"druidrmb", {0, Movement, Until::Never}},
+                {"vampireq", {LillithSwarm, 0, Until::Never}},
+                {"omenq", {0, Movement, Until::Never}},
+                {"chargefernando", {FernandoShield, 0, Until::Never}},
+                {"shieldfernando", {0, Movement, Until::Never}},
+                {"shieldfernando", {0, 0, Until::Fired, 0.5f}},
+                {"advance", {0, Weapon, Until::Never}},
+                {"advance", {RuckusEmitter, 0, Until::Never}},
+                {"hexafire", {RuckusEmitter, 0, Until::Never}},
+                {"hexafire", {RuckusRepulsor, 0, Until::Never}},
+                {"shellshield", {MakoaSpin, 0, Until::Fired}},
+                {"turtlepower", {MakoaShield, 0, Until::Stopped}},
+                {"turtlepower", {0, 0, Until::Fired}},
+                {"heathaze", {ShaLinPlanted, 0, Until::Stopped}},
+                {"heathaze", {0, 0, Until::Fired}},
+                {"vanguardshield", {0, Weapon, Until::Stopped}},
+                {"vanguardshield", {0, 0, Until::Fired}},
+                {"commanderult", {0, 0, Until::Fired}},
+                {"earthenguard", {0, 0, Until::Fired}},
+                {"buckwild", {0, 0, Until::Fired}},
+                {"faeflight", {0, 0, Until::Fired}},
+                {"tyrault", {0, 0, Until::Fired}},
+                {"fernandoimmortal", {0, 0, Until::Fired}},
+                {"healingpotion", {0, 0, Until::Fired}},
+                {"corvusdagger", {0, 0, Until::Fired}},
+                {"kineticburst", {0, 0, Until::Fired}},
+                {"bunnyheal", {0, 0, Until::Fired}},
+                {"ninjaaltinhand", {0, 0, Until::Fired}},
+                {"ninjaswap", {0, 0, Until::Fired}},
+                {"imaniswap", {0, 0, Until::Fired}},
+                {"imanirmb1", {0, 0, Until::Fired}},
+                {"weaponswap", {0, 0, Until::Fired}},
+                {"demonteleport", {0, 0, Until::Fired}},
+                {"wardersfield", {0, 0, Until::Fired, 0.3f}},
+                {"imanif", {0, 0, Until::Fired, 0.5f}},
+                {"ridermovement", {0, 0, Until::Fired, 0.5f}},
+                {"geometrybarriertank", {0, 0, Until::Fired, 0.7f}},
+            });
+            constexpr std::string_view Prefix = "tgdevice_";
+            std::vector<DeviceView::LockRule> rules;
+            for (const std::string& each : chain) {
+                if (!each.starts_with(Prefix)) continue;
+                for (const ClassLock& lock : Rules)
+                    if (lock.deviceClass == std::string_view(each).substr(Prefix.size())) rules.push_back(lock.rule);
+                if (!rules.empty()) break;
+            }
+            return rules;
+        }
     } // namespace
 
     // TgDevice.m_bForce3PViewWhileFiring and m_bForce3PViewInBuildup, or property 1654 "Force 3P View (0/1)" in an
@@ -761,12 +875,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
         if (!device.is_object()) return view;
         std::vector<std::string> chain;
-        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_feyeheightsmoothfactor"}, &chain);
+        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_feyeheightsmoothfactor", "m_busesoutrolockout", "m_foutrolockouttime"}, &chain);
         const auto flag = [&values](const char* name) {
             const auto found = values.find(name);
             return found != values.end() && found->second.is_boolean() && found->second.get<bool>();
         };
 
+        view.kind = IntOf(device, "SLOT_USED_VALUE_ID");
+        view.inHand = device.value("IN_HAND_DEVICE_FLAG", std::string()) == "y";
+        view.lockRules = LockRulesOf(chain);
+        if (const auto outro = values.find("m_foutrolockouttime"); flag("m_busesoutrolockout") && outro != values.end() && outro->second.is_number()) view.lockPast = outro->second.get<float>();
         view.thirdPerson = flag("m_bforce3pviewwhilefiring");
         view.thirdPersonWhileAiming = flag("m_bforce3pviewinbuildup");
         if (const auto bar = values.find("m_devicetimerbartype"); bar != values.end()) {
@@ -778,7 +896,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
 
         view.timerBarFills = flag("m_devicetimerbarcountsup");
-        constexpr int SetupTime = 2, PreHitDelay = 1016, PostHitDelay = 1017, PersistTime = 150, RefireTime = 53, CustomValue1 = 1049, Range = 5, ClipSize = 426, AmmoPerShot = 1853, AmmoPerSecond = 1854;
+        constexpr int SetupTime = 2, Cooldown = 4, PreHitDelay = 1016, PostHitDelay = 1017, PersistTime = 150, RefireTime = 53, CustomValue1 = 1049, Range = 5, ClipSize = 426, AmmoPerShot = 1853, AmmoPerSecond = 1854;
         // In feet. Terminus's axe is 18; the next shortest weapon reaches 41, and flames such as Fernando's (50) keep to their cone.
         constexpr float LongestReach = 30;
         Json modes = device.value("DATA_SET_DEVICE_MODES", Json::array());
@@ -787,8 +905,10 @@ namespace MatchLedger::ChampionAssets::Detail {
         float customValue1 = 0;
         for (const auto& mode : modes) {
             DeviceView::ModeTimes times;
+            float held = 0, cooldown = 0;
             for (const auto& property : mode.value("DATA_SET_DEVICE_MODE_PROPERTIES", Json::array())) {
                 const int id = IntOf(property, "PROP_ID");
+                if (float* value = id == ClipSize ? &held : id == Cooldown ? &cooldown : nullptr) *value = FloatOf(property, "BASE_VALUE", 0);
                 if (id == SetupTime && view.setupTime <= 0) view.setupTime = (std::max)(FloatOf(property, "BASE_VALUE", 0), 0.0f);
                 if (float* time = id == PreHitDelay ? &times.preHit : id == PersistTime ? &times.persist : id == RefireTime ? &times.refire : nullptr) *time = FloatOf(property, "BASE_VALUE", 0);
             }
@@ -808,11 +928,16 @@ namespace MatchLedger::ChampionAssets::Detail {
                 }
             }
             if (view.timerBar != DeviceView::TimerBar::None) view.modeTimes.push_back(times);
+            if (!view.charges && (held > 0 || &mode == &modes.front())) {
+                view.charges = view.inHand ? 0 : static_cast<int>(held);
+                view.chargeSeconds = cooldown;
+            }
         }
 
         const auto inChain = [&chain](std::string_view name) { return std::find(chain.begin(), chain.end(), name) != chain.end(); };
         view.thirdPersonUntilHit = inChain("tgdevice_dragonslam");
         view.moonlight = inChain("tgdevice_druidrmb");
+        view.setsOffShots = inChain("tgdevice_bombkingdetonator");
         // Vatu's Ambush, Evie's Blink, Ying's Dimensional Link, Talus's teleport punch and the rest that set their user's place.
         constexpr std::string_view Teleports[] = {"tgdevice_shadowteleport", "tgdevice_blink", "tgdevice_dimensionallink", "tgdevice_telepunch", "tgdevice_demonteleport", "tgdevice_markandrecall", "tgdevice_kasumimovement", "tgdevice_kasumiq"};
         view.teleports = std::any_of(std::begin(Teleports), std::end(Teleports), inChain);

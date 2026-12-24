@@ -37,6 +37,8 @@ namespace MatchLedger::MovieArt {
             std::string_view path;
             bool everyFrame = false;
             bool outlines = false;
+            // What the script shows it at, drawn in here where its shapes lie over each other and each lets the next through.
+            float alpha = 1;
         };
 
         struct Source {
@@ -54,6 +56,7 @@ namespace MatchLedger::MovieArt {
             const wchar_t* package = nullptr;
             bool opaque = false;
             std::string_view fill;
+            bool partsOnly = false;
         };
 
         const std::array<Source, static_cast<std::size_t>(Art::Count)> Sources{{
@@ -74,6 +77,7 @@ namespace MatchLedger::MovieArt {
             {"endofmatch.endofmatch", "endofmatch.", "UIHudResult", {"POTGPlayerPortrait/Champion/Highlight", "POTGPlayerPortrait/Champion/Icon"}, {}, {}, 1.5f, {}, {{"POTGBackground"}, {"POTGPlayerPortrait"}}, false, "Result/PlayOfTheGameContainer/PlayOfTheGame", nullptr, true},
             {"sharedassets.sharedassets", "sharedassets.", "ChampionFrame", {}, {}, {}, 1, {}, {}, false, {}, L"Startup.upk", false, "sharedassets_i7b"},
             {"hud.hudoverlays", "hud.", "UIHudIo", {}, {}, {}, 1, {}, {{"Bar1/Bar"}, {"Bar1/Threshold"}}},
+            {"hud.hud", "hud.", "UIHudSkills", {}, {}, {}, 1, {}, {{"Ready"}, {"Active"}, {"Shadow", false, false, 0.5f}}, false, "Skill2", nullptr, true, {}, true},
         }};
 
         bool Below(std::string_view path, std::string_view name) {
@@ -240,6 +244,7 @@ namespace MatchLedger::MovieArt {
 
                     ColorTransform placedOwn = ColorOf(placed);
                     if (source_.opaque) placedOwn.mul[3] = 1.0f;
+                    if (reachesPart) placedOwn.mul[3] *= std::next(source_.parts.begin(), part_)->alpha;
                     const ColorTransform placedColor = color * placedOwn;
 
                     const auto found = characters_.find(character);
@@ -568,7 +573,7 @@ namespace MatchLedger::MovieArt {
         }
 
         Walk walk(call, at, meta->characters, source, shapes);
-        walk.Root(root);
+        if (!source.partsOnly) walk.Root(root);
         for (int part = 0; part < static_cast<int>(source.parts.size()); ++part) {
             const std::size_t frames = walk.Root(root, part, 0);
             if (std::next(source.parts.begin(), part)->everyFrame) {

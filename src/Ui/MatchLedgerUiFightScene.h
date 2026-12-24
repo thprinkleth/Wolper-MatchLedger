@@ -143,8 +143,26 @@ namespace MatchLedger::Ui::Detail {
         std::optional<LoadoutRecord> loadout;
         // Alternate fire, ultimate, Q and F.
         std::array<Playback::AbilityState, 4> abilities{};
-        // Seconds since the ultimate became ready, or not ready, as it is now.
+        // How the game draws the square of a device, by what it asks in this order (UIComponent_HudSkillIcon).
+        struct Square {
+            enum class State : std::uint8_t {
+                Cooling,
+                InUse,
+                Locked,
+                Ready
+            };
+
+            State state = State::Ready;
+            // Seconds since it became ready, for as long as the flash over it lasts, else negative.
+            float readyFor = -1;
+            int charges = 0; // Left of an ability that holds several uses.
+        };
+
+        // The weapon's, then those of `abilities` in their order. The ultimate's is Cooling until it is charged.
+        std::array<Square, 5> squares{};
+        // Seconds since the ultimate became ready, or not ready, as it is now, and its charge then.
         float ultAge = 0;
+        int ultFrom = 0;
         // Only some players' ammo reaches the recording client; the rest read 0 throughout.
         bool ammoRecorded = false;
         // The weapon by the device its shots carry, 0 before any, and its magazine from the tables, 0 until read.
