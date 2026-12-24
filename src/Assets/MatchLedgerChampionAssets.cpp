@@ -1578,6 +1578,7 @@ namespace MatchLedger::ChampionAssets {
                 found.takeHitDelay = NumberIn(defaults, "c_fnexttakehitdisplaydelay", found.takeHitDelay);
                 const Effects::Parameter size{"charactersize", found.effectSize};
                 found.healed.system = Effects::Intern("FX_Generic_Status.Particles.FX_Gen_Stat_Healing_Loop_3P", {&size, 1});
+                found.shielded.system = Effects::Intern("FX_Generic_Status.Particles.FX_Gen_Shield_A", {&size, 1});
                 std::map<int, std::string> names;
                 const auto nameOf = [&](int resource) -> const std::string& {
                     auto known = names.find(resource);

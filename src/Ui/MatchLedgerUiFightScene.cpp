@@ -2847,8 +2847,7 @@ namespace MatchLedger::Ui::Detail {
         struct PreloadState {
             std::weak_ptr<const Streams> streams;
             std::uint64_t session = 0;
-            bool shields = false;
-            std::array<std::size_t, StreamPlayers> vitals{}, shots{}, emotes{}, loadouts{}, points{}, effects{};
+            std::array<std::size_t, StreamPlayers> shots{}, emotes{}, loadouts{}, points{}, effects{};
             std::array<std::array<std::size_t, AbilityEquipSlots.size()>, StreamPlayers> abilities{};
             std::size_t deployables = 0, pieces = 0;
             std::vector<ChampionAssets::AbilityShots> devices, abilityShots;
@@ -2875,16 +2874,6 @@ namespace MatchLedger::Ui::Detail {
             const int slot = slotOf(player->id);
             if (slot < 0) continue;
             const auto& streams = s.streams->Of(slot);
-            const auto vitals = streams.vitals.View();
-            if (!state.shields) {
-                for (std::size_t i = state.vitals[slot]; i < vitals.size(); ++i) {
-                    if (vitals[i].shield > 0) {
-                        state.shields = true;
-                        break;
-                    }
-                }
-            }
-            state.vitals[slot] = vitals.size();
             const auto look = LookOf(*player);
             const auto shots = streams.shots.View();
             for (std::size_t i = state.shots[slot]; i < shots.size(); ++i) {
@@ -2971,7 +2960,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& bursts : effects->polymorphs)
                     for (const auto& systems : {std::span(bursts.begins), std::span(bursts.ends)})
                         abilityEffects.insert(abilityEffects.end(), systems.begin(), systems.end());
-            abilityEffects.push_back(effects->healed);
+            abilityEffects.insert(abilityEffects.end(), {effects->healed, effects->shielded});
             for (const auto& list : effects->firstPerson)
                 for (const auto& effect : list)
                     ownViewEffects.push_back(effect.effect.placed);
@@ -2986,7 +2975,6 @@ namespace MatchLedger::Ui::Detail {
 
         // In turn: what the picture shows now asks for its own ahead of these.
         constexpr auto InTurn = GameFiles::Priority::Normal;
-        if (state.shields) Effects::Request(std::span(&HeldShieldEffect(), 1), InTurn);
         Effects::Request(abilityEffects, InTurn);
         // An ability's shot shows for a few seconds at most, as Evie's ice storm, too short to wait for an idle tool to read it.
         if (models) ChampionAssets::RequestAbilityShotStyles(state.abilityShots, InTurn);

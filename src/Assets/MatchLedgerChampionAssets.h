@@ -904,6 +904,8 @@ namespace MatchLedger::ChampionAssets {
         float effectSize = 1;
         // The glow on them while they are healed, as others see it, at their size (TgPawn.PlayHeal3P).
         Effects::Placed healed;
+        // The bubble round them while they hold any shield, at their size (TgPawn.UpdateShieldFX).
+        Effects::Placed shielded;
         // Where the champion's own assemblies put each origin an effect group names (FXORIGIN_Back, lowercase), on the
         // body's joints: Furia's Inflame wings on her shoulder blades.
         MeshSockets origins;

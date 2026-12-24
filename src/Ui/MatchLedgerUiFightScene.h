@@ -663,7 +663,6 @@ namespace MatchLedger::Ui::Detail {
     // The same of what opponents' hits put on them (ChampionAssets::ShotStyle::hitGroups).
     void AddHitStatuses(const Snapshot& s, const Player& player, float clock, std::vector<StatusSpan>& spans);
     void PlaceStatus(const ChampionAssets::StatusLook::System& shown, const StatusSpan& span, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier);
-    const Effects::Placed& HeldShieldEffect();
     class Outlines;
     // The dead are DeadBodies.
     void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);

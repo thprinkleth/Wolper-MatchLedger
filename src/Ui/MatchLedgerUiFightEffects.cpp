@@ -1638,11 +1638,6 @@ namespace MatchLedger::Ui::Detail {
         AddEffects(std::span(&shown.placed, 1), stand, since, span.lasted, 1, seed, relation, picture.effects, &carrier, socket);
     }
 
-    const Effects::Placed& HeldShieldEffect() {
-        static const Effects::Placed effect{Effects::Intern("fx_generic_status.Particles.FX_Gen_Shield_A"), 1};
-        return effect;
-    }
-
     namespace {
         struct HealGlow {
             float since = 0;
@@ -2842,7 +2837,6 @@ namespace MatchLedger::Ui::Detail {
         const auto relationTo = [&](const Player& player) { return player.id == picture.watching ? Effects::Relation::Owner : relationOf(player.team, NoStreamPlayer); };
 
         // Whatever shield a player holds, from their vitals: Torvald's, a heal's overshield, their own, fading with what is left.
-        const Effects::Placed& ShieldEffect = HeldShieldEffect();
         for (const auto& [id, walker] : bodies) {
             const PlayerStreams* own = s.StreamsOf(id);
             const VitalsRecord* vitals = own ? Playback::HealthAt(own->vitals.View(), clock) : nullptr;
@@ -2850,14 +2844,17 @@ namespace MatchLedger::Ui::Detail {
             const Player& player = KnownPlayer(s, id);
             const float most = vitals->maxShield ? vitals->maxShield : (std::max)(vitals->maxHealth, std::uint16_t{1});
             const float left = std::clamp(vitals->shield / most, 0.0f, 1.0f);
-            if (mayLoad) Effects::Request(std::span(&ShieldEffect, 1));
+            const auto look = LookOf(player);
+            if (mayLoad) ChampionAssets::RequestAbilityEffects(look);
+            const auto effects = ChampionAssets::ReadAbilityEffects(look);
+            if (mayLoad && effects) Effects::Request(std::span(&effects->shielded, 1));
             // From the first record of this unbroken stretch of shield, so the effect opens as it began.
             const auto all = own->vitals.View();
             const VitalsRecord* first = vitals;
             while (first != all.data() && (first - 1)->shield && (first - 1)->health)
                 --first;
-            if (AddEffects(std::span(&ShieldEffect, 1), {EffectVector(walker.at)}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
-            const auto model = ChampionAssets::Read(LookOf(player)).model;
+            if (effects && AddEffects(std::span(&effects->shielded, 1), {EffectVector(walker.at)}, clock - first->at, UntilItGoes, (std::max)(left, 0.25f), static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
+            const auto model = ChampionAssets::Read(look).model;
             const float radius = (std::max)(BubbleRadius, model && model->halfHeight > 0 ? model->halfHeight * BubbleOverHead : 0.0f);
             picture.bubbles.push_back({walker.at, radius, ViewTeamColor(s, player, viewersTeam), left});
         }
