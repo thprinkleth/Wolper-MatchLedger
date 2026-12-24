@@ -434,6 +434,8 @@ namespace MatchLedger::FightPose::Detail {
 
     // Defined in MatchLedgerFightPose.cpp
     const ChampionMoves::PostureStance* TreePosture(std::span<const ChampionMoves::PostureStance> postures, const TrackRecord& point);
+    // When what such a posture's stance plays comes out from under the tree's clip into it. Lowest where nothing covers it.
+    float PostureShownFrom(const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index);
     void AddPostureChange(Pose& pose, const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index, float clock, const Stance* stance = nullptr);
     Motion MotionAt(std::span<const TrackRecord> points, int index, float clock, float yaw);
     float TravelledAt(const Track& track, int index, float clock);
@@ -523,10 +525,18 @@ namespace MatchLedger::FightPose::Detail {
     // Whether an ability's device is in use at a moment, and the bits of those that are, by their place among the abilities.
     bool InUseAt(const Doings& doings, int ability, float moment);
     unsigned AbilitiesInUse(const Doings& doings, float moment);
-    // What a slot of the node has come to at the clock in its newest play: the support device's, one of the champion's own
-    // and an ability's, whose use plays from its first start from a moment on.
-    ChainClip SupportShown(const Clips& clips, const ChampionMoves::AbilityClips& support, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock);
-    ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock);
+    // The newest play by a moment of a slot of the node: the support device's and one of the champion's own.
+    struct SlotUse {
+        ChampionMoves::AbilityClips chain;
+        ChampionMoves::SlotPlay play;
+        Use use;
+        Paces paces;
+    };
+
+    std::optional<SlotUse> SupportUsed(const Clips& clips, const ChampionMoves::AbilityClips& support, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock);
+    std::optional<SlotUse> DeviceSlotUsed(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock);
+    // What such a play has come to at the clock, and an ability's newest use, which plays from its first start from a moment on.
+    ChainClip ShownOf(const Clips& clips, const std::optional<SlotUse>& used, float clock);
     ChainClip AbilityClipAt(const Clips& clips, const ChampionMoves::AbilityClips& own, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability, float from = -FLT_MAX);
     // The newest of those, for a view whose slot node isn't followed. Skipped holds a bit for each ability, by its place in
     // the chains, that shows some other way.

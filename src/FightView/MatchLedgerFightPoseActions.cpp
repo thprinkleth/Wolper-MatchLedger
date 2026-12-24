@@ -1201,13 +1201,13 @@ namespace MatchLedger::FightPose {
         // shot in a row where a stance transitioner swaps sides (Makoa's anchor in his ultimate), and the stance a play in a row
         // comes to where the slot steps through them (Koga's claws). A play that comes while the one before still shows takes
         // over at once, as the slot node only plays its child again.
-        ChainClip SupportShown(const Clips& clips, const ChampionMoves::AbilityClips& support, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock) {
-            if (!support.Any() || !HasEvents(doings)) return {};
+        std::optional<SlotUse> SupportUsed(const Clips& clips, const ChampionMoves::AbilityClips& support, const ChampionMoves::TreePlays& tree, const Doings& doings, float clock) {
+            if (!support.Any() || !HasEvents(doings)) return std::nullopt;
             const auto used = SupportUseOf(doings, ChampionMoves::SupportEquipSlot, clock);
-            if (!used) return {};
+            if (!used) return std::nullopt;
             ChampionMoves::SlotPlay play = tree.read ? tree.support : UnreadAbilityPlay;
             const float start = SupportOnShots(tree) ? used->lastFire : play.replays ? used->latestStart : used->start;
-            if (start < 0) return {};
+            if (start < 0) return std::nullopt;
             ChampionMoves::AbilityClips shot = support;
             // A play shows the stance it finds and moves on to the next: Makoa's anchor swings from the right, then the left.
             if (support.Alternates() && SupportPlaysInRow(tree, doings, start, support.alternateReset).count % 2 == 0) shot = support.Alternated();
@@ -1224,22 +1224,24 @@ namespace MatchLedger::FightPose {
             const Use use{start, (std::max)(start, used->end)};
             const Paces paces = PacesOf(doings, ChampionMoves::SupportEquipSlot, play, use.start, use.end, tree.rates);
             if (row.count >= 2 && before >= 0 && start - row.previous < paces.start.LengthOf(clips, before)) play.blendIn = 0;
-            ChainClip clip = ChainAt(clips, shot, play, use, use.end, clock, paces);
-            clip.support = true;
-            clip.use = use;
-            return clip;
+            return SlotUse{shot, play, use, paces};
         }
 
-        ChainClip DeviceSlotShown(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock) {
+        std::optional<SlotUse> DeviceSlotUsed(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock) {
             const auto used = SupportUseOf(doings, slot.equip, clock);
-            if (!used) return {};
+            if (!used) return std::nullopt;
             const float started = slot.play.replays ? used->latestStart : used->start;
             Use use{slot.play.startsOnFire && used->fired != FLT_MAX ? used->fired : started, used->end};
-            if (clock < use.start) return {};
+            if (clock < use.start) return std::nullopt;
             use.end = ShownUntil(clips, slot.chain, slot.play, use, points, index, clock);
-            ChainClip clip = ChainAt(clips, slot.chain, slot.play, use, use.end, clock, PacesOf(doings, slot.equip, slot.play, use.start, use.end));
+            return SlotUse{slot.chain, slot.play, use, PacesOf(doings, slot.equip, slot.play, use.start, use.end)};
+        }
+
+        ChainClip ShownOf(const Clips& clips, const std::optional<SlotUse>& used, float clock) {
+            if (!used) return {};
+            ChainClip clip = ChainAt(clips, used->chain, used->play, used->use, used->use.end, clock, used->paces);
             clip.support = true;
-            clip.use = use;
+            clip.use = used->use;
             return clip;
         }
 
@@ -1282,7 +1284,7 @@ namespace MatchLedger::FightPose {
         }
 
         ChainClip AbilityShown(const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped) {
-            ChainClip shown = SupportShown(clips, support, tree, doings, clock);
+            ChainClip shown = ShownOf(clips, SupportUsed(clips, support, tree, doings, clock), clock);
             if (shown.weight <= 0) shown = {};
             // The newest of the others, which the slot left for the one shown.
             ChainClip left;
@@ -1297,7 +1299,7 @@ namespace MatchLedger::FightPose {
             };
             // A champion's own slot started with a support shot is the one shown, as Strix's flare fires with his pistol.
             for (std::size_t slot = 0; slot < deviceSlots.size(); ++slot) {
-                ChainClip clip = DeviceSlotShown(clips, deviceSlots[slot], doings, points, index, clock);
+                ChainClip clip = ShownOf(clips, DeviceSlotUsed(clips, deviceSlots[slot], doings, points, index, clock), clock);
                 clip.deviceSlot = static_cast<int>(slot);
                 consider(clip, shown.clip < 0 || clip.began >= shown.began);
             }

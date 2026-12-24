@@ -253,8 +253,9 @@ namespace MatchLedger::FightPose {
         float from = -FLT_MAX;
     };
 
-    // The hands' plays a moment may still show the doings of: the weapon's recent shots, its latest reload and each ability's
-    // latest use, oldest of each first. Behind a scope too, where the game plays them on its hidden model all the same.
+    // The hands' plays a moment may still show the doings of: the weapon's recent shots, its latest reload, the latest use of
+    // each ability and of each of the champion's own slots, and the support device's recent plays. Behind a scope too, where
+    // the game plays them on its hidden model all the same.
     std::vector<ClipPlay> HandPlays(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
     // And for a ridden mount, as Ride plays them: its idle, its forward run and its jumps, a loop once for each stretch of
     // the ride it was in the tree for.

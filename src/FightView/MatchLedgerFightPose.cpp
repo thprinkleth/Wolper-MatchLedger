@@ -48,6 +48,9 @@ namespace MatchLedger::FightPose {
                     --first;
                 return first;
             }
+
+            // A clip into or out of a posture fades over its last bit.
+            constexpr float PostureChangeFade = 0.15f;
         } // namespace
 
         // A posture the tree plays a stance of its own in, as Grohk's ultimate, null for one it doesn't.
@@ -57,11 +60,15 @@ namespace MatchLedger::FightPose {
             return found == postures.end() ? nullptr : &*found;
         }
 
+        float PostureShownFrom(const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index) {
+            const auto* posture = TreePosture(postures, points[index]);
+            return posture && posture->intro >= 0 ? points[PostureFirst(points, index)].at + SecondsOf(clips, posture->intro) - PostureChangeFade : -FLT_MAX;
+        }
+
         // The tree's clip into such a posture as it begins, and back to the default one as it ends. With the stance, a
         // posture that held the whole body in one of its clips blends back out of it as the node blends between its
         // children, over the time of the child it blends to.
         void AddPostureChange(Pose& pose, const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index, float clock, const Stance* stance) {
-            constexpr float FadeOut = 0.15f;
             const int now = RecordedPosture(points[index]);
             for (const auto& posture : postures) {
                 const bool into = posture.posture == now;
@@ -78,9 +85,10 @@ namespace MatchLedger::FightPose {
                 if (held >= 0)
                     AddLooped(pose, clips, held, clock - points[PostureFirst(points, at - 1)].at, 1 - Blended(length, since));
                 else
-                    pose.Add({clip, since, 1 - Eased(length - FadeOut, length, since)});
+                    pose.Add({clip, since, 1 - Eased(length - PostureChangeFade, length, since)});
             }
         }
+
         namespace {
             bool SoarDeviceFiring(const TrackRecord& point) {
                 return (point.flags & TrackActiveF) != 0;
