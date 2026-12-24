@@ -223,15 +223,33 @@ namespace MatchLedger::ChampionAssets::Detail {
         return name.substr(name.rfind('.') + 1);
     }
 
-    // The name of the spinner controls a device's form spins while it fires (TgDeviceForm_SpinnerWhileFiring with
-    // m_bShouldSpinOnFire, which finds them by m_SpinnerName): Vivian's gun spins its crystal. Empty for any other form.
-    std::string FiringSpinnerOf(const Call& call, const Json& device) {
-        const int form = device.is_object() ? IntOf(device, "DEVICE_FORM_CLASS_RES_ID") : 0;
-        if (!form) return {};
-        std::vector<std::string> chain;
-        const auto values = ReadClassDefaults(call, form, {"m_spinnername", "m_bshouldspinonfire"}, &chain);
-        if (std::find(chain.begin(), chain.end(), "tgdeviceform_spinnerwhilefiring") == chain.end() || !FlagIn(values, "m_bshouldspinonfire", true)) return {};
-        return NameIn(values, "m_spinnername");
+    namespace {
+        // The name of the spinner controls a device's form spins while it fires (TgDeviceForm_SpinnerWhileFiring with
+        // m_bShouldSpinOnFire, which finds them by m_SpinnerName): Vivian's gun spins its crystal. Empty for any other form.
+        std::string FiringSpinnerOf(const Call& call, const Json& device) {
+            const int form = device.is_object() ? IntOf(device, "DEVICE_FORM_CLASS_RES_ID") : 0;
+            if (!form) return {};
+            std::vector<std::string> chain;
+            const auto values = ReadClassDefaults(call, form, {"m_spinnername", "m_bshouldspinonfire"}, &chain);
+            if (std::find(chain.begin(), chain.end(), "tgdeviceform_spinnerwhilefiring") == chain.end() || !FlagIn(values, "m_bshouldspinonfire", true)) return {};
+            return NameIn(values, "m_spinnername");
+        }
+    } // namespace
+
+    void SpinWithDevices(const Call& call, const Json& bot, const Json& held, std::vector<ChampionMoves::SpinnerNames>& spinners) {
+        const auto waits = [](const ChampionMoves::SpinnerNames& spinner) { return !spinner.spinning && !spinner.firingEquips; };
+        if (std::ranges::none_of(spinners, waits)) return;
+        constexpr unsigned WeaponSlot = 1;
+        const auto spinWith = [&](const Json& device, unsigned equip) {
+            const std::string name = FiringSpinnerOf(call, device);
+            for (auto& spinner : spinners)
+                if (!name.empty() && !spinner.spinning && spinner.name == name) spinner.firingEquips |= 1u << equip;
+        };
+        spinWith(held, WeaponSlot);
+        for (const auto& entry : bot.value("DATA_SET_BOT_DEVICES", Json::array())) {
+            const auto ability = std::find(AbilitySlotValues.begin(), AbilitySlotValues.end(), IntOf(entry, "SLOT_USED_VALUE_ID"));
+            if (ability != AbilitySlotValues.end()) spinWith(RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", IntOf(entry, "DEVICE_ID")), ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability - AbilitySlotValues.begin())]);
+        }
     }
 
     // The seconds a full charge of a weapon charged by holding takes (TgDevice.GetFireHoldTime over GetFireHoldRate): its

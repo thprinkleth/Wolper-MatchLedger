@@ -585,28 +585,94 @@ namespace MatchLedger::ChampionMoves {
 
     MovementTurn FindMovementTurn(const ChampionModel::Clips& clips, const MovementTurnNames& names);
 
+    // How much of what a control of the tree does shows: `most` of it, by as much as some clips show, or by what they leave
+    // when inverted (StrengthAnimNodeNameList).
+    template<typename Clip>
+    struct ControlStrengthOf {
+        float most = 1;
+        bool byClips = false;
+        bool inverted = false;
+        std::vector<Clip> clips;
+    };
+
+    using ControlStrengthNames = ControlStrengthOf<std::string>;
+    using ControlStrength = ControlStrengthOf<int>;
+
     // A joint one of the tree's spinner controls (TgSkelCon_Spinner) turns in its own frame about an axis, by the engine's
     // rotator as RollNames: one set spinning in the package turns at its rate all along (Grohk's crystal, Inara's rocks);
-    // Raum's and Ruckus's barrels, and those the weapon's form spins by name as it fires (Vivian's crystal), speed up over
-    // spinUp seconds while their weapon fires and slow down over spinDown after. Any other stands still.
+    // Raum's and Ruckus's barrels, and those a device's form spins by name as it fires (Vivian's crystal, the stones in
+    // Torvald's palm), speed up over spinUp seconds while that device fires and slow down over spinDown after. Any other
+    // stands still. A clockwork one (TgSkelCon_ClockworkSpinner) turns for `turning` seconds and rests for `resting`.
     struct SpinnerNames {
         std::string joint;
         std::string name; // ControlName, lowercase, by which a device form finds it.
         std::array<float, 3> axis{};
         float degreesPerSecond = 0;
         bool spinning = false;
-        bool whileFiring = false;
+        std::uint32_t firingEquips = 0; // The equip slots, as bits, of the devices it spins with.
         float spinUp = 0;
         float spinDown = 0;
+        float turning = 0;
+        float resting = 0;
+        ControlStrengthNames strength;
     };
 
     struct Spinner {
         int joint = -1;
         std::array<float, 3> axis{};
         float degreesPerSecond = 0;
-        bool whileFiring = false;
+        std::uint32_t firingEquips = 0;
         float spinUp = 0;
         float spinDown = 0;
+        float turning = 0;
+        float resting = 0;
+        ControlStrength strength;
+    };
+
+    // A joint one of the tree's controls moves to and fro in a frame (TgSkelCon_OscillateTranslation), or turns so about an
+    // axis of the model's (TgSkelCon_OscillateRotation), as far as `reach` along the engine's axes: in units or radians.
+    struct SwayNames {
+        std::string joint;
+        std::string frame; // The joint it moves in the frame of, its own without one.
+        bool turns = false;
+        std::array<float, 3> reach{};
+        float perSecond = 1;
+        ControlStrengthNames strength;
+    };
+
+    struct Sway {
+        int joint = -1;
+        int frame = -1; // Its own joint where the names give none.
+        bool turns = false;
+        std::array<float, 3> reach{};
+        float perSecond = 1;
+        ControlStrength strength;
+    };
+
+    // A clip the tree loops on a joint and all that hangs from it whatever the rest of the body does: the blades of an axe
+    // of Terminus's, the eyes on a weapon of Jenos's and of Atlas's.
+    struct PartLoopNames {
+        std::string clip;
+        std::string joint;
+        float rate = 1;
+    };
+
+    struct PartLoop {
+        int clip = -1;
+        int joint = -1;
+        float rate = 1;
+    };
+
+    // The joints each of four shots of Ruckus's throws back, in the order they do (TgDeviceForm_RuckusInhand.Fire).
+    template<typename Joint>
+    using Barrels = std::array<std::vector<Joint>, 4>;
+
+    // The parts of a model that the tree moves by itself.
+    struct MovingParts {
+        std::vector<Spinner> spinners;
+        std::vector<Sway> sways;
+        std::vector<PartLoop> loops;
+        Barrels<int> barrels;
     };
 
     // Which way a hit throws a player's own arms, as TgPlayerCamera.TakeHit numbers where it came from.
@@ -715,11 +781,14 @@ namespace MatchLedger::ChampionMoves {
 
     struct TreeSlots {
         std::array<SlotNames, static_cast<std::size_t>(TreeSlot::Count)> slots;
-        RollNames roll;                     // Third person only.
-        std::vector<SpinnerNames> spinners; // Third person only.
-        TurnNames turn;                     // Third person only.
+        std::vector<SpinnerNames> spinners;
+        std::vector<SwayNames> sways;
+        std::vector<PartLoopNames> loops;
+        Barrels<std::string> barrels;
         // The rate each clip plays at that a node plays at one of its own, where nothing fits it to a time.
         std::map<std::string, float> rates;
+        RollNames roll; // Third person only.
+        TurnNames turn; // Third person only.
         // First person only.
         std::vector<AbilityRunNames> abilityRuns;
         std::string nodeClass; // The device-slot node's class, lowercase.
@@ -775,7 +844,7 @@ namespace MatchLedger::ChampionMoves {
         float flyingWindow = 0;
         float flyingBlend = 0;
         ReloadNames reload;
-        ReloadNames draw;                   // First person only.
+        ReloadNames draw; // First person only.
         // What a weapon just made blends out of as it is drawn, and over how long, as its tree was saved in the middle of
         // that: Makoa's cannon comes up out of a swing of his ultimate's anchor. First person only.
         std::pair<std::string, float> drawnFrom;
@@ -1053,7 +1122,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<ScaleKeys> scales;
         Roll roll;
         MovementTurn movementTurn;
-        std::vector<Spinner> spinners;
+        MovingParts parts;
         TurnInPlace turn;
         FallBlends fallBlends; // As TreeSlots::fallBlends.
         TreePlays tree;
@@ -1130,6 +1199,7 @@ namespace MatchLedger::ChampionMoves {
         int glide = -1; // As TreeSlots::glide.
         float glideBlend = 0;
         std::vector<Drone> drones; // As TreeSlots::drones.
+        MovingParts parts;
         // As TreeSlots::splits, with what the node plays as this struct has it for the hands'.
         struct Split {
             int part = 0; // Its joints, into splitParts.

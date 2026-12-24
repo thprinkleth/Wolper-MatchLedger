@@ -1420,11 +1420,10 @@ namespace MatchLedger::FightPose {
                 if (strength > 0) pose.Turn(roll.joint, ControlTurn(roll.axis, roll.degreesPerUnit * travelled, strength));
             }
 
-            // How far a spinner its weapon drives has turned since it last stood still: the game's spinner speeds up over its
-            // spin-up time from the weapon's Start and slows to rest over its spin-down time from its Stop. A spell of firing
+            // How far a spinner a device drives has turned since it last stood still: the game's spinner speeds up over its
+            // spin-up time from the device's Start and slows to rest over its spin-down time from its Stop. A spell of firing
             // starts at rest after a gap long enough to have stopped it.
             float FiringSpin(const ChampionMoves::Spinner& spinner, const Doings& doings, float clock) {
-                constexpr std::uint8_t WeaponSlot = 1;
                 // Longer than a burst and the slowest spin-down after it (Raum's 6 s).
                 constexpr float LookBack = 15;
                 // A Start with no Stop after it fires on this long at most, as in recordings that lack the Stop.
@@ -1436,7 +1435,7 @@ namespace MatchLedger::FightPose {
                 std::optional<float> started;
                 float lastStart = 0;
                 for (const FlashRecord& event : Window(doings.flash, clock - LookBack, clock)) {
-                    if (event.player != doings.slot || event.slot != WeaponSlot) continue;
+                    if (event.player != doings.slot || event.slot >= 32 || !(spinner.firingEquips >> event.slot & 1)) continue;
                     const auto code = static_cast<EventCode>(event.code);
                     if (code == EventCode::Start) {
                         if (started && event.at - lastStart > LongestWithoutStop && count < MostSpans) {
@@ -1480,10 +1479,21 @@ namespace MatchLedger::FightPose {
                 return degrees;
             }
 
-            void AddSpinners(Pose& pose, const std::vector<ChampionMoves::Spinner>& spinners, const Doings& doings, float clock) {
-                for (const auto& spinner : spinners) {
-                    const float degrees = spinner.whileFiring ? FiringSpin(spinner, doings, clock) : spinner.degreesPerSecond * clock;
-                    pose.Turn(spinner.joint, ControlTurn(spinner.axis, degrees, 1));
+            // How far a clockwork spinner has turned, which rests after each of its turns.
+            float ClockworkSpin(const ChampionMoves::Spinner& spinner, float clock) {
+                const float round = spinner.turning + spinner.resting, rounds = std::floor(clock / round);
+                return (rounds * spinner.turning + (std::min)(clock - rounds * round, spinner.turning)) * spinner.degreesPerSecond;
+            }
+
+            // Each shot throws the next barrel back, which slides out again (TgSkelControlSingleBone_PistonBarrel). Which one
+            // isn't recorded: they take turns by the shot's place in the recording, as the muzzle flashes do.
+            void AddBarrels(Pose& pose, const ChampionMoves::Barrels<int>& barrels, const Doings& doings, float clock) {
+                constexpr float Depth = 15, SlidesPerSecond = 100;
+                for (const ShotRecord& shot : Window(doings.shots, clock - Depth / SlidesPerSecond, clock)) {
+                    if (shot.slot > 1) continue;
+                    const auto moved = Math::ToMap({0, 0, (clock - shot.at) * SlidesPerSecond - Depth});
+                    for (const int joint : barrels[static_cast<std::size_t>(&shot - doings.shots.data()) % barrels.size()])
+                        pose.Move({joint, joint, {moved.x, moved.y, moved.z}});
                 }
             }
 
@@ -1565,6 +1575,34 @@ namespace MatchLedger::FightPose {
             }
         } // namespace
 
+        void AddMovingParts(Pose& pose, const Clips& clips, const ChampionMoves::MovingParts& parts, const Doings& doings, float clock) {
+            const auto strengthOf = [&](const ChampionMoves::ControlStrength& strength, int joint) {
+                if (!strength.byClips) return strength.most;
+                const float shown = (std::min)(ShownBy(pose, clips, strength.clips, joint), 1.0f);
+                return strength.inverted ? 1 - shown : shown;
+            };
+
+            for (const auto& spinner : parts.spinners) {
+                const float strength = strengthOf(spinner.strength, spinner.joint);
+                if (strength <= 0) continue;
+                const float degrees = spinner.firingEquips ? FiringSpin(spinner, doings, clock) : spinner.turning > 0 ? ClockworkSpin(spinner, clock) : spinner.degreesPerSecond * clock;
+                pose.Turn(spinner.joint, ControlTurn(spinner.axis, degrees, strength));
+            }
+            for (const auto& sway : parts.sways) {
+                const float swung = strengthOf(sway.strength, sway.joint) * std::cos(Looped(1, sway.perSecond * clock) * 2 * std::numbers::pi_v<float>);
+                const float x = sway.reach[0] * swung, y = sway.reach[1] * swung, z = sway.reach[2] * swung;
+                if (!sway.turns) {
+                    const auto moved = Math::ToMap({x, y, z});
+                    pose.Move({sway.joint, sway.frame, {moved.x, moved.y, moved.z}});
+                } else if (const float angle = std::hypot(x, y, z); angle > 0) {
+                    const float share = -std::sin(angle / 2) / angle;
+                    pose.TurnInModel({sway.joint, {x * share, z * share, y * share, std::cos(angle / 2)}});
+                }
+            }
+            if (!parts.barrels[0].empty()) AddBarrels(pose, parts.barrels, doings, clock);
+            for (const auto& loop : parts.loops)
+                pose.Add({loop.clip, Looped(SecondsOf(clips, loop.clip), clock * loop.rate), 1, loop.joint});
+        }
     } // namespace Detail
 
     namespace {
@@ -1771,7 +1809,7 @@ namespace MatchLedger::FightPose {
         AddDevicePlays(pose, plays, clips, moves, stance, toggle, ability, doings, points, acting, {clock, index}, motion);
         AddAim(pose, clips, moves, stance, pitch);
         AddRoll(pose, clips, moves.roll, TravelledAt(track, index, clock));
-        AddSpinners(pose, moves.spinners, doings, acting.clock);
+        AddMovingParts(pose, clips, moves.parts, doings, acting.clock);
         ResizeJoints(pose, moves.scales);
         if (moves.facesMovement) return intoPosture({pose, yaw + motion.direction * RunShare(motion.speed)});
         // Turned in place, the legs lag behind the look and the upper body turns back to it (the tree's rotator turns the

@@ -704,6 +704,30 @@ namespace MatchLedger::ChampionMoves {
             const auto own = std::ranges::find(rates, stance.idle, &std::pair<int, float>::first);
             if (own != rates.end()) stance.idleRate = own->second;
         }
+
+        ControlStrength FindStrength(const ChampionModel::Clips& clips, const ControlStrengthNames& names) {
+            ControlStrength strength{names.most, names.byClips, names.inverted, {}};
+            for (const std::string& name : names.clips)
+                if (const int clip = clips.Find(name); clip >= 0) strength.clips.push_back(clip);
+            return strength;
+        }
+
+        // What the tree moves by itself on the joints this body has.
+        MovingParts FindMovingParts(const ChampionModel::Clips& clips, const TreeSlots& slots) {
+            MovingParts parts;
+            for (const SpinnerNames& names : slots.spinners)
+                if (const int joint = clips.FindJoint(names.joint); joint >= 0 && (names.spinning || names.firingEquips)) parts.spinners.push_back({joint, names.axis, names.degreesPerSecond, names.firingEquips, names.spinUp, names.spinDown, names.turning, names.resting, FindStrength(clips, names.strength)});
+            for (const SwayNames& names : slots.sways) {
+                const int joint = clips.FindJoint(names.joint), frame = names.frame.empty() ? joint : clips.FindJoint(names.frame);
+                if (joint >= 0 && frame >= 0) parts.sways.push_back({joint, frame, names.turns, names.reach, names.perSecond, FindStrength(clips, names.strength)});
+            }
+            for (const PartLoopNames& names : slots.loops)
+                if (const int clip = clips.Find(names.clip), joint = clips.FindJoint(names.joint); clip >= 0 && joint >= 0) parts.loops.push_back({clip, joint, names.rate});
+            for (std::size_t barrel = 0; barrel < slots.barrels.size(); ++barrel)
+                for (const std::string& name : slots.barrels[barrel])
+                    if (const int joint = clips.FindJoint(name); joint >= 0) parts.barrels[barrel].push_back(joint);
+            return parts;
+        }
     } // namespace
 
     float KeyedAt(std::span<const std::pair<float, float>> keys, float seconds) {
@@ -835,8 +859,7 @@ namespace MatchLedger::ChampionMoves {
         moves.roll = {slots.roll.joint.empty() ? -1 : clips.FindJoint(slots.roll.joint), slots.roll.axis, slots.roll.degreesPerSecond};
         for (const std::string& name : slots.roll.clips)
             if (const int clip = clips.Find(name); clip >= 0) moves.roll.clips.push_back(clip);
-        for (const SpinnerNames& names : slots.spinners)
-            if (const int joint = clips.FindJoint(names.joint); joint >= 0 && (names.spinning || names.whileFiring)) moves.spinners.push_back({joint, names.axis, names.degreesPerSecond, names.whileFiring, names.spinUp, names.spinDown});
+        moves.parts = FindMovingParts(clips, slots);
         moves.turn = TurnWith(clips, slots.turn);
         moves.emote = clips.Find("emote");
         FindBodyPlays(moves, clips, slots);
@@ -998,6 +1021,7 @@ namespace MatchLedger::ChampionMoves {
         const auto clipNamed = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
         moves.glide = clipNamed(slots.glide);
         moves.glideBlend = slots.glideBlend;
+        moves.parts = FindMovingParts(clips, slots);
         for (const auto& names : slots.jumpSwaps)
             moves.jumpSwaps.push_back({names.slots, clipNamed(names.up), clipNamed(names.upLoop), clipNamed(names.down), clipNamed(names.land), clipNamed(names.still), names.blends, names.jumpsOnly});
         for (const auto& names : slots.drones) {

@@ -2617,34 +2617,139 @@ namespace MatchLedger::ChampionAssets::Detail {
         return {};
     }
 
-    // The tree's spinner controls in their joints' own frames that turn by themselves: one the package has spinning turns
-    // all along, and Raum's and Ruckus's barrels while their weapon fires. A plain one standing still is kept, with its name,
-    // for a weapon form that spins it as it fires. Others, which abilities switch on or whose strength their nodes set
-    // (Jenos's rings, Torvald's stones), stay still.
+    // None for a control that never does anything.
+    std::optional<ChampionMoves::ControlStrengthNames> StrengthOf(PackageFile& file, const Found& tree, const Members& properties) {
+        ChampionMoves::ControlStrengthNames strength;
+        strength.byClips = FlagIn(Field(properties, "bsetstrengthfromanimnode"), false);
+        if (!strength.byClips) {
+            strength.most = NumberIn(Field(properties, "controlstrength"), 1);
+            return strength.most > 0 ? std::optional(strength) : std::nullopt;
+        }
+        strength.inverted = FlagIn(Field(properties, "binvertstrengthfromanimnode"), false);
+        const auto nodes = file.NamesIn(Field(properties, "strengthanimnodenamelist"));
+        for (const auto& [node, clips] : ReadNodeClips(file, tree, {nodes.begin(), nodes.end()}))
+            strength.clips.insert(strength.clips.end(), clips.begin(), clips.end());
+        return strength.inverted || !strength.clips.empty() ? std::optional(strength) : std::nullopt;
+    }
+
+    // The tree's spinner controls in their joints' own frames: one the package has spinning turns all along, as do Jenos's
+    // rings and Seris's orb, and Raum's and Ruckus's barrels while their weapon fires. A plain one standing still is kept,
+    // with its name, for a device form that spins it as it fires.
     std::vector<ChampionMoves::SpinnerNames> ReadSpinners(PackageFile& file, const Found& tree, const Outfit& worn) {
-        // TgSkelCon_Spinner's own default.
+        // TgSkelCon_Spinner's own default, and TgSkelCon_ClockworkSpinner's.
         constexpr float ClassDegreesPerSecond = 180;
+        constexpr float ClassTurning = 10, ClassResting = 1;
+        constexpr unsigned WeaponSlot = 1;
         std::vector<ChampionMoves::SpinnerNames> spinners;
         ForEachControl(file, tree, worn, [&](const std::string& joint, const PackageFile::Object& control) {
             const auto& properties = control.properties;
             const bool barrels = control.className == "tgskelcon_raumspinner" || control.className == "tgskelcon_ruckusspinner";
             const bool plain = control.className == "tgskelcon_spinner";
-            const bool ownFrame = file.NameIn(Field(properties, "bonerotationspace")) == "bcs_bonespace";
-            const bool turnedBySelf = !FlagIn(Field(properties, "bsetstrengthfromanimnode"), false) && NumberIn(Field(properties, "controlstrength"), 1) > 0;
-            if ((!barrels && !plain) || !ownFrame || !turnedBySelf) return;
+            const bool astro = control.className == "tgskelcon_astrospinner";
+            const bool clockwork = control.className == "tgskelcon_clockworkspinner";
+            const std::string frame = file.NameIn(Field(properties, "bonerotationspace"));
+            if ((!barrels && !plain && !astro && !clockwork) || (frame != "bcs_bonespace" && !(clockwork && frame.empty()))) return;
+            auto strength = StrengthOf(file, tree, properties);
+            if (!strength) return;
 
             ChampionMoves::SpinnerNames spinner;
             spinner.joint = joint;
             spinner.name = Lower(file.NameIn(Field(properties, "controlname")));
+            spinner.strength = std::move(*strength);
+            if (clockwork) {
+                const std::string axis = file.NameIn(Field(properties, "rotationaxis"));
+                spinner.axis[axis == "axis_x" ? 0 : axis == "axis_y" ? 1 : 2] = 1;
+                spinner.turning = NumberIn(Field(properties, "m_finterptime"), ClassTurning);
+                spinner.resting = NumberIn(Field(properties, "m_fpausetime"), ClassResting);
+                if (spinner.turning <= 0) return;
+                spinner.degreesPerSecond = NumberIn(Field(properties, "m_finterprotation"), 0) / spinner.turning;
+                spinner.spinning = true;
+                spinners.push_back(std::move(spinner));
+                return;
+            }
             spinner.axis = VectorIn(Field(properties, "m_vaxis"));
+            if (const float length = std::hypot(spinner.axis[0], spinner.axis[1], spinner.axis[2]); length > 0)
+                for (float& part : spinner.axis)
+                    part /= length;
             spinner.degreesPerSecond = NumberIn(Field(properties, "m_fdegreespersecond"), ClassDegreesPerSecond);
-            spinner.spinning = plain && FlagIn(Field(properties, "m_bisspinning"), false);
-            spinner.whileFiring = barrels;
+            spinner.spinning = astro || (plain && FlagIn(Field(properties, "m_bisspinning"), false));
+            spinner.firingEquips = barrels ? 1u << WeaponSlot : 0;
             spinner.spinUp = NumberIn(Field(properties, "m_fspinuptime"), 0);
             spinner.spinDown = NumberIn(Field(properties, "m_fspindowntime"), 0);
             spinners.push_back(std::move(spinner));
         });
         return spinners;
+    }
+
+    std::vector<ChampionMoves::SwayNames> ReadSways(PackageFile& file, const Found& tree, const Outfit& worn) {
+        // TgSkelCon_OscillateRotation's own axis, which _OscillateTranslation shares.
+        constexpr std::array<float, 3> ClassAxis{0, 0, 1};
+        std::vector<ChampionMoves::SwayNames> sways;
+        ForEachControl(file, tree, worn, [&](const std::string& joint, const PackageFile::Object& control) {
+            const bool turns = control.className == "tgskelcon_oscillaterotation";
+            if (!turns && control.className != "tgskelcon_oscillatetranslation") return;
+            const auto& properties = control.properties;
+            const auto* axis = Field(properties, "oscillationaxis");
+            const auto strength = StrengthOf(file, tree, properties);
+            ChampionMoves::SwayNames sway{joint, {}, turns, axis ? VectorIn(axis) : ClassAxis, NumberIn(Field(properties, "oscillationfrequency"), 1)};
+            const float length = std::hypot(sway.reach[0], sway.reach[1], sway.reach[2]);
+            if (!strength || length <= 0) return;
+            sway.strength = *strength;
+            for (float& part : sway.reach)
+                part *= NumberIn(Field(properties, "oscillationamplitude"), 1) / (turns ? length : 1);
+            if (file.NameIn(Field(properties, "oscillationaxisspace")) == "bcs_otherbonespace") sway.frame = file.NameIn(Field(properties, "oscillationaxisspacebonename"));
+            sways.push_back(std::move(sway));
+        });
+        return sways;
+    }
+
+    ChampionMoves::Barrels<std::string> ReadBarrels(PackageFile& file, const Found& tree, const Outfit& worn) {
+        static constexpr std::array<std::string_view, 4> Order = {"rt_upperpistonbarrels", "lt_lowerpistonbarrels", "rt_lowerpistonbarrels", "lt_upperpistonbarrels"};
+        ChampionMoves::Barrels<std::string> barrels;
+        ForEachControl(file, tree, worn, [&](const std::string& joint, const PackageFile::Object& control) {
+            if (control.className != "tgskelcontrolsinglebone_pistonbarrel") return;
+            const auto named = std::ranges::find(Order, Lower(file.NameIn(Field(control.properties, "controlname"))));
+            if (named != Order.end()) barrels[static_cast<std::size_t>(named - Order.begin())].push_back(joint);
+        });
+        return barrels;
+    }
+
+    // The clips under a node that stand in the way of a body that just stands go to `usual`, and those a blend over some
+    // joints loops there to `loops`.
+    void CollectPartLoops(PackageFile& file, int index, std::set<int>& seen, std::set<std::string>& usual, std::vector<ChampionMoves::PartLoopNames>& loops) {
+        const auto* node = file.At(index);
+        if (!node || !seen.insert(index).second) return;
+        const auto isClip = [](const PackageFile::Object* each) { return each && each->className.ends_with("animnodesequence"); };
+        const auto clipOf = [&file](const PackageFile::Object& each) { return file.NameIn(Field(each.properties, "animseqname")); };
+        if (isClip(node)) {
+            usual.insert(clipOf(*node));
+            return;
+        }
+
+        const std::string_view type = node->className;
+        const auto is = [type](std::string_view word) { return type.find(word) != std::string_view::npos; };
+        // The one child a node like that plays then, by how its name starts. Any other plays all of its own.
+        const std::string_view only = is("paladinscharacter") ? "idle" : is("blendbyposture") ? "default" : is("togglewithtransition") ? "inactive" : is("blendbyspeed") ? "child1" : "";
+        const auto joints = is("blendperbone") ? file.NamesIn(Field(node->properties, "branchstartbonename")) : std::vector<std::string>{};
+        for (const auto& child : ChildrenOf(file, node)) {
+            if (!child.name.starts_with(only) || child.name == "inactivetoactive" || child.name == "additive anim input") continue;
+            const auto* played = file.At(child.index);
+            if (child.name != "target" || joints.empty() || !isClip(played) || !FlagIn(Field(played->properties, "blooping"), false)) {
+                CollectPartLoops(file, child.index, seen, usual, loops);
+                continue;
+            }
+            for (const std::string& joint : joints)
+                if (std::ranges::none_of(loops, [&](const auto& loop) { return loop.joint == joint; })) loops.push_back({clipOf(*played), joint, NumberIn(Field(played->properties, "rate"), 1)});
+        }
+    }
+
+    std::vector<ChampionMoves::PartLoopNames> ReadPartLoops(PackageFile& file, const Found& tree) {
+        std::set<int> seen;
+        std::set<std::string> usual;
+        std::vector<ChampionMoves::PartLoopNames> loops;
+        CollectPartLoops(file, tree.index, seen, usual, loops);
+        std::erase_if(loops, [&usual](const auto& loop) { return usual.contains(loop.clip); });
+        return loops;
     }
 
     // Of several nodes that play one clip the first counts, as for the gaits. Whatever fits a clip to a time sets the rate
@@ -2664,6 +2769,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::erase_if(rates, [](const auto& each) { return each.second == 1 || each.second <= 0; });
         return rates;
     }
+
     // What a champion's own device-slot node draws the weapon with after an ability (its OnRetrieve).
     struct OwnDrawRule {
         std::string_view nodeClass;
@@ -2774,6 +2880,10 @@ namespace MatchLedger::ChampionAssets::Detail {
             reader.StandsOn(idle);
             slots.stance = reader.Stance(idle);
             slots.rates = ReadRates(file, *found);
+            slots.spinners = ReadSpinners(file, *found, worn);
+            slots.sways = ReadSways(file, *found, worn);
+            slots.loops = ReadPartLoops(file, *found);
+            slots.barrels = ReadBarrels(file, *found, worn);
             std::tie(slots.climb, slots.swappedClimb) = ReadClimb(file, reader, found->index);
             if (!hands) {
                 slots.calm = reader.Calm(idle);
@@ -2928,7 +3038,6 @@ namespace MatchLedger::ChampionAssets::Detail {
                     for (const auto& child : reader.Children(index))
                         if (child.name == "introduction" && child.index >= 0 && slots.introduction.empty()) slots.introduction = reader.FirstClip(child.index).first;
                 slots.roll = ReadRoll(file, *found);
-                slots.spinners = ReadSpinners(file, *found, worn);
                 slots.turn = ReadTurnInPlace(file, *found, reader);
                 slots.calm.turn = ReadCalmTurn(file, *found, reader);
                 ReadBodyPlays(file, *found, slots);

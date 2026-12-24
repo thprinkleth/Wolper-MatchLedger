@@ -473,6 +473,7 @@ namespace MatchLedger::FightPose::Detail {
     // The engine's rotator of an angle about a control's axis (roll about its x, pitch about its y, yaw about its z) as a
     // turn in the exported clips' axes, which swap the engine's y and z, `strength` of the way from none.
     std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength);
+    void AddMovingParts(Pose& pose, const Clips& clips, const ChampionMoves::MovingParts& parts, const Doings& doings, float clock);
 
     // Defined in MatchLedgerFightPoseActions.cpp
     ToggleState ToggledAt(const Clips& clips, const ChampionMoves::Toggled& toggled, const Doings& doings, const TrackRecord& point, float clock);

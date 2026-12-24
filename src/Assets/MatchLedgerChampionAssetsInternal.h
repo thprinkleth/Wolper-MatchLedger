@@ -369,7 +369,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::optional<ChampionModel::ShownOnDemand> AccursedArmSlotOf(const Call& call, const Json& bot, const Look& look);
     void AddFormedSlots(const Call& call, ChampionModel::ShownOnDemand& onDemand, const Found& held, std::span<const std::string> heldMaterials);
     std::string FormClassOf(const Call& call, const Json& device);
-    std::string FiringSpinnerOf(const Call& call, const Json& device);
+    // Tells the spinners that stand still which of the bot's devices spin them.
+    void SpinWithDevices(const Call& call, const Json& bot, const Json& held, std::vector<ChampionMoves::SpinnerNames>& spinners);
     float ChargeSecondsOf(const Json& device);
     Json ObjectAt(const Call& call, const std::string& package, int index);
     std::optional<Json> Property(const Json& object, std::string_view name);

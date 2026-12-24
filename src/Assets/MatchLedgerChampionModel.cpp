@@ -790,6 +790,13 @@ namespace MatchLedger::ChampionModel {
             joint.translation = _mm_add_ps(joint.translation, Turned(undo, _mm_setr_ps(by.move[0], by.move[1], by.move[2], 0)));
         }
 
+        void MoveJoint(const Clips& clips, const Pose::JointMove& by, Sample* local) {
+            const auto turnOf = [&](int at) { return local[at].rotation; };
+            const __m128 moved = Turned(ModelTurn(clips, by.frame, turnOf), _mm_setr_ps(by.move[0], by.move[1], by.move[2], 0));
+            const __m128 undo = _mm_mul_ps(ModelTurn(clips, clips.parents[by.joint], turnOf), _mm_setr_ps(-1, -1, -1, 1));
+            local[by.joint].translation = _mm_add_ps(local[by.joint].translation, Turned(undo, moved));
+        }
+
         bool LayeredPose(const Clips& clips, const Pose& pose, Sample* local);
         void BlendFrom(const PoseLeft& left, Sample* local);
 
@@ -802,6 +809,8 @@ namespace MatchLedger::ChampionModel {
                 if (const auto& turned = pose.modelSpaceTurns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) TurnInModel(clips, turned, local);
             for (int each = 0; each < pose.turnCount; ++each)
                 if (const auto& turned = pose.turns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) local[turned.joint].rotation = MultiplyRotations(local[turned.joint].rotation, _mm_loadu_ps(turned.turn.data()));
+            for (int each = 0; each < pose.moveCount; ++each)
+                MoveJoint(clips, pose.moves[static_cast<std::size_t>(each)], local);
             if (pose.left) BlendFrom(*pose.left, local);
             return true;
         }

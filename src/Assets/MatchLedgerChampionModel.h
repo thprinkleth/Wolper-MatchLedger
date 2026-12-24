@@ -271,12 +271,22 @@ namespace MatchLedger::ChampionModel {
             bool operator==(const JointTurn&) const = default;
         };
 
-        static constexpr int MaxTurns = 6;
+        static constexpr int MaxTurns = 12;
         std::array<JointTurn, MaxTurns> turns{};
         int turnCount = 0;
+        // Joints moved along the axes of a frame's joint on top of everything above, as Grohk's crystal floats up and down.
+        struct JointMove {
+            int joint = -1, frame = -1;
+            std::array<float, 3> move{}; // Metres.
+            bool operator==(const JointMove&) const = default;
+        };
+
+        static constexpr int MaxMoves = 14; // Torvald's own hands need most of these and of the turns below.
+        std::array<JointMove, MaxMoves> moves{};
+        int moveCount = 0;
         // Joints turned and moved in the model's space with all that hangs from them, on top of everything above: the upper
-        // body turned back to where the player looks while the legs stand turned in place, and a player's own arms thrown
-        // about by a hit.
+        // body turned back to where the player looks while the legs stand turned in place, a player's own arms thrown about
+        // by a hit, and Torvald's pipes, which rattle.
         struct ModelSpaceTurn {
             int joint = -1;
             std::array<float, 4> turn{0, 0, 0, 1}; // x, y, z, w.
@@ -284,7 +294,7 @@ namespace MatchLedger::ChampionModel {
             bool operator==(const ModelSpaceTurn&) const = default;
         };
 
-        static constexpr int MaxModelSpaceTurns = 2;
+        static constexpr int MaxModelSpaceTurns = 16;
         std::array<ModelSpaceTurn, MaxModelSpaceTurns> modelSpaceTurns{};
         int modelSpaceTurnCount = 0;
         // What the body blends from into all of the above, null for nothing.
@@ -309,6 +319,10 @@ namespace MatchLedger::ChampionModel {
 
         void Turn(int joint, const std::array<float, 4>& turn) {
             if (turnCount < MaxTurns) turns[turnCount++] = {joint, turn};
+        }
+
+        void Move(const JointMove& move) {
+            if (moveCount < MaxMoves) moves[moveCount++] = move;
         }
 
         void TurnInModel(const ModelSpaceTurn& turn) {

@@ -947,9 +947,7 @@ namespace MatchLedger::ChampionAssets {
                     const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                     const Json held = HeldDevice(call, bot, ThirdPersonModel);
                     chargeSeconds = ChargeSecondsOf(held.is_object() ? held : HeldDevice(call, bot, FirstPersonModel));
-                    if (const std::string spun = FiringSpinnerOf(call, held); !spun.empty())
-                        for (auto& spinner : facts.slots.spinners)
-                            if (spinner.name == spun && !spinner.spinning) spinner.whileFiring = true;
+                    SpinWithDevices(call, bot, held, facts.slots.spinners);
                     const Json support = SupportDeviceOf(call, bot);
                     supportChargeSeconds = ChargeSecondsOf(support);
                     supportIsBooster = Lower(FormClassOf(call, support)) == "tgdeviceform_booster";
@@ -2440,6 +2438,7 @@ namespace MatchLedger::ChampionAssets {
                         files.clipsFile = Glb::WithAnimations(std::move(files.clipsFile), ReadClips(call, sets[each], *held));
                 }
                 files.tree = TreeOf(call, IntOf(assembly, "ANIM_TREE_RES_ID"), sets.front(), true, look);
+                SpinWithDevices(call, bot, device, files.tree.slots.spinners);
                 files.chargeSeconds = ChargeSecondsOf(device);
                 files.supportChargeSeconds = ChargeSecondsOf(SupportDeviceOf(call, bot));
                 files.abilityGunEquip = AbilityGunEquipOf(call, bot);
