@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
@@ -242,8 +243,32 @@ namespace MatchLedger::MapLook {
                         fogs_.push_back({&level, i});
                     } else if (className == "tgspawngate") {
                         ReadGate(level, i);
+                    } else if (className == "seqact_toggle") {
+                        ReadToggle(level, i);
                     }
                 }
+            }
+
+            void ReadToggle(LevelPackage& level, std::size_t index) {
+                auto& package = level.package;
+                const auto visit = [&package](std::size_t object, const std::function<void(const Objects::Property&)>& read) {
+                    const auto data = object < package.exports.size() ? package.ExportData(object) : std::nullopt;
+                    if (data) Objects::ReadObjectProperties(package, package.exports[object], *data, read);
+                };
+                const auto readTarget = [&](const Objects::Property& property) {
+                    std::int32_t target = 0;
+                    if (property.name == "objvalue" && property.value.size() == sizeof(target)) std::memcpy(&target, property.value.data(), sizeof(target));
+                    if (target > 0) toggled_.insert({&level, static_cast<std::size_t>(target) - 1});
+                };
+                const auto readLink = [&](const Objects::Property& member) {
+                    if (member.name != "linkedvariables") return;
+                    GamePackage::Reader variables(member.value);
+                    for (std::size_t left = variables.ReadSize(); left > 0 && !variables.Failed(); --left)
+                        if (const auto variable = variables.Read<std::int32_t>(); variable > 0) visit(static_cast<std::size_t>(variable) - 1, readTarget);
+                };
+                visit(index, [&](const Objects::Property& property) {
+                    if (property.name == "variablelinks") Objects::ReadList(package, property, readLink, [] {});
+                });
             }
 
             void ReadGate(LevelPackage& level, std::size_t index) {
@@ -571,8 +596,10 @@ namespace MatchLedger::MapLook {
             }
 
             // TgPlayerCamera.CameraTrace meets blocking volumes and the level's own meshes, hidden ones too, but no mesh of
-            // an actor that isn't world geometry, as the game's TgStaticMeshActor isn't.
+            // an actor that isn't world geometry, as the game's TgStaticMeshActor isn't. The volumes the map's script toggles
+            // are the walls before the spawn gates, off from when these open.
             void CollectCameraStops(LevelPackage& level, const Json& actor, const Json& part, const std::array<double, 16>& actorWorld) {
+                if (toggled_.contains({&level, actor.value("export", level.package.exports.size())})) return;
                 const std::string kind = part.value("kind", std::string()), owner = actor.value("class", std::string());
                 if (kind == "brush" && (owner == "blockingvolume" || owner == "tgplayerblockingvolume" || owner == "dynamicblockingvolume" || owner == "gamecamerablockingvolume")) {
                     const auto positions = part.find("positions"), indices = part.find("indices");
@@ -1206,6 +1233,7 @@ namespace MatchLedger::MapLook {
             std::unordered_map<std::string, ObjectRef> materialsByName_, texturesByName_;
             std::vector<ObjectRef> caches_, worldInfos_, fogs_;
             std::map<ObjectRef, std::pair<Runs, std::uint8_t>> gated_; // The emitters spawn gates switch, with the gate's type.
+            std::set<ObjectRef> toggled_;                              // The actors the map's script switches.
             ObjectRef lookupTable_;
             Shaders::MaterialMaps maps_;
             std::map<ObjectRef, LoadedMesh> meshes_;
