@@ -2595,16 +2595,17 @@ namespace MatchLedger::Ui::Detail {
             return kind.cutsHealing ? &ReducedHealing : nullptr;
         }
 
-        // Active statuses that do no good and run out, in the order of the effect list. Those with the same icon share a sign.
+        // Active statuses that do no good, in the order of the effect list. Those with the same icon share a sign, and one that
+        // lasts until its cause is gone has an empty ring.
         std::vector<FightHud::StatusSign> StatusSignsAt(const PlayerStreams& own, float clock) {
             constexpr std::size_t MostSigns = 3;
             std::vector<FightHud::StatusSign> signs;
             for (const EffectRecord& entry : ListAt(own.effectIndex.View(), own.effects.View(), clock)) {
-                if (entry.length <= 0 || !ActiveHarm(entry)) continue;
+                if (!ActiveHarm(entry)) continue;
                 const StatusSignLook* look = SignOfStatus(entry.group);
                 if (!look) continue;
-                const float left = StatusLeft(own, entry, clock);
-                if (left <= 0) continue;
+                const float left = entry.length > 0 ? StatusLeft(own, entry, clock) : 0;
+                if (entry.length > 0 && left <= 0) continue;
                 if (const auto same = std::ranges::find(signs, look->icon, &FightHud::StatusSign::icon); same != signs.end())
                     same->left = (std::max)(same->left, left);
                 else if (signs.size() < MostSigns)
