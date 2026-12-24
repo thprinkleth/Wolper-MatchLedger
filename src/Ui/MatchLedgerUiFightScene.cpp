@@ -750,7 +750,9 @@ namespace MatchLedger::Ui::Detail {
         constexpr std::array<float, 3> GuessedStart{30, 12, -14};
 
         // Whether what a shot hit lies past its weapon's muzzle. The game shows neither tracer nor hit of one that doesn't, as at
-        // a wall right before the shooter (TgDeviceForm.PlayImpactEffects).
+        // a wall right before the shooter (TgDeviceForm.PlayImpactEffects), and asks this long before the shot's own clip has
+        // moved the weapon.
+        constexpr double BeforeKick = 0.01;
         template<class SocketAt>
         bool PastMuzzle(const ShotAim& aim, const Position& end, const SocketAt& socketAt) {
             constexpr double LongestWeapon = 250; // From the eyes to its muzzle.
@@ -2008,6 +2010,9 @@ namespace MatchLedger::Ui::Detail {
                     if (age < 0) continue;
                     const auto read = ChampionAssets::ReadShotStyle(shot.device, shot.mode, shooterLook);
                     const ChampionAssets::ShotStyle& style = *read;
+                    // Nothing an instant shot leaves behind lasts as long as the longest flight does.
+                    constexpr float InstantShows = 7.5f;
+                    if (style.kind == ChampionAssets::ShotKind::Line && age > InstantShows) continue;
                     const Effects::ShotEffects* effects = own && style.ownEffects ? style.ownEffects.get() : style.effects.get();
                     if (style.ultimateEffects && ultimateAt(static_cast<float>(firedAt + usualLead))) effects = own && style.ownUltimateEffects ? style.ownUltimateEffects.get() : style.ultimateEffects.get();
                     const ChampionAssets::ShotSockets& sockets = own ? style.ownSockets : style.sockets;
@@ -2080,8 +2085,6 @@ namespace MatchLedger::Ui::Detail {
                         // turns by the shot's place in the recording.
                         const auto& turn = style.turnSockets;
                         const std::size_t starts = turn.empty() || !style.bothAtOnce ? 1 : turn.size();
-                        // The game asks before the shot's own clip has moved the weapon.
-                        constexpr double BeforeKick = 0.01;
                         const bool hitShows = PastMuzzle(*aim, aim->end, [&](const std::string& socket) { return socketAt(socket, firedAt - BeforeKick, true); });
                         const bool tracerShows = hitShows && RoleShows(effects, Effects::Role::Tracer, age);
                         for (std::size_t each = 0; each < starts && (muzzleShows || tracerShows); ++each) {
@@ -2217,7 +2220,14 @@ namespace MatchLedger::Ui::Detail {
                 if (!aim) return;
 
                 // By the weapon others see, for the shooter too, as hands are read only for whoever is watched.
-                const auto pastMuzzle = [&](const Position& end) { return PastMuzzle(*aim, end, [&](const std::string& socket) { return BodySocketAt(s, player, track, socket, shot.at - lead, true); }); };
+                const auto muzzleAt = [&](const std::string& socket) {
+                    if (ChampionAssets::Read(look).status == ChampionAssets::Status::Loading) {
+                        ChampionAssets::Request(std::span(&look, 1));
+                        found.known = false;
+                    }
+                    return BodySocketAt(s, player, track, socket, shot.at - lead - BeforeKick, true);
+                };
+                const auto pastMuzzle = [&](const Position& end) { return PastMuzzle(*aim, end, muzzleAt); };
                 const std::uint32_t seed = static_cast<std::uint32_t>(shooter) << 24 ^ static_cast<std::uint32_t>(index);
                 const auto volley = style.pellets > 1 ? VolleyAt(s, fight, tracks, shooter, shot, index, *aim, style) : nullptr;
                 if (!volley) {
@@ -3714,7 +3724,7 @@ namespace MatchLedger::Ui::Detail {
             if (life == player.lives.rend()) return std::nullopt;
             if (!dead) {
                 const double since = life == player.lives.rbegin() ? GoesOut : clock - std::prev(life)->start;
-                if (since >= GoesOut) return std::nullopt;
+                if (since < 0 || since >= GoesOut) return std::nullopt;
                 return FightPicture::DeathScreen{static_cast<float>(1 - since / GoesOut), 1, 0, 0};
             }
 

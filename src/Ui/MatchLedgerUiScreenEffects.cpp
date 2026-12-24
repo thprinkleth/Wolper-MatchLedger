@@ -209,7 +209,8 @@ namespace MatchLedger::Ui::Detail {
             constexpr float PlayedOutWithin = 1, FullAt = 100, CriticalAt = 200;
             const auto clock = static_cast<float>(picture.clock);
             const int now = HealingShown::TenthAt(clock);
-            const float shownNow = (std::min)(HealingShownIn(healing, now) / FullAt, 1.0f);
+            // Just short of 1, which tells an effect nothing (Placement::told).
+            const float shownNow = (std::min)(HealingShownIn(healing, now) / FullAt, std::nextafter(1.0f, 0.0f));
             auto end = std::upper_bound(healing.begin(), healing.end(), now, [](int tenth, const HealingShown& each) { return tenth < each.tenth; });
             while (end != healing.begin() && std::prev(end)->Begins() + HealingShown::Each + PlayedOutWithin > clock) {
                 auto first = std::prev(end);

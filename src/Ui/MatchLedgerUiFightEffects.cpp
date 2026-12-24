@@ -1160,10 +1160,11 @@ namespace MatchLedger::Ui::Detail {
         std::vector<ObjectiveAlert> ObjectiveAlerts(const Snapshot& s, int viewersTeam, float clock) {
             std::vector<ObjectiveAlert> alerts;
             if (!s.streams) return alerts;
-            constexpr float Shown = Playback::AlertMotion.lasts + Playback::AlertMotion.turn;
+            // An alert also ends an accolade that came up while it stood (Playback::AnnouncedAt).
+            constexpr float Counts = Playback::AlertMotion.lasts + Playback::AccoladeMotion.lasts + Playback::AlertMotion.turn;
             const auto records = s.streams->Objective().View();
             const bool payloadMode = !records.empty() && Playback::PayloadMode(records.front());
-            Playback::ObjectiveMoments(records, clock - Shown, clock, [&](const Playback::Moment& moment) {
+            Playback::ObjectiveMoments(records, clock - Counts, clock, [&](const Playback::Moment& moment) {
                 const bool ours = viewersTeam < 0 || moment.team == viewersTeam;
                 if (moment.kind == Playback::MomentKind::PushStart) alerts.push_back({moment.at, payloadMode ? ours ? "ESCORT THE PAYLOAD" : "STOP THE PAYLOAD" : ours ? "OBJECTIVE CAPTURED" : "OBJECTIVE LOST", ours});
                 if (moment.kind == Playback::MomentKind::Checkpoint) alerts.push_back({moment.at, "CHECKPOINT REACHED", ours});
@@ -2474,8 +2475,6 @@ namespace MatchLedger::Ui::Detail {
                 started = use->start;
                 carry.ends = use->end;
             }
-            // Fernando's own game puts his shield away as he lets go of it, any other one waits for the server's word.
-            if (look && look->effectOnShape) carry.ends -= static_cast<float>(ActionsLead(s, owner->id));
             return carry;
         };
 
@@ -2608,8 +2607,15 @@ namespace MatchLedger::Ui::Detail {
 
             const bool timeUp = entry.endsAt > 0 && entry.endsAt <= gone + EndsBeforeFrame;
             life.ends = timeUp ? entry.endsAt : (std::max)(stood ? last->at : life.born, gone - EndsBeforeFrame);
+            const DeployableRecord* const ended = isDestroyed(after) ? after : nullptr;
+            if (const Player* owner = carry && look && look->effectOnShape ? ownerOf(entry.owner) : nullptr) {
+                // Fernando's own game puts his shield away as he lets go of it. One that is shot down or goes with his death waits
+                // for the server's word, as any other one does.
+                constexpr float DiesWithin = 0.1f;
+                if (!broughtDown(*last, entry, ended, timeUp) && !Playback::DeadAt(streams.Of(entry.owner).state.View(), carry->ends + DiesWithin)) carry->ends -= static_cast<float>(ActionsLead(s, owner->id));
+            }
             if (carry) life.ends = (std::min)(life.ends, carry->ends);
-            life.killed = broughtDown(*last, entry, isDestroyed(after) ? after : nullptr, timeUp || (carry && life.ends == carry->ends));
+            life.killed = broughtDown(*last, entry, ended, timeUp || (carry && life.ends == carry->ends));
 
             life.carry = carry;
             life.at = placeAt(life, (std::min)({clock, life.ends, seen}));

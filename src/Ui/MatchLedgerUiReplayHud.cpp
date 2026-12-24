@@ -1412,14 +1412,13 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // The rounds left and how many it holds, beside the crosshair, in red from a quarter down. Fernando and Grohk see an arc.
-        void RoundsOver(const FightHud& hud, const Player& player, const HudStage& stage) {
+        void RoundsOver(const FightHud& hud, const Player& player, const HudStage& stage, ImVec2 middle) {
             constexpr ImU32 LowRed = IM_COL32(255, 64, 64, 255);
             const int left = (std::max)(0, static_cast<int>(hud.state->ammo)), holds = (std::max)(hud.magazine, left);
             const float share = hud.magazine > 0 ? static_cast<float>(left) / static_cast<float>(holds) : 1, shown = hud.reload.rounds;
             if (player.champion == "Fernando" || player.champion == "Grohk") {
                 constexpr float Radius = 90.2f, From = 1.1118f, To = 0.459f, Full = 0.7505f, Empty = 1.1519f, Width = 8;
                 const float k = stage.scale, alpha = shown * ImGui::GetStyle().Alpha, end = (std::max)(To, Empty - Full * share);
-                const ImVec2 middle(stage.Middle(960), stage.Center(540));
                 auto* draw = ImGui::GetWindowDrawList();
                 draw->PathArcTo(middle, Radius * k, From + 0.01f, To - 0.01f, 24);
                 draw->PathStroke(UiColor::ScaleAlpha(HudEdge, alpha), ImDrawFlags_None, (Width + 2) * k);
@@ -1534,7 +1533,7 @@ namespace MatchLedger::Ui::Detail {
                     spot = {std::clamp(middle.x + outX * reach, inside.Min.x, inside.Max.x), std::clamp(middle.y + outY * reach, inside.Min.y, inside.Max.y)};
                     spot.y = std::clamp(spot.y, at.y + OutOfSightTop * unit, at.y + (size.y / stage.scale - OutOfSightBottom) * unit);
                 }
-                spot.x = middle.x + (spot.x - middle.x) / wide;
+                spot.x = std::clamp(middle.x + (spot.x - middle.x) / wide, inside.Min.x, inside.Max.x);
             }
 
             const float scale = unit * (1 - (1 - SmallestScale) * farShare);
@@ -1581,7 +1580,7 @@ namespace MatchLedger::Ui::Detail {
             ImGui::PopStyleVar();
         };
         HudPart(shown, 1, {-60 * k, 0}, [&] { returning([&] { HealthPanelOver(s, *player, hud, shaken, picture.clock); }); });
-        if (hud.state && hud.ammoRecorded) HudPart(shown, 2, {40 * k, 0}, [&] { RoundsOver(hud, *player, stage); });
+        if (hud.state && hud.ammoRecorded) HudPart(shown, 2, {40 * k, 0}, [&] { RoundsOver(hud, *player, stage, middle); });
         const float rounding = Metrics::ControlRounding * k;
         HudPart(shown, 2, {0, 70 * k}, [&] {
             const float alpha = ImGui::GetStyle().Alpha;
@@ -2479,12 +2478,13 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // It grows out of the crosshair as it goes.
-        void KillMarkOver(const HudStage& stage, float age) {
-            constexpr float GrowSeconds = 0.5f, FadeAfter = 0.4f, FadeSeconds = 0.25f, Smallest = 0.1f, Largest = 0.85f, X = 958, Y = 539, Left = -16.3f, Top = -21.6f;
+        void KillMarkOver(ImVec2 middle, float k, float age) {
+            constexpr float GrowSeconds = 0.5f, FadeAfter = 0.4f, FadeSeconds = 0.25f, Smallest = 0.1f, Largest = 0.85f, X = -2, Y = -1, Left = -16.3f, Top = -21.6f;
             const float scale = Smallest + (Largest - Smallest) * (std::min)(age / GrowSeconds, 1.0f), alpha = Largest * std::clamp(1 - (age - FadeAfter) / FadeSeconds, 0.0f, 1.0f);
             if (alpha <= 0) return;
             const auto mark = HudArt::Get(HudArt::Piece::KillMark);
-            HudPicture(mark, {stage.Middle(X + Left * scale), stage.Center(Y + Top * scale)}, {stage.Middle(X + (Left + mark.width) * scale), stage.Center(Y + (Top + mark.height) * scale)}, alpha);
+            const ImVec2 from(middle.x + (X + Left * scale) * k, middle.y + (Y + Top * scale) * k);
+            HudPicture(mark, from, {from.x + mark.width * scale * k, from.y + mark.height * scale * k}, alpha);
         }
 
     } // namespace
@@ -2524,7 +2524,7 @@ namespace MatchLedger::Ui::Detail {
             write(amount, HudTextWidth(em, amount), IM_COL32_WHITE);
             CreditsMark({x - (Gap - MarkGap) * unit, top + MarkTop * unit}, unit, line.alpha);
         }
-        if (notices.killAge) KillMarkOver(stage, *notices.killAge);
+        if (notices.killAge) KillMarkOver({at.x + size.x * 0.5f, at.y + size.y * 0.5f}, k, *notices.killAge);
         if (const auto& notify = notices.notify; notify && notify->alpha > 0) {
             constexpr float ClipY = 320, TextTop = -45.9f;
             const NumberStyle style{.color = IM_COL32(0xee, 0xee, 0xee, 0xff), .glow = notify->opponents ? 0 : IM_COL32(80, 219, 239, 0xff)};
