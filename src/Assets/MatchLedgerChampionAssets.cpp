@@ -331,6 +331,27 @@ namespace MatchLedger::ChampionAssets {
                 return mode >= 0 && mode < static_cast<int>(modes->size()) ? std::shared_ptr<const ShotStyle>(modes, &(*modes)[static_cast<std::size_t>(mode)]) : none;
             }
 
+            FireMode ReadFireMode(int id) {
+                std::scoped_lock lock(mutex_);
+                const auto [entry, added] = fireModes_.try_emplace(id);
+                if (added)
+                    GameFiles::Run(
+                        [this, id, generation = generation_](const Call& call) {
+                            if (!Current(generation)) return;
+                            const auto mode = Baked::Kept<FireMode>(Baked::Key("fire mode", id), [&](FireMode& read) {
+                                try {
+                                    read = FindFireMode(call, id);
+                                } catch (const std::exception&) {
+                                }
+                                read.known = true;
+                            });
+                            std::scoped_lock lock(mutex_);
+                            if (generation == generation_) fireModes_[id] = *mode;
+                        },
+                        GameFiles::Priority::Urgent, ReadingWeapons);
+                return entry->second;
+            }
+
             std::shared_ptr<const ProjectileMesh> ReadProjectile(int projectile, int assembly) {
                 std::scoped_lock lock(mutex_);
                 const auto found = projectiles_.find({projectile, assembly});
@@ -694,6 +715,7 @@ namespace MatchLedger::ChampionAssets {
                     retired->handBodies.swap(handBodies_);
                     retired->handClips.swap(handClips_);
                     retired->views.swap(views_);
+                    fireModes_.clear();
                     {
                         std::scoped_lock reads(readsMutex_);
                         retired->trees.swap(trees_);
@@ -2609,7 +2631,8 @@ namespace MatchLedger::ChampionAssets {
             // Apart from the third-person ones: the same file makes a finer mesh here.
             std::map<Found, std::shared_ptr<const ChampionModel::Body>> handBodies_;
             std::map<std::pair<Found, std::optional<Found>>, std::shared_ptr<const ChampionModel::Clips>> handClips_;
-            std::map<int, DeviceView> views_; // By device, unknown while being read.
+            std::map<int, DeviceView> views_;   // By device, unknown while being read.
+            std::map<int, FireMode> fireModes_; // By ID, unknown while being read.
             unsigned generation_ = 0;
             Limits limits_;
             std::map<int, int> championBots_;                      // Pawn class resource to bot, under readsMutex_.
@@ -2662,6 +2685,10 @@ namespace MatchLedger::ChampionAssets {
 
     std::shared_ptr<const ShotStyle> ReadShotStyle(int device, int mode, const Look& shooter, int projectile) {
         return Instance().ReadShot(device, mode, shooter, projectile);
+    }
+
+    FireMode ReadFireMode(int id) {
+        return Instance().ReadFireMode(id);
     }
 
     std::shared_ptr<const ProjectileMesh> ReadProjectile(int projectile, int assembly) {

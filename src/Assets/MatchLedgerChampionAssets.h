@@ -408,6 +408,15 @@ namespace MatchLedger::ChampionAssets {
     // Crippling Arrow's while it is loaded), read the first time it is asked for: unknown until then.
     std::shared_ptr<const ShotStyle> ReadShotStyle(int device, int mode, const Look& shooter = {}, int projectile = 0);
 
+    // Whose fire mode one is and which of theirs, as ReadShotStyle takes it. No device for one the game doesn't have.
+    struct FireMode {
+        bool known = false; // False while being read.
+        int device = 0, mode = 0;
+    };
+
+    // By the ID that projectiles the server spawned carry, read the first time it is asked for.
+    FireMode ReadFireMode(int id);
+
     // A projectile as the game draws it: its own mesh, or the solid one among its effect's meshes,
     // which carries no particles, glow or trails. In metres in the map's axes, flying along +X: its own mesh as its component
     // holds it, any other and one that turns centred with its longest side that way.

@@ -549,7 +549,33 @@ namespace MatchLedger::ShotFlight {
             return flight;
         }
 
+        // When the recording has it fired. Null for one it doesn't hold.
+        std::optional<float> FiredAt(const Shot& shot) {
+            if (!shot.streams) return std::nullopt;
+            const auto at = [&shot](const auto& records) { return shot.index < records.size() ? std::optional(records[shot.index].at) : std::nullopt; };
+            if (shot.shooter == NoStreamPlayer) return at(shot.streams->Projectiles().View());
+            return shot.shooter < StreamPlayers ? at(shot.streams->Of(shot.shooter).shots.View()) : std::nullopt;
+        }
+
+        Flight WorkSpawned(const Shot& shot, const Collision* world) {
+            const auto ring = shot.streams->Projectiles().View();
+            const ProjectileRecord& spawn = ring[shot.index];
+            const Position start{spawn.x, spawn.y, spawn.z};
+            const Vector velocity{spawn.vx, spawn.vy, spawn.vz};
+            Ballistics ballistics = shot.ballistics;
+            ballistics.gravity = GravityAt(ballistics, Length(velocity));
+            const ProjectileRecord* stop = StopOf(ring, spawn);
+            if (!stop) return Simulate(start, velocity, ballistics, spawn.at, world, {}, {});
+            if (ballistics.bounces != 0) return Followed(start, velocity, BouncesOf(ring, spawn, *stop), *stop, ballistics, spawn.at, world, {});
+            Flight flight = Simulate(start, velocity, ballistics, spawn.at, nullptr, {}, {});
+            // The game often sends both at once, so when the stop was read tells nothing.
+            EndNear(flight, {stop->x, stop->y, stop->z}, stop->player < StreamPlayers ? End::Player : End::World, std::nullopt);
+            flight.detonated = stop->type == ExplodedSpecial;
+            return flight;
+        }
+
         Flight Work(const Shot& shot, const Collision* world) {
+            if (shot.shooter == NoStreamPlayer) return WorkSpawned(shot, world);
             const PlayerStreams& own = shot.streams->Of(shot.shooter);
             const ShotRecord& record = own.shots.View()[shot.index];
             Vector aim = Minus(shot.aimEnd, shot.start);
@@ -691,7 +717,8 @@ namespace MatchLedger::ShotFlight {
             }
 
             std::shared_ptr<const Flight> Find(const Shot& shot) {
-                if (!shot.streams || shot.shooter >= StreamPlayers || shot.index >= shot.streams->Of(shot.shooter).shots.View().size()) return nullptr;
+                const std::optional<float> firedAt = FiredAt(shot);
+                if (!firedAt) return nullptr;
                 std::scoped_lock lock(mutex_);
                 const Key key{shot.streams.get(), shot.shooter, shot.index, shot.burstIndex, shot.asSent};
                 auto& entry = entries_[key];
@@ -701,8 +728,7 @@ namespace MatchLedger::ShotFlight {
                 if (entry.flight) {
                     // Hits, players' paths and lists after the shot arrive as a live recording grows.
                     constexpr float Margin = 1, Step = 0.25f;
-                    const ShotRecord& record = shot.streams->Of(shot.shooter).shots.View()[shot.index];
-                    wanted = record.at + entry.flight->ends + Margin > entry.coveredUntil && shot.recordedUntil >= entry.coveredUntil + Step;
+                    wanted = *firedAt + entry.flight->ends + Margin > entry.coveredUntil && shot.recordedUntil >= entry.coveredUntil + Step;
                 }
                 // While the map is still on its way, a moment's wait beats a path through walls.
                 if (!wanted || status_ != WorldStatus::Ready) return entry.flight;

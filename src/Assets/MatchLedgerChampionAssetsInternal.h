@@ -405,8 +405,11 @@ namespace MatchLedger::ChampionAssets::Detail {
     AssemblyEffects EffectsOfAssembly(const Call& call, int assembly, float scale, std::map<int, std::string>& names, const std::map<int, int>& swaps = {}, int slotValue = WeaponSlotValue, std::string_view scriptTracer = {});
     // With a projectile, every mode that throws one throws that instead, as the device's GetProjectileIDOverride asks.
     std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf = {}, int projectileOverride = 0);
+    FireMode FindFireMode(const Call& call, int id);
 
     // ---- Defined in MatchLedgerChampionPieces.cpp ----
+    // The rows of a table, within others' or not, that hold this value in a field.
+    std::vector<Json> RowsWith(const Call& call, const char* table, const char* field, int value);
     std::optional<ProjectileFiles> ReadProjectileFiles(const Call& call, int projectileId, int wornAssembly);
     std::shared_ptr<const ProjectileMesh> BakeProjectile(ProjectileFiles files);
     std::vector<std::uint8_t> ReadPieceMesh(const Call& call, const Found& mesh, bool textures = true);

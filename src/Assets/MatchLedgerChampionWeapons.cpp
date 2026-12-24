@@ -601,6 +601,25 @@ namespace MatchLedger::ChampionAssets::Detail {
         return std::any_of(rows.begin(), rows.end(), [slotValue](const Json& effect) { return IntOf(effect, "SLOT_VALUE_ID") == slotValue; });
     }
 
+    namespace {
+        // In the order fire events count them.
+        Json FireModesOf(const Json& device) {
+            Json modes = device.value("DATA_SET_DEVICE_MODES", Json::array());
+            std::stable_sort(modes.begin(), modes.end(), [](const Json& a, const Json& b) { return IntOf(a, "FIRE_MODE_SEQUENCE") < IntOf(b, "FIRE_MODE_SEQUENCE"); });
+            return modes;
+        }
+    } // namespace
+
+    FireMode FindFireMode(const Call& call, int id) {
+        OpenTables(call);
+        const auto rows = RowsWith(call, "DATA_SET_DEVICE_MODES", "DEVICE_MODE_ID", id);
+        const Json device = rows.empty() ? Json() : RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", IntOf(rows.front(), "DEVICE_ID"));
+        if (!device.is_object()) return {};
+        const Json modes = FireModesOf(device);
+        const auto mode = std::find_if(modes.begin(), modes.end(), [id](const Json& each) { return IntOf(each, "DEVICE_MODE_ID") == id; });
+        return {true, IntOf(device, "DEVICE_ID"), static_cast<int>(mode - modes.begin())};
+    }
+
     // One style for each of a weapon's fire modes, in the order fire events count them. Nothing
     // here knows a champion, so that a weapon nobody has looked at works the same. The shooter's skins swap effects and
     // the models of projectiles.
@@ -615,8 +634,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         OpenTables(call);
         const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
         if (!device.is_object()) return {};
-        Json modes = device.value("DATA_SET_DEVICE_MODES", Json::array());
-        std::stable_sort(modes.begin(), modes.end(), [](const Json& a, const Json& b) { return IntOf(a, "FIRE_MODE_SEQUENCE") < IntOf(b, "FIRE_MODE_SEQUENCE"); });
+        const Json modes = FireModesOf(device);
         // A device with no model of its own shows on its owner's weapon: by the rows named for its slot, or for a
         // support device the weapon names none for, by the weapon's own, as the game draws Lian's Grace shot.
         const Owner owner = !IntOf(device, ThirdPersonModel) && !IntOf(device, FirstPersonModel) && ownerOf ? ownerOf() : Owner{};
@@ -755,7 +773,10 @@ namespace MatchLedger::ChampionAssets::Detail {
             const float range = properties.contains(RangeProperty) ? properties[RangeProperty] : 0, speed = properties.contains(SpeedProperty) ? properties[SpeedProperty] * UnitsPerTableUnit : 0;
             const auto fire = LocalAnticheat::Capture::DecodeClientFireMode(IntOf(mode, "ATTACK_TYPE_VALUE_ID"), false, 0, 0);
             ShotStyle style{ShotKind::None};
-            int projectileId = fire.valid && fire.type == ProjectileType ? IntOf(mode, "DEVICE_PROJECTILE_ID") : 0;
+            int projectileId = IntOf(mode, "DEVICE_PROJECTILE_ID");
+            // Willo's seedling goes off into seedlings of a mode that fires none by its attack type.
+            const bool throws = (fire.valid && fire.type == ProjectileType) || (projectileId && projectileId == projectileOverride);
+            if (!throws) projectileId = 0;
             Json projectile = projectileId ? RowOf(call, "DATA_SET_PROJECTILES", "DEVICE_PROJECTILE_ID", projectileId) : Json();
             if (projectileId && projectileOverride && projectileOverride != projectileId)
                 if (Json overriding = RowOf(call, "DATA_SET_PROJECTILES", "DEVICE_PROJECTILE_ID", projectileOverride); overriding.is_object()) {
@@ -777,7 +798,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 ballistics.halfWidth = FloatOf(assembly, "COLLISION_RADIUS", 0);
                 ballistics.halfHeight = FloatOf(assembly, "COLLISION_HEIGHT", 0);
             }
-            if (fire.valid && fire.type == ProjectileType && (ballistics.speed > 0 || ballistics.hugsGround)) {
+            if (throws && (ballistics.speed > 0 || ballistics.hugsGround)) {
                 style.kind = ShotKind::Flying;
                 style.projectile = projectileId;
                 if (const int worn = wornProjectile(projectile); worn != IntOf(projectile, "ASM_ID")) style.projectileAssembly = worn;
@@ -813,7 +834,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.burst = burst;
                 style.burst.projectile = projectileId;
                 if (const auto apart = properties.find(BurstShotsApart); burst.count > 1 && apart != properties.end()) style.burst.secondsApart = (std::max)(apart->second, 0.0f);
-            } else if (fire.valid && fire.type != ProjectileType) {
+            } else if (fire.valid && !throws) {
                 if (range > LongestMelee) style.kind = ShotKind::Line;
                 style.ballistics.range = range * UnitsPerTableUnit;
                 style.ballistics.speed = speed;

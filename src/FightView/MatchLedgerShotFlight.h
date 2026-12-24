@@ -226,8 +226,10 @@ namespace MatchLedger::ShotFlight {
     // One shot to follow: everything the background thread needs, so nothing points into the view.
     struct Shot {
         std::shared_ptr<const Streams> streams; // Kept alive while worked on.
-        std::uint8_t shooter = NoStreamPlayer;  // Stream slot.
-        std::size_t index = 0;                  // In the shooter's shots.
+        // Stream slot. Without one it is a projectile the server spawned that the recording has no shot of, as a turret's: its
+        // index is among Streams::Projectiles(), which say all else of its flight but the ballistics.
+        std::uint8_t shooter = NoStreamPlayer;
+        std::size_t index = 0; // In the shooter's shots.
         Position start, aimEnd;
         Ballistics ballistics;
         std::array<int, StreamPlayers> teams{}; // By stream slot, -1 for none.

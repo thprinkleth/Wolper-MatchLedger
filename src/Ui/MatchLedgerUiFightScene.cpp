@@ -1771,9 +1771,178 @@ namespace MatchLedger::Ui::Detail {
             return {{"EFlash Entire Mesh Brightness", {burnt, burnt, burnt, burnt}}, {"WickBurn", {burnt, burnt, burnt, burnt}}, {"EFlash Speed", {speed, speed, speed, speed}}};
         }
 
-        FightShots ShotsAt(const Snapshot& s, const Fight& fight, double clock, const std::map<int, FightPose::Track>& tracks, int viewersTeam, int watching, int ownEyes, const ChampionAssets::Hands* ownHands, bool ownWeaponHidden, const OwnSocketAt& ownSocketAt, const Outlines& outlines) {
+        // One projectile that shows by now.
+        struct FlownShot {
+            const Player& thrower; // Or whose pet threw it.
+            std::uint8_t slot;     // The thrower's stream slot.
+            const ChampionAssets::ShotStyle& style;
+            const Effects::ShotEffects* effects;
+            std::shared_ptr<const ShotFlight::Flight> flight;
+            Position launch, along; // The way it was aimed, as a unit vector.
+            float since, ends;      // Seconds of its flight: now, and when it is gone (GoneAfter).
+            ImU32 color;
+            Effects::Relation relation;
+            std::uint32_t seed;
+        };
+
+        void PlaceFlightEffects(const FlownShot& shot, std::vector<Effects::Placement>& out) {
+            const ShotFlight::Flight& flight = *shot.flight;
+            Effects::Placement placed;
+            placed.relation = shot.relation;
+            placed.seed = shot.seed;
+            placed.forward = EffectVector(shot.along);
+            placed.at = EffectVector(shot.launch);
+            placed.flight = shot.flight;
+            placed.flightFrom = flight.shows;
+            placed.age = shot.since - flight.shows;
+            placed.activeFor = (std::max)((shot.style.flightEndsOnLanding && flight.landed >= 0 ? flight.landed : shot.ends) - flight.shows, 0.0f);
+            PlaceEffects(shot.effects, Effects::Role::Flight, placed, out);
+            if (shot.since >= shot.ends) return;
+            PlaceGrenadeEffects(shot.effects, flight, shot.ends, shot.since, shot.style.bounceEffectSpeed, placed, out);
+            PlaceShotShadow(shot.effects, ShotFlight::StateAt(flight, shot.since).at, shot.style.shadowReach, placed, out);
+        }
+
+        // Only a projectile with a model of its own shows one; the rest are their flight effects alone.
+        void AddFlying(const FlownShot& shot, const Outlines& outlines, FightShots& result) {
             // A model faces the way it went over this much of its flight.
             constexpr double TrailSeconds = 0.03;
+            const ChampionAssets::ShotStyle& style = shot.style;
+            const ShotFlight::Flight& flight = *shot.flight;
+            const auto mesh = ChampionAssets::ReadProjectile(style.projectile, style.projectileAssembly);
+            if (!mesh || !mesh->ownMesh) return;
+            const auto head = ShotFlight::StateAt(flight, shot.since);
+            const bool stuck = (style.ballistics.becomes || style.ballistics.sticksFor > 0) && flight.landed >= 0 && shot.since >= flight.landed;
+            const bool still = head.velocity == std::array<double, 3>{};
+            // Lying still or stuck to someone, it keeps facing the way it came in.
+            const float flew = stuck ? flight.landed : still ? flight.legs.back().start : shot.since;
+            const auto tail = ShotFlight::StateAt(flight, (std::max)(0.0f, flew - static_cast<float>(TrailSeconds)));
+            const auto nose = ShotFlight::StateAt(flight, flew);
+            Position ahead{nose.at.x - tail.at.x, nose.at.y - tail.at.y, nose.at.z - tail.at.z};
+            // One that rolled out goes nowhere, and so faces the world's X (ATgProjectile::TickSpecial).
+            if (still && style.grenade) ahead = {1, 0, 0};
+            if (style.grumpyBomb) ahead.z = 0;
+            if (auto* const posed = mesh->posed ? AddPosedShot(*mesh, head.at, ahead, shot.since - flight.shows, shot.color, result) : nullptr) {
+                if (!style.grumpyBomb) return;
+                posed->settings.body = GrumpyBombSettings(flight, shot.since);
+                posed->outline = outlines.OfShot(shot.thrower.id, shot.thrower.team, head.at);
+                return;
+            }
+            result.shapes.push_back({{head.at.x - ahead.x, head.at.y - ahead.y, head.at.z - ahead.z}, head.at, shot.color, style.projectile, 0, flew, style.projectileAssembly});
+        }
+
+        // As the game's projectile where it ends: a player hit shows its hit effect alone, facing along the flight; a surface its
+        // wall effect and a run-out its fizzle, facing back; one that goes off at its range its in-air burst, facing the
+        // world's X. One that stuck there faces along the flight whatever it hit.
+        void PlaceStop(const Snapshot& s, const FlownShot& shot, std::vector<Effects::Placement>& out) {
+            const ChampionAssets::ShotStyle& style = shot.style;
+            const ShotFlight::Flight& flight = *shot.flight;
+            if (flight.end == ShotFlight::End::Placed) return; // TakePieces shows it from there on.
+            const bool goesOff = flight.end != ShotFlight::End::Range || style.ballistics.explodesAtRange;
+            const bool sticks = style.ballistics.sticksFor > 0;
+            const Effects::Vec3 ahead = EffectVector(WayInFlight(flight, shot.ends, shot.launch, sticks));
+            const auto shows = [&shot](Effects::Role role) { return shot.effects && !shot.effects->Of(role).empty(); };
+            Effects::Placement stopped;
+            stopped.relation = shot.relation;
+            stopped.seed = shot.seed ^ 0x51ed270bu;
+            stopped.at = EffectVector(flight.stop);
+            stopped.forward = {-ahead.x, -ahead.y, -ahead.z};
+            stopped.age = shot.since - shot.ends;
+            // A grenade that hits a player just after a bounce shows its wall effect.
+            const bool justBounced = style.grenade && LastTouched(flight, shot.ends);
+            if (flight.detonated && shows(Effects::Role::Detonated)) {
+                stopped.forward = style.ballistics.setOffBySlot ? Effects::Vec3{flight.normal[0], flight.normal[1], flight.normal[2]} : ahead;
+                PlaceEffects(shot.effects, Effects::Role::Detonated, stopped, out);
+                return;
+            }
+            Effects::Role role = Effects::Role::Impact;
+            if (flight.end == ShotFlight::End::Player && !justBounced) {
+                role = Effects::Role::Hit;
+                stopped.forward = ahead;
+            } else if (flight.end == ShotFlight::End::Range) {
+                role = goesOff ? Effects::Role::InAir : Effects::Role::Fizzle;
+                if (goesOff) stopped.forward = style.ballistics.burstAlongFlight ? ahead : Effects::Vec3{1, 0, 0};
+            }
+            if (sticks) stopped.forward = ahead;
+            if (role != Effects::Role::Fizzle && shows(Effects::Role::TalentBurst) && TookTalent(s, shot.thrower, shot.slot, &ChampionAssets::AbilityEffects::burstTalent)) role = Effects::Role::TalentBurst;
+            PlaceEffects(shot.effects, role, stopped, out);
+            if (role == Effects::Role::Hit || role == Effects::Role::Impact) {
+                stopped.forward = ahead;
+                PlaceEffects(shot.effects, Effects::Role::Extra, stopped, out);
+            }
+            if (goesOff && shows(Effects::Role::Blast) && TookTalent(s, shot.thrower, shot.slot, &ChampionAssets::AbilityEffects::blastTalent)) {
+                stopped.forward = {flight.normal[0], flight.normal[1], flight.normal[2]};
+                PlaceEffects(shot.effects, Effects::Role::Blast, stopped, out);
+            }
+        }
+
+        // A projectile the server spawned that the recording has no shot of: one thrown by a pet, by another projectile as it
+        // went off, or by a device that fires on its own.
+        struct ServerShot {
+            float at = 0;
+            std::size_t index = 0;  // Among Streams::Projectiles().
+            std::uint8_t owner = 0; // Stream slot.
+            ChampionAssets::FireMode mode;
+            int projectile = 0;
+        };
+
+        // Whose projectile the recording has no shot of this is, by stream slot. Null for one a player's recorded shot threw.
+        std::optional<std::uint8_t> OwnerWithoutShot(const Streams& streams, std::size_t index, const ChampionAssets::FireMode& mode) {
+            constexpr std::uint8_t Exploded = 1;
+            constexpr float ShotWithin = 0.25f;
+            constexpr double SamePlace = 1;
+            const auto ring = streams.Projectiles().View();
+            const ProjectileRecord& spawn = ring[index];
+            if (spawn.player >= StreamPlayers) {
+                const auto pieces = PieceFrameAt(streams.Pieces().View(), spawn.at);
+                const auto pet = std::ranges::find_if(pieces, [&spawn](const PieceRecord& piece) { return piece.kind == static_cast<std::uint8_t>(PieceKind::Pet) && piece.id == spawn.actor; });
+                return pet != pieces.end() && pet->owner < StreamPlayers ? std::optional(pet->owner) : std::nullopt;
+            }
+            // One of a mode that their shots have too is one of those, read late.
+            const auto shots = streams.Of(spawn.player).shots.View();
+            const auto fires = [&mode](const ShotRecord& shot) { return shot.device == mode.device; };
+            if (std::ranges::none_of(Window(shots, spawn.at - ShotWithin, spawn.at + ShotWithin), fires) && std::ranges::none_of(shots, [&](const ShotRecord& shot) { return fires(shot) && shot.mode == mode.mode; })) return spawn.player;
+            // What it split off went off right before it, in the same read.
+            for (std::size_t each = index; each-- > 0 && ring[each].at == spawn.at;)
+                if (ring[each].type == Exploded && std::hypot(ring[each].x - spawn.x, ring[each].y - spawn.y, ring[each].z - spawn.z) < SamePlace) return spawn.player;
+            return std::nullopt;
+        }
+
+        // All of them so far, found once for a recording. Presentation thread.
+        std::span<const ServerShot> ServerShotsOf(const Snapshot& s) {
+            // The shots about a spawn are read first.
+            constexpr float ReadAfter = 0.5f;
+            struct Known {
+                std::weak_ptr<const Streams> streams;
+                std::uint64_t session = 0;
+                std::size_t looked = 0;
+                std::vector<ServerShot> shots;
+            };
+
+            static Known known;
+            if (known.streams.lock() != s.streams || known.session != s.session) known = {s.streams, s.session};
+            const auto ring = s.streams->Projectiles().View();
+            const float until = s.active || s.following ? static_cast<float>(s.seconds) - ReadAfter : FLT_MAX;
+            // One whose fire mode is still being read holds back those after it, whose modes are asked for meanwhile.
+            bool waits = false;
+            for (std::size_t i = known.looked; i < ring.size() && ring[i].at <= until; ++i) {
+                const ProjectileRecord& spawn = ring[i];
+                if (spawn.type == 0) {
+                    const auto ids = static_cast<std::uint32_t>(spawn.fireMode); // The projectile's row above the fire mode's.
+                    const auto mode = ChampionAssets::ReadFireMode(static_cast<int>(ids & 0xffff));
+                    waits |= !mode.known;
+                    const auto owner = !waits && mode.device ? OwnerWithoutShot(*s.streams, i, mode) : std::nullopt;
+                    if (owner) known.shots.push_back({spawn.at, i, *owner, mode, static_cast<int>(ids >> 16)});
+                }
+                if (!waits) known.looked = i + 1;
+            }
+            return known.shots;
+        }
+
+        std::shared_ptr<const ChampionAssets::ShotStyle> StyleOf(const ServerShot& shot, const Player& owner) {
+            return ChampionAssets::ReadShotStyle(shot.mode.device, shot.mode.mode, LookOf(owner), shot.projectile);
+        }
+
+        FightShots ShotsAt(const Snapshot& s, const Fight& fight, double clock, const std::map<int, FightPose::Track>& tracks, int viewersTeam, int watching, int ownEyes, const ChampionAssets::Hands* ownHands, bool ownWeaponHidden, const OwnSocketAt& ownSocketAt, const Outlines& outlines) {
             FightShots result;
             if (!s.streams) return result;
             const auto [from, to] = FightWindow(fight);
@@ -1783,6 +1952,8 @@ namespace MatchLedger::Ui::Detail {
             for (std::size_t slot = 0; slot < ids.size(); ++slot)
                 if (const Player* each = PlayerById(s, ids[slot])) teams[slot] = each->team;
             const float recordedUntil = s.active || s.following ? static_cast<float>(s.seconds) : FLT_MAX;
+            // With no team to go by, as in a replay's free camera, the first team is taken as the viewer's.
+            const auto relationOf = [&](const Player& player) { return player.id == watching ? Effects::Relation::Owner : player.team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy; };
             for (const auto& [id, track] : tracks) {
                 const Player* player = PlayerById(s, id);
                 const auto slot = std::find(ids.begin(), ids.end(), id);
@@ -1793,8 +1964,7 @@ namespace MatchLedger::Ui::Detail {
                 const double usualLead = ActionsLead(s, id), acting = clock + usualLead;
                 const OwnDoings* const pressed = OwnDoingsOf(s, id);
                 const ImU32 color = ViewTeamColor(s, *player, viewersTeam);
-                // With no team to go by, as in a replay's free camera, the first team is taken as the viewer's.
-                const Effects::Relation relation = id == watching ? Effects::Relation::Owner : player->team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
+                const Effects::Relation relation = relationOf(*player);
                 const bool own = id == ownEyes;
                 const ChampionAssets::Hands* const hands = own ? ownHands : nullptr;
                 const auto shooterLook = LookOf(*player);
@@ -1968,89 +2138,38 @@ namespace MatchLedger::Ui::Detail {
                             PlaceMuzzle(*effects, style, own, hands, index, placed, launch, socketNow, result);
                         }
                         if (since < flight->shows) continue;
-                        placed.forward = EffectVector(thrown.along);
-                        placed.at = EffectVector(launch);
-                        placed.flight = flight;
-                        placed.flightFrom = flight->shows;
-                        placed.age = since - flight->shows;
-                        placed.activeFor = (std::max)((flown.flightEndsOnLanding && flight->landed >= 0 ? flight->landed : ends) - flight->shows, 0.0f);
-                        PlaceEffects(flownEffects, Effects::Role::Flight, placed, result.effects);
                         // A support device's fire shows only through its flight effects.
                         if (SupportEquip(shot.slot) && (!flownEffects || flownEffects->Of(Effects::Role::Flight).empty())) continue;
-                        if (since < ends) {
-                            PlaceGrenadeEffects(flownEffects, *flight, ends, since, flown.bounceEffectSpeed, placed, result.effects);
-                            PlaceShotShadow(flownEffects, ShotFlight::StateAt(*flight, since).at, flown.shadowReach, placed, result.effects);
-                        }
+                        const FlownShot flying{*player, shooter, flown, flownEffects, flight, launch, thrown.along, since, ends, color, relation, placed.seed};
+                        PlaceFlightEffects(flying, result.effects);
                         // The chain's own head is what flies; its other end stays in the hand, also where Makoa's first-person
                         // pull swings that hand back past the eyes.
                         if (style.chain) {
                             if (const auto tether = TetherAt(s, fight, tracks, track, shooter, shot, launch, socketAt(style.chainSocket, clock, false, true), *flight, static_cast<float>(acting))) result.shapes.push_back({tether->first, tether->second, color, 0, style.chain});
-                            continue;
-                        }
-                        if (since < ends) {
-                            // Only a projectile with a model of its own shows one; the rest are their flight effects alone.
-                            const auto mesh = ChampionAssets::ReadProjectile(flown.projectile, flown.projectileAssembly);
-                            if (!mesh || !mesh->ownMesh) continue;
-                            const auto head = ShotFlight::StateAt(*flight, since);
-                            const bool stuck = (flown.ballistics.becomes || flown.ballistics.sticksFor > 0) && flight->landed >= 0 && since >= flight->landed;
-                            const bool still = head.velocity == std::array<double, 3>{};
-                            // Lying still or stuck to someone, it keeps facing the way it came in.
-                            const float flew = stuck ? flight->landed : still ? flight->legs.back().start : since;
-                            const auto tail = ShotFlight::StateAt(*flight, (std::max)(0.0f, flew - static_cast<float>(TrailSeconds)));
-                            const auto nose = ShotFlight::StateAt(*flight, flew);
-                            Position ahead{nose.at.x - tail.at.x, nose.at.y - tail.at.y, nose.at.z - tail.at.z};
-                            // One that rolled out goes nowhere, and so faces the world's X (ATgProjectile::TickSpecial).
-                            if (still && flown.grenade) ahead = {1, 0, 0};
-                            if (flown.grumpyBomb) ahead.z = 0;
-                            if (auto* const posed = mesh->posed ? AddPosedShot(*mesh, head.at, ahead, since - flight->shows, color, result) : nullptr) {
-                                if (!flown.grumpyBomb) continue;
-                                posed->settings.body = GrumpyBombSettings(*flight, since);
-                                posed->outline = outlines.OfShot(id, player->team, head.at);
-                                continue;
-                            }
-                            result.shapes.push_back({{head.at.x - ahead.x, head.at.y - ahead.y, head.at.z - ahead.z}, head.at, color, flown.projectile, 0, flew, flown.projectileAssembly});
-                            continue;
-                        }
-                        if (flight->end == ShotFlight::End::Placed) continue; // TakePieces shows it from there on.
-                        // As the game's projectile: a player hit shows its hit effect alone, facing along the flight; a surface its
-                        // wall effect and a run-out its fizzle, facing back; one that goes off at its range its in-air burst,
-                        // facing the world's X. One that stuck there faces along the flight whatever it hit.
-                        const bool goesOff = flight->end != ShotFlight::End::Range || flown.ballistics.explodesAtRange;
-                        const bool sticks = flown.ballistics.sticksFor > 0;
-                        const Effects::Vec3 ahead = EffectVector(WayInFlight(*flight, ends, launch, sticks));
-                        Effects::Placement stopped;
-                        stopped.relation = relation;
-                        stopped.seed = placed.seed ^ 0x51ed270bu;
-                        stopped.at = EffectVector(flight->stop);
-                        stopped.forward = {-ahead.x, -ahead.y, -ahead.z};
-                        stopped.age = since - ends;
-                        // A grenade that hits a player just after a bounce shows its wall effect.
-                        const bool justBounced = flown.grenade && LastTouched(*flight, ends);
-                        if (flight->detonated && flownEffects && !flownEffects->Of(Effects::Role::Detonated).empty()) {
-                            stopped.forward = flown.ballistics.setOffBySlot ? Effects::Vec3{flight->normal[0], flight->normal[1], flight->normal[2]} : ahead;
-                            PlaceEffects(flownEffects, Effects::Role::Detonated, stopped, result.effects);
-                            continue;
-                        }
-                        Effects::Role role = Effects::Role::Impact;
-                        if (flight->end == ShotFlight::End::Player && !justBounced) {
-                            role = Effects::Role::Hit;
-                            stopped.forward = ahead;
-                        } else if (flight->end == ShotFlight::End::Range) {
-                            role = goesOff ? Effects::Role::InAir : Effects::Role::Fizzle;
-                            if (goesOff) stopped.forward = flown.ballistics.burstAlongFlight ? ahead : Effects::Vec3{1, 0, 0};
-                        }
-                        if (sticks) stopped.forward = ahead;
-                        if (role != Effects::Role::Fizzle && flownEffects && !flownEffects->Of(Effects::Role::TalentBurst).empty() && TookTalent(s, *player, shooter, &ChampionAssets::AbilityEffects::burstTalent)) role = Effects::Role::TalentBurst;
-                        PlaceEffects(flownEffects, role, stopped, result.effects);
-                        if (role == Effects::Role::Hit || role == Effects::Role::Impact) {
-                            stopped.forward = ahead;
-                            PlaceEffects(flownEffects, Effects::Role::Extra, stopped, result.effects);
-                        }
-                        if (goesOff && flownEffects && !flownEffects->Of(Effects::Role::Blast).empty() && TookTalent(s, *player, shooter, &ChampionAssets::AbilityEffects::blastTalent)) {
-                            stopped.forward = {flight->normal[0], flight->normal[1], flight->normal[2]};
-                            PlaceEffects(flownEffects, Effects::Role::Blast, stopped, result.effects);
+                        } else if (since < ends) {
+                            AddFlying(flying, outlines, result);
+                        } else {
+                            PlaceStop(s, flying, result.effects);
                         }
                     }
+                }
+            }
+
+            for (const ServerShot& shot : Window(ServerShotsOf(s), static_cast<float>((std::max)(from, clock - ShotFlight::LongestFlight - EffectTailSeconds)), static_cast<float>((std::min)(to, clock)))) {
+                const Player* owner = PlayerById(s, ids[shot.owner]);
+                if (!owner || HiddenWhileFightRuns(s, fight, *owner)) continue;
+                const auto style = StyleOf(shot, *owner);
+                if (style->kind != ChampionAssets::ShotKind::Flying || style->ballistics.hugsGround) continue;
+                const auto flight = ShotFlight::Find({.streams = s.streams, .index = shot.index, .ballistics = style->ballistics, .recordedUntil = recordedUntil});
+                if (!flight) continue;
+                const float since = static_cast<float>(clock) - shot.at, ends = GoneAfter(*flight, style->ballistics);
+                const Position& launch = flight->legs.front().from;
+                const FlownShot flying{*owner, shot.owner, *style, style->effects.get(), flight, launch, WayInFlight(*flight, 0, launch), since, ends, ViewTeamColor(s, *owner, viewersTeam), relationOf(*owner), static_cast<std::uint32_t>(shot.index) * 2654435761u};
+                PlaceFlightEffects(flying, result.effects);
+                if (since < ends) {
+                    AddFlying(flying, outlines, result);
+                } else {
+                    PlaceStop(s, flying, result.effects);
                 }
             }
             return result;
@@ -2132,30 +2251,51 @@ namespace MatchLedger::Ui::Detail {
                         continue;
                     }
                     const ChampionAssets::ShotStyle& flown = swapped && swapped->kind == ChampionAssets::ShotKind::Flying ? *swapped : style;
-                    const auto& effects = flown.effects;
-                    if (!LeavesMarks(effects) || flight->end == ShotFlight::End::Range || flight->end == ShotFlight::End::Placed) continue;
-                    const bool setOff = flight->detonated && flown.ballistics.setOffBySlot;
-                    if (flight->detonated && !setOff && !effects->Of(Effects::Role::Detonated).empty()) continue;
-                    if (SupportEquip(shot.slot) && effects->Of(Effects::Role::Flight).empty()) continue;
-
-                    const float gone = GoneAfter(*flight, flown.ballistics);
-                    const ShotFlight::Leg* const touched = flown.grenade ? LastTouched(*flight, gone) : nullptr;
-                    if (!touched && flight->end != ShotFlight::End::World) continue;
-                    constexpr float JustBefore = 0.001f;
-                    const Position way = WayInFlight(*flight, touched ? touched->start - JustBefore : gone, launch);
-                    auto surface = SurfaceNear(touched ? touched->from : flight->stop, way);
-                    if (surface && touched) surface->at = flight->stop;
-
-                    MapHit hit{shot.at - lead + static_cast<double>(each) * style.burst.secondsApart + gone};
+                    if (SupportEquip(shot.slot) && flown.effects && flown.effects->Of(Effects::Role::Flight).empty()) continue;
+                    MapHit hit{shot.at - lead + static_cast<double>(each) * style.burst.secondsApart};
                     hit.seed = static_cast<std::uint32_t>(shooter) << 24 ^ static_cast<std::uint32_t>(index) ^ static_cast<std::uint32_t>(each) * 0x9e3779b9u;
-                    hit.effects = hit.ownEffects = effects;
-                    if (setOff) hit.role = Effects::Role::Detonated;
-                    if (!effects->Of(Effects::Role::TalentBurst).empty()) {
-                        if (!ChampionAssets::ReadAbilityEffects(look)) found.known = false;
-                        if (TookTalent(s, player, shooter, &ChampionAssets::AbilityEffects::burstTalent)) hit.role = Effects::Role::TalentBurst;
-                    }
-                    Add(std::move(hit), surface, way, aim->eyes);
+                    Stopped(std::move(hit), *flight, flown, launch, aim->eyes);
                 }
+            }
+
+            // One of the player's that the recording has no shot of.
+            void Spawned(const ServerShot& shot) {
+                const auto style = StyleOf(shot, player);
+                const float recordedUntil = s.active || s.following ? static_cast<float>(s.seconds) : FLT_MAX;
+                const auto flight = style->kind == ChampionAssets::ShotKind::Flying ? ShotFlight::Find({.streams = s.streams, .index = shot.index, .ballistics = style->ballistics, .recordedUntil = recordedUntil}) : nullptr;
+                if (!flight) {
+                    if (style->kind != ChampionAssets::ShotKind::None) found.known = false;
+                    return;
+                }
+                MapHit hit{shot.at};
+                hit.seed = static_cast<std::uint32_t>(shot.index) * 2654435761u;
+                const Position& launch = flight->legs.front().from;
+                Stopped(std::move(hit), *flight, *style, launch, launch);
+            }
+
+            // `hit` is at the moment the projectile was fired.
+            void Stopped(MapHit hit, const ShotFlight::Flight& flight, const ChampionAssets::ShotStyle& flown, const Position& launch, const Position& eyes) {
+                const auto& effects = flown.effects;
+                if (!LeavesMarks(effects) || flight.end == ShotFlight::End::Range || flight.end == ShotFlight::End::Placed) return;
+                const bool setOff = flight.detonated && flown.ballistics.setOffBySlot;
+                if (flight.detonated && !setOff && !effects->Of(Effects::Role::Detonated).empty()) return;
+
+                const float gone = GoneAfter(flight, flown.ballistics);
+                const ShotFlight::Leg* const touched = flown.grenade ? LastTouched(flight, gone) : nullptr;
+                if (!touched && flight.end != ShotFlight::End::World) return;
+                constexpr float JustBefore = 0.001f;
+                const Position way = WayInFlight(flight, touched ? touched->start - JustBefore : gone, launch);
+                auto surface = SurfaceNear(touched ? touched->from : flight.stop, way);
+                if (surface && touched) surface->at = flight.stop;
+
+                hit.at += gone;
+                hit.effects = hit.ownEffects = effects;
+                if (setOff) hit.role = Effects::Role::Detonated;
+                if (!effects->Of(Effects::Role::TalentBurst).empty()) {
+                    if (!ChampionAssets::ReadAbilityEffects(look)) found.known = false;
+                    if (TookTalent(s, player, shooter, &ChampionAssets::AbilityEffects::burstTalent)) hit.role = Effects::Role::TalentBurst;
+                }
+                Add(std::move(hit), surface, way, eyes);
             }
         };
 
@@ -2193,6 +2333,8 @@ namespace MatchLedger::Ui::Detail {
                 finder.Flying(shot, index, *style);
             }
         }
+        for (const ServerShot& shot : Window(ServerShotsOf(s), static_cast<float>(from), static_cast<float>(to)))
+            if (shot.owner == slot && shot.at >= from && shot.at < to) finder.Spawned(shot);
         return std::move(finder.found);
     }
 
@@ -2916,7 +3058,7 @@ namespace MatchLedger::Ui::Detail {
             std::uint64_t session = 0;
             std::array<std::size_t, StreamPlayers> shots{}, emotes{}, loadouts{}, points{}, effects{};
             std::array<std::array<std::size_t, AbilityEquipSlots.size()>, StreamPlayers> abilities{};
-            std::size_t deployables = 0, pieces = 0;
+            std::size_t deployables = 0, pieces = 0, serverShots = 0;
             std::vector<ChampionAssets::AbilityShots> devices, abilityShots;
             std::vector<int> weapons, loadoutDevices, statuses;
             std::vector<ChampionAssets::WornPiece> placed, pets;
@@ -3044,7 +3186,13 @@ namespace MatchLedger::Ui::Detail {
         constexpr auto InTurn = GameFiles::Priority::Normal;
         Effects::Request(abilityEffects, InTurn);
         // An ability's shot shows for a few seconds at most, as Evie's ice storm, too short to wait for an idle tool to read it.
-        if (models) ChampionAssets::RequestAbilityShotStyles(state.abilityShots, InTurn);
+        if (models) {
+            ChampionAssets::RequestAbilityShotStyles(state.abilityShots, InTurn);
+            for (const auto spawned = ServerShotsOf(s); state.serverShots < spawned.size(); ++state.serverShots) {
+                const ServerShot& shot = spawned[state.serverShots];
+                if (const Player* owner = PlayerById(s, ids[shot.owner])) StyleOf(shot, *owner);
+            }
+        }
         ChampionAssets::RequestDeployables(placed);
         ChampionAssets::RequestPets(state.pets);
         for (const auto& deployable : placed) {

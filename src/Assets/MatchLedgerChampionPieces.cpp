@@ -512,19 +512,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
-    namespace {
-        // The rows of a table, within others' or not, that hold this value in a field.
-        std::vector<Json> RowsWith(const Call& call, const char* table, const char* field, int value) {
-            std::vector<Json> rows;
-            const auto uses = call("mcts.usages", {{"field", field}, {"value", value}});
-            for (const auto& use : uses.error.empty() ? uses.result.value("usages", Json::array()) : Json::array()) {
-                const Json path = use.value("path", Json::array());
-                if (path.empty() || !path.back().is_array() || path.back().empty() || path.back()[0] != table) continue;
-                rows.push_back(Ask(call, "mcts.rowFull", {{"path", path}}));
-            }
-            return rows;
+    std::vector<Json> RowsWith(const Call& call, const char* table, const char* field, int value) {
+        std::vector<Json> rows;
+        const auto uses = call("mcts.usages", {{"field", field}, {"value", value}});
+        for (const auto& use : uses.error.empty() ? uses.result.value("usages", Json::array()) : Json::array()) {
+            const Json path = use.value("path", Json::array());
+            if (path.empty() || !path.back().is_array() || path.back().empty() || path.back()[0] != table) continue;
+            rows.push_back(Ask(call, "mcts.rowFull", {{"path", path}}));
         }
-    } // namespace
+        return rows;
+    }
 
     // A shield the game bases on the pawn that made it: its class collides as a shield, and either is a blocker that moves
     // (m_bMovableProjBlocker: Fernando's, Khan's, Vivian's), or a fire mode that makes it puts it at its owner's own place,
