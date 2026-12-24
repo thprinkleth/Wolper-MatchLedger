@@ -770,11 +770,13 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::vector<DeviceView::LockRule> LockRulesOf(std::span<const std::string> chain) {
             using Until = DeviceView::LockRule::Until;
             constexpr int Weapon = DeviceView::WeaponKind, Movement = DeviceView::Movement;
-            constexpr int RuckusEmitter = 11434, RuckusRepulsor = 15170, FernandoShield = 11059, TorvaldProtection = 15793, TorvaldRecharge = 15794, MakoaShield = 14844, MakoaSpin = 14191, DrogozThrust = 13328, ShaLinPlanted = 14988, LillithSwarm = 30612, IoHeal = 24293;
+            constexpr int RuckusEmitter = 11434, RuckusRepulsor = 15170, FernandoShield = 11059, TorvaldProtection = 15793, TorvaldRecharge = 15794, MakoaShield = 14844, MakoaSpin = 14191, DrogozThrust = 13328, ShaLinPlanted = 14988, LillithSwarm = 30612, IoHeal = 24293, VoraAbilityQ = 25532, SevenAbilityQ = 27787;
             static constexpr auto Rules = std::to_array<ClassLock>({
                 {"healingtotem", {0, 0, Until::Never}},
                 {"midnight", {0, 0, Until::Never}},
                 {"nyxq", {0, 0, Until::Never}},
+                {"nyxmovement", {0, 0, Until::Never}},
+                {"passiveaura", {0, 0, Until::Never}},
                 {"stim", {0, 0, Until::Never}},
                 {"vampiremovement", {0, 0, Until::Never}},
                 {"yagoaciddeploy", {0, 0, Until::Never}},
@@ -833,8 +835,11 @@ namespace MatchLedger::ChampionAssets::Detail {
                 {"shieldfernando", {0, 0, Until::Fired, 0.5f}},
                 {"advance", {0, Weapon, Until::Never}},
                 {"advance", {RuckusEmitter, 0, Until::Never}},
-                {"hexafire", {RuckusEmitter, 0, Until::Never}},
-                {"hexafire", {RuckusRepulsor, 0, Until::Never}},
+                {"latch", {0, Weapon, Until::Never}},
+                {"latch", {VoraAbilityQ, 0, Until::Never}},
+                {"latch", {SevenAbilityQ, 0, Until::Never}},
+                {"hexafire", {RuckusEmitter, 0, Until::Fired}},
+                {"hexafire", {RuckusRepulsor, 0, Until::Fired}},
                 {"shellshield", {MakoaSpin, 0, Until::Fired}},
                 {"turtlepower", {MakoaShield, 0, Until::Stopped}},
                 {"turtlepower", {0, 0, Until::Fired}},
@@ -859,6 +864,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 {"weaponswap", {0, 0, Until::Fired}},
                 {"demonteleport", {0, 0, Until::Fired}},
                 {"wardersfield", {0, 0, Until::Fired, 0.3f}},
+                {"stealth", {0, 0, Until::Fired, 0.5f}},
+                {"illusoryrift", {0, 0, Until::Fired, 1.6f}},
                 {"imanif", {0, 0, Until::Fired, 0.5f}},
                 {"ridermovement", {0, 0, Until::Fired, 0.5f}},
                 {"geometrybarriertank", {0, 0, Until::Fired, 0.7f}},

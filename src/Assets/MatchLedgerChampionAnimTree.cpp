@@ -1447,7 +1447,10 @@ namespace MatchLedger::ChampionAssets::Detail {
             const float held = 1 + (boneScale - 1) * NumberIn(Field(control.properties, "controlstrength"), 1);
             ControlJoint entry{joint, held, boneScale};
             if (FlagIn(Field(control.properties, "bsetstrengthfromanimnode"), false) && boneScale != 1) {
-                entry.nodeScale = FlagIn(Field(control.properties, "binvertstrengthfromanimnode"), false) ? 1.0f : boneScale;
+                const bool inverted = FlagIn(Field(control.properties, "binvertstrengthfromanimnode"), false);
+                // Nodes that don't play give no strength, whatever the control was saved with.
+                if (!inverted) entry.scale = 1;
+                entry.nodeScale = inverted ? 1.0f : boneScale;
                 entry.nodeNames = file.NamesIn(Field(control.properties, "strengthanimnodenamelist"));
             }
             joints[name].push_back(std::move(entry));
@@ -2757,7 +2760,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const std::string_view only = is("paladinscharacter") ? "idle" : is("blendbyposture") ? "default" : is("togglewithtransition") ? "inactive" : is("blendbyspeed") ? "child1" : "";
         const auto joints = is("blendperbone") ? file.NamesIn(Field(node->properties, "branchstartbonename")) : std::vector<std::string>{};
         for (const auto& child : ChildrenOf(file, node)) {
-            if (!child.name.starts_with(only) || child.name == "inactivetoactive" || child.name == "additive anim input") continue;
+            if (!child.name.starts_with(only) || child.name == "inactivetoactive" || child.name == "turntransition" || child.name == "additive anim input") continue;
             const auto* played = file.At(child.index);
             if (child.name != "target" || joints.empty() || !isClip(played) || !FlagIn(Field(played->properties, "blooping"), false)) {
                 CollectPartLoops(file, child.index, seen, usual, loops);

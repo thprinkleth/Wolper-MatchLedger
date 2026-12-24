@@ -1702,7 +1702,7 @@ namespace MatchLedger::FightPose {
             // no higher than what the shots of that second found may be from before them.
             constexpr float CountLate = 1;
             if (const auto* counted = LastAt(doings.states, clock); counted && counted->at > since) {
-                int old = 0;
+                int old = reload ? found : 0;
                 for (const FlashRecord& each : Window(doings.flash, counted->at - CountLate, since))
                     if (OfWeapon(each, doings) && Is(each, EventCode::Start)) old = (std::max)(old, static_cast<int>(each.packed >> 24));
                 // One between what a shot found and what it should have left is from after it: that one took less.

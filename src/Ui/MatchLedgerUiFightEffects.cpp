@@ -1562,7 +1562,11 @@ namespace MatchLedger::Ui::Detail {
             const bool fresh = !kept.model || (kept.awaited && ChampionAssets::ReadEmote(look, kept.awaited));
             if (fresh || step < kept.last || step > kept.last + StartsEarlier) {
                 const auto from = step - static_cast<long long>(std::ceil(reach() / Step));
-                if (fresh || from < kept.first || from > kept.last) kept = {model, from - StartsEarlier, from - StartsEarlier, clipsAt(momentOf(from - StartsEarlier)), {}};
+                if (fresh || from < kept.first || from > kept.last) {
+                    // A clock that goes back a little soon does so again.
+                    const long long first = step < kept.last && kept.last - step < StartsEarlier ? from - StartsEarlier : from;
+                    kept = {model, first, first, clipsAt(momentOf(first)), {}};
+                }
             }
             while (kept.last < step) {
                 BodyClips next = clipsAt(momentOf(++kept.last));
@@ -1576,8 +1580,9 @@ namespace MatchLedger::Ui::Detail {
             while (!kept.starts.empty() && kept.starts.front().at < momentOf(kept.first))
                 kept.starts.pop_front();
 
+            // No older than a jump to this moment would find.
             for (const ClipStart& start : kept.starts)
-                if (start.at <= clock) place(start);
+                if (start.at <= clock && start.at > momentOf(step) - EffectsPlayOutWithin) place(start);
             // From the last step to the picture's own moment.
             std::vector<ClipStart> latest;
             if (kept.last == step) add(kept.clips, now, step + 1, clock, clock - momentOf(step), latest);

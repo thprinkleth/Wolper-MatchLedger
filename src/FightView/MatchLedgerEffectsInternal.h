@@ -117,6 +117,10 @@ namespace MatchLedger::Effects::Detail {
         std::shared_ptr<const EffectLook::Fetched> startup;
     };
 
+    // Newest first, so the oldest of a long-lived emitter go. The game's own room for an emitter's vertices
+    // (MaxParticleVertexMemory) ends a little above.
+    inline constexpr int MostPerEmitter = 480;
+
     // The most seconds an emitter's modules give a particle to live, 0 where it never dies.
     inline float MostLifetime(const Emitter& emitter) {
         float life = 0;

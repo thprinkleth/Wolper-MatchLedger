@@ -245,7 +245,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto add = [&](float at) {
                     if (at > from && at <= acting_) changes.push_back(at);
                 };
-                constexpr float LongestLockPast = 1;
+                constexpr float LongestLockPast = 1.6f; // Of a rule: Ying's ultimate's.
                 for (const FlashRecord& event : Window(events_, from - LongestLockPast, acting_)) {
                     const std::size_t square = SquareOf(event);
                     if (event.player != doings_.slot || square >= Equips.size() || !(Is(event, EventCode::Start) || Fires(event) || Stops(event))) continue;

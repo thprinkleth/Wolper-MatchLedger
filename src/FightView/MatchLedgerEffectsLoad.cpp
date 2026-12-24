@@ -158,10 +158,15 @@ namespace MatchLedger::Effects::Detail {
         void LimitDrawn(Emitter& emitter, float most) {
             if (emitter.kind == Kind::Ribbon || emitter.kind == Kind::Beam) return;
             const auto highest = [](const Curve& curve, float otherwise) { return curve.Present() ? *std::max_element(curve.values.begin(), curve.values.end()) : otherwise; };
-            const float life = LongestLife(emitter);
-            float alive = highest(emitter.rate, 0) * highest(emitter.rateScale, 1) * (emitter.loops == 1 ? (std::min)(life, emitter.duration) : life);
-            for (const Burst& burst : emitter.bursts)
-                alive += static_cast<float>(burst.count);
+            const float rate = highest(emitter.rate, 0) * highest(emitter.rateScale, 1);
+            float burst = 0;
+            for (const Burst& each : emitter.bursts)
+                burst += static_cast<float>(each.count);
+            float alive = (std::min)(rate * LongestLife(emitter) + burst, static_cast<float>(MostPerEmitter));
+            if (emitter.loops > 0) {
+                const float made = emitter.made.empty() ? rate * emitter.duration : emitter.made.back() + (emitter.duration - emitter.madeUntil) * emitter.madeAfter;
+                alive = (std::min)(alive, (made + burst) * static_cast<float>(emitter.loops));
+            }
             if (alive <= most) return;
             if (emitter.kind == Kind::Sprite && emitter.order != Emitter::Order::Born)
                 emitter.mostDrawn = static_cast<int>(most);

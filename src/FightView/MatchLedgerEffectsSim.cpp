@@ -21,6 +21,7 @@ namespace MatchLedger::Effects {
         using Detail::LivesUntilStopped;
         using Detail::LongestLife;
         using Detail::MostBeams;
+        using Detail::MostPerEmitter;
         using Detail::Never;
         using Detail::OneOffSpawning;
         using Detail::Raises;
@@ -34,9 +35,6 @@ namespace MatchLedger::Effects {
         using Detail::operator-;
         using Detail::operator*;
 
-        // Newest first, so the oldest of a long-lived emitter go. The game's own room for an emitter's vertices
-        // (MaxParticleVertexMemory) ends a little above.
-        constexpr int MostPerEmitter = 480;
         constexpr std::uint32_t CountedBits = 0xffff; // Of a particle's index: those that count a loop's or a rate's.
         // How far short of a whole number a sum of particles may fall and still have made the next.
         constexpr double Rounding = 1e-4;

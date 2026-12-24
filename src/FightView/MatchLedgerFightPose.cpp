@@ -1634,8 +1634,8 @@ namespace MatchLedger::FightPose {
             const Stance& stance = StanceAt(model.moves, last);
             const double landsAt = fall.LandsAt();
             const double heldFrom = fall.death == Death::Covered ? landsAt : fall.death == Death::Executed ? fall.killedAt : DBL_MAX;
-            // In their last pose, which a polymorph has none of.
-            if (time >= heldFrom) time = Polymorphed(last) ? heldFrom : std::nextafter(static_cast<float>(heldFrom), 0.0f);
+            // In their last pose, or as a polymorph has none of those in the first after it.
+            if (time >= heldFrom) time = std::nextafter(static_cast<float>(heldFrom), Polymorphed(last) ? FLT_MAX : 0.0f);
             if (time >= landsAt && stance.death >= 0) {
                 const Clips& clips = *model.clips;
                 Pose pose;
@@ -1687,6 +1687,11 @@ namespace MatchLedger::FightPose {
         pose.bodyParts = moves.bodyParts;
         pose.going[ChampionModel::BodyWay::Standing] = 1;
         pose.swappedWeapon = &stance == &moves.swapped;
+        // What the tree's controls do to the joints, over whatever clips show.
+        const auto addControls = [&] {
+            AddMovingParts(pose, clips, moves.parts, doings, acting.clock);
+            ResizeJoints(pose, moves.scales);
+        };
         // A posture that holds the whole body in one clip plays it from its start, as its node's child becomes the one in
         // use, and takes over from how they stood in the time the node blends to that child.
         const int held = PostureClip(stance, RecordedPosture(*now));
@@ -1698,6 +1703,7 @@ namespace MatchLedger::FightPose {
         if (heldShare >= 1) {
             AddLooped(pose, clips, held, heldSince);
             AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
+            addControls();
             return {pose, yaw};
         }
 
@@ -1706,6 +1712,7 @@ namespace MatchLedger::FightPose {
         if (const int leftHeld = left ? PostureClip(stance, RecordedPosture(*left)) : -1; leftHeld >= 0) {
             AddLooped(pose, clips, leftHeld, clock - points[PostureFirst(points, heldFirst - 1)].at);
             AddLooped(pose, clips, held, heldSince, heldShare);
+            addControls();
             return {pose, yaw};
         }
 
@@ -1802,11 +1809,13 @@ namespace MatchLedger::FightPose {
         }
         if (flight.on) {
             AddSoar(pose, clips, moves.soar, flight, motion, clock, pitch, flying);
+            addControls();
             return intoPosture({pose, yaw});
         }
         if (moves.soar.outro >= 0) AddSoarOutro(pose, clips, moves.soar.outro, flight.ended);
         if (moves.emote >= 0 && dance) {
             AddLooped(pose, clips, moves.emote, acting.clock - dance->start);
+            addControls();
             return intoPosture({pose, yaw});
         }
 
@@ -1817,8 +1826,7 @@ namespace MatchLedger::FightPose {
         AddDevicePlays(pose, plays, clips, moves, stance, toggle, ability, doings, points, acting, {clock, index}, motion);
         AddAim(pose, clips, moves, stance, pitch);
         AddRoll(pose, clips, moves.roll, TravelledAt(track, index, clock));
-        AddMovingParts(pose, clips, moves.parts, doings, acting.clock);
-        ResizeJoints(pose, moves.scales);
+        addControls();
         if (moves.facesMovement) return intoPosture({pose, yaw + motion.direction * RunShare(motion.speed)});
         // Turned in place, the legs lag behind the look and the upper body turns back to it (the tree's rotator turns the
         // root by the node's share of the tree, and its aim offsets aim from there).
