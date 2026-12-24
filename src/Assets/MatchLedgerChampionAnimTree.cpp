@@ -1347,9 +1347,23 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
-    // Visits the tree's skeletal controls, each with the name of the joint it moves.
+    // The first of the controls a gate lets through (TgSkelCon_SkinGate, TgSkelCon_MountType), -1 for none.
+    int ControlBehind(PackageFile& file, const PackageFile::Object& gate, const Outfit& worn) {
+        std::vector<std::pair<int, int>> children; // The control and its skin.
+        file.ForEachStruct(Field(gate.properties, "childcontrols"), [&](const Members& child) { children.emplace_back(ExportIn(Field(child, "skelcontrol")), IntegerIn(Field(child, "nskinid"), 0)); });
+        if (gate.className == "tgskelcon_mounttype") {
+            const auto kind = static_cast<std::size_t>(worn.mount);
+            return kind < children.size() ? children[kind].first : -1;
+        }
+        for (const int skin : {worn.weaponSkin, worn.skin, worn.mountSkin})
+            for (const auto& [control, wornWith] : children)
+                if (skin && wornWith == skin) return control;
+        return ExportIn(Field(file.MembersOf(Field(gate.properties, "defaultchild")), "skelcontrol"));
+    }
+
+    // Visits the tree's skeletal controls that act on whoever wears that, each with the name of the joint it moves.
     template<typename Visit>
-    void ForEachControl(PackageFile& file, const Found& tree, const Visit& visit) {
+    void ForEachControl(PackageFile& file, const Found& tree, const Outfit& worn, const Visit& visit) {
         constexpr int LongestChain = 8;
         const auto* treeObject = file.At(tree.index);
         if (!treeObject) return;
@@ -1359,14 +1373,18 @@ namespace MatchLedger::ChampionAssets::Detail {
             for (int step = 0; step < LongestChain && index >= 0; ++step) {
                 const auto* control = file.At(index);
                 if (!control) return;
+                if (control->className == "tgskelcon_skingate" || control->className == "tgskelcon_mounttype") {
+                    index = ControlBehind(file, *control, worn);
+                    continue;
+                }
                 visit(joint, *control);
                 index = ExportIn(Field(control->properties, "nextcontrol"));
             }
         });
     }
 
-    // A skeletal control's joint and the scale it holds that joint at when no clip says otherwise, 1 unless the
-    // control's own BoneScale says less, as for Vivian's ward until it is thrown.
+    // A skeletal control's joint and the scale it holds that joint at when no clip says otherwise, by the control's own
+    // BoneScale: nothing for Vivian's ward until it is thrown.
     struct ControlJoint {
         std::string joint;
         float scale = 1;
@@ -1376,16 +1394,16 @@ namespace MatchLedger::ChampionAssets::Detail {
     };
 
     // The tree's skeletal controls, each by name. Several joints can share one control name, as Ruckus's four ultimate guns do.
-    std::map<std::string, std::vector<ControlJoint>> ReadControlJoints(PackageFile& file, const Found& tree) {
+    std::map<std::string, std::vector<ControlJoint>> ReadControlJoints(PackageFile& file, const Found& tree, const Outfit& worn) {
         std::map<std::string, std::vector<ControlJoint>> joints;
-        ForEachControl(file, tree, [&](const std::string& joint, const PackageFile::Object& control) {
+        ForEachControl(file, tree, worn, [&](const std::string& joint, const PackageFile::Object& control) {
             const std::string name = file.NameIn(Field(control.properties, "controlname"));
             if (joint.empty() || name.empty()) return;
             // A control at no strength leaves its joint alone.
             const float boneScale = NumberIn(Field(control.properties, "bonescale"), 1);
             const float held = 1 + (boneScale - 1) * NumberIn(Field(control.properties, "controlstrength"), 1);
             ControlJoint entry{joint, held, boneScale};
-            if (FlagIn(Field(control.properties, "bsetstrengthfromanimnode"), false) && boneScale < 0.5f) {
+            if (FlagIn(Field(control.properties, "bsetstrengthfromanimnode"), false) && boneScale != 1) {
                 entry.nodeScale = FlagIn(Field(control.properties, "binvertstrengthfromanimnode"), false) ? 1.0f : boneScale;
                 entry.nodeNames = file.NamesIn(Field(control.properties, "strengthanimnodenamelist"));
             }
@@ -1462,7 +1480,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             const auto tree = FindResource(call, treeResource, "AnimTree");
             if (!tree) return 1;
             PackageFile file(tree->package);
-            for (const auto& [name, controls] : ReadControlJoints(file, *tree))
+            for (const auto& [name, controls] : ReadControlJoints(file, *tree, {}))
                 for (const auto& control : controls)
                     if (control.scale > 0 && control.scale != 1) return control.scale;
         } catch (const std::exception&) {
@@ -1634,7 +1652,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (!tree) return turn;
         try {
             PackageFile& file = FileOf(files, tree->package);
-            ForEachControl(file, *tree, [&](const std::string&, const PackageFile::Object& control) {
+            ForEachControl(file, *tree, {}, [&](const std::string&, const PackageFile::Object& control) {
                 const auto& properties = control.properties;
                 // One that applies no rotation keeps the body from turning instead.
                 if (!turn.clips.empty() || control.className != "tgskelcon_rotatetovelocity" || !FlagIn(Field(properties, "bapplyrotation"), true)) return;
@@ -1657,15 +1675,15 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // Clips that scale joints through those controls, from bone-scale metadata on the set's sequences. Nothing found leaves
     // every joint as the clips put it.
-    std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree) {
+    std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree, const Outfit& worn) {
         std::vector<ChampionMoves::ScaleNames> scales;
         try {
-            const auto joints = tree ? ReadControlJoints(FileOf(files, tree->package), *tree) : std::map<std::string, std::vector<ControlJoint>>{};
-            // With no clip, a joint the tree holds hidden, and the clips under any node whose weight drives a control.
+            const auto joints = tree ? ReadControlJoints(FileOf(files, tree->package), *tree, worn) : std::map<std::string, std::vector<ControlJoint>>{};
+            // With no clip, a joint the tree holds at a size of its own, and the clips under any node whose weight drives a control.
             std::set<std::string> wantedNodes;
             for (const auto& [name, controls] : joints) {
                 for (const auto& control : controls) {
-                    if (control.scale < 0.5f) scales.push_back({{}, control.joint, {{0.0f, control.scale}}});
+                    if (control.scale != 1) scales.push_back({{}, control.joint, {{0.0f, control.scale}}});
                     wantedNodes.insert(control.nodeNames.begin(), control.nodeNames.end());
                 }
             }
@@ -1715,16 +1733,16 @@ namespace MatchLedger::ChampionAssets::Detail {
     }
 
     // The clips of the branch a champion's tree plays on a mount, each with the names of all nodes it plays under.
-    std::map<std::string, std::set<std::string>> ReadRidingClips(PackageFile& file, const Found& tree, MountKind kind, int mountSkin) {
+    std::map<std::string, std::set<std::string>> ReadRidingClips(PackageFile& file, const Found& tree, const Outfit& worn) {
         constexpr int Deepest = 16;
         const auto childInUse = [&](const PackageFile::Object& node, const std::vector<TreeChild>& children) -> int {
             if (node.className == "tganimblendbymounttype") {
-                const std::string_view name = kind == MountKind::Horse ? "horse" : kind == MountKind::Cat ? "cat" : "vehicle";
+                const std::string_view name = worn.mount == MountKind::Horse ? "horse" : worn.mount == MountKind::Cat ? "cat" : "vehicle";
                 return static_cast<int>(std::find_if(children.begin(), children.end(), [name](const TreeChild& child) { return child.name == name; }) - children.begin());
             }
             int inUse = 0;
             file.ForEachStruct(Field(node.properties, "m_skinmap"), [&](const Members& entry) {
-                if (IntegerIn(Field(entry, "nmountskinid"), 0) == mountSkin) inUse = IntegerIn(Field(entry, "nchildindex"), 0);
+                if (IntegerIn(Field(entry, "nmountskinid"), 0) == worn.mountSkin) inUse = IntegerIn(Field(entry, "nchildindex"), 0);
             });
             return inUse;
         };
@@ -1758,12 +1776,12 @@ namespace MatchLedger::ChampionAssets::Detail {
     }
 
     // The branches for the kinds of mounts name their clips alike, so what a node hides goes by the branch in use here.
-    std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, MountKind kind, int mountSkin) {
-        auto scales = ReadClipScales(files, set, tree);
+    std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, const Outfit& worn) {
+        auto scales = ReadClipScales(files, set, tree, worn);
         try {
             PackageFile& file = FileOf(files, tree.package);
-            const auto clips = ReadRidingClips(file, tree, kind, mountSkin);
-            for (const auto& [name, controls] : ReadControlJoints(file, tree))
+            const auto clips = ReadRidingClips(file, tree, worn);
+            for (const auto& [name, controls] : ReadControlJoints(file, tree, worn))
                 for (const auto& control : controls)
                     for (const auto& [clip, nodes] : clips)
                         if (std::any_of(control.nodeNames.begin(), control.nodeNames.end(), [&nodes](const std::string& node) { return nodes.contains(node); })) scales.push_back({clip, control.joint, {{0.0f, control.nodeScale}}});
@@ -2439,7 +2457,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     ChampionMoves::RollNames ReadRoll(PackageFile& file, const Found& tree) {
         ChampionMoves::RollNames roll;
         std::vector<std::string> nodeNames;
-        ForEachControl(file, tree, [&](const std::string& joint, const PackageFile::Object& control) {
+        ForEachControl(file, tree, {}, [&](const std::string& joint, const PackageFile::Object& control) {
             if (!roll.joint.empty() || control.className != "tgskelcon_yagorathspinner") return;
             roll.joint = joint;
             roll.axis = VectorIn(Field(control.properties, "m_vaxis"));
@@ -2506,11 +2524,11 @@ namespace MatchLedger::ChampionAssets::Detail {
     // all along, and Raum's and Ruckus's barrels while their weapon fires. A plain one standing still is kept, with its name,
     // for a weapon form that spins it as it fires. Others, which abilities switch on or whose strength their nodes set
     // (Jenos's rings, Torvald's stones), stay still.
-    std::vector<ChampionMoves::SpinnerNames> ReadSpinners(PackageFile& file, const Found& tree) {
+    std::vector<ChampionMoves::SpinnerNames> ReadSpinners(PackageFile& file, const Found& tree, const Outfit& worn) {
         // TgSkelCon_Spinner's own default.
         constexpr float ClassDegreesPerSecond = 180;
         std::vector<ChampionMoves::SpinnerNames> spinners;
-        ForEachControl(file, tree, [&](const std::string& joint, const PackageFile::Object& control) {
+        ForEachControl(file, tree, worn, [&](const std::string& joint, const PackageFile::Object& control) {
             const auto& properties = control.properties;
             const bool barrels = control.className == "tgskelcon_raumspinner" || control.className == "tgskelcon_ruckusspinner";
             const bool plain = control.className == "tgskelcon_spinner";
@@ -2569,7 +2587,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         };
 
         std::vector<ChampionMoves::HitReactionNames> reactions;
-        ForEachControl(file, tree, [&](const std::string& joint, const PackageFile::Object& control) {
+        ForEachControl(file, tree, {}, [&](const std::string& joint, const PackageFile::Object& control) {
             if (control.className != "tgskelcon_hitreaction") return;
             ChampionMoves::HitReactionNames reaction{joint};
             for (std::size_t side = 0; side < Sides.size(); ++side) {
@@ -2582,7 +2600,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     }
 
     // A tree that can't be read leaves every slot empty, which only leaves the abilities without clips.
-    ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands) {
+    ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands, const Outfit& worn) {
         ChampionMoves::TreeSlots slots;
         try {
             if (!found) return slots;
@@ -2783,7 +2801,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     for (const auto& child : reader.Children(index))
                         if (child.name == "introduction" && child.index >= 0 && slots.introduction.empty()) slots.introduction = reader.FirstClip(child.index).first;
                 slots.roll = ReadRoll(file, *found);
-                slots.spinners = ReadSpinners(file, *found);
+                slots.spinners = ReadSpinners(file, *found, worn);
                 slots.turn = ReadTurnInPlace(file, *found, reader);
                 slots.calm.turn = ReadCalmTurn(file, *found, reader);
                 ReadBodyPlays(file, *found, slots);

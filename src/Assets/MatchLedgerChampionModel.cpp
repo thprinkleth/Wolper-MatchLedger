@@ -696,6 +696,12 @@ namespace MatchLedger::ChampionModel {
             }
         }
 
+        void Resize(__m128* rows, float size) {
+            const __m128 by = _mm_setr_ps(size, size, size, 1);
+            for (int row = 0; row < 3; ++row)
+                rows[row] = _mm_mul_ps(rows[row], by);
+        }
+
         // Between where two joints' matrices put them.
         float DistanceSquared(const __m128* a, const __m128* b) {
             float sum = 0;
@@ -1097,6 +1103,8 @@ namespace MatchLedger::ChampionModel {
             } else {
                 Multiply(world[parent], rows, world[joint]);
             }
+            for (int each = 0; each < pose.sizeCount; ++each)
+                if (pose.sizes[each].joint == joint) Resize(world[joint], pose.sizes[each].size);
         }
 
         // The weapon's own export posed by the same clips, those layers that reach where its joints hang.
@@ -1149,15 +1157,17 @@ namespace MatchLedger::ChampionModel {
             }
 
             int collapseTo = entry.form != WeaponForm::Any && entry.form != shown ? entry.collapsesTo : index >= clips.bodyEntries ? thrownFrom(entry.joint) : -1;
-            for (int hide = 0; hide < pose.hiddenCount && collapseTo < 0; ++hide)
-                if (const int joint = pose.hidden[hide]; joint >= 0 && joint < jointCount && joint <= entry.joint && entry.joint < clips.ends[joint]) collapseTo = joint;
+            const bool byOwnExport = ownPosed && index >= clips.bodyEntries && entry.own >= 0;
+            // A joint of the weapon's own export doesn't take the size of the ones it hangs from here, only whether they show.
+            for (int each = 0; each < pose.sizeCount && byOwnExport && collapseTo < 0; ++each)
+                if (const auto& [joint, size] = pose.sizes[each]; size < 0.5f && joint >= 0 && joint < jointCount && joint <= entry.joint && entry.joint < clips.ends[joint]) collapseTo = joint;
             if (collapseTo >= 0) {
                 // To one point, as the game scales the weapon not in use down to nothing.
                 for (int row = 0; row < 3; ++row)
                     result[row] = _mm_and_ps(world[collapseTo][row], lastColumn);
             } else {
                 const __m128 inverseBind[3] = {_mm_load_ps(entry.inverseBind.rows[0]), _mm_load_ps(entry.inverseBind.rows[1]), _mm_load_ps(entry.inverseBind.rows[2])};
-                if (ownPosed && index >= clips.bodyEntries && entry.own >= 0) {
+                if (byOwnExport) {
                     // The weapon's own joint, brought from where its export has the anchor to where these clips have it.
                     __m128 inverse[3], placement[3], placed[3];
                     Invert(ownWorld[entry.anchorOwn], inverse);
@@ -1207,11 +1217,22 @@ namespace MatchLedger::ChampionModel {
             chain[length++] = at;
         __m128 world[3], rows[3], next[3];
         RowsOf(local[chain[length - 1]].rotation, local[chain[length - 1]].translation, world);
-        for (int step = length - 2; step >= 0; --step) {
-            RowsOf(local[chain[step]].rotation, local[chain[step]].translation, rows);
-            Multiply(world, rows, next);
-            std::copy(next, next + 3, world);
+        // Where a hidden joint would be still counts, as the eyes of a body hidden behind its scope.
+        constexpr float Shown = 0.5f;
+        float size = 1;
+        for (int step = length - 1; step >= 0; --step) {
+            if (step < length - 1) {
+                RowsOf(local[chain[step]].rotation, local[chain[step]].translation, rows);
+                Multiply(world, rows, next);
+                std::copy(next, next + 3, world);
+            }
+            for (int each = 0; each < pose.sizeCount; ++each)
+                if (const auto& own = pose.sizes[each]; own.joint == chain[step] && own.size >= Shown) {
+                    Resize(world, own.size);
+                    size *= own.size;
+                }
         }
+        if (size != 1) Resize(world, 1 / size);
 
         JointRows placed;
         for (int index = 0; index < 3; ++index)

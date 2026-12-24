@@ -620,7 +620,7 @@ namespace MatchLedger::ChampionMoves {
     };
 
     // A control of a first-person tree that throws a joint about with all that hangs from it (TgSkelCon_HitReaction).
-    template <typename Joint>
+    template<typename Joint>
     struct HitReactionOf {
         Joint joint{};
         std::array<HitWavesRange, static_cast<std::size_t>(HitFrom::Count)> from{}; // By the side a hit comes from.
@@ -893,7 +893,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<std::pair<float, float>> keys;
     };
 
-    // A clip of -1 is the scale the tree holds the joint at while no clip keys it, kept only when that hides it.
+    // A clip of -1 is the scale the tree holds the joint at while no clip keys it, kept only when that isn't its own size.
     struct ScaleKeys {
         int clip = -1, joint = -1;
         std::vector<std::pair<float, float>> keys; // In order of their time.
@@ -905,7 +905,7 @@ namespace MatchLedger::ChampionMoves {
         int posture = 0;
         Stance stance;
         int intro = -1, outro = -1;
-        int moving = -1; // First person: what moving plays instead of the idle.
+        int moving = -1;        // First person: what moving plays instead of the idle.
         int idleAlternate = -1; // As PostureNames.
         float alternateReset = 0;
         float blend = 0;
@@ -963,7 +963,7 @@ namespace MatchLedger::ChampionMoves {
         Toggled toggled;
         SlotPlay support;
         std::vector<std::pair<float, int>> fireByCharge, supportByCharge; // As TreeSlots's.
-        std::vector<int> supportStances;                                 // As TreeSlots's.
+        std::vector<int> supportStances;                                  // As TreeSlots's.
         float supportStanceReset = 0;
         // The seconds a full charge of the held weapon and of the support device take (property 1757 over the rate, 1758),
         // 0 for one that isn't charged. The model's loader fills them in.
@@ -1102,7 +1102,7 @@ namespace MatchLedger::ChampionMoves {
         FallBlends fallBlends;           // As TreeSlots::fallBlends.
         HelplessBlend helplessBlend;     // As TreeSlots::helplessBlend.
         std::vector<HitReaction> hitReactions;
-        int glide = -1;                  // As TreeSlots::glide.
+        int glide = -1; // As TreeSlots::glide.
         float glideBlend = 0;
         std::vector<Drone> drones; // As TreeSlots::drones.
         // As TreeSlots::splits, with what the node plays as this struct has it for the hands'.

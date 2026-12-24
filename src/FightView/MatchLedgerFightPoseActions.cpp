@@ -1388,7 +1388,7 @@ namespace MatchLedger::FightPose {
                 pose.Add({clip, Looped(SecondsOf(clips, clip), time), 1, drone.joint});
                 if (clip == drone.inactive)
                     for (const int joint : drone.own)
-                        pose.Hide(joint);
+                        pose.Resize(joint, 0);
             }
         }
 

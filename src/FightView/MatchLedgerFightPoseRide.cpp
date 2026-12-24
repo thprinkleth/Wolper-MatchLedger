@@ -299,7 +299,7 @@ namespace MatchLedger::FightPose {
             riderPace.runTime = inStep(pace.runTime, moves.stance.run[0], riderMoves.stance.run[0]);
         }
         riding.rider = RidePose(riderClips, riderMoves, *ride, riderPace, falls, lean, clock);
-        HideScaled(riding.rider, riderClips, mount.riderScales);
+        ResizeJoints(riding.rider, mount.riderScales);
         return riding;
     }
 

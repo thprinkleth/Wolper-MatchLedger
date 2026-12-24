@@ -250,10 +250,17 @@ namespace MatchLedger::ChampionModel {
         bool swappedWeapon = false; // The second of two weapons in one mesh.
         // A weapon that falls from dead hands is still there, unlike one thrown at someone.
         bool dying = false;
-        // Joints scaled to nothing with all that hangs from them, as the game's skeletal controls hide a thrown blade.
-        static constexpr int MaxHidden = 12;
-        std::array<int, MaxHidden> hidden{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-        int hiddenCount = 0;
+        // Joints drawn at another size with all that hangs from them, as the game's skeletal controls scale a thrown blade to
+        // nothing and a head down under a helmet.
+        struct JointSize {
+            int joint = -1;
+            float size = 1;
+            bool operator==(const JointSize&) const = default;
+        };
+
+        static constexpr int MaxSizes = 16;
+        std::array<JointSize, MaxSizes> sizes{};
+        int sizeCount = 0;
         // Joints turned in their own frames on top of everything above, as skeletal controls of the game's trees roll the
         // wheel of Yagorath's travel form and spin Ruckus's barrels.
         struct JointTurn {
@@ -292,8 +299,8 @@ namespace MatchLedger::ChampionModel {
             if (led) faintest->beside = false;
         }
 
-        void Hide(int joint) {
-            if (hiddenCount < MaxHidden) hidden[hiddenCount++] = joint;
+        void Resize(int joint, float size) {
+            if (sizeCount < MaxSizes) sizes[sizeCount++] = {joint, size};
         }
 
         void Turn(int joint, const std::array<float, 4>& turn) {

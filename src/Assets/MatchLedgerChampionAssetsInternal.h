@@ -448,9 +448,17 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     DeployedClips ReadDeployedClips(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadLobbyClips(PackageFile& file, const Found& tree);
-    std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree);
+
+    // What a champion wears, by which the gates of a tree let its skeletal controls through.
+    struct Outfit {
+        int skin = 0, weaponSkin = 0;
+        int mountSkin = 0; // 0 on foot.
+        MountKind mount = MountKind::Horse;
+    };
+
+    std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree, const Outfit& worn);
     ChampionMoves::MovementTurnNames ReadMovementTurn(PackageFiles& files, const Found& set, const std::optional<Found>& tree);
-    std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, MountKind kind, int mountSkin);
+    std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, const Outfit& worn);
     std::vector<std::pair<std::string, CameraKick>> ReadCameraKicks(PackageFiles& files, const Found& set);
     std::vector<std::pair<std::string, CameraKick>> ReadTreeCameraKicks(PackageFiles& files, const Found& tree);
     std::vector<PostureCamera> ReadPostureCameras(PackageFiles& files, const Found& tree);
@@ -464,7 +472,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     };
 
     std::vector<ClipGroup> ReadClipGroups(PackageFiles& files, const Found& set, std::span<const std::string> clips);
-    ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands);
+    ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands, const Outfit& worn);
     void AssignDeviceSlots(const Call& call, ChampionMoves::TreeSlots& slots);
 
     // ---- Defined in MatchLedgerChampionBodyParts.cpp ----

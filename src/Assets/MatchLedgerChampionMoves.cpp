@@ -744,7 +744,7 @@ namespace MatchLedger::ChampionMoves {
         // A joint the tree holds hidden that an ability's intro brings out (or outro puts away) stays out through its hold and posture.
         std::vector<int> hiddenJoints;
         for (const auto& each : scales)
-            if (each.clip < 0 && std::find(hiddenJoints.begin(), hiddenJoints.end(), each.joint) == hiddenJoints.end()) hiddenJoints.push_back(each.joint);
+            if (each.clip < 0 && each.At(0) < 0.5f && std::find(hiddenJoints.begin(), hiddenJoints.end(), each.joint) == hiddenJoints.end()) hiddenJoints.push_back(each.joint);
         for (const int joint : hiddenJoints) {
             for (std::size_t slot = 0; slot < abilities.size(); ++slot) {
                 const AbilityClips& chain = abilities[slot];

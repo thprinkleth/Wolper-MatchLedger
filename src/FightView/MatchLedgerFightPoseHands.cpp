@@ -421,7 +421,7 @@ namespace MatchLedger::FightPose {
 
         if (stunShows) addStun();
         AddDrones(pose, clips, moves.drones, doings, doingsClock);
-        HideScaled(pose, clips, moves.scales);
+        ResizeJoints(pose, moves.scales);
         return pose;
     }
 

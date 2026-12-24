@@ -1288,32 +1288,32 @@ namespace MatchLedger::FightPose {
             }
         } // namespace
 
-        // What the clips showing hide through the tree's controls, read at the share of each clip played. A joint the tree
-        // holds hidden shows while a clip showing keys it in, and the newest layer has the last word.
-        void HideScaled(Pose& pose, const Clips& clips, const std::vector<ChampionMoves::ScaleKeys>& scales) {
-            constexpr float Showing = 0.5f, Hidden = 0.5f;
-            std::array<std::pair<int, bool>, Pose::MaxHidden * 2> decided{};
+        // The size the tree's controls draw joints at, read at the share of each clip played. A joint the tree holds hidden
+        // shows while a clip showing keys it in, and the newest layer has the last word.
+        void ResizeJoints(Pose& pose, const std::vector<ChampionMoves::ScaleKeys>& scales) {
+            constexpr float Showing = 0.5f;
+            std::array<Pose::JointSize, Pose::MaxSizes * 2> decided{};
             int count = 0;
-            const auto decide = [&](int joint, bool hidden) {
+            const auto decide = [&](int joint, float size) {
                 const auto end = decided.begin() + count;
-                const auto found = std::find_if(decided.begin(), end, [joint](const auto& each) { return each.first == joint; });
+                const auto found = std::find_if(decided.begin(), end, [joint](const auto& each) { return each.joint == joint; });
                 if (found != end) {
-                    found->second = hidden;
+                    found->size = size;
                 } else if (count < static_cast<int>(decided.size())) {
-                    decided[static_cast<std::size_t>(count++)] = {joint, hidden};
+                    decided[static_cast<std::size_t>(count++)] = {joint, size};
                 }
             };
 
             for (const auto& scale : scales)
-                if (scale.clip < 0) decide(scale.joint, true);
+                if (scale.clip < 0) decide(scale.joint, scale.At(0));
             for (int layer = 0; layer < pose.count; ++layer) {
                 const auto& each = pose.layers[static_cast<std::size_t>(layer)];
                 if (each.additiveTo >= 0 || ChampionModel::ShareAt(pose, layer) < Showing) continue;
                 for (const auto& scale : scales)
-                    if (scale.clip == each.clip) decide(scale.joint, scale.At(each.time) < Hidden);
+                    if (scale.clip == each.clip) decide(scale.joint, scale.At(each.time));
             }
             for (int each = 0; each < count; ++each)
-                if (decided[static_cast<std::size_t>(each)].second) pose.Hide(decided[static_cast<std::size_t>(each)].first);
+                if (const auto& [joint, size] = decided[static_cast<std::size_t>(each)]; size != 1) pose.Resize(joint, size);
         }
 
         std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength) {
@@ -1529,7 +1529,7 @@ namespace MatchLedger::FightPose {
                         pose.Add({emote.start, lead, 1 - Eased(lead, lead + IntoLoopSeconds, since)});
                     }
                 }
-                HideScaled(pose, clips, emote.scales);
+                ResizeJoints(pose, emote.scales);
                 return pose;
             }
         } // namespace
@@ -1562,7 +1562,7 @@ namespace MatchLedger::FightPose {
                 pose.swappedWeapon = &stance == &model.moves.swapped;
                 pose.dying = true;
                 pose.Add({stance.death, (std::min)(static_cast<float>(time - landsAt), LastFrame(SecondsOf(clips, stance.death)))});
-                HideScaled(pose, clips, model.moves.scales);
+                ResizeJoints(pose, model.moves.scales);
                 return {pose, yaw};
             }
 
@@ -1737,7 +1737,7 @@ namespace MatchLedger::FightPose {
         AddAim(pose, clips, moves, stance, pitch);
         AddRoll(pose, clips, moves.roll, TravelledAt(track, index, clock));
         AddSpinners(pose, moves.spinners, doings, acting.clock);
-        HideScaled(pose, clips, moves.scales);
+        ResizeJoints(pose, moves.scales);
         if (moves.facesMovement) return intoPosture({pose, yaw + motion.direction * RunShare(motion.speed)});
         // Turned in place, the legs lag behind the look and the upper body turns back to it (the tree's rotator turns the
         // root by the node's share of the tree, and its aim offsets aim from there).
@@ -1801,7 +1801,7 @@ namespace MatchLedger::FightPose {
             pose.Add({chain.start, std::clamp(since, 0.0f, lead)});
         else if (chain.hold >= 0)
             AddLooped(pose, clips, chain.hold, since - lead);
-        HideScaled(pose, clips, model.moves.scales);
+        ResizeJoints(pose, model.moves.scales);
         return pose;
     }
 

@@ -908,7 +908,7 @@ namespace MatchLedger::ChampionAssets {
             // Gives a ready model the abilities, fire modes and hidden parts its tree and clip set say.
             void AddTree(const Call& call, const Look& look, const TreeJob& job, unsigned generation, const ModelKeep& keep) {
                 if (!Current(generation)) return;
-                TreeFacts facts = TreeOf(call, job.tree, *job.set, false);
+                TreeFacts facts = TreeOf(call, job.tree, *job.set, false, look);
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
                 float chargeSeconds = 0, supportChargeSeconds = 0;
                 float fastest = 0; // The speed the tree's roll turns at its full rate at.
@@ -1005,7 +1005,7 @@ namespace MatchLedger::ChampionAssets {
                     if (worn.tree) {
                         PackageFiles packages;
                         const auto tree = FindResource(call, worn.tree, "AnimTree");
-                        scales = ReadClipScales(packages, *set, tree);
+                        scales = ReadClipScales(packages, *set, tree, {look.skin, look.weaponSkin});
                         movementTurn = ReadMovementTurn(packages, *set, tree);
                     }
                     call("package.close", {{"path", set->package}});
@@ -1057,7 +1057,7 @@ namespace MatchLedger::ChampionAssets {
                     // Against the look's own mesh, as every clip: the exporter turns joints its own way per mesh, and against
                     // the match skeleton Bomb King's lobby fuse stands straight up.
                     file = ReadClips(call, *set, worn.mesh);
-                    facts = TreeOf(call, IntOf(skeleton, "ANIM_TREE_RES_ID"), *set, false);
+                    facts = TreeOf(call, IntOf(skeleton, "ANIM_TREE_RES_ID"), *set, false, look);
                     call("package.close", {{"path", set->package}});
                     call("package.close", {{"path", worn.mesh.package}});
                 } catch (const std::exception&) {
@@ -1212,7 +1212,7 @@ namespace MatchLedger::ChampionAssets {
                 if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *riderSet, rider.mesh);
                 mount->sockets = AlignedSockets(call, *mesh, *mesh);
                 PackageFiles packages;
-                if (const auto tree = rider.tree ? FindResource(call, rider.tree, "AnimTree") : std::nullopt) files.riderScales = ReadRiderScales(packages, *riderSet, *tree, mount->kind, mountSkin);
+                if (const auto tree = rider.tree ? FindResource(call, rider.tree, "AnimTree") : std::nullopt) files.riderScales = ReadRiderScales(packages, *riderSet, *tree, {look.skin, look.weaponSkin, mountSkin, mount->kind});
                 try {
                     files.clipEffects = ReadClipEffects(packages, *set, {0, mountSkin, 0, {}});
                 } catch (const std::exception&) {
@@ -2374,7 +2374,7 @@ namespace MatchLedger::ChampionAssets {
                     for (std::size_t each = 1; each < sets.size(); ++each)
                         files.clipsFile = Glb::WithAnimations(std::move(files.clipsFile), ReadClips(call, sets[each], *held));
                 }
-                files.tree = TreeOf(call, IntOf(assembly, "ANIM_TREE_RES_ID"), sets.front(), true);
+                files.tree = TreeOf(call, IntOf(assembly, "ANIM_TREE_RES_ID"), sets.front(), true, look);
                 files.chargeSeconds = ChargeSecondsOf(device);
                 files.supportChargeSeconds = ChargeSecondsOf(SupportDeviceOf(call, bot));
                 files.abilityGunEquip = AbilityGunEquipOf(call, bot);
@@ -2447,6 +2447,8 @@ namespace MatchLedger::ChampionAssets {
                 hands.moves.tree.abilityGunEquip = files.abilityGunEquip;
                 hands.moves.tree.haltingDashes = files.haltingDashes;
                 hands.moves.scales = ChampionMoves::FindScales(*hands.clips, files.tree.scales, hands.moves.abilities, {}, hands.moves.treePostures);
+                // The pose hides a drone by whether it is out.
+                std::erase_if(hands.moves.scales, [&](const auto& scale) { return scale.clip < 0 && std::ranges::any_of(hands.moves.drones, [&](const auto& drone) { return std::ranges::find(drone.own, scale.joint) != drone.own.end(); }); });
                 ChampionMoves::FindSplits(hands.moves, *hands.clips, files.tree.slots);
                 for (auto& [name, kick] : files.kicks) {
                     kick.clip = hands.clips->Find(name);
@@ -2459,12 +2461,14 @@ namespace MatchLedger::ChampionAssets {
                 return files.hands;
             }
 
-            // Skins share their champion's tree and clip set, and so what is read from them.
-            TreeFacts TreeOf(const Call& call, int tree, const Found& set, bool hands) {
+            // Skins share their champion's tree and clip set, but the tree's controls go by the skins.
+            TreeFacts TreeOf(const Call& call, int tree, const Found& set, bool hands, const Look& look) {
+                const std::tuple known(tree, look.skin, look.weaponSkin);
                 {
                     std::scoped_lock lock(readsMutex_);
-                    if (const auto found = trees_.find(tree); found != trees_.end()) return found->second;
+                    if (const auto found = trees_.find(known); found != trees_.end()) return found->second;
                 }
+                const Outfit worn{look.skin, look.weaponSkin};
                 TreeFacts facts;
                 std::optional<Found> where;
                 try {
@@ -2472,16 +2476,16 @@ namespace MatchLedger::ChampionAssets {
                 } catch (const std::exception&) {
                 }
                 PackageFiles files;
-                facts.slots = ReadTreeSlots(files, where, hands);
+                facts.slots = ReadTreeSlots(files, where, hands, worn);
                 try {
                     AssignDeviceSlots(call, facts.slots);
                 } catch (const std::exception&) {
                     facts.slots.deviceSlots.clear();
                 }
-                facts.scales = ReadClipScales(files, set, where);
+                facts.scales = ReadClipScales(files, set, where, worn);
                 if (!hands) facts.movementTurn = ReadMovementTurn(files, set, where);
                 std::scoped_lock lock(readsMutex_);
-                return trees_.try_emplace(tree, std::move(facts)).first->second;
+                return trees_.try_emplace(known, std::move(facts)).first->second;
             }
 
             // A part looks share, from those in memory or else from what Baked keeps as `kept`, which then joins them.
@@ -2540,8 +2544,8 @@ namespace MatchLedger::ChampionAssets {
             std::map<int, DeviceView> views_; // By device, unknown while being read.
             unsigned generation_ = 0;
             Limits limits_;
-            std::map<int, int> championBots_; // Pawn class resource to bot, under readsMutex_.
-            std::map<int, TreeFacts> trees_;  // By tree resource, under readsMutex_.
+            std::map<int, int> championBots_;                      // Pawn class resource to bot, under readsMutex_.
+            std::map<std::tuple<int, int, int>, TreeFacts> trees_; // By tree resource, skin and weapon skin, under readsMutex_.
             // Device forms' scripted effect groups by lowercase class, under readsMutex_.
             std::map<std::string, ScriptedGroupSets> scriptedGroups_;
             // What weapon actors turn on for good by lowercase class, under readsMutex_.
