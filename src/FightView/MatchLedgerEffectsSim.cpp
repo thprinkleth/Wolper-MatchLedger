@@ -476,6 +476,10 @@ namespace MatchLedger::Effects {
                 const Instance led = InstanceOf(instance.scene, static_cast<std::size_t>(emitter.follows));
                 return SourceAt(led, BirthsOf(led)[static_cast<std::size_t>(birth.leader)], at);
             }
+            if (const Vec3 socket = instance.scene.placement.target; emitter.onSocket && socket != Vec3{}) {
+                const Basis now = instance.scene.At(at);
+                return {emitter.localSpace ? now.ToLocal(socket - now.at) : socket, {}};
+            }
             const Basis axes = instance.scene.At(birth.born);
             Starting starting{instance, birth, axes, random, birth.from ? *birth.from : Motion{emitter.localSpace ? Vec3{} : axes.at, {}}};
             for (const auto& start : emitter.starts)

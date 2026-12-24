@@ -2309,6 +2309,24 @@ namespace MatchLedger::Ui::Detail {
             return entry.maxHealth ? std::clamp(static_cast<float>(entry.health) / entry.maxHealth, 0.0f, 1.0f) : 1.0f;
         }
 
+        // Where an effect's particles stay on a player's body, seen or not. Zero while that can't be posed.
+        Effects::Vec3 PlaceOnBody(const Snapshot& s, const FightPicture& picture, const Player& player, const FightPose::Track& track, const Effects::System::OnActor& on) {
+            const bool watched = player.id == picture.watching;
+            const auto shownAt = static_cast<float>(picture.clock - (watched ? 0 : picture.othersEarlier));
+            const auto model = ChampionAssets::Read(LookOf(player)).model;
+            const auto body = ShownBodyAt(track, shownAt, watched);
+            if (!model || !model->clips || !body) return {};
+            const auto socket = model->sockets.find(on.socket);
+            if (socket == model->sockets.end()) return {};
+            const auto stand = FightPose::Choose(*model, track, DoingsOf(s, player.id), player.id, shownAt, body->yaw, body->pitch, nullptr, ActionsLead(s, player.id));
+            const auto placed = stand.pose.count ? SocketOnModel(*model, *model->clips, stand.pose, body->at, stand.yaw, socket->second) : std::nullopt;
+            if (!placed) return {};
+            const Math::Vec3 ahead{placed->forward.x, placed->forward.y, placed->forward.z};
+            const Math::Vec3 up{placed->up.x, placed->up.y, placed->up.z};
+            const Math::Vec3 beside = ahead * on.beside.x + Math::Cross(up, ahead) * on.beside.y + up * on.beside.z;
+            return {placed->at.x + beside.x, placed->at.y + beside.y, placed->at.z + beside.z};
+        }
+
     } // namespace
 
     std::optional<EffectSpan> SpanOf(ChampionAssets::AbilityEffect::When when, const FightPose::SupportUse& use, float fullCharge, float clock) {
@@ -2878,7 +2896,14 @@ namespace MatchLedger::Ui::Detail {
                 const auto body = track != tracks.end() ? BodyAt(track->second, hit.at) : std::nullopt;
                 const Math::Vec3 place{hit.x, hit.y, hit.z};
                 const Math::Vec3 from = body ? Math::Vec3{static_cast<float>(body->at.x), static_cast<float>(body->at.y), static_cast<float>(body->at.z)} : place;
+                const std::size_t before = picture.effects.size();
                 AddEffects(look.struck, {{hit.x, hit.y, hit.z}, faceAt(*look.barrier, at, place, from)}, clock - hit.at, Effects::PlaysOut, 1, static_cast<std::uint32_t>(&hit - combat.data()) * 2654435761u, relation, picture.effects);
+                // What Terminus's field takes in lights up on his hand (TgDeploy_AbsorptionField.GetParticleParams).
+                const Player* owner = ownerOf(life.entry->owner);
+                const auto holder = owner ? tracks.find(owner->id) : tracks.end();
+                if (holder == tracks.end()) continue;
+                for (Effects::Placement& flash : std::span(picture.effects).subspan(before))
+                    if (const auto loaded = Effects::Read(flash.system); loaded.system && loaded.system->onActor) flash.target = PlaceOnBody(s, picture, *owner, holder->second, *loaded.system->onActor);
             }
         };
 

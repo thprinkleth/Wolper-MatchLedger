@@ -808,6 +808,14 @@ namespace MatchLedger::Effects::Detail {
                 } else if (kind == "particlemodulelocationdirect") {
                     emitter.directLocation = CurveIn(p, "location");
                     emitter.directOffset = CurveIn(p, "locationoffset");
+                } else if (kind == "particlemodulelocationbonesocket") {
+                    // Every one in use names a single socket and keeps its particles there.
+                    for (const auto& source : Members(Field(p, "sourcelocations"))) {
+                        const Json& members = Members(&source);
+                        const Tint beside = ColorOf(Field(members, "offset")).value_or(Tint{});
+                        system.onActor = System::OnActor{TextValue(Field(members, "bonesocketname")), {beside[0], beside[1], beside[2]}};
+                        emitter.onSocket = true;
+                    }
                 } else if (kind == "particlemoduleeventgenerator") {
                     for (const auto& event : Members(Field(p, "events"))) {
                         const Json& members = Members(&event);

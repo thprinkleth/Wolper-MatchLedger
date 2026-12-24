@@ -435,6 +435,8 @@ namespace MatchLedger::Effects {
         // about where the emitter is now, and what is added to that as it stands: the four corners of Fernando's shield fly
         // out from its middle this way.
         Curve directLocation, directOffset;
+        // Its particles stay on the socket of System::onActor, where the placement's target is.
+        bool onSocket = false;
 
         struct Acceleration {
             Curve by;
@@ -593,6 +595,14 @@ namespace MatchLedger::Effects {
         // Seconds each of its emitters waits more before a loop, somewhere between the two (DelayLow and Delay).
         float delayLow = 0;
         float delay = 0;
+        // A place by a socket of an actor the game names to the effect, along that socket's axes
+        // (ParticleModuleLocationBoneSocket): where what Terminus's field takes in lights up on his hand.
+        struct OnActor {
+            std::string socket; // Lowercase.
+            Vec3 beside;
+        };
+
+        std::optional<OnActor> onActor;
         bool collides = false;                        // An emitter's particles meet the map (Emitter::collision).
         std::shared_ptr<const EffectLook::Look> look; // The game's shaders for its materials, null when none could be read.
         // A decal, which has no emitters and in `look` one material for each Relation.
@@ -678,7 +688,8 @@ namespace MatchLedger::Effects {
         std::shared_ptr<const Way> carriedBy;
         Vec3 at, forward{1, 0, 0};
         Vec3 up{0, 0, 1}; // Where its z leans, square to forward: a camera system turned about the view.
-        Vec3 target;      // Where the beams end that the game gives an end (ReachesTarget), zero for nowhere yet.
+        // Where the beams end that the game gives an end (ReachesTarget), or where System::onActor is. Zero for nowhere yet.
+        Vec3 target;
         // What the target is on, for the sparks those beams leave at their end. Null while it stands still.
         std::shared_ptr<const Way> targetBy;
         float age = 0;              // Seconds since it started.
