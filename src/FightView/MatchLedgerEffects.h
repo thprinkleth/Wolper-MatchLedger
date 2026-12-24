@@ -80,6 +80,7 @@ namespace MatchLedger::Effects {
         Muzzle, // At the muzzle as it fires.
         Loop,   // On the weapon for as long as it keeps firing, as Fernando's flames.
         Screen, // Over the owner's own screen while the weapon's loop runs (a camera system of the loop's row).
+        Shadow, // On the floor straight below a projectile while it flies.
         Count
     };
 

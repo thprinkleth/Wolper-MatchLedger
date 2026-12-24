@@ -63,6 +63,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                                         "m_fspeedtoactivatebouncefx",
                                         "m_bcanspawnonclientfirst",
                                         "m_trackingsettings",
+                                        "m_nshadowfxid",
+                                        "m_fmaxdecalheight",
                                         "speed",
                                         "bcollideworld"},
                                        &chain);
@@ -372,6 +374,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         int stuckAssembly = 0;
         // Of its explosion, in table units, 0 for none.
         float radius = 0;
+        std::vector<Effects::Placed> shadow; // ATgProj_Simulated::SpawnShadowDecal's.
     };
 
     // How a shot's decal is laid (Effects::ShotMark).
@@ -489,6 +492,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             takeMarks(projectile, PyromaniaGroup, Effects::Role::TalentBurst, AnyWay);
             if (classRows.genericMarks) takeMarks(projectile, GenericGroup, Effects::Role::Impact, AlongTheWay);
             if (classRows.setOff) takeMarks(projectile, GenericGroup, Effects::Role::Detonated, AnyWay);
+            effects->roles[static_cast<std::size_t>(Effects::Role::Shadow)] = std::move(classRows.shadow);
         } else {
             takeMarks(weapon, ultimate ? PlainWallGroup : WallGroup, Effects::Role::Impact, weaponMarks);
         }
@@ -799,6 +803,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 constexpr int VatuStuckBomb = 11687; // TgPawn_Shadow.GetStickyBombAsmId, which is native.
                 classRows.sticks = style.ballistics.sticksFor > 0;
                 classRows.stuckAssembly = leavesProp ? VatuStuckBomb : 0;
+                if (const int shadow = static_cast<int>(NumberIn(projectileClass, "m_nshadowfxid", 0))) classRows.shadow = DecalsOf(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", shadow));
+                style.shadowReach = NumberIn(projectileClass, "m_fmaxdecalheight", 0);
                 style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb") || classRows.setOff || leavesProp;
                 style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
                 lookOf(style, true, projectile, styles.size(), classRows, {});

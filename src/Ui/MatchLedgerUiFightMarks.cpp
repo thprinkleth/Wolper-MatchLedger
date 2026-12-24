@@ -341,7 +341,7 @@ namespace MatchLedger::Ui::Detail {
         }
     }
 
-    void PlaceDropShadow(const FightView::Actor& actor, const FightPose::Track& track, double moment, bool mayLoad, std::vector<Effects::Placement>& out) {
+    void PlaceDropShadow(const Position& over, double floor, bool mayLoad, std::vector<Effects::Placement>& out) {
         static const Effects::Placed Shadow = [] {
             Effects::Decal decal;
             decal.width = decal.height = 150;
@@ -350,11 +350,20 @@ namespace MatchLedger::Ui::Detail {
             return Effects::Placed{Effects::InternDecal(decal), 1};
         }();
         if (mayLoad) Effects::Request(std::span(&Shadow, 1));
+
+        constexpr double OverFloor = 4;
+        Effects::Placement placed;
+        placed.at = EffectVector({over.x, over.y, floor + OverFloor});
+        placed.forward = {0, 0, -1};
+        placed.up = {1, 0, 0};
+        PlaceSystems(std::span(&Shadow, 1), placed, out);
+    }
+
+    void PlaceDropShadow(const FightView::Actor& actor, const FightPose::Track& track, double moment, bool mayLoad, std::vector<Effects::Placement>& out) {
         const auto model = ChampionAssets::Read(actor.look).model;
         if (!model) return;
 
         // As UTgDropShadowDecalComponent::UpdatePosition has it.
-        constexpr double OverFloor = 4;
         const double feet = model->Feet();
         double floor = actor.where.z - feet;
         if (track.fall) {
@@ -372,11 +381,7 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        Effects::Placement placed;
-        placed.at = EffectVector({actor.where.x, actor.where.y, floor + OverFloor});
-        placed.forward = {0, 0, -1};
-        placed.up = {1, 0, 0};
-        PlaceSystems(std::span(&Shadow, 1), placed, out);
+        PlaceDropShadow(actor.where, floor, mayLoad, out);
     }
 
 } // namespace MatchLedger::Ui::Detail

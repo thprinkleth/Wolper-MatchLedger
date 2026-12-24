@@ -1662,6 +1662,20 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // The round shadow on the floor below a projectile, the smaller the higher it is (ATgProj_Simulated::TickSpecial).
+        void PlaceShotShadow(const Effects::ShotEffects* effects, const Position& at, float reach, Effects::Placement placed, std::vector<Effects::Placement>& out) {
+            if (!effects || effects->Of(Effects::Role::Shadow).empty()) return;
+            const auto world = ShotFlight::WorldCollision();
+            const auto floor = world ? world->Trace(at, {at.x, at.y, at.z - reach}) : std::nullopt;
+            if (!floor) return;
+            placed.flight = nullptr;
+            placed.at = EffectVector({at.x, at.y, at.z - reach * floor->fraction});
+            placed.forward = {0, 0, -1};
+            placed.up = {1, 0, 0};
+            placed.scale = 1 - static_cast<float>(floor->fraction);
+            PlaceEffects(effects, Effects::Role::Shadow, placed, out);
+        }
+
         void PlaceGroundRun(const ChampionAssets::ShotStyle& style, const Effects::ShotEffects* effects, const ShotRecord& shot, const FightPose::Track& track, float age, Effects::Placement placed, std::vector<Effects::Placement>& out) {
             constexpr double Radians = 0.017453292519943295, Above = 120, Below = 400;
             const auto& flight = style.ballistics;
@@ -1961,7 +1975,10 @@ namespace MatchLedger::Ui::Detail {
                         PlaceEffects(flownEffects, Effects::Role::Flight, placed, result.effects);
                         // A support device's fire shows only through its flight effects.
                         if (SupportEquip(shot.slot) && (!flownEffects || flownEffects->Of(Effects::Role::Flight).empty())) continue;
-                        if (since < ends) PlaceGrenadeEffects(flownEffects, *flight, ends, since, flown.bounceEffectSpeed, placed, result.effects);
+                        if (since < ends) {
+                            PlaceGrenadeEffects(flownEffects, *flight, ends, since, flown.bounceEffectSpeed, placed, result.effects);
+                            PlaceShotShadow(flownEffects, ShotFlight::StateAt(*flight, since).at, flown.shadowReach, placed, result.effects);
+                        }
                         // The chain's own head is what flies; its other end stays in the hand, also where Makoa's first-person
                         // pull swings that hand back past the eyes.
                         if (style.chain) {
@@ -3978,6 +3995,7 @@ namespace MatchLedger::Ui::Detail {
                         if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
                         const auto relation = id == picture.watching ? Effects::Relation::Owner : player.team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
                         if (const PlayerStreams* streams = s.StreamsOf(id)) PlaceBreath(streams->shots.View(), id, *possessed, *pawn, track->second.points[possessed->span.first].at, static_cast<float>(acting), relation, mayLoad, pawnEffects);
+                        if (dropShadows) PlaceDropShadow(actor, track->second, shownAt, mayLoad, pawnEffects);
                         picture.actors.push_back(std::move(actor));
                     }
                     if (const TrackRecord* stood = possessed->span.body; stood && !hiddenByCamera(0, {stood->x, stood->y, stood->z}, LookOf(player), shownAt)) {

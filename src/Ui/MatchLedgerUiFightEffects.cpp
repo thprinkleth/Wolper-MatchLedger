@@ -2937,6 +2937,7 @@ namespace MatchLedger::Ui::Detail {
             }
         };
 
+        const bool dropShadows = Quality::Effective().dropShadows;
         for (const PieceRecord* each : pets) {
             const PieceRecord& pet = *each;
             const int team = teamOf(pet.owner, pet.team);
@@ -3006,7 +3007,10 @@ namespace MatchLedger::Ui::Detail {
                 if (!actor.pose.count) actor.pose = IdlePose(petLook, clock - pet.bornAt, moment.runs);
                 if (model) PlacePetClipEffects(*model, moment, actor.pose, mayLoad, seed, relation, carrier, picture.effects);
                 if (ChampionAssets::Read(petLook).status == ChampionAssets::Status::Loading) notLoaded.push_back(petLook);
-                if (!moment.wispSince || clock >= moment.arrives) picture.actors.push_back(std::move(actor));
+                if (!moment.wispSince || clock >= moment.arrives) {
+                    if (dropShadows && model && dying < 0) PlaceDropShadow(moment.where, moment.where.z - model->Feet(), mayLoad, picture.effects);
+                    picture.actors.push_back(std::move(actor));
+                }
                 continue;
             }
             MeshPlace at = hasMesh(&pet) ? pet.mesh : MeshPlace{pet.x, pet.y, pet.z, look ? look->scale : 1.0f, pet.yaw, 0, 0, 0};
@@ -3014,6 +3018,7 @@ namespace MatchLedger::Ui::Detail {
             if (hasMesh(&pet) && after != piecesAfter.end() && &*after != &pet && hasMesh(std::to_address(after)) && after->at - pet.at <= LongestStep) at = PlaceBetween(pet.mesh, after->mesh, std::clamp((clock - pet.at) / (std::max)(0.01f, after->at - pet.at), 0.0f, 1.0f));
             FightView::Piece piece{look ? look->body : nullptr, nullptr, {at.x, at.y, at.z}, static_cast<float>(at.yaw), static_cast<float>(at.pitch), static_cast<float>(at.roll), at.scale, color};
             piece.outline = outlines.OfPet(pet.id, team, piece.where, look.get());
+            if (dropShadows) PlaceDropShadow(piece.where, piece.where.z, mayLoad, picture.effects);
             picture.pieces.push_back(std::move(piece));
         }
 

@@ -324,6 +324,7 @@ namespace MatchLedger::ChampionAssets {
         bool grenade = false;
         bool grumpyBomb = false;       // A TgProj_GrumpyBomb, outlined and never tilted, that flashes from its landing on.
         float bounceEffectSpeed = 200; // How fast it leaves a bounce for that to show (m_fSpeedToActivateBounceFX).
+        float shadowReach = 0;         // How high over the floor its shadow has shrunk to nothing (m_fMaxDecalHeight).
         // Its flight effects stop once it lands, as Dredge's RMB shell (TgProj_DredgeRMB) turns off its AlwaysOn group.
         bool flightEndsOnLanding = false;
         // The game's particle effects for the mode, null when it has none. Shared, as every shot of the mode reads it.

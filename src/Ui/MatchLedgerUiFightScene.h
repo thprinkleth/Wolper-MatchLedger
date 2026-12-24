@@ -670,7 +670,9 @@ namespace MatchLedger::Ui::Detail {
     SetOffBombs BombsSetOff(const Snapshot& s, float from, float to);
     // The decals that shots left on the map. With `atOnce` all that this moment needs are worked out before it returns.
     void PlaceMarks(const Snapshot& s, const Fight& fight, double clock, int watching, int viewersTeam, bool atOnce, bool mayLoad, std::vector<Effects::Placement>& out);
-    // The round shadow under a body that is where its track has it at a moment.
+    // The round shadow of a pawn on the floor at this height.
+    void PlaceDropShadow(const Position& over, double floor, bool mayLoad, std::vector<Effects::Placement>& out);
+    // The one under a body that is where its track has it at a moment.
     void PlaceDropShadow(const FightView::Actor& actor, const FightPose::Track& track, double moment, bool mayLoad, std::vector<Effects::Placement>& out);
     // What whoever caused an effect wears, whose skins can swap how it shows (UTgEffectForm::GetSkinOverrideForFX): the
     // bearer's own for one that names nobody known, as most come from themselves.
