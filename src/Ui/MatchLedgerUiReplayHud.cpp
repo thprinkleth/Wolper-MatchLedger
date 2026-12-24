@@ -2125,14 +2125,12 @@ namespace MatchLedger::Ui::Detail {
 
         void TopCenterArt(const FightPicture& picture, const HudStage& stage) {
             using HudArt::Piece;
-            // TgObject.TG_GAME_TYPE.
-            constexpr int Payload = 26, PayloadPractice = 27, TeamDeathmatch = 38;
+            constexpr int TeamDeathmatch = 38; // TgObject.TG_GAME_TYPE.
             constexpr ImU32 Title = IM_COL32(164, 255, 250, 0xff);
             const TopBar& bar = picture.top;
             const ObjectiveRecord* objective = bar.objective ? &*bar.objective : nullptr;
             const auto clock = static_cast<float>(picture.clock);
-            const int mode = objective ? objective->gameType : 0;
-            const bool pushes = mode == Payload || mode == PayloadPractice;
+            const bool pushes = objective && Playback::PayloadMode(*objective);
             const SceneStage clip = TopClip(stage, 960, 0);
             if (bar.setupSeconds) {
                 constexpr float GlowSize = 0.6f;
@@ -2145,7 +2143,7 @@ namespace MatchLedger::Ui::Detail {
                 line(2, 24, pushes ? "PAYLOAD SPAWNING IN" : "MATCH STARTING IN");
                 line(22, 72, std::to_string(bar.setupSeconds));
             }
-            if (mode == TeamDeathmatch) {
+            if (objective && objective->gameType == TeamDeathmatch) {
                 KillsBoxes(stage, bar);
                 ClipText(clip, -148, 148, 5.8f, 14, HudAlign::Center, "TIME REMAINING", Title);
                 ClipText(clip, -48, 48, 27.1f, 32, HudAlign::Center, HudTime(Playback::SecondTimerLeft(*objective, clock), 60));
@@ -2290,6 +2288,55 @@ namespace MatchLedger::Ui::Detail {
         return {};
     }
 
+    namespace {
+        // The line's white words, its coloured ones, and whether those are red.
+        std::tuple<std::string, std::string, bool> RewardWords(Playback::Reward what) {
+            using Playback::Reward;
+            switch (what) {
+                case Reward::Kill:
+                    return {"KILLED", "", true};
+                case Reward::Assist:
+                    return {"Eliminated", "", true};
+                case Reward::Durable:
+                    return {"", "DURABLE", true};
+                case Reward::Healer:
+                    return {"", "HEALER", true};
+                case Reward::StrongDefense:
+                    return {"Strong", "DEFENSE", true};
+                case Reward::DamageDealer:
+                    return {"Damage", "DEALER", true};
+                case Reward::PointCaptured:
+                    return {"Point", "CAPTURED", false};
+                case Reward::PointControl:
+                    return {"Point", "CONTROL", false};
+                case Reward::PointContesting:
+                    return {"Point", "CONTESTING", false};
+                case Reward::PushPayload:
+                    return {"", "PUSH PAYLOAD", false};
+                case Reward::PayloadContesting:
+                    return {"", "PAYLOAD CONTESTING", false};
+            }
+            return {};
+        }
+
+        // The mark of the credits, 17.4 by 24 with its shadow (hud.hud's shape 202).
+        void CreditsMark(ImVec2 at, float unit, float alpha) {
+            const auto draw = [&](float shift, ImU32 color) {
+                const auto point = [&](float x, float y) { return ImVec2(at.x + (x + shift) * unit, at.y + y * unit); };
+                const std::array bracket{point(11.1f, 7.6f), point(9.3f, 5.2f), point(4.45f, 12), point(9.3f, 18.8f), point(11.1f, 16.4f), point(13.75f, 16.4f), point(8.45f, 24), point(0, 12), point(8.45f, 0), point(13.75f, 7.6f)};
+                auto* list = ImGui::GetWindowDrawList();
+                list->AddConcavePolyFilled(bracket.data(), static_cast<int>(bracket.size()), color);
+                list->AddQuadFilled(point(14.9f, 9.05f), point(16.4f, 11.25f), point(6.8f, 11.25f), point(8.35f, 9.05f), color);
+                list->AddQuadFilled(point(6.8f, 12.75f), point(16.4f, 12.75f), point(14.9f, 14.95f), point(8.35f, 14.95f), color);
+            };
+
+            const float shown = alpha * ImGui::GetStyle().Alpha;
+            draw(1, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 63), shown));
+            draw(0, UiColor::ScaleAlpha(IM_COL32_WHITE, shown));
+        }
+
+    } // namespace
+
     void KillRewardsOver(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, float foot, float lowest) {
         const KillNotices& notices = picture.notices;
         if (notices.rewards.empty() && !notices.notify) return;
@@ -2298,24 +2345,41 @@ namespace MatchLedger::Ui::Detail {
         const float k = stage.scale;
         auto* draw = ImGui::GetWindowDrawList();
         draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
+        constexpr float Gap = 10, FieldTop = -19, MarkTop = -13.8f, MarkGap = 5;
         const auto emOf = [k](float scale) { return FontPixels(24 * k * scale); };
-        const auto topOf = [&](const KillNotices::RewardLine& line) { return stage.Center(line.y - 8 * line.scale) - emOf(line.scale) * 0.8f; };
         float raised = 0;
         for (const auto& line : notices.rewards)
-            if (line.alpha > 0) raised = (std::max)(raised, topOf(line) + emOf(line.scale) * 1.6f - lowest);
+            if (line.alpha > 0) raised = (std::max)(raised, stage.Center(line.y) + 12 * k * line.scale - lowest);
         for (const auto& line : notices.rewards) {
-            const Player* victim = PlayerById(s, line.victim);
-            if (!victim || line.alpha <= 0) continue;
-            const std::string title = line.assist ? "ELIMINATED" : "KILLED", name = HudName(*victim);
-            const float em = emOf(line.scale), gap = 10 * k * line.scale;
-            const float titleWidth = HudTextWidth(em, title), left = stage.Middle(960) - (titleWidth + gap + HudTextWidth(em, name)) * 0.5f;
-            const float top = std::round(topOf(line) - raised);
-            HudText({left, top}, em, title, NoticeWhite, line.alpha);
-            HudText({left + titleWidth + gap, top}, em, name, NoticeColor(s, *victim, notices, picture.watching), line.alpha);
+            const Player* victim = PlayerById(s, line.note.victim);
+            const auto [title, told, red] = RewardWords(line.note.what);
+            const std::string subtitle = victim ? HudName(*victim) : told;
+            const ImU32 color = victim ? NoticeColor(s, *victim, notices, picture.watching) : red ? GameEnemyColor : GameAllyColor;
+            const std::string amount = line.note.amount ? std::to_string(line.note.amount) : "";
+            const float em = emOf(line.scale), unit = k * line.scale, titleWidth = HudTextWidth(em, title), subtitleWidth = HudTextWidth(em, subtitle);
+            const float width = subtitleWidth + (titleWidth > 0 ? titleWidth + Gap * unit : 0) + (amount.empty() ? 0 : HudTextWidth(em, amount) + Gap * unit);
+            const float top = stage.Center(line.y) - raised, baseline = top + FieldTop * unit + MovieAscent(HudFace::SemiBold) * em;
+            float x = stage.Middle(960) - width * 0.5f;
+            const auto write = [&](const std::string& text, float textWidth, ImU32 textColor) {
+                if (textWidth <= 0) return;
+                HudTextOn(x, baseline, em, text, textColor, line.alpha);
+                x += textWidth + Gap * unit;
+            };
+
+            write(title, titleWidth, IM_COL32_WHITE);
+            write(subtitle, subtitleWidth, color);
+            if (amount.empty()) continue;
+            write(amount, HudTextWidth(em, amount), IM_COL32_WHITE);
+            CreditsMark({x - (Gap - MarkGap) * unit, top + MarkTop * unit}, unit, line.alpha);
         }
         if (const auto& notify = notices.notify; notify && notify->alpha > 0) {
-            constexpr float ClipY = 320, TextMiddle = 2;
-            HudTextCentered(stage.Middle(960), stage.Center(ClipY + TextMiddle * notify->scale), FontPixels(72 * k * notify->scale), notify->text, NoticeWhite, notify->alpha);
+            constexpr float ClipY = 320, TextTop = -45.9f;
+            const NumberStyle style{.color = IM_COL32(0xee, 0xee, 0xee, 0xff), .glow = notify->opponents ? 0 : IM_COL32(80, 219, 239, 0xff)};
+            const float unit = k * notify->scale, em = FontPixels(72 * unit);
+            const HudArt::Picture behind = HudArt::Get(notify->opponents ? HudArt::Piece::NotifyGlowRed : HudArt::Piece::NotifyGlowBlue);
+            const ImVec2 middle(stage.Middle(960), stage.Center(ClipY)), half(behind.width * 0.5f * unit, behind.height * 0.5f * unit);
+            Added([&] { HudPicture(behind, {middle.x - half.x, middle.y - half.y}, {middle.x + half.x, middle.y + half.y}, notify->alpha * 0.5f); });
+            NumberText(middle.x - HudTextWidth(em, notify->text) * 0.5f, middle.y + TextTop * unit + MovieAscent(HudFace::SemiBold) * em, unit, em, notify->text, style, notify->alpha);
         }
 
         draw->PopClipRect();

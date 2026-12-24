@@ -301,8 +301,7 @@ namespace MatchLedger::Ui::Detail {
         };
 
         struct RewardLine {
-            int victim = 0;
-            bool assist = false;
+            Playback::RewardNote note;
             float y = 0, scale = 1, alpha = 0;
         };
 
@@ -310,6 +309,7 @@ namespace MatchLedger::Ui::Detail {
         struct NotifyLine {
             std::string text;
             float scale = 1, alpha = 0;
+            bool opponents = false; // It tells what they got.
         };
 
         std::vector<FeedLine> feed;

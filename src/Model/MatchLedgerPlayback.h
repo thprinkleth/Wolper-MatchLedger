@@ -469,6 +469,12 @@ namespace MatchLedger::Playback {
         return record.flags & (ObjectiveOvertime | ObjectivePointOvertime | ObjectiveSuddenDeath);
     }
 
+    // By TgObject.TG_GAME_TYPE.
+    inline bool PayloadMode(const ObjectiveRecord& record) {
+        constexpr int Payload = 26, PayloadPractice = 27;
+        return record.gameType == Payload || record.gameType == PayloadPractice;
+    }
+
     // From this phase on (EGameTimerState) the main timer runs down over the match; before it, until the match starts.
     constexpr std::uint8_t MatchRuns = 3;
 
@@ -690,7 +696,29 @@ namespace MatchLedger::Playback {
         return shown;
     }
 
-    // The watched player's own kills and assists under the crosshair (UIHudCredits' RewardInfo): one lands at 1.8 times its
+    // What the game pays a player for and tells them with a line.
+    enum class Reward : std::uint8_t {
+        Kill,
+        Assist,
+        Durable,
+        Healer,
+        StrongDefense,
+        DamageDealer,
+        PointCaptured,
+        PointControl,
+        PointContesting,
+        PushPayload,
+        PayloadContesting
+    };
+
+    struct RewardNote {
+        float at = 0;
+        Reward what = Reward::Kill;
+        int victim = 0; // By player ID, for kills and assists.
+        int amount = 0; // Of credits, 0 where the recording doesn't hold it.
+    };
+
+    // The lines of the watched player's rewards under the crosshair (UIHudCredits' RewardInfo): one lands at 1.8 times its
     // size and settles in 0.15 seconds, holds, and fades over the last quarter of 3.75 seconds. Each newer one pushes it
     // down a step: the second place is at 0.9 size, the fourth and on fade at once. Y is the stage's 650 to 800.
     struct RewardShown {
@@ -700,17 +728,17 @@ namespace MatchLedger::Playback {
 
     constexpr float RewardLife = 3.75f, RewardFadeAfter = 3.5f, RewardFade = 0.25f, RewardMove = 0.15f, RewardLanding = 1.8f;
     constexpr float RewardY = 650;
-    inline std::vector<RewardShown> RewardsAt(std::span<const KillNote> mine, float clock) {
+    inline std::vector<RewardShown> RewardsAt(std::span<const RewardNote> mine, float clock) {
         // Each is weighed against every later one, and the fifth back has already faded.
         constexpr std::size_t MostRewards = 8;
         auto newest = Window(mine, clock - RewardLife, clock);
         newest = newest.last((std::min)(newest.size(), MostRewards));
         std::vector<RewardShown> shown;
-        for (const KillNote& note : newest) {
+        for (const RewardNote& note : newest) {
             if (clock - note.at >= RewardLife) continue;
             const auto index = static_cast<std::size_t>(&note - mine.data());
             std::vector<Tween> y, scale{{note.at, 1, RewardMove}}, alpha{{note.at + RewardFadeAfter, 0, RewardFade}};
-            for (const KillNote& later : newest.subspan(static_cast<std::size_t>(&note - newest.data()) + 1)) {
+            for (const RewardNote& later : newest.subspan(static_cast<std::size_t>(&note - newest.data()) + 1)) {
                 const auto place = static_cast<std::size_t>(&later - &note) + 1;
                 if (place == 2) {
                     y.push_back({later.at, 700, RewardMove});
@@ -728,54 +756,48 @@ namespace MatchLedger::Playback {
         return shown;
     }
 
-    // The big words over the middle (UIHudNotify's accolades), each 2 seconds in turn: in over 0.1 seconds from 1.5 times
-    // its size, out the same way unless the next follows straight on, which starts from that size again.
+    // The big words over the middle (UIHudNotify): an accolade or an alert of the objective in the one clip.
     struct Announced {
+        bool alert = false;
         std::size_t index = 0;
         float scale = 1, alpha = 0;
-        float start = 0; // When it began to show.
     };
 
-    constexpr float AnnouncedFor = 2, AnnounceTurn = 0.1f, AnnounceGrown = 1.5f;
-    // Arrivals are in time order. Nothing before the first of them matters.
-    inline std::optional<Announced> AnnouncedAt(std::span<const float> arrivals, float clock) {
-        float start = -1;
-        std::optional<std::size_t> showing;
-        for (std::size_t index = 0; index < arrivals.size(); ++index) {
-            const float begins = showing ? (std::max)(arrivals[index], start + AnnouncedFor) : arrivals[index];
+    struct AnnounceMotion {
+        float lasts = 0, turn = 0; // Seconds shown, and those it takes to come and to go.
+        float size = 1, grown = 1; // Shown, and where it comes from and goes to.
+    };
+
+    constexpr AnnounceMotion AccoladeMotion{2, 0.1f, 1, 1.5f};
+    // The game sets the width of the clip, whose drawing is 2023.5 wide, from 3840 to 1920.
+    constexpr AnnounceMotion AlertMotion{3, 0.15f, 1920 / 2023.5f, 3840 / 2023.5f};
+
+    // Accolades take turns, an alert takes the clip at once, and the first of their clocks to run out hides it, whatever it
+    // shows by then. Arrivals are in time order; nothing before the first of them matters.
+    inline std::optional<Announced> AnnouncedAt(std::span<const float> alerts, std::span<const float> accolades, float clock) {
+        constexpr float Never = FLT_MAX;
+        const auto alertsSoFar = static_cast<std::size_t>(std::upper_bound(alerts.begin(), alerts.end(), clock) - alerts.begin());
+        std::size_t turns = 0;
+        float turn = 0;
+        for (const float arrival : accolades) {
+            const float begins = turns ? (std::max)(arrival, turn + AccoladeMotion.lasts) : arrival;
             if (begins > clock) break;
-            start = begins;
-            showing = index;
-        }
-        if (!showing) return std::nullopt;
-        const float age = clock - start;
-        if (age < AnnouncedFor) {
-            const float in = (std::min)(age / AnnounceTurn, 1.0f);
-            return Announced{*showing, AnnounceGrown - (AnnounceGrown - 1) * in, in, start};
+            turn = begins;
+            ++turns;
         }
 
-        const float out = (age - AnnouncedFor) / AnnounceTurn;
-        if (out >= 1) return std::nullopt;
-        return Announced{*showing, 1 + (AnnounceGrown - 1) * out, 1 - out, start};
-    }
-
-    // The objective alerts in the same clip: one lands from twice its size while fading in over 0.15 seconds, as the game
-    // sets the clip's width and height from 3840 by 960 to 1920 by 480, holds for 3, and goes as an accolade does. The
-    // newest replaces whatever the clip shows at once.
-    constexpr float AlertFor = 3, AlertIn = 0.15f, AlertGrown = 2;
-    inline std::optional<Announced> AlertAt(std::span<const float> arrivals, float clock) {
-        const auto next = std::upper_bound(arrivals.begin(), arrivals.end(), clock);
-        if (next == arrivals.begin()) return std::nullopt;
-        const auto index = static_cast<std::size_t>(next - arrivals.begin()) - 1;
-        const float start = arrivals[index], age = clock - start;
-        if (age < AlertFor) {
-            const float in = (std::min)(age / AlertIn, 1.0f);
-            return Announced{index, AlertGrown - (AlertGrown - 1) * in, in, start};
-        }
-
-        const float out = (age - AlertFor) / AnnounceTurn;
-        if (out >= 1) return std::nullopt;
-        return Announced{index, 1 + (AnnounceGrown - 1) * out, 1 - out, start};
+        if (!alertsSoFar && !turns) return std::nullopt;
+        const bool alert = alertsSoFar && (!turns || alerts[alertsSoFar - 1] >= turn);
+        const float start = alert ? alerts[alertsSoFar - 1] : turn;
+        const auto endOf = [&](bool any, float ends) { return any && ends > start ? ends : Never; };
+        const float alertEnds = endOf(alertsSoFar > 0, alertsSoFar ? alerts[alertsSoFar - 1] + AlertMotion.lasts : 0);
+        const float accoladeEnds = endOf(turns > 0, turn + AccoladeMotion.lasts);
+        const AnnounceMotion& coming = alert ? AlertMotion : AccoladeMotion;
+        const AnnounceMotion& going = alertEnds < accoladeEnds ? AlertMotion : AccoladeMotion;
+        const float left = (clock - (std::min)(alertEnds, accoladeEnds)) / going.turn;
+        if (left >= 1) return std::nullopt;
+        const float shown = left > 0 ? 1 - left : (std::min)((clock - start) / coming.turn, 1.0f);
+        return Announced{alert, alert ? alertsSoFar - 1 : turns - 1, std::lerp((left > 0 ? going : coming).grown, coming.size, shown), shown};
     }
 
     // The heal feed left of the crosshair (UIComponent_HealFeed): a portrait of each of up to five healers, with a "+"

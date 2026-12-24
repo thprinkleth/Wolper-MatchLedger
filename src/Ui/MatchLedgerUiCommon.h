@@ -334,6 +334,7 @@ namespace MatchLedger::Ui::Detail {
     std::string FlaggedBefore(const Archive::MetPlayer& person);
     std::string KnownPlayerText(const Archive::MetPlayer& person);
     std::string VersusAverage(const Snapshot& s, const Player& p);
+    Role ChampionRole(std::string_view champion);
     std::vector<Matchup> Matchups(const Snapshot& s, const Player& focus);
     std::vector<Recipient> Recipients(const Snapshot& s, const Player& support);
     std::vector<const Player*> Supports(const Snapshot& s, int firstTeam);

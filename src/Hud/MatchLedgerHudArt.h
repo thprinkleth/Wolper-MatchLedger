@@ -110,6 +110,8 @@ namespace MatchLedger::HudArt {
         CrippledSign,
         RevealedSign,
         BanishedSign,
+        NotifyGlowBlue,
+        NotifyGlowRed,
         Count
     };
 

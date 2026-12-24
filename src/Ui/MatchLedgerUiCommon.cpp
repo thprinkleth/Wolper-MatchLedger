@@ -1120,17 +1120,14 @@ namespace MatchLedger::Ui::Detail {
         ImGui::Dummy({width, height - ImGui::GetStyle().ItemSpacing.y});
     }
 
-    namespace {
-        Role ChampionRole(std::string_view champion) {
-            static constexpr std::string_view frontline[] = {"Ash", "Atlas", "Azaan", "Barik", "Fernando", "Inara", "Khan", "Makoa", "Nyx", "Raum", "Ruckus", "Terminus", "Torvald", "Yagorath"};
-            static constexpr std::string_view flank[] = {"Androxus", "Buck", "Caspian", "Evie", "Koga", "Lex", "Maeve", "Skye", "Talus", "Vatu", "VII", "Vora", "Zhin"};
-            if (SupportChampion(champion)) return Role::Support;
-            if (std::find(std::begin(frontline), std::end(frontline), champion) != std::end(frontline)) return Role::Frontline;
-            if (std::find(std::begin(flank), std::end(flank), champion) != std::end(flank)) return Role::Flank;
-            return Role::Damage;
-        }
-
-    } // namespace
+    Role ChampionRole(std::string_view champion) {
+        static constexpr std::string_view frontline[] = {"Ash", "Atlas", "Azaan", "Barik", "Fernando", "Inara", "Khan", "Makoa", "Nyx", "Raum", "Ruckus", "Terminus", "Torvald", "Yagorath"};
+        static constexpr std::string_view flank[] = {"Androxus", "Buck", "Caspian", "Evie", "Koga", "Lex", "Maeve", "Skye", "Talus", "Vatu", "VII", "Vora", "Zhin"};
+        if (SupportChampion(champion)) return Role::Support;
+        if (std::find(std::begin(frontline), std::end(frontline), champion) != std::end(frontline)) return Role::Frontline;
+        if (std::find(std::begin(flank), std::end(flank), champion) != std::end(flank)) return Role::Flank;
+        return Role::Damage;
+    }
 
     const Archive::MetPlayer* KnownPlayer(const Player& p) {
         const auto it = archive->met.find(p.id);
