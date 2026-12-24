@@ -911,6 +911,9 @@ namespace MatchLedger::ChampionAssets::Detail {
     // overlays up without a zoom: VII's TgDevice_SevenMaskedFear and Viktor's TgDeviceForm_Barrage.
     DeviceView ReadViewOfDevice(const Call& call, int deviceId, const std::function<std::optional<float>(const std::string& formClass)>& scriptedFieldOfView) {
         constexpr int FiredPerShot = 10030;
+        constexpr std::array<int, 2> HitGroups{264, 10681};
+        // The properties named Knockback, Knock Up, Knock Straight Up, Knockback + High Gravity and Knock Straight.
+        constexpr std::array<int, 7> Throws{60, 1019, 1435, 1507, 1761, 1961, 2036};
         OpenTables(call);
         DeviceView view;
         view.known = true;
@@ -1039,16 +1042,21 @@ namespace MatchLedger::ChampionAssets::Detail {
             auto& firedGroups = view.firedGroups.emplace_back();
             for (const auto& entry : mode.value("DATA_SET_DEVICE_MODE_EFFECT_GROUPS", Json::array())) {
                 const int type = IntOf(entry, "EFFECT_GROUP_TYPE_VALUE_ID");
-                const bool fired = type == FiredPerShot;
-                if (!fired && std::ranges::find(UsersGroups, type) == UsersGroups.end()) continue;
+                const bool fired = type == FiredPerShot, hits = std::ranges::find(HitGroups, type) != HitGroups.end();
+                if (!fired && !hits && std::ranges::find(UsersGroups, type) == UsersGroups.end()) continue;
                 const Json group = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", IntOf(entry, "EFFECT_GROUP_ID"));
                 if (!group.is_object()) continue;
                 if (fired) {
                     if (IntOf(group, "TARGET_FX_ID") && FloatOf(group, "LIFETIME_SEC", 0) <= 0) firedGroups.push_back(IntOf(group, "EFFECT_GROUP_ID"));
                     continue;
                 }
-                for (const auto& effect : group.value("DATA_SET_EFFECTS", Json::array()))
-                    if (IntOf(effect, "PROP_ID") == ForceThirdPerson && FloatOf(effect, "BASE_VALUE", 0) > 0) (type == BuildupGroup ? view.thirdPersonWhileAiming : view.thirdPerson) = true;
+                for (const auto& effect : group.value("DATA_SET_EFFECTS", Json::array())) {
+                    const int property = IntOf(effect, "PROP_ID");
+                    if (hits)
+                        view.throws |= std::ranges::find(Throws, property) != Throws.end();
+                    else if (property == ForceThirdPerson && FloatOf(effect, "BASE_VALUE", 0) > 0)
+                        (type == BuildupGroup ? view.thirdPersonWhileAiming : view.thirdPerson) = true;
+                }
             }
         }
         return view;

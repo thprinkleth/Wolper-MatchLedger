@@ -3666,11 +3666,24 @@ namespace MatchLedger::Ui::Detail {
             }
         };
 
+        // When a hit that throws whoever it hits, as Cassie's Disengage, reached the player of a slot between two moments.
+        std::optional<double> ThrowingHit(const Snapshot& s, int slot, double from, double to) {
+            for (const CombatRecord& hit : Window(s.streams->Combat().View(), static_cast<float>(from), static_cast<float>(to))) {
+                if (hit.target != slot || !HitCode(hit)) continue;
+                const int device = hit.device;
+                const auto view = ChampionAssets::ReadDeviceView(device);
+                if (!view.known) ChampionAssets::RequestDeviceViews({&device, 1});
+                if (view.throws) return hit.at;
+            }
+            return std::nullopt;
+        }
+
         // The throw between a point and the next. What a player's own game does to them happens between the two, but a throw
-        // was longer ago: the ways before and after it meet well before the first of them.
-        std::optional<ServerThrow> ThrowAfter(const FightPose::Track& track, std::size_t point, double lead) {
+        // was longer ago: the ways before and after it meet well before the first of them, or a hit that throws arrived
+        // about a round trip after they meet.
+        std::optional<ServerThrow> ThrowAfter(const Snapshot& s, int slot, const FightPose::Track& track, std::size_t point, double lead) {
             // A jump gives 425 units a second, Maeve's in the air 600.
-            constexpr float LeastThrow = 700, MostApart = 25, Gravity = 1500;
+            constexpr float LeastThrow = 700, LeastByHit = 400, MostApart = 25, Gravity = 1500;
             constexpr double LeastBefore = 0.03, SearchStep = 1.0 / 240, ServerTick = 1.0 / 24;
             constexpr std::uint32_t Acting = TrackActiveUltimate | TrackActiveQ | TrackActiveF | TrackActiveAlt;
             const auto& points = track.points;
@@ -3691,9 +3704,9 @@ namespace MatchLedger::Ui::Detail {
             };
             ServerThrow thrown{wayFrom(point, point - 1), wayFrom(point + 1, point + 2)};
             const Flight &before = thrown.before, &after = thrown.after;
-            // One that only slows them is a landing.
             const Math::Vec3 went = before.speed - Math::Vec3{0, 0, before.gravity * static_cast<float>(after.start - before.start)};
-            if (Math::Distance(went, after.speed) < LeastThrow || Math::Length(after.speed) < Math::Length(went) || JumpOf(track, points[point], points[point + 1])) return std::nullopt;
+            const float push = Math::Distance(went, after.speed);
+            if (push < LeastByHit || JumpOf(track, points[point], points[point + 1])) return std::nullopt;
 
             double met = after.start;
             float apart = FLT_MAX;
@@ -3703,15 +3716,21 @@ namespace MatchLedger::Ui::Detail {
                 apart = distance;
                 met = time;
             }
-            if (apart > MostApart || met > before.start - LeastBefore) return std::nullopt;
+            if (apart > MostApart) return std::nullopt;
             // The server's answer goes out at its next tick.
-            thrown.heard = std::clamp(met + lead + ServerTick, before.start, after.start);
+            thrown.heard = met + lead + ServerTick;
+            const bool slows = Math::Length(after.speed) < Math::Length(went);
+            // One between the points that only slows them is a landing.
+            const auto hit = after.gravity > 0 && !(slows && met > before.start) ? ThrowingHit(s, slot, met + lead - ServerTick / 2, thrown.heard) : std::nullopt;
+            if (!hit && (push < LeastThrow || slows || met > before.start - LeastBefore)) return std::nullopt;
+            if (hit) thrown.heard = (std::min)(thrown.heard, *hit + ServerTick);
+            thrown.heard = std::clamp(thrown.heard, before.start, after.start);
             return thrown;
         }
 
         // How far the recording player's eyes are from their pawn after a throw: their view doesn't step with it but eases
         // there (TgCameraModule_ThirdPerson.SmoothServerCorrection and its CorrectionSmoothing).
-        Math::Vec3 EyesAfterThrows(const FightPose::Track& track, double lead, double clock) {
+        Math::Vec3 EyesAfterThrows(const Snapshot& s, int slot, const FightPose::Track& track, double lead, double clock) {
             constexpr double LongestEasing = 1.6, Tick = 1.0 / 60;
             constexpr float SlowestBase = 16, FastestBase = 320, BasePerUnit = 0.0008f;
             constexpr float LeastTimes = 0.5f, MostTimes = 12, TimesPerUnit = 0.005f;
@@ -3719,7 +3738,7 @@ namespace MatchLedger::Ui::Detail {
             const auto& points = track.points;
             const auto first = std::upper_bound(points.begin(), points.end(), clock - LongestEasing, [](double time, const TrackRecord& point) { return time < point.at; });
             for (std::size_t point = first == points.begin() ? 0 : static_cast<std::size_t>(first - points.begin()) - 1; point < points.size() && points[point].at <= clock; ++point)
-                if (const auto thrown = ThrowAfter(track, point, lead)) throws.push_back(*thrown);
+                if (const auto thrown = ThrowAfter(s, slot, track, point, lead)) throws.push_back(*thrown);
             if (throws.empty()) return {};
 
             const auto shownAt = [&](double time) {
@@ -3836,7 +3855,7 @@ namespace MatchLedger::Ui::Detail {
     void TrailPawn(const Snapshot& s, const Player& player, const FightPose::Track& track, double clock, FightEyes& eyes, float share) {
         eyes.at.z += EyesTrailing(track, clock) * share;
         if (!track.own) return;
-        const Math::Vec3 behind = EyesAfterThrows(track, ActionsLead(s, player.id), clock) * share;
+        const Math::Vec3 behind = EyesAfterThrows(s, SlotOfPlayer(s, player.id), track, ActionsLead(s, player.id), clock) * share;
         eyes.at.x += behind.x;
         eyes.at.y += behind.y;
         eyes.at.z += behind.z;

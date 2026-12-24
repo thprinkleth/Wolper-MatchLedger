@@ -631,6 +631,8 @@ namespace MatchLedger::ChampionAssets {
         // What it does to several at once, as TgDamageType_PaladinsExplosive and _PaladinsIce mean it.
         bool explodes = false;
         bool eats = false;
+        // Its hits knock back or up, by the properties of the effect groups they put on whoever they hit.
+        bool throws = false;
         float scopeFieldOfView = 0, setupTime = 0;
         // The seconds this weapon takes to charge behind its scope, 0 for one that doesn't: Kinessa's, the custom value 1 of
         // the fire mode it has there (TgDevice_SniperMode.RefreshZoomState).
