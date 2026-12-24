@@ -971,8 +971,9 @@ namespace MatchLedger::ChampionAssets {
         struct System {
             Effects::Placed placed;
             Socket socket = Socket::Centre;
-            std::string name;   // The particle system's.
-            std::string origin; // Its display group, lowercase, as AbilityEffects::origins names it.
+            std::string name;    // The particle system's.
+            std::string origin;  // The effect group's display group, lowercase, as AbilityEffects::origins names it, or else its own.
+            std::string instead; // Its own, asked only for a champion whose assemblies don't have the group's.
             // Without one it hangs on the pawn itself, no joint of its model, and shows in first person too.
             bool OnPawn() const {
                 return origin.empty() || origin == "none";

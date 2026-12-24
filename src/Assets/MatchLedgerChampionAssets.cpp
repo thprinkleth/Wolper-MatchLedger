@@ -1958,8 +1958,9 @@ namespace MatchLedger::ChampionAssets {
                             shown.onScreen.push_back({Effects::Intern(name), FloatOf(system, "SCALE", 1)});
                             continue;
                         }
-                        const bool ownOrigin = Lower(own).starts_with("fxorigin");
-                        shown.systems.push_back({{Effects::Intern(name), FloatOf(system, "SCALE", 1)}, SocketNamed(ownOrigin ? own : origin), name, Lower(ownOrigin ? own : origin)});
+                        const auto isOrigin = [](const std::string& group) { return Lower(group).starts_with("fxorigin"); };
+                        const std::string& first = isOrigin(own) && !isOrigin(origin) ? own : origin;
+                        shown.systems.push_back({{Effects::Intern(name), FloatOf(system, "SCALE", 1)}, SocketNamed(first), name, Lower(first), isOrigin(own) ? Lower(own) : std::string()});
                     }
                     shown.overlay = OverlayOfEffect(call, special);
                 };

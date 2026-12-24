@@ -3581,7 +3581,8 @@ namespace MatchLedger::Ui::Detail {
                     const auto& system = status.systems[each];
                     const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(each);
                     // On the joint the champion's assemblies put its origin on, turning with it, as the game attaches it.
-                    const auto origin = effects->origins.find(system.origin);
+                    auto origin = effects->origins.find(system.origin);
+                    if (origin == effects->origins.end()) origin = effects->origins.find(system.instead);
                     const auto placed = origin != effects->origins.end() ? onSocket(origin->second) : std::nullopt;
                     PlaceStatus(system, span, changes, placed ? *placed : guessedAt(system.socket), placed ? &origin->second : nullptr, seed, relation, picture, mayLoad, carrier);
                 }
