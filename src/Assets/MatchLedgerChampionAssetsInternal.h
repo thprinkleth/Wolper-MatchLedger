@@ -458,6 +458,7 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     std::vector<ChampionMoves::ScaleNames> ReadClipScales(PackageFiles& files, const Found& set, const std::optional<Found>& tree, const Outfit& worn);
     ChampionMoves::MovementTurnNames ReadMovementTurn(PackageFiles& files, const Found& set, const std::optional<Found>& tree);
+    ChampionMoves::PostureBlend ReadPostureBlend(PackageFile& file, const Found& tree, int posture);
     std::vector<ChampionMoves::ScaleNames> ReadRiderScales(PackageFiles& files, const Found& set, const Found& tree, const Outfit& worn);
     std::vector<std::pair<std::string, CameraKick>> ReadCameraKicks(PackageFiles& files, const Found& set);
     std::vector<std::pair<std::string, CameraKick>> ReadTreeCameraKicks(PackageFiles& files, const Found& tree);

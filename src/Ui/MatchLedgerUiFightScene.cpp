@@ -3851,12 +3851,17 @@ namespace MatchLedger::Ui::Detail {
                         ChampionAssets::RequestEmote(actor.look, item);
                 if (mayLoad) ChampionAssets::RequestMount(actor.look, player.mountSkin);
                 const auto mount = ChampionAssets::ReadMount(actor.look, player.mountSkin);
+                const auto saddle = mount ? FightPose::SaddleChangeAt(*mount, track->second, shownAt) : std::nullopt;
                 if (const auto riding = mount ? FightPose::Ride(*mount, track->second, shownAt) : std::nullopt) {
                     actor.pose = riding->rider;
                     actor.yaw = riding->yaw;
                     actor.clips = mount->riderClips;
                     actor.mount = mount;
                     actor.mountPose = riding->mount;
+                    if (saddle) {
+                        const auto stood = FightPose::Choose(*loaded.model, track->second, doings, id, shownAt, walker.yaw, walker.pitch, nullptr, lead);
+                        FightPose::TakeOver(actor.pose, {loaded.model->clips, mount->onFoot, stood.pose, saddle->share});
+                    }
                 }
                 if (!actor.pose.count) {
                     const auto dance = FightPose::EmoteAt(doings, static_cast<float>(acting));
@@ -3869,6 +3874,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.body = loaded.model->ultimateForm->body;
                         actor.clips = loaded.model->ultimateForm->clips;
                     }
+                    if (const auto rode = saddle && !actor.clips ? FightPose::Ride(*mount, track->second, saddle->before) : std::nullopt) FightPose::TakeOver(actor.pose, {mount->riderClips, mount->inSaddle, rode->rider, saddle->share});
                     if (const auto ride = stand.danced || stand.inUltimateForm ? std::nullopt : RideAt(*loaded.model, doings, stand.pose, walker.at, stand.yaw, acting)) {
                         picture.pieces.push_back(*ride);
                         picture.pieces.back().color = actor.color;

@@ -46,7 +46,7 @@ namespace MatchLedger::FightPose {
         };
 
         // The posture node blends to the stun as it begins and back as it ends, from as far as it had come.
-        Helplessness HelplessAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::HelplessBlend& blend) {
+        Helplessness HelplessAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::PostureBlend& blend) {
             if (Helpless(points[index])) {
                 const float began = HelplessStart(points, index);
                 return {Blended(blend.in, clock - began), began};

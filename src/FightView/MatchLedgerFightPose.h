@@ -191,6 +191,15 @@ namespace MatchLedger::FightPose {
 
     // Nothing while the player is on foot, as the recorded posture says.
     std::optional<Riding> Ride(const ChampionAssets::Mount& mount, const Track& track, double time);
+    // Someone on their way into the saddle or out of it, which their tree's posture node blends over.
+    struct SaddleChange {
+        double before = 0; // The last moment they were as they no longer are.
+        float share = 0;   // How far they have come to how they are now.
+    };
+
+    std::optional<SaddleChange> SaddleChangeAt(const ChampionAssets::Mount& mount, const Track& track, double time);
+    // Has a pose take over from another, which turns to where this one faces at once.
+    void TakeOver(ChampionModel::Pose& pose, ChampionModel::PoseLeft left);
     // The start of the stretch on a mount going on at the moment, as recorded.
     std::optional<float> MountedSince(const Track& track, double time);
 

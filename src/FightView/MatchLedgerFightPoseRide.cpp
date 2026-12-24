@@ -303,6 +303,34 @@ namespace MatchLedger::FightPose {
         return riding;
     }
 
+    std::optional<SaddleChange> SaddleChangeAt(const ChampionAssets::Mount& mount, const Track& track, double time) {
+        const TrackRecord* now = PointAt(track, time);
+        if (!now) return std::nullopt;
+        const bool rides = OnMount(*now);
+        const float blend = rides ? mount.riderBlend.in : mount.riderBlend.out;
+        for (const TrackRecord* at = now; at > track.points.data() && Joined(at[-1], *at) && time - at->at < blend; --at)
+            if (OnMount(at[-1]) != rides) return SaddleChange{at[-1].at, Blended(blend, static_cast<float>(time - at->at))};
+        return std::nullopt;
+    }
+
+    void TakeOver(Pose& pose, ChampionModel::PoseLeft left) {
+        // The controls that size joints go by the same blend.
+        for (auto& each : std::span(pose.sizes).first(static_cast<std::size_t>(pose.sizeCount)))
+            each.size = std::lerp(1.0f, each.size, left.share);
+        for (const auto& each : std::span(left.pose.sizes).first(static_cast<std::size_t>(left.pose.sizeCount))) {
+            const auto joint = std::ranges::find(*left.joints, each.joint);
+            if (joint == left.joints->end()) continue;
+            const int same = static_cast<int>(joint - left.joints->begin());
+            const float size = std::lerp(each.size, 1.0f, left.share);
+            const auto sized = std::ranges::find(pose.sizes, same, &Pose::JointSize::joint);
+            if (sized == pose.sizes.end())
+                pose.Resize(same, size);
+            else
+                sized->size += size - 1;
+        }
+        pose.left = std::make_shared<const ChampionModel::PoseLeft>(std::move(left));
+    }
+
     std::vector<ClipPlay> MountPlays(const ChampionAssets::Mount& mount, const Track& track, double time) {
         // Longer than any mount's loop and what it starts last.
         constexpr float Shows = 8;

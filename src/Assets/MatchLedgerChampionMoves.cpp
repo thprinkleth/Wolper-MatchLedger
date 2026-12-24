@@ -842,7 +842,6 @@ namespace MatchLedger::ChampionMoves {
             Ride ride;
             ride.stance.idle = RidingClip(clips, {"idle"});
             ride.stance.run[0] = RidingClip(clips, {"run_f"});
-            // Any movement at all sets it going.
             ride.stance.gait = {SlowestRun, 0.2f, 0.5f};
             ride.seated = seated;
             return ride;

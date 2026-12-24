@@ -764,6 +764,7 @@ namespace MatchLedger::ChampionModel {
         }
 
         bool LayeredPose(const Clips& clips, const Pose& pose, Sample* local);
+        void BlendFrom(const PoseLeft& left, Sample* local);
 
         // Each joint's turn and place against its parent. False with no usable layer.
         bool LocalPose(const Clips& clips, const Pose& pose, Sample* local) {
@@ -774,7 +775,19 @@ namespace MatchLedger::ChampionModel {
                 if (const auto& turned = pose.modelSpaceTurns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) TurnInModel(clips, turned, local);
             for (int each = 0; each < pose.turnCount; ++each)
                 if (const auto& turned = pose.turns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) local[turned.joint].rotation = MultiplyRotations(local[turned.joint].rotation, _mm_loadu_ps(turned.turn.data()));
+            if (pose.left) BlendFrom(*pose.left, local);
             return true;
+        }
+
+        void BlendFrom(const PoseLeft& left, Sample* local) {
+            Sample before[MaxJoints];
+            if (!LocalPose(*left.clips, left.pose, before)) return;
+            for (std::size_t joint = 0; joint < left.joints->size(); ++joint) {
+                const int same = (*left.joints)[joint];
+                if (same < 0) continue;
+                local[joint].rotation = _mm_mul_ps(Unit(MixRotation(Unit(before[same].rotation), Unit(local[joint].rotation), left.share)), _mm_set1_ps(RotationSteps));
+                local[joint].translation = Mix(before[same].translation, local[joint].translation, _mm_set1_ps(left.share));
+            }
         }
 
         // One clip over the pose so far, by a share of each joint. Where a part begins, the joint goes from the turn it had in
@@ -1056,6 +1069,13 @@ namespace MatchLedger::ChampionModel {
         clips->palette.resize(body.parents.size());
         clips->bodyEntries = clips->palette.size();
         return clips;
+    }
+
+    std::vector<int> SameJoints(const Clips& clips, const Clips& others) {
+        std::vector<int> joints(clips.parents.size(), -1);
+        for (const auto& [name, joint] : clips.joints)
+            joints[static_cast<std::size_t>(joint)] = others.FindJoint(name);
+        return joints;
     }
 
     void PosePalette(const Clips& clips, const Pose& pose, JointRows* palette) {

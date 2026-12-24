@@ -1216,24 +1216,23 @@ namespace MatchLedger::ChampionAssets::Detail {
         return postures;
     }
 
-    // The blend times of the posture node that holds the stuns, between its default and stunned children.
-    ChampionMoves::HelplessBlend ReadHelplessBlend(PackageFile& file, const Found& tree) {
+    // Of the first posture node with a child for the posture.
+    ChampionMoves::PostureBlend ReadPostureBlend(PackageFile& file, const Found& tree, int posture) {
         constexpr int Default = 0;
-        constexpr int Stunned = 18;
         for (const int index : file.Inside(tree.index, "tganimblendbyposture")) {
             const auto* node = file.At(index);
             if (!node || node->className != "tganimblendbyposture") continue;
             // The first child is the transition's; the profiles name the rest in order.
-            int defaultChild = -1, stunnedChild = -1, child = 0;
+            int defaultChild = -1, postureChild = -1, child = 0;
             file.ForEachStruct(Field(node->properties, "m_postureprofiles"), [&](const Members& profile) {
-                const int posture = PostureNumber(file.NameIn(Field(profile, "m_posture")));
+                const int its = PostureNumber(file.NameIn(Field(profile, "m_posture")));
                 ++child;
-                if (posture == Default && defaultChild < 0) defaultChild = child;
-                if (posture == Stunned && stunnedChild < 0) stunnedChild = child;
+                if (its == Default && defaultChild < 0) defaultChild = child;
+                if (its == posture && postureChild < 0) postureChild = child;
             });
-            if (stunnedChild < 0) continue;
+            if (postureChild < 0) continue;
             const BlendTimes blends(file, *node, PostureBlendTime);
-            return {blends.Between(defaultChild, stunnedChild), blends.Between(stunnedChild, defaultChild)};
+            return {blends.Between(defaultChild, postureChild), blends.Between(postureChild, defaultChild)};
         }
         return {};
     }
@@ -2832,7 +2831,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 }
             }
             slots.postures = ReadPostures(file, *found, reader, hands);
-            if (hands) slots.helplessBlend = ReadHelplessBlend(file, *found);
+            if (hands) slots.helplessBlend = ReadPostureBlend(file, *found, TrackPostureStunned);
             if (hands) slots.hitReactions = ReadHitReactions(file, *found);
             if (hands) ReadGlide(file, reader, found->index, slots);
             if (hands) ReadRunAdditives(file, *found, reader, slots);

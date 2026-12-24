@@ -1214,7 +1214,10 @@ namespace MatchLedger::ChampionAssets {
                 if (!Known(riderClips_, std::pair(look, mount->kind), generation, RiderClipsKept(look, mount->kind, files.limits))) files.rider = ReadClips(call, *riderSet, rider.mesh);
                 mount->sockets = AlignedSockets(call, *mesh, *mesh);
                 PackageFiles packages;
-                if (const auto tree = rider.tree ? FindResource(call, rider.tree, "AnimTree") : std::nullopt) files.riderScales = ReadRiderScales(packages, *riderSet, *tree, {look.skin, look.weaponSkin, mountSkin, mount->kind});
+                if (const auto tree = rider.tree ? FindResource(call, rider.tree, "AnimTree") : std::nullopt) {
+                    files.riderScales = ReadRiderScales(packages, *riderSet, *tree, {look.skin, look.weaponSkin, mountSkin, mount->kind});
+                    mount->riderBlend = ReadPostureBlend(FileOf(packages, tree->package), *tree, TrackPostureMounted);
+                }
                 try {
                     files.clipEffects = ReadClipEffects(packages, *set, {0, mountSkin, 0, {}});
                 } catch (const std::exception&) {
@@ -1260,6 +1263,8 @@ namespace MatchLedger::ChampionAssets {
                 mount.riderClips = Shared(riderClips_, std::pair(look, mount.kind), generation, RiderClipsKept(look, mount.kind, files.limits), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.rider), *model.body, model.weapon.get()); });
                 mount.moves = ChampionMoves::FindMountRide(*mount.clips, mount.kind == MountKind::Seat);
                 mount.riderMoves = ChampionMoves::FindRiderRide(*mount.riderClips, mount.moves);
+                mount.onFoot = std::make_shared<const std::vector<int>>(ChampionModel::SameJoints(*mount.riderClips, *model.clips));
+                mount.inSaddle = std::make_shared<const std::vector<int>>(ChampionModel::SameJoints(*model.clips, *mount.riderClips));
                 mount.riderScales = ChampionMoves::FindScales(*mount.riderClips, files.riderScales);
                 if (!files.seat.empty()) mount.seat = mount.clips->FindJoint(files.seat);
                 if (mount.moves.stance.idle < 0 || mount.riderMoves.stance.idle < 0 || (mount.kind == MountKind::Seat && mount.seat < 0)) return nullptr;

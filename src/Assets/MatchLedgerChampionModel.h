@@ -285,6 +285,8 @@ namespace MatchLedger::ChampionModel {
         static constexpr int MaxModelSpaceTurns = 2;
         std::array<ModelSpaceTurn, MaxModelSpaceTurns> modelSpaceTurns{};
         int modelSpaceTurnCount = 0;
+        // What the body blends from into all of the above, null for nothing.
+        std::shared_ptr<const struct PoseLeft> left;
         void Add(const PoseLayer& layer) {
             if (count < MaxLayers) {
                 layers[count++] = layer;
@@ -312,6 +314,14 @@ namespace MatchLedger::ChampionModel {
         }
 
         bool operator==(const Pose&) const = default;
+    };
+
+    // A pose of another clip set of the same body that a pose takes over from, as of someone who mounts.
+    struct PoseLeft {
+        std::shared_ptr<const Clips> clips;
+        std::shared_ptr<const std::vector<int>> joints; // By joint of the clips that take over: the one in these clips, or -1.
+        Pose pose;                                      // Without one of its own.
+        float share = 0;                                // How far the other has taken over.
     };
 
     enum class MeshKind {
@@ -344,6 +354,8 @@ namespace MatchLedger::ChampionModel {
     // No clips, which hold the body at rest: for a mesh the game never animates, as the payload's.
     std::shared_ptr<const Clips> RestClips(const Body& body);
 
+    // For each joint of some clips the one of the same name in others of the same body, or -1.
+    std::vector<int> SameJoints(const Clips& clips, const Clips& others);
     // Fills the palette with one entry for each of Clips::palette. The first layer always counts in
     // full over the whole body, and layers naming a clip that doesn't exist are skipped. No usable
     // layer leaves the rest pose. A weapon's part that isn't to show collapses to nothing.

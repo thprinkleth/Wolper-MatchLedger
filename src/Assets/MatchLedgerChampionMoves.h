@@ -434,9 +434,9 @@ namespace MatchLedger::ChampionMoves {
         bool jumpsOnly = false; // As JumpSwapNames's.
     };
 
-    // The seconds a first-person tree's posture node (TgAnimBlendByPosture) blends from its default child to its stunned
-    // one and back: its SpecificChildBlendTimes for the pair, else its DefaultBlendTime, the class's 0.2 where it keeps none.
-    struct HelplessBlend {
+    // The seconds a tree's posture node (TgAnimBlendByPosture) blends from its default child to that of another posture and
+    // back: its SpecificChildBlendTimes for the pair, else its DefaultBlendTime, the class's 0.2 where it keeps none.
+    struct PostureBlend {
         float in = 0.2f;
         float out = 0.2f;
     };
@@ -723,7 +723,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<JumpSwapNames> jumpSwaps; // First person only.
         // First person: the jump additive's fall node. Third person: the fall node of the idle slot's stance.
         FallBlends fallBlends;
-        HelplessBlend helplessBlend;                // First person only.
+        PostureBlend helplessBlend;                 // First person only, to the stunned child.
         std::vector<HitReactionNames> hitReactions; // First person only.
         // First person only: the clip the tree's slow-fall node (TgAnimNodeBlendBySlowFall) puts in the idle's place, as
         // Androxus glides, and the seconds it blends over. Empty without such a node.
@@ -1103,7 +1103,7 @@ namespace MatchLedger::ChampionMoves {
         HandGates gates;
         std::vector<JumpSwap> jumpSwaps; // As TreeSlots::jumpSwaps.
         FallBlends fallBlends;           // As TreeSlots::fallBlends.
-        HelplessBlend helplessBlend;     // As TreeSlots::helplessBlend.
+        PostureBlend helplessBlend;      // As TreeSlots::helplessBlend.
         std::vector<HitReaction> hitReactions;
         int glide = -1; // As TreeSlots::glide.
         float glideBlend = 0;
