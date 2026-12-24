@@ -943,7 +943,7 @@ namespace MatchLedger::Ui::Detail {
         for (const auto& [id, p] : s.players)
             if (p.team >= 0 && (p.team == first || p.team == second)) rows[p.team == first ? 0 : 1].push_back(&p);
         for (auto& row : rows)
-            std::stable_sort(row.begin(), row.end(), [](const Player* a, const Player* b) { return a->local > b->local; });
+            std::stable_sort(row.begin(), row.end(), [](const Player* a, const Player* b) { return a->local != b->local ? a->local : a->teamPlace < b->teamPlace; });
         return rows;
     }
 

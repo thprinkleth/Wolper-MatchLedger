@@ -69,6 +69,8 @@ Zero in the upper fields means nothing special. Format 3 builds refuse every for
 
 `m_ePosture` is not replicated. Each client's script sets it from a posture stack, with `TG_POSTURE_DEFAULT` when the stack is empty. `TG_POSTURE_MOUNT` shows a mounted player.
 
+Since 2026-12-24 each player's place in `TgRepInfo_TaskForce.m_TeamPlayers` (`+0x2D4`, entries of `TGTEAM_ENTRY`), counted from 1, is saved as `teamPlace`. The game's top bar shows a side in that order, the local player first. It is the order in which this client came to know the players, so nothing else tells it. It is read once per player and team, and left out where the list doesn't have them.
+
 Each player's `r_nProfileId`, `r_nSkinId`, `r_nWeaponSkinId` and `r_nMountSkinId` are saved as `profile`, `skin`, `weaponSkin` and `mountSkin`. They replicate only in a pawn's first update and read -1 before it arrives, with a default profile of 2092. Capture therefore waits for the same test as `TgPawn.WaitForInventoryThenDoPostPawnSetup` (profile above 0, the others not negative), reads once per `r_nPawnId`, and reads again when that changes. Older saves load as 0. A profile of 0 means not read; a skin of 0 is the champion's default look. `r_nDeathStampSkinId` (`+0x2838`), the skin of the stamp the game leaves where that player kills someone, is an item of its own and no part of the champion's skin. Since 2026-12-23 it is saved beside them as `deathStamp`, and left out while it isn't above 0; without it the view shows the stamp everyone starts with (23189), and 23198 is none.
 
 ## Shots

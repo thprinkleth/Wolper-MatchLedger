@@ -300,6 +300,8 @@ namespace MatchLedger {
         // Positive IDs are account IDs; negative IDs are locally assigned; 0 is unresolved.
         int id = 0;
         int team = -1;
+        // Where the game's top bar has them among their side, from 1; 0 when it isn't known.
+        int teamPlace = 0;
         // The server's number for those who queued together, a player on their own included; 0 when it isn't known.
         int queueGroup = 0;
         std::string name;

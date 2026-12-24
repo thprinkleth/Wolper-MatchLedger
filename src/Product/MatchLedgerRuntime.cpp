@@ -850,6 +850,17 @@ namespace MatchLedger::Runtime {
             return nullptr;
         }
 
+        int PlaceInTeam(const ATgRepInfo_TaskForce* team, const ATgRepInfo_Player* pri) {
+            static_assert(offsetof(ATgRepInfo_TaskForce, m_TeamPlayers) == 0x2D4 && offsetof(FTGTEAM_ENTRY, pPrep) == 0x2C && sizeof(FTGTEAM_ENTRY) == 0x34);
+            ArrayView<FTGTEAM_ENTRY> entries{};
+            std::memcpy(&entries, &team->m_TeamPlayers, sizeof(entries));
+            if (!entries.data || entries.count <= 0 || entries.count > static_cast<int>(MaximumPlayers) || entries.capacity < entries.count || !memory.IsReadable(entries.data, entries.count * sizeof(*entries.data))) return 0;
+
+            for (int place = 0; place < entries.count; ++place)
+                if (entries.data[place].pPrep == pri) return place + 1;
+            return 0;
+        }
+
         bool CollectRoster(AGameReplicationInfo* game, bool namesDue, RosterPass& out) {
             ArrayView<APlayerReplicationInfo*> roster{};
             std::memcpy(&roster, &game->PRIArray, sizeof(roster));
@@ -925,6 +936,8 @@ namespace MatchLedger::Runtime {
 
                 auto* team = pri->r_TaskForce;
                 if (LiveAs(team, repInfoTaskForceClass) && !team->bDeleteMe) {
+                    // Only once, as those who leave at the end of a match move the others up.
+                    if (!player->teamPlace || player->team != team->TeamIndex) player->teamPlace = PlaceInTeam(team, pri);
                     player->team = team->TeamIndex;
                     if (player->team >= 0) {
                         const int clampedScore = (std::max)(0, team->r_nScore);
