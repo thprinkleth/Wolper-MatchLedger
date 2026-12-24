@@ -383,4 +383,6 @@ namespace MatchLedger::ChampionModel {
     std::array<float, 3> JointPosition(const Clips& clips, const Pose& pose, int joint);
     // The same joint's turn and place together, its own axes as the columns. None with no usable layer.
     std::optional<JointRows> JointMatrix(const Clips& clips, const Pose& pose, int joint);
+    // Whether the pose draws a joint, or one it hangs from, at no size.
+    bool Hidden(const Clips& clips, const Pose& pose, int joint);
 } // namespace MatchLedger::ChampionModel

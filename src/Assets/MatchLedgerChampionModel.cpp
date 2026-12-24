@@ -1295,4 +1295,8 @@ namespace MatchLedger::ChampionModel {
             _mm_store_ps(placed.rows[index], world[index]);
         return placed;
     }
+
+    bool Hidden(const Clips& clips, const Pose& pose, int joint) {
+        return std::any_of(pose.sizes.begin(), pose.sizes.begin() + pose.sizeCount, [&](const Pose::JointSize& each) { return each.size < 0.5f && each.joint >= 0 && each.joint <= joint && joint < clips.ends[each.joint]; });
+    }
 } // namespace MatchLedger::ChampionModel

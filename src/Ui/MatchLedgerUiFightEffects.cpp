@@ -3251,6 +3251,8 @@ namespace MatchLedger::Ui::Detail {
                 const auto since = HeldShowsSince(effect.heldWhen, doings, acting);
                 const auto placed = since ? onSocket(effect.onMesh) : std::nullopt;
                 if (!placed) continue;
+                const auto& clips = body->clips ? *body->clips : *model->clips;
+                if (ChampionModel::Hidden(clips, body->pose, clips.FindJoint(effect.onMesh.joint))) continue;
                 AddEffects(std::span(&effect.placed, 1), *placed, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relation, picture.effects, &carrier, &effect.onMesh);
             }
 

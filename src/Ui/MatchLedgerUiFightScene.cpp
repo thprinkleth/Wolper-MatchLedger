@@ -3193,8 +3193,15 @@ namespace MatchLedger::Ui::Detail {
                 place(each.effect, each.age, each.activeFor, each.seed);
             const auto seedOf = [&player](std::size_t each, float start) { return static_cast<std::uint32_t>(player.id) * 2654435761u ^ static_cast<std::uint32_t>(start * 1000) ^ static_cast<std::uint32_t>(0x2000 + each); };
             const auto doings = HandDoingsOf(s, player.id, acting);
-            for (std::size_t each = 0; each < seen->held.size(); ++each)
-                if (const auto since = HeldShowsSince(seen->held[each].when, doings, acting, seen->held[each].ammoShare)) place(seen->held[each].effect, acting - *since, UntilItGoes, seedOf(each, *since));
+            for (std::size_t each = 0; each < seen->held.size(); ++each) {
+                const auto& held = seen->held[each];
+                const auto since = HeldShowsSince(held.when, doings, acting, held.ammoShare);
+                if (!since) continue;
+                // What burns on a thrown blade goes with it.
+                const auto socket = seen->sockets.find(held.effect.socket);
+                if (socket != seen->sockets.end() && ChampionModel::Hidden(*seen->clips, picture.hands->pose, seen->clips->FindJoint(socket->second.joint))) continue;
+                place(held.effect, acting - *since, UntilItGoes, seedOf(each, *since));
+            }
             PlaceHandAbilityEffects(doings, picture, acting, mayLoad, carrier, place, seedOf);
             if (seen->clipEffects.empty()) return;
             for (const auto& play : FightPose::HandPlays(*seen, track->second, doings, acting)) {
