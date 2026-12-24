@@ -521,7 +521,12 @@ namespace MatchLedger::Effects {
         // A particle's size and colour, by its emitter's modules in their order. Without a size of its own it has none.
         void Shade(const Emitter& emitter, float loopTime, float age, Random& random, Particle& particle) {
             const float lived = particle.lived;
-            const Vec3 base = random.Sum(emitter.startSizes, loopTime);
+            Vec3 base = random.Sum(emitter.startSizes, loopTime);
+            // A ribbon keeps the size its points have once their modules spawned them, SizeMultiplyLife's first value in it, and
+            // multiplies that over their life (FParticleRibbonEmitterInstance::Spawn_Source).
+            if (emitter.kind == Kind::Ribbon)
+                for (const Step& step : emitter.steps)
+                    if (step.what == Step::What::SizeMultiplyLife && step.axes[0]) base.x *= random.Vector(step.value, 0, {1, 1, 1}).x;
             Vec3 size = base;
             Vec3 color = random.Vector(emitter.startColor, loopTime, {1, 1, 1});
             float alpha = random.Float(emitter.startAlpha, loopTime, 1);
