@@ -1639,6 +1639,21 @@ namespace MatchLedger::ChampionAssets::Detail {
         return {};
     }
 
+    // Each metadata object of a class holding a word on a set's sequences, with the export of its sequence and its own, and the
+    // clip's name. A handful of a set's clips have any.
+    template<typename Visit>
+    void ForEachMetadata(PackageFile& file, const Found& set, std::string_view classWord, const Visit& visit) {
+        const auto& exports = file.Package().exports;
+        for (std::size_t index = 0; index < exports.size(); ++index) {
+            const int sequence = exports[index].outerIndex - 1;
+            if (sequence < 0 || static_cast<std::size_t>(sequence) >= exports.size() || exports[static_cast<std::size_t>(sequence)].outerIndex != set.index + 1) continue;
+            if (file.Package().ClassName(exports[index]).find(classWord) == std::string::npos) continue;
+            const auto* clip = file.At(sequence);
+            const auto* metadata = file.At(static_cast<int>(index));
+            if (clip && metadata) visit(sequence, static_cast<int>(index), file.NameIn(Field(clip->properties, "sequencename")), *metadata);
+        }
+    }
+
     // What a clip says to some of the tree's skeletal controls while it plays.
     struct ControlMetadata {
         int sequence = -1;
@@ -1647,18 +1662,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::vector<std::string> controls;
     };
 
-    // A handful of a set's clips have any.
     std::vector<ControlMetadata> ReadControlMetadata(PackageFile& file, const Found& set) {
-        const auto& exports = file.Package().exports;
         std::vector<ControlMetadata> found;
-        for (std::size_t index = 0; index < exports.size(); ++index) {
-            const int sequence = exports[index].outerIndex - 1;
-            if (sequence < 0 || static_cast<std::size_t>(sequence) >= exports.size() || exports[static_cast<std::size_t>(sequence)].outerIndex != set.index + 1) continue;
-            if (file.Package().ClassName(exports[index]).find("animmetadata_skelcontrol") == std::string::npos) continue;
-            const auto* clip = file.At(sequence);
-            const auto* metadata = file.At(static_cast<int>(index));
-            if (clip && metadata) found.push_back({sequence, static_cast<int>(index), file.NameIn(Field(clip->properties, "sequencename")), file.NamesIn(Field(metadata->properties, "skelcontrolnamelist"))});
-        }
+        ForEachMetadata(file, set, "animmetadata_skelcontrol", [&](int sequence, int object, const std::string& clip, const PackageFile::Object& metadata) { found.push_back({sequence, object, clip, file.NamesIn(Field(metadata.properties, "skelcontrolnamelist"))}); });
         std::ranges::stable_sort(found, {}, &ControlMetadata::sequence);
         return found;
     }
@@ -1991,25 +1997,68 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::vector<ClipGroup> ReadClipGroups(PackageFiles& files, const Found& set, std::span<const std::string> clips) {
         std::vector<ClipGroup> groups;
         PackageFile& file = FileOf(files, set.package);
-        const auto& exports = file.Package().exports;
-        for (std::size_t index = 0; index < exports.size(); ++index) {
-            const int sequence = exports[index].outerIndex - 1;
-            if (sequence < 0 || static_cast<std::size_t>(sequence) >= exports.size() || exports[static_cast<std::size_t>(sequence)].outerIndex != set.index + 1) continue;
-            if (file.Package().ClassName(exports[index]) != "tganimmetadata_displaygrouppscparam") continue;
-            const auto* sequenceObject = file.At(sequence);
-            const auto* object = file.At(static_cast<int>(index));
-            const std::string clip = sequenceObject ? Lower(file.NameIn(Field(sequenceObject->properties, "sequencename"))) : std::string();
-            if (!object || std::find(clips.begin(), clips.end(), clip) == clips.end() || !FlagIn(Field(object->properties, "bactivategrouponrelevant"), false)) continue;
-            ClipGroup group{Lower(file.NameIn(Field(object->properties, "displaygroup"))), Lower(file.NameIn(Field(object->properties, "paramname")))};
+        ForEachMetadata(file, set, "animmetadata_displaygrouppscparam", [&](int, int, const std::string& clip, const PackageFile::Object& object) {
+            if (std::find(clips.begin(), clips.end(), Lower(clip)) == clips.end() || !FlagIn(Field(object.properties, "bactivategrouponrelevant"), false)) return;
+            ClipGroup group{Lower(file.NameIn(Field(object.properties, "displaygroup"))), Lower(file.NameIn(Field(object.properties, "paramname")))};
             bool first = true;
-            file.ForEachStruct(Field(object->properties, "keyframes"), [&](const Members& key) {
+            file.ForEachStruct(Field(object.properties, "keyframes"), [&](const Members& key) {
                 if (first) group.value = NumberIn(Field(key, "targetvalue"), 0);
                 first = false;
             });
             if (group.parameter == "none") group.parameter.clear();
             if (!group.group.empty()) groups.push_back(std::move(group));
-        }
+        });
         return groups;
+    }
+
+    std::vector<std::pair<std::string, ClipSettingNames>> ReadClipSettings(PackageFiles& files, const Found& set) {
+        std::vector<std::pair<std::string, ClipSettingNames>> settings;
+        PackageFile& file = FileOf(files, set.package);
+        ForEachMetadata(file, set, "animmetadata_micscalarparameter", [&](int, int, const std::string& clip, const PackageFile::Object& object) {
+            const auto& properties = object.properties;
+            const auto material = [&file](const Members& members, const char* name) { return Lower(Text::LastName(file.PathIn(Field(members, name)))); };
+            ClipSettingNames setting;
+            setting.parameter = Lower(file.NameIn(Field(properties, "micparametername")));
+            file.ForEachStruct(Field(properties, "keyframes"), [&setting](const Members& key) { setting.keys.emplace_back(NumberIn(Field(key, "time"), 0), NumberIn(Field(key, "targetvalue"), 0)); });
+            std::ranges::stable_sort(setting.keys, {}, &std::pair<float, float>::first);
+            if (object.className == "tganimmetadata_micscalarparameter") {
+                setting.slot = IntegerIn(Field(properties, "materialindex"), 0);
+            } else {
+                if (!material(properties, "materialtoreplace").empty()) return;
+                if (const std::string named = material(properties, "materialtofind"); !named.empty()) setting.materials.push_back(named);
+                file.ForEachStruct(Field(properties, "alternatemateriallist"), [&](const Members& other) {
+                    if (const std::string named = material(other, "materialtofind"); !named.empty()) setting.materials.push_back(named);
+                });
+                if (setting.materials.empty() && !FlagIn(Field(properties, "bforceallmaterials"), false)) return;
+                setting.ownMesh = FlagIn(Field(properties, "bsearchself"), true);
+                setting.otherMeshes = FlagIn(Field(properties, "bsearchsiblings"), false) || FlagIn(Field(properties, "bsearchchildren"), false);
+            }
+            if (!setting.keys.empty()) settings.emplace_back(clip, std::move(setting));
+        });
+        return settings;
+    }
+
+    std::vector<ClipSetting> FindClipSettings(const ChampionModel::Clips& clips, std::span<const std::pair<std::string, ClipSettingNames>> names, const ChampionModel::Body* own, const ChampionModel::Body* other) {
+        const auto sectionsOf = [](const ClipSettingNames& setting, const ChampionModel::Body* mesh) {
+            std::uint32_t sections = 0;
+            if (!mesh || !mesh->look) return sections;
+            const auto& materials = mesh->look->materials;
+            for (std::size_t at = 0; at < (std::min)(materials.size(), std::size_t{32}); ++at) {
+                const bool meant = setting.slot >= 0 ? mesh->sections[at].slot == setting.slot : setting.materials.empty() || std::ranges::find(setting.materials, materials[at].name) != setting.materials.end();
+                if (meant && std::ranges::any_of(materials[at].parameters, [&](const std::string& name) { return Text::SameName(name, setting.parameter); })) sections |= 1u << at;
+            }
+            return sections;
+        };
+
+        std::vector<ClipSetting> found;
+        for (const auto& [clip, setting] : names) {
+            ClipSetting each{clips.Find(clip), ChampionLook::SettingName(setting.parameter), setting.keys};
+            if (each.clip < 0) continue;
+            if (setting.ownMesh) each.own = sectionsOf(setting, own);
+            if (setting.otherMeshes) each.other = sectionsOf(setting, other);
+            if (each.own || each.other) found.push_back(std::move(each));
+        }
+        return found;
     }
 
     // How a device-slot node plays one of its slots: its blend times from standing and the others and back, and the slot's

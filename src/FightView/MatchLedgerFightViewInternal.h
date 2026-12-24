@@ -500,7 +500,7 @@ namespace MatchLedger::FightView::Detail {
         void DrawSeeThroughActors(std::span<const Actor> actors, std::span<const PointLight> lights);
         // How a game material's look blends over the picture.
         ID3D11BlendState* GameBlend(ChampionLook::Blend blend) const;
-        void BindGameSection(const GameSection& game, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);
+        void BindGameSection(const GameSection& game, std::size_t section, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);
         void RestoreLitInputs();
         static UINT StencilOf(UINT instance);
         static UINT PieceStencilOf(UINT instance);
@@ -660,7 +660,6 @@ namespace MatchLedger::FightView::Detail {
         ComPtr<ID3D11RenderTargetView> modelLightTarget_;
         ComPtr<ID3D11ShaderResourceView> modelLightView_;
         std::vector<std::array<float, 4>> gameScratch_;
-        GameShaders::ParameterValues momentValues_;
         std::vector<ChampionLook::Setting> agingScratch_;
         // By the look's cube, which the bodies holding it keep alive until ReleaseModels.
         std::map<const void*, ComPtr<ID3D11ShaderResourceView>> sharedCubes_;

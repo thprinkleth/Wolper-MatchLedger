@@ -478,6 +478,21 @@ namespace MatchLedger::ChampionAssets::Detail {
     };
 
     std::vector<ClipGroup> ReadClipGroups(PackageFiles& files, const Found& set, std::span<const std::string> clips);
+
+    // A clip's ClipSetting as its set has it, by the names of its parameter and of the materials it is for, lowercase: the one
+    // in a slot of the mesh the clip plays on, or those found by name on that mesh and on the others the champion carries, all
+    // of them where it names none.
+    struct ClipSettingNames {
+        std::string parameter;
+        std::vector<std::pair<float, float>> keys;
+        int slot = -1;
+        std::vector<std::string> materials;
+        bool ownMesh = true, otherMeshes = false;
+    };
+
+    std::vector<std::pair<std::string, ClipSettingNames>> ReadClipSettings(PackageFiles& files, const Found& set);
+    // Those that change something on either mesh: the one the clips play on, and what goes along with it.
+    std::vector<ClipSetting> FindClipSettings(const ChampionModel::Clips& clips, std::span<const std::pair<std::string, ClipSettingNames>> names, const ChampionModel::Body* own, const ChampionModel::Body* other);
     ChampionMoves::TreeSlots ReadTreeSlots(PackageFiles& files, const std::optional<Found>& found, bool hands, const Outfit& worn);
     void AssignDeviceSlots(const Call& call, ChampionMoves::TreeSlots& slots);
 

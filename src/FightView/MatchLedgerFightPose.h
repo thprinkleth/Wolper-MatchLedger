@@ -167,6 +167,8 @@ namespace MatchLedger::FightPose {
     // What a champion's own scripts set on the materials of their meshes at a moment, by the champion's name: the first-person
     // meshes' through their own eyes, else the third-person ones'. ClipOf gives a clip as for AmmoAt, asked only where needed.
     ChampionLook::MeshSettings ScriptedSettings(std::string_view champion, const Doings& doings, double time, bool firstPerson, const std::function<int()>& clipOf);
+    // Adds what the clips of a pose set, over what is there, for the mesh they play on and the one that goes along with it.
+    void AddClipSettings(std::span<const ChampionAssets::ClipSetting> keyed, const ChampionModel::Pose& pose, std::vector<ChampionLook::Setting>& own, std::vector<ChampionLook::Setting>& other);
 
     struct Stand {
         ChampionModel::Pose pose; // No layers draws a capsule.

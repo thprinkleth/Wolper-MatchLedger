@@ -15,6 +15,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include "Assets/MatchLedgerGameFiles.h"
@@ -336,7 +337,9 @@ Out main(In input) {
                 for (std::size_t m = 0; m < materials.size(); ++m) {
                     if (!pending[m].shader) continue;
                     Material material;
-                    if (Bind(*pending[m].resolved, *pending[m].shader, code, material, pixelIndex, vertexIndex).empty()) look_.materials[m] = std::move(material);
+                    if (!Bind(*pending[m].resolved, *pending[m].shader, code, material, pixelIndex, vertexIndex).empty()) continue;
+                    material.name = Lower(LastName(materials[m]));
+                    look_.materials[m] = std::move(material);
                 }
             }
 
@@ -649,11 +652,22 @@ Out main(In input) {
         };
     } // namespace
 
-    bool Apply(const Material& material, std::span<const Setting> settings, std::span<std::array<float, 4>> constants) {
-        if (material.driven.empty() || settings.empty()) return false;
+    std::string_view SettingName(std::string_view name) {
+        static std::mutex mutex;
+        static std::set<std::string, std::less<>> names;
+        std::scoped_lock lock(mutex);
+        const auto known = names.find(name);
+        return known != names.end() ? *known : *names.emplace(name).first;
+    }
+
+    void Apply(const Material& material, std::size_t section, std::span<const Setting> settings, float time, std::span<std::array<float, 4>> constants) {
+        if (material.timed.empty() && (material.driven.empty() || settings.empty())) return;
         Shaders::ParameterValues set;
+        set.time = time;
+        set.under = material.values.get();
         std::uint32_t touched = 0;
         for (const Setting& setting : settings) {
+            if (setting.sections != Setting::Everywhere && (section >= 32 || !(setting.sections & 1u << section))) continue;
             for (std::size_t at = 0; at < material.parameters.size(); ++at) {
                 const std::string& name = material.parameters[at];
                 if (!SameName(name, setting.name)) continue;
@@ -662,8 +676,6 @@ Out main(In input) {
                 set.vectors[name] = setting.value;
             }
         }
-        if (!touched) return false;
-        set.under = material.values.get();
         for (const auto& driven : material.driven) {
             if (!(driven.reads & touched) || driven.reg >= constants.size()) continue;
             const auto value = Shaders::Evaluate(*material.table, driven.root, set);
@@ -672,7 +684,7 @@ Out main(In input) {
             else
                 constants[driven.reg][static_cast<std::size_t>(driven.component)] = value[0];
         }
-        return true;
+        if (!material.timed.empty()) Shaders::Rewrite(*material.table, material.timed, set, constants);
     }
 
     void Fetch(const GameFiles::Call& call, const std::filesystem::path& package, std::span<const std::string> materials, int materialQuality) {

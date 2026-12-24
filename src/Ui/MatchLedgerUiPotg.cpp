@@ -1657,7 +1657,10 @@ namespace MatchLedger::Ui::Detail {
                 actor.yaw = stand.yaw;
                 if (stand.danced) {
                     actor.clips = show.dance->clips;
-                    if (introShows) PotgIntroEffects(show, *loaded.model, actor, seconds, picture.effects);
+                    if (introShows) {
+                        FightPose::AddClipSettings(loaded.model->clipSettings, actor.pose, actor.settings.body, actor.settings.weapon);
+                        PotgIntroEffects(show, *loaded.model, actor, seconds, picture.effects);
+                    }
                 }
                 if (const auto head = PotgHeadAt(*loaded.model, actor.clips ? *actor.clips : *loaded.model->clips, actor.pose, show.spot, actor.yaw)) show.headAt = head;
             }

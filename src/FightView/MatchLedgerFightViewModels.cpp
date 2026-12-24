@@ -595,7 +595,7 @@ namespace MatchLedger::FightView::Detail {
             const bool cutout = section.image >= 0 && mesh.images[section.image].cutout;
             if (solidRaster) context_->RSSetState(cutout ? raster_.Get() : solidRaster);
             if (game) {
-                BindGameSection(*game, *gameLight, settings);
+                BindGameSection(*game, at, *gameLight, settings);
                 gameBound = true;
             } else {
                 if (gameBound) RestoreLitInputs();
@@ -615,15 +615,10 @@ namespace MatchLedger::FightView::Detail {
         if (gameBound) RestoreLitInputs();
     }
 
-    void Renderer::BindGameSection(const GameSection& game, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings) {
+    void Renderer::BindGameSection(const GameSection& game, std::size_t section, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings) {
         const auto& constants = game.material->constants;
         gameScratch_.assign(constants.begin(), constants.end());
-        ChampionLook::Apply(*game.material, settings, gameScratch_);
-        if (!game.material->timed.empty()) {
-            momentValues_.under = game.material->values.get();
-            momentValues_.time = static_cast<float>(clock_);
-            GameShaders::Rewrite(*game.material->table, game.material->timed, momentValues_, gameScratch_);
-        }
+        ChampionLook::Apply(*game.material, section, settings, static_cast<float>(clock_), gameScratch_);
         if (game.material->lit) gameScratch_[game.material->lightColorRegister] = {light.color[0], light.color[1], light.color[2], 0};
         if (game.material->skyLight) {
             const auto sky = MapLight::SkyLightOf(light);
@@ -735,7 +730,7 @@ namespace MatchLedger::FightView::Detail {
             agingScratch_.clear();
             for (const auto& parameter : game->material->aging)
                 agingScratch_.push_back({parameter.name, MaterialCurves::ValueAt(parameter, overlay.age)});
-            BindGameSection(*game, light, agingScratch_);
+            BindGameSection(*game, 0, light, agingScratch_);
         } else {
             context_->PSSetShader(overlayPs_.Get(), nullptr, 0);
             const StealthConstants constants{overlay.glow, overlay.clock, 1};
@@ -818,7 +813,7 @@ namespace MatchLedger::FightView::Detail {
             };
             context_->RSSetState(game.material->twoSided ? raster_.Get() : handsRaster_.Get());
             context_->OMSetBlendState(GameBlend(game.material->blend), nullptr, 0xffffffff);
-            BindGameSection(game, light, settings);
+            BindGameSection(game, at, light, settings);
             if (game.material->depthFirst) {
                 context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
                 context_->PSSetShader(nullptr, nullptr, 0);

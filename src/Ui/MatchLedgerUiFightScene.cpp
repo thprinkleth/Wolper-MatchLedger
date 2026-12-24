@@ -4050,6 +4050,7 @@ namespace MatchLedger::Ui::Detail {
                         picture.pieces.back().outline = actor.outline;
                     }
                 }
+                if (!actor.clips) FightPose::AddClipSettings(loaded.model->clipSettings, actor.pose, actor.settings.body, actor.settings.weapon);
                 if (dropShadows && !hidden) PlaceDropShadow(actor, track->second, shownAt, mayLoad, pawnEffects);
                 if (const auto feigned = loaded.model->fallsToPieces ? LastFeignedDeath(s, id, shownAt) : std::nullopt; feigned && shownAt < feigned->endsAt) FallToPieces(actor, notLoaded);
             } else if (loaded.status == ChampionAssets::Status::Loading) {
@@ -4076,6 +4077,7 @@ namespace MatchLedger::Ui::Detail {
             actor.pose = stand.pose;
             actor.yaw = stand.yaw;
             actor.settings = FightPose::ScriptedSettings(player.champion, doings, killedAt + lead, false, [&] { return ClipAt(s, player, killedAt); });
+            FightPose::AddClipSettings(loaded.model->clipSettings, actor.pose, actor.settings.body, actor.settings.weapon);
             actor.outline = outlines.OfPlayer(player, actor.where, true, shownAt, killedAt);
             actor.ring = false;
             actor.player = id;

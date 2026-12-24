@@ -698,16 +698,19 @@ namespace MatchLedger::ChampionMoves {
         }
     } // namespace
 
-    float ScaleKeys::At(float seconds) const {
-        if (keys.empty()) return 1;
+    float KeyedAt(std::span<const std::pair<float, float>> keys, float seconds) {
         if (seconds <= keys.front().first) return keys.front().second;
         for (std::size_t key = 1; key < keys.size(); ++key) {
             if (seconds > keys[key].first) continue;
-            const auto& [fromTime, fromScale] = keys[key - 1];
-            const auto& [toTime, toScale] = keys[key];
-            return toTime > fromTime ? fromScale + (toScale - fromScale) * (seconds - fromTime) / (toTime - fromTime) : toScale;
+            const auto& [fromTime, fromValue] = keys[key - 1];
+            const auto& [toTime, toValue] = keys[key];
+            return toTime > fromTime ? fromValue + (toValue - fromValue) * (seconds - fromTime) / (toTime - fromTime) : toValue;
         }
         return keys.back().second;
+    }
+
+    float ScaleKeys::At(float seconds) const {
+        return keys.empty() ? 1 : KeyedAt(keys, seconds);
     }
 
     std::vector<ScaleKeys> FindScales(const ChampionModel::Clips& clips, const std::vector<ScaleNames>& names, const AbilityChains& abilities, std::span<const Stance> postures, std::span<const PostureStance> treePostures, const Stance& usual) {

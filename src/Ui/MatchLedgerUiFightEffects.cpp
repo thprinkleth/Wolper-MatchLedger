@@ -446,6 +446,10 @@ namespace MatchLedger::Ui::Detail {
         FightView::Hands hands{look, pose};
         hands.fieldOfView = LensOf(*loaded.hands, doings, acting);
         hands.settings = FightPose::ScriptedSettings(player.champion, doings, acting, true, [&] { return ClipAt(s, player, acting); });
+        // The clips play on the held model, or on the arms where they hold everything.
+        auto& [body, weapon] = hands.settings;
+        const bool apart = loaded.hands->weapon != nullptr;
+        FightPose::AddClipSettings(loaded.hands->clipSettings, pose, apart ? weapon : body, apart ? body : weapon);
         if (const int ability = loaded.hands->onDemandAbility; ability >= 0) {
             const auto use = FightPose::LatestUse(doings, static_cast<std::size_t>(ability), static_cast<float>(acting));
             // The dragon's material forms over TgDeviceForm_AccursedArm's m_fActivationTime from the use's start, and unforms

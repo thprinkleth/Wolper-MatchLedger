@@ -56,6 +56,7 @@ namespace MatchLedger::ChampionModel {
 
     struct Section {
         int image = -1; // -1 draws in plain grey.
+        int slot = -1;  // Of the mesh's materials.
         std::uint32_t firstIndex = 0, indexCount = 0;
         // More of Body::images, each -1 when the material has none: its normals, its specular colour with which of the
         // two powers to use in the alpha, and its masks for metal, glow, rim and skin in that order.

@@ -365,6 +365,7 @@ namespace MatchLedger::ChampionModel {
                 if (const auto found = onDemand->drawnIn.find(material); found != onDemand->drawnIn.end()) demandedIn = &found->second;
             Section section;
             section.image = images.Of(material);
+            section.slot = material;
             section.onDemand = demandedIn != nullptr;
             const std::string& drawnIn = demandedIn ? *demandedIn : name;
             auto lit = litOf.find(material);

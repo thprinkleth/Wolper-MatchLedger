@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -898,6 +899,10 @@ namespace MatchLedger::ChampionMoves {
         std::string clip, joint;
         std::vector<std::pair<float, float>> keys;
     };
+
+    // The value of keys, seconds and a value each in order of their time, at a moment: held before the first and after the last,
+    // and evenly between two. Not for none.
+    float KeyedAt(std::span<const std::pair<float, float>> keys, float seconds);
 
     // A clip of -1 is the scale the tree holds the joint at while no clip keys it, kept only when that isn't its own size.
     struct ScaleKeys {

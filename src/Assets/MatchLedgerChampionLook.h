@@ -44,6 +44,7 @@ namespace MatchLedger::ChampionLook {
     };
 
     struct Material {
+        std::string name;                        // The last of its path, lowercase.
         int pixelShader = -1, vertexShader = -1; // In Look::pixelShaders and Look::vertexShaders. -1: none.
         Blend blend = Blend::Opaque;
         std::vector<std::array<float, 4>> constants; // Constant buffer 0 as the material leaves it, with no light, at time zero.
@@ -82,10 +83,15 @@ namespace MatchLedger::ChampionLook {
 
     // A parameter as a draw sets it, by the game's name, which case doesn't matter in. A scalar's value is in all four.
     struct Setting {
+        static constexpr std::uint32_t Everywhere = ~0u;
         std::string_view name;
         std::array<float, 4> value{};
+        std::uint32_t sections = Everywhere; // Of the mesh, bits by their place in it.
         bool operator==(const Setting&) const = default;
     };
+
+    // A name that stays for a Setting to view, whatever read it goes.
+    std::string_view SettingName(std::string_view name);
 
     // What a player's meshes are drawn with: the body's (the arms' in first person) and the held weapon's.
     struct MeshSettings {
@@ -93,9 +99,10 @@ namespace MatchLedger::ChampionLook {
         bool operator==(const MeshSettings&) const = default;
     };
 
-    // Writes over constants, as the material leaves them, the registers that read any of these settings, worked out with
-    // them in place of the material's own values. False, with nothing written, for a material that reads none of them.
-    bool Apply(const Material& material, std::span<const Setting> settings, std::span<std::array<float, 4>> constants);
+    // Writes over constants, as the material leaves them, the registers that read the time, in seconds, or any of these
+    // settings of its section, worked out with both. A later setting of a parameter goes over an earlier one.
+    void Apply(const Material& material, std::size_t section, std::span<const Setting> settings, float time, std::span<std::array<float, 4>> constants);
+
     struct Look {
         std::vector<Material> materials; // One for each material asked about, in that order.
         std::vector<std::vector<std::uint8_t>> pixelShaders, vertexShaders;

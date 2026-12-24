@@ -2,13 +2,18 @@
 
 #include <array>
 #include <compare>
+#include <concepts>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
+#include "Assets/MatchLedgerChampionLook.h"
 #include "Assets/MatchLedgerChampionModel.h"
 #include "Assets/MatchLedgerChampionMoves.h"
 #include "FightView/MatchLedgerEffects.h"
@@ -96,6 +101,25 @@ namespace MatchLedger::ChampionAssets {
         bool attached = false;
     };
 
+    // A material's parameter a clip keys while it plays (TgAnimMetaData_MICScalarParameter), as the flames of Drogoz's wings
+    // in his flight and the glow of a rifle's shot.
+    struct ClipSetting {
+        int clip = -1;
+        std::string_view name;                     // From ChampionLook::SettingName.
+        std::vector<std::pair<float, float>> keys; // Seconds into the clip, in order, and the value, which holds after the last.
+        // The sections it is for, bits by their place in Body::sections: of the mesh the clip plays on, which is the held one in
+        // first person, and of the other.
+        std::uint32_t own = 0, other = 0;
+    };
+
+    template<typename Archive, typename Self>
+        requires std::same_as<std::remove_const_t<Self>, ClipSetting>
+    void BlobFields(Archive& archive, Self& setting) {
+        std::string name(setting.name);
+        archive(setting.clip, name, setting.keys, setting.own, setting.other);
+        if constexpr (!std::is_const_v<Self>) setting.name = ChampionLook::SettingName(name);
+    }
+
     // When the game shows an effect row of what a player holds: always (display group AlwaysOn), while their ultimate is
     // charged (UltimateReady) or while it is in use (UltimateActive), as the glow on Androxus's revolver.
     enum class HeldWhen : std::uint8_t {
@@ -135,8 +159,9 @@ namespace MatchLedger::ChampionAssets {
         // the weapon is part of the body. Their joints are kept in the clips.
         MeshSockets sockets;
         ChampionMoves::Moves moves;
-        // What the third-person clips start on those sockets, read with the tree.
+        // What the third-person clips start on those sockets and set on the materials, read with the tree.
         std::vector<ClipEffect> clipEffects;
+        std::vector<ClipSetting> clipSettings;
         // A lobby look's champion-select intro (its tree's "matchlobbyintro") and the clip it then rests in, -1 for none.
         int lobbyIntro = -1, lobbyRest = -1;
         // What champion select shows on a lobby look: its preview assemblies' AlwaysOn rows, as Zhin's burning blade, and
@@ -245,6 +270,7 @@ namespace MatchLedger::ChampionAssets {
         std::vector<CameraKick> kicks;
         std::vector<PostureCamera> postureCameras;
         std::vector<ClipEffect> clipEffects;
+        std::vector<ClipSetting> clipSettings;
         // The held model's own effect rows, as the glow on Evie's staff, with the skin's swaps.
         std::vector<HeldEffect> held;
         // The ability whose use shows the held model's on-demand sections (ChampionModel::ShownOnDemand), -1 for none:

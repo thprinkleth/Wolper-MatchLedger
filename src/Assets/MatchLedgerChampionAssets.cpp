@@ -929,6 +929,7 @@ namespace MatchLedger::ChampionAssets {
                 if (!Current(generation)) return;
                 TreeFacts facts = TreeOf(call, job.tree, *job.set, false, look);
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
+                std::vector<std::pair<std::string, ClipSettingNames>> clipSettings;
                 float chargeSeconds = 0, supportChargeSeconds = 0;
                 float fastest = 0; // The speed the tree's roll turns at its full rate at.
                 bool supportIsBooster = false;
@@ -937,8 +938,9 @@ namespace MatchLedger::ChampionAssets {
                 try {
                     PackageFiles packages;
                     clipEffects = ReadClipEffects(packages, *job.set, look);
+                    clipSettings = ReadClipSettings(packages, *job.set);
                 } catch (const std::exception&) {
-                    // The clips then start no effects.
+                    // The clips then start no effects and leave the materials as they are.
                 }
                 try {
                     OpenTables(call);
@@ -980,6 +982,7 @@ namespace MatchLedger::ChampionAssets {
                     for (auto& scale : model->moves.scales)
                         HoldLastKeyUntilPassed(scale.keys);
                 model->clipEffects = Placeable(std::move(clipEffects), *model->clips, model->sockets);
+                model->clipSettings = FindClipSettings(*model->clips, clipSettings, model->body.get(), model->weapon.get());
                 KeepModel(keep, *model);
                 entry->second.model = std::move(model);
             }
@@ -1479,6 +1482,7 @@ namespace MatchLedger::ChampionAssets {
                 std::optional<ChampionModel::ShownOnDemand> onDemand; // Of the held model.
                 std::vector<std::pair<std::string, CameraKick>> kicks;
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
+                std::vector<std::pair<std::string, ClipSettingNames>> clipSettings;
                 Quality::TextureSizing textures{HandsTextureSize};
                 int materialQuality = 0;
                 bool skyLight = false;
@@ -2448,8 +2452,9 @@ namespace MatchLedger::ChampionAssets {
                         files.hands->postureCameras = ReadPostureCameras(packages, *tree);
                     }
                     files.clipEffects = ReadFromSets(packages, sets, [&](const Found& set) { return ReadClipEffects(packages, set, look); });
+                    files.clipSettings = ReadFromSets(packages, sets, [&](const Found& set) { return ReadClipSettings(packages, set); });
                 } catch (const std::exception&) {
-                    // The view then stays still on a shot, and clips start no effects.
+                    // The view then stays still on a shot, and clips start no effects and leave the materials as they are.
                 }
                 const auto swaps = SkinEffectSwaps(call, look);
                 const auto resourceName = [&call](int resource) {
@@ -2518,6 +2523,8 @@ namespace MatchLedger::ChampionAssets {
                     effect.clip = hands.clips->Find(name);
                     if (effect.clip >= 0) hands.clipEffects.push_back(std::move(effect));
                 }
+                const ChampionModel::Body* const held = hands.weapon ? hands.weapon.get() : hands.arms.get();
+                hands.clipSettings = FindClipSettings(*hands.clips, files.clipSettings, held, hands.weapon ? hands.arms.get() : nullptr);
                 return files.hands;
             }
 

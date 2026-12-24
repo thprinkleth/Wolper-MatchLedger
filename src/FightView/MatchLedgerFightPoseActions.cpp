@@ -1723,4 +1723,20 @@ namespace MatchLedger::FightPose {
         return settings;
     }
 
+    void AddClipSettings(std::span<const ChampionAssets::ClipSetting> keyed, const ChampionModel::Pose& pose, std::vector<ChampionLook::Setting>& own, std::vector<ChampionLook::Setting>& other) {
+        if (keyed.empty()) return;
+        for (const auto& layer : std::span(pose.layers).first(static_cast<std::size_t>(pose.count))) {
+            if (layer.weight <= 0) continue;
+            for (const auto& each : keyed) {
+                // Before its first key a clip leaves the parameter as it is.
+                if (each.clip != layer.clip || layer.time < each.keys.front().first) continue;
+                ChampionLook::Setting setting = Scalar(each.name, ChampionMoves::KeyedAt(each.keys, layer.time));
+                setting.sections = each.own;
+                if (each.own) own.push_back(setting);
+                setting.sections = each.other;
+                if (each.other) other.push_back(setting);
+            }
+        }
+    }
+
 } // namespace MatchLedger::FightPose
