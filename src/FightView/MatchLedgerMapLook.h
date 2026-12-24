@@ -148,7 +148,7 @@ namespace MatchLedger::MapLook {
 
     // Bytecode for what surrounds the game's shaders, compiled once away from the presentation thread.
     struct EffectShaders {
-        std::vector<std::uint8_t> screenVs, fogPs, fogMsPs, depthPs, depthMsPs, lookupPs, finishPs, plainVs, plainPs;
+        std::vector<std::uint8_t> screenVs, fogPs, fogMsPs, depthPs, depthMsPs, lookupPs, plainVs, plainPs;
     };
 
     // A constant block that changes as the map is drawn: one whose material moves with the time, as panning water,

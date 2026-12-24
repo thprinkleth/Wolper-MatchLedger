@@ -162,17 +162,6 @@ float DepthPS(float4 position : SV_Position) : SV_Target {
 float DepthMsPS(float4 position : SV_Position) : SV_Target {
     return sceneDepthMs.Load(int2(position.xy), 0);
 }
-Texture2D scene : register(t0);
-Texture2D lookup : register(t1);
-SamplerState lookupFilter : register(s0);
-// As the end of the game's main post process pass, without its bloom.
-float4 FinishPS(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    const float3 gamma = pow(saturate(scene.Load(int3(position.xy, 0)).rgb), 0.45454547);
-    const float slice = floor(gamma.b * 14.9999);
-    const float2 at = float2(slice * 0.0625 + gamma.r * 0.05859375 + 0.001953125, gamma.g * 0.9375 + 0.03125);
-    const float3 below = lookup.SampleLevel(lookupFilter, at, 0).rgb, above = lookup.SampleLevel(lookupFilter, at + float2(0.0625, 0), 0).rgb;
-    return float4(lerp(below, above, gamma.b * 15 - slice), 1);
-}
 cbuffer Camera : register(b0) { row_major float4x4 worldToClip; float4 eyeInGameUnits; };
 cbuffer Moved : register(b1) { float4 movedX, movedY, movedZ; };
 struct PlainIn { float3 position : POSITION; float4 normal : NORMAL; float4 color : COLOR; float2 uv : TEXCOORD0; };
@@ -234,7 +223,7 @@ float4 PlainPS(PlainOut input) : SV_Target {
         }
 
         const EffectShaders* Effects() {
-            static const auto* shaders = new EffectShaders{CompileEffect("ScreenVS", "vs_5_0"), CompileEffect("FogPS", "ps_5_0"), CompileEffect("FogMsPS", "ps_5_0"), CompileEffect("DepthPS", "ps_5_0"), CompileEffect("DepthMsPS", "ps_5_0"), CompileEffect("LookupPS", "ps_5_0"), CompileEffect("FinishPS", "ps_5_0"), CompileEffect("PlainVS", "vs_5_0"), CompileEffect("PlainPS", "ps_5_0")};
+            static const auto* shaders = new EffectShaders{CompileEffect("ScreenVS", "vs_5_0"), CompileEffect("FogPS", "ps_5_0"), CompileEffect("FogMsPS", "ps_5_0"), CompileEffect("DepthPS", "ps_5_0"), CompileEffect("DepthMsPS", "ps_5_0"), CompileEffect("LookupPS", "ps_5_0"), CompileEffect("PlainVS", "vs_5_0"), CompileEffect("PlainPS", "ps_5_0")};
             return shaders;
         }
 

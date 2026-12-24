@@ -660,12 +660,11 @@ namespace MatchLedger::FightView::Detail {
 
     void Renderer::DrawModels(std::span<const Actor> actors, std::span<const PointLight> lights) {
         if (modelInstances_.empty()) return;
-        if (modelLightTarget_) context_->OMSetRenderTargets(1, modelLightTarget_.GetAddressOf(), depthView_.Get());
+        context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
         context_->IASetInputLayout(skinLayout_.Get());
         context_->VSSetShader(skinVs_.Get(), nullptr, 0);
         const auto firstWeapon = static_cast<UINT>(modelInstances_.size());
-        const bool canSeeThrough = behindView_ != nullptr;
-        const auto stealthed = [canSeeThrough](const PosedActor& posed) { return canSeeThrough && posed.stealth.look != StealthLook::None; };
+        const auto stealthed = [](const PosedActor& posed) { return posed.stealth.look != StealthLook::None; };
         UINT instance = 0;
         for (std::size_t i = 0; i < posed_.size(); ++i) {
             const PosedActor& posed = posed_[i];
@@ -677,7 +676,7 @@ namespace MatchLedger::FightView::Detail {
             WriteModelLight(actorLights_[i], actors[i].glow, at, lights);
             // An ability's glow is the view's own, which the game's shaders can't show.
             const MapLight::Light gameLight = WithPointLights(actorLights_[i], at, lights);
-            const MapLight::Light* const game = modelLightTarget_ && actors[i].glow == Glow{} ? &gameLight : nullptr;
+            const MapLight::Light* const game = GameShading() && actors[i].glow == Glow{} ? &gameLight : nullptr;
             if (!posed.Overlaid() && !posed.riderHidden) {
                 DrawSections(*posed.gpu, instances_.Get(), own, game, actors[i].settings.body);
                 if (posed.weaponGpu) DrawSections(*posed.weaponGpu, instances_.Get(), firstWeapon + posed.weaponInstance, game, actors[i].settings.weapon);
@@ -685,7 +684,7 @@ namespace MatchLedger::FightView::Detail {
             if (posed.mountGpu) DrawSections(*posed.mountGpu, instances_.Get(), firstWeapon + posed.mountInstance, game);
         }
 
-        FinishModels();
+        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
         DrawSeeThroughActors(actors, lights);
         DrawOverlays(actors, lights);
         if (std::none_of(posed_.begin(), posed_.end(), [&](const PosedActor& posed) { return posed.gpu && stealthed(posed); })) return;
@@ -721,7 +720,7 @@ namespace MatchLedger::FightView::Detail {
 
     void Renderer::DrawOverlaid(const Overlay& overlay, const MapLight::Light& light, ID3D11Buffer* instances, std::span<const std::pair<const GpuBody*, UINT>> parts) {
         const GameSection* game = overlay.look ? OverlaySection(overlay.look) : nullptr;
-        if (game && game->material->readsSceneColor && behind_) CopyPicture();
+        if (game && game->material->readsSceneColor) CopyPicture();
         context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
         RestoreLitInputs();
         context_->OMSetBlendState(GameBlend(game ? game->material->blend : ChampionLook::Blend::Additive), nullptr, 0xffffffff);
@@ -775,7 +774,7 @@ namespace MatchLedger::FightView::Detail {
             const PosedActor& posed = posed_[i];
             if (!posed.gpu) continue;
             const UINT own = instance++;
-            if (behindView_ && posed.stealth.look != StealthLook::None) continue;
+            if (posed.stealth.look != StealthLook::None) continue;
             const bool ownShow = !posed.Overlaid() && !posed.riderHidden && (shows(posed.gpu) || shows(posed.weaponGpu));
             if (!ownShow && !shows(posed.mountGpu)) continue;
             const Float3 at = ToMap(actors[i].where);
@@ -794,7 +793,7 @@ namespace MatchLedger::FightView::Detail {
         if (mesh.solidIndices == (onDemand ? mesh.indices.size() : mesh.steadyIndices)) return;
         const auto drawable = [&](std::size_t at) {
             const ChampionModel::Section& section = mesh.sections[at];
-            return (section.onDemand ? onDemand : section.seeThrough) && at < gpu.game.size() && gpu.game[at] && (!gpu.game[at]->material->readsSceneColor || behind_);
+            return (section.onDemand ? onDemand : section.seeThrough) && at < gpu.game.size() && gpu.game[at];
         };
         bool readsPicture = false;
         for (std::size_t at = 0; at < mesh.sections.size(); ++at)
@@ -839,22 +838,22 @@ namespace MatchLedger::FightView::Detail {
     }
 
     void Renderer::CopyPicture() {
-        if (samples_ > 1) {
-            context_->ResolveSubresource(behind_.Get(), 0, multisampled_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
-        } else {
-            context_->CopyResource(behind_.Get(), multisampled_ ? multisampled_.Get() : shown_.Get());
-        }
+        // Averaged as light, as the game averages its picture before finishing it.
+        if (samples_ > 1)
+            context_->ResolveSubresource(behind_.Get(), 0, multisampled_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+        else
+            context_->CopyResource(behind_.Get(), multisampled_.Get());
     }
 
     void Renderer::BeginStealth() {
         CopyPicture();
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
+        context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         context_->IASetInputLayout(skinLayout_.Get());
         context_->VSSetShader(skinVs_.Get(), nullptr, 0);
         context_->PSSetShader(stealthPs_.Get(), nullptr, 0);
         context_->PSSetConstantBuffers(5, 1, stealthConstants_.GetAddressOf());
-        context_->PSSetShaderResources(9, 1, behindView_.GetAddressOf());
+        context_->PSSetShaderResources(9, 1, behindLinearView_.GetAddressOf());
         context_->PSSetSamplers(3, 1, clampSampler_.GetAddressOf());
     }
 
@@ -870,23 +869,7 @@ namespace MatchLedger::FightView::Detail {
         context_->PSSetShaderResources(9, 1, &noView);
         ID3D11SamplerState* const noSampler = nullptr;
         context_->PSSetSamplers(3, 1, &noSampler);
-    }
-
-    void Renderer::FinishModels() {
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
-        ID3D11PixelShader* const finishShader = samples_ > 1 ? finishModelsMsPs_.Get() : finishModelsPs_.Get();
-        if (!modelLightTarget_ || !finishShader) return;
-        context_->OMSetDepthStencilState(onModels_.Get(), StencilFirstModel);
-        context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        context_->RSSetState(raster_.Get());
-        context_->IASetInputLayout(nullptr);
-        context_->VSSetShader(screenVs_.Get(), nullptr, 0);
-        context_->PSSetShader(finishShader, nullptr, 0);
-        context_->PSSetShaderResources(0, 1, modelLightView_.GetAddressOf());
-        context_->Draw(3, 0);
-        ID3D11ShaderResourceView* const none = nullptr;
-        context_->PSSetShaderResources(0, 1, &none);
-        modelDraws_ += 1;
     }
 
     void Renderer::DrawShadowTiles(std::span<const Actor> actors) {
@@ -953,7 +936,7 @@ namespace MatchLedger::FightView::Detail {
 
     void Renderer::DrawShadows() {
         if (casters_.empty()) return;
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthReadOnlyView_.Get());
+        context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthReadOnlyView_.Get());
         ID3D11ShaderResourceView* const inputs[2] = {depthReadView_.Get(), shadowView_.Get()};
         context_->PSSetShaderResources(6, 2, inputs);
         context_->OMSetBlendState(shadowBlend_.Get(), nullptr, 0xffffffff);
@@ -980,7 +963,7 @@ namespace MatchLedger::FightView::Detail {
         if (!shader || !depthReadView_) return;
         const float constants[4] = {darkness.from * MetresPerUnit, darkness.density / MetresPerUnit};
         context_->UpdateSubresource(darknessConstants_.Get(), 0, nullptr, constants, 0, 0);
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), nullptr);
+        context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), nullptr);
         context_->PSSetShaderResources(6, 1, depthReadView_.GetAddressOf());
         context_->PSSetConstantBuffers(9, 1, darknessConstants_.GetAddressOf());
         context_->OMSetBlendState(shadowBlend_.Get(), nullptr, 0xffffffff);
@@ -1073,19 +1056,19 @@ namespace MatchLedger::FightView::Detail {
         const MapLight::Light light = PawnLight(hands.lit, camera.target);
         WriteModelLight(light, hands.glow, eye, lights, eye);
         const MapLight::Light gameLight = WithPointLights(light, eye, lights);
-        const MapLight::Light* const game = modelLightTarget_ && hands.glow == Glow{} ? &gameLight : nullptr;
-        if (modelLightTarget_) context_->OMSetRenderTargets(1, modelLightTarget_.GetAddressOf(), depthView_.Get());
+        const MapLight::Light* const game = GameShading() && hands.glow == Glow{} ? &gameLight : nullptr;
+        context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
         context_->OMSetDepthStencilState(depthWriteMarked_.Get(), StencilFirstModel);
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         context_->IASetInputLayout(skinLayout_.Get());
         context_->VSSetShader(skinVs_.Get(), nullptr, 0);
         context_->VSSetShaderResources(1, 1, handRowsView_.GetAddressOf());
-        const bool armsStealthed = hands.stealth.look != StealthLook::None && behindView_;
+        const bool armsStealthed = hands.stealth.look != StealthLook::None;
         const bool weaponStealthed = weapon && armsStealthed && !hands.stealth.keepsWeapon;
         const bool overlaid = !armsStealthed && hands.overlay.Any();
         if (!armsStealthed && !overlaid) DrawSections(*arms, handInstances_.Get(), 0, game, hands.settings.body, handsRaster_.Get());
         if (weapon && !weaponStealthed && !overlaid) DrawSections(*weapon, handInstances_.Get(), 1, game, hands.settings.weapon, handsRaster_.Get());
-        FinishModels();
+        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
         if (!armsStealthed && !overlaid) {
             DrawSeeThrough(*arms, handInstances_.Get(), 0, gameLight, hands.settings.body, hands.showOnDemand);
             if (weapon) DrawSeeThrough(*weapon, handInstances_.Get(), 1, gameLight, hands.settings.weapon, hands.showOnDemand);

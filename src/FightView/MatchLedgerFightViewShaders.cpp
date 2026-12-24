@@ -7,12 +7,11 @@ namespace MatchLedger::FightView::Detail {
         const char ShaderSource[] = R"(
 cbuffer Scene : register(b0) {
     row_major float4x4 worldToClip;
-    float4 eyeAndLook;  // The eye, and whether colours finish through the map's table.
+    float4 eyeAndLook;  // The eye, and whether the picture finishes through the map's table.
     float4 rayForward;  // A pixel's ray from the eye is forward + right * x + up * y, for x and y from -1 to 1 across the view.
     float4 rayRight;
     float4 rayUp;
     float4 depthToView; // Distance along forward is x / (y + depth). Then one over the view's width and height.
-    float4 modelOutput; // x: 1 while models draw in linear light into a target of their own, finished after.
 };
 // One model's light where it stands, and what an ability does to its look.
 cbuffer ModelLight : register(b1) {
@@ -120,17 +119,10 @@ LitOutput SkinVS(SkinInput input) {
     output.uv = input.uv;
     return output;
 }
-// As the end of the map's own picture: gamma, then the map's colour table when the map shows as the game does.
-float3 Finished(float3 light) {
-    const float3 gamma = pow(saturate(light), 0.45454547);
-    if (eyeAndLook.w < 0.5) return gamma;
-    const float slice = floor(gamma.b * 14.9999);
-    const float2 at = float2(slice * 0.0625 + gamma.r * 0.05859375 + 0.001953125, gamma.g * 0.9375 + 0.03125);
-    const float3 below = lookup.SampleLevel(lookupFilter, at, 0).rgb, above = lookup.SampleLevel(lookupFilter, at + float2(0.0625, 0), 0).rgb;
-    return lerp(below, above, gamma.b * 15 - slice);
-}
-float3 ShownModel(float3 light) {
-    return modelOutput.x > 0.5 ? light : Finished(light);
+// As the picture's linear view encodes light, for what draws through the other one.
+float3 Encoded(float3 light) {
+    light = saturate(light);
+    return light < 0.0031308 ? light * 12.92 : 1.055 * pow(light, 1 / 2.4) - 0.055;
 }
 // The light from everywhere but the one direction, on a surface facing along a normal in the map's axes.
 float3 Surrounding(float3 normal) {
@@ -207,12 +199,12 @@ float3 Lit(LitOutput input, float4 diffuse, bool front) {
     return (base * 0.45 + rim) * Surrounding(unit) + glow + fromLight * lightColor.rgb + base * FromPointLights(input.world, unit);
 }
 float4 LitPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
-    return float4(ShownModel(Lit(input, image.Sample(linearWrap, input.uv), front)), 1);
+    return float4(Lit(input, image.Sample(linearWrap, input.uv), front), 1);
 }
 float4 LitCutoutPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
     const float4 diffuse = image.Sample(linearWrap, input.uv);
     clip(diffuse.a - 0.5);
-    return float4(ShownModel(Lit(input, diffuse, front)), 1);
+    return float4(Lit(input, diffuse, front), 1);
 }
 // Depth alone, into the caster's tile of the shadow atlas.
 float4 ShadowCastVS(SkinInput input) : SV_Position {
@@ -233,8 +225,7 @@ float3 AwayAt(float4 position, float depth) {
     const float2 across = float2(position.x * depthToView.z * 2 - 1, 1 - position.y * depthToView.w * 2);
     return (rayForward.xyz + rayRight.xyz * across.x + rayUp.xyz * across.y) * along;
 }
-// What the picture keeps where the shadow falls, to multiply it by: the game's modulated shadow. The picture is
-// already encoded, so the share is encoded the same way.
+// What the picture keeps where the shadow falls, to multiply its light by: the game's modulated shadow.
 float4 ShadowAt(float4 position, float depth) {
     static const float Edge = 0.985, Bias = 0.012;
     const float Texel = shadowEnd.z;
@@ -249,7 +240,7 @@ float4 ShadowAt(float4 position, float depth) {
             shadowed += shadowAtlas.SampleCmpLevelZero(shadowCompare, uv + float2(x, y) * Texel, min(at.z, 0.999) - Bias);
     const float past = saturate((at.z - leftInShadow.a) * shadowEnd.y);
     const float strength = shadowed / 9 * (1 - past * past) * (1 - past * past);
-    return float4(pow(lerp(1, leftInShadow.rgb, strength), 0.45454547), 1);
+    return float4(lerp(1, leftInShadow.rgb, strength), 1);
 }
 float4 ShadowPS(float4 position : SV_Position) : SV_Target {
     return ShadowAt(position, sceneDepth.Load(int3(position.xy, 0)));
@@ -260,10 +251,10 @@ float4 ShadowMsPS(float4 position : SV_Position) : SV_Target {
 cbuffer Darkness : register(b9) {
     float4 darkness; // x: map metres from the eye to where it starts; y: each metre past that leaves e^-y of the light.
 };
-// What the picture keeps in the dark, encoded as the shadow's share is.
+// What the picture's light keeps in the dark.
 float4 DarknessAt(float4 position, float depth) {
     const float past = max(0, length(AwayAt(position, depth)) - darkness.x);
-    return float4((float3)exp(-past * darkness.y * 0.45454547), 1);
+    return float4((float3)exp(-past * darkness.y), 1);
 }
 float4 DarknessPS(float4 position : SV_Position) : SV_Target {
     return DarknessAt(position, sceneDepth.Load(int3(position.xy, 0)));
@@ -327,7 +318,7 @@ PropOutput PropVS(PropInput input) {
 // Not the character material: its image under the same light, as the engine's plain materials take it.
 float4 PropImagePS(PropOutput input) : SV_Target {
     const float3 normal = normalize(input.normal);
-    return float4(Finished(image.Sample(linearWrap, input.uv).rgb * (Surrounding(normal) + lightColor.rgb * saturate(dot(normal, toLight.xyz)))), 1);
+    return float4(Encoded(image.Sample(linearWrap, input.uv).rgb * (Surrounding(normal) + lightColor.rgb * saturate(dot(normal, toLight.xyz)))), 1);
 }
 float4 PropFlatPS(PropOutput input) : SV_Target {
     return float4(input.color.rgb * Shade(input.normal), 1);
@@ -347,6 +338,17 @@ float4 SightVS(float3 where : WHERE, uint vertex : SV_VertexID) : SV_Position {
 float4 ScreenVS(uint vertex : SV_VertexID) : SV_Position {
     const float2 uv = float2((vertex << 1) & 2, vertex & 2);
     return float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1);
+}
+Texture2D<float4> scene : register(t0);
+// The end of the game's main post process pass over the whole picture, without its bloom: gamma, then the map's colour table.
+float4 TonePS(float4 position : SV_Position) : SV_Target {
+    const float3 light = scene.Load(int3(position.xy, 0)).rgb;
+    if (eyeAndLook.w < 0.5) return float4(Encoded(light), 1);
+    const float3 gamma = pow(light, 0.45454547);
+    const float slice = floor(gamma.b * 14.9999);
+    const float2 at = float2(slice * 0.0625 + gamma.r * 0.05859375 + 0.001953125, gamma.g * 0.9375 + 0.03125);
+    const float3 below = lookup.SampleLevel(lookupFilter, at, 0).rgb, above = lookup.SampleLevel(lookupFilter, at + float2(0.0625, 0), 0).rgb;
+    return float4(lerp(below, above, gamma.b * 15 - slice), 1);
 }
 Texture2D<float4> finishedPicture : register(t0);
 // The picture's grey by UE3's luminance weights, which the blend factor mixes in by the desaturation.
@@ -383,15 +385,6 @@ float4 GradePS(float4 position : SV_Position) : SV_Target {
     // Half a step of grain, so that a stretched dark or a soft corner shows no bands.
     const float grain = frac(52.9829189 * frac(dot(position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
     return float4(saturate(color + grain / 255), 1);
-}
-Texture2D<float4> modelLight : register(t0);
-Texture2DMS<float4> modelLightMs : register(t0);
-// Each pixel or sample a model drew, finished as the rest of the picture.
-float4 FinishModelsPS(float4 position : SV_Position) : SV_Target {
-    return float4(Finished(modelLight.Load(int3(position.xy, 0)).rgb), 1);
-}
-float4 FinishModelsMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : SV_Target {
-    return float4(Finished(modelLightMs.Load(int2(position.xy), sample).rgb), 1);
 }
 )"
                                     R"(
@@ -559,7 +552,7 @@ cbuffer Stealth : register(b5) {
     float4 stealthOutline; // The material instance's baseloutline_color, in linear light. w: seconds.
     float4 stealthVisible; // x: SCAL_Visible.
 };
-Texture2D behind : register(t9); // The picture before the stealthed model, as encoded.
+Texture2D behind : register(t9); // The picture before the stealthed model.
 // mat_stealth as it shows on a model: what is behind it, bent by the surface and shivering, under its outline colour,
 // which covers more of it and goes past white towards the edges.
 float4 StealthPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
@@ -570,10 +563,10 @@ float4 StealthPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
     const float2 slant = float2(dot(normal, normalize(rayRight.xyz)), -dot(normal, normalize(rayUp.xyz)));
     const float2 shiver = float2(sin(seconds * 9 + input.world.y * 40 + input.world.x * 23), cos(seconds * 7 + input.world.z * 37 - input.world.x * 19));
     const float2 at = input.position.xy * depthToView.zw + slant * 0.02 + shiver * 0.006;
-    const float3 seen = pow(behind.SampleLevel(clampLinear, at, 0).rgb, 2.2);
+    const float3 seen = behind.SampleLevel(clampLinear, at, 0).rgb;
     const float3 tint = 1 - exp(-stealthOutline.rgb * (0.18 + 1.1 * grazing * grazing));
     const float cover = (0.6 + 0.35 * grazing) * stealthVisible.x;
-    return float4(pow(seen * (1 - cover) + tint * cover, 0.45454547), 1);
+    return float4(seen * (1 - cover) + tint * cover, 1);
 }
 // An overlay material the game's shaders can't draw, added over what is behind as linear light: its colour (the Stealth block's
 // outline, its w the seconds), faint where the surface faces the eye and strong where it turns away, in bands drifting along it.
@@ -587,8 +580,8 @@ float4 OverlayPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
 )";
 
         CompiledShaders CompileShaders() {
-            static constexpr const char* Entries[ShaderCount] = {"MapVS",     "ActorVS",   "SkinVS",    "SkinMarkVS",   "RingVS", "SightVS", "PropVS",     "ShadowCastVS", "ShadowBoxVS",   "ScreenVS",        "MapPS",          "CutoutPS",         "GreyPS",       "ActorPS",        "PropImagePS",  "PropFlatPS",     "PieceTintPS",      "LitPS",    "LitCutoutPS", "ShadowPS",
-                                                                 "OutlinePS", "StealthPS", "OverlayPS", "DesaturatePS", "CopyPS", "GradePS", "DarknessPS", "ShadowMsPS",   "OutlineGlowPS", "OutlineGlowMsPS", "FinishModelsPS", "FinishModelsMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS", "ModelsMsPS",  "DarknessMsPS"};
+            static constexpr const char* Entries[ShaderCount] = {"MapVS",     "ActorVS",   "SkinVS",    "SkinMarkVS", "RingVS",       "SightVS", "PropVS",  "ShadowCastVS", "ShadowBoxVS", "ScreenVS",      "MapPS",           "CutoutPS",     "GreyPS",         "ActorPS",      "PropImagePS",    "PropFlatPS",       "PieceTintPS", "LitPS",      "LitCutoutPS", "ShadowPS",
+                                                                 "OutlinePS", "StealthPS", "OverlayPS", "TonePS",     "DesaturatePS", "CopyPS",  "GradePS", "DarknessPS",   "ShadowMsPS",  "OutlineGlowPS", "OutlineGlowMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS",    "ModelsMsPS", "DarknessMsPS"};
             CompiledShaders compiled;
             for (int id = 0; id < ShaderCount && SUCCEEDED(compiled.result); ++id)
                 compiled.result = D3DCompile(ShaderSource, sizeof(ShaderSource) - 1, nullptr, nullptr, nullptr, Entries[id], id < MapPs ? "vs_4_0" : id >= ShadowMsPs ? "ps_5_0" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &compiled.code[static_cast<std::size_t>(id)], nullptr);

@@ -25,16 +25,10 @@ namespace MatchLedger::MapLookGpu {
         float nearPlane = 0, farPlane = 0;
     };
 
-    // Both colour views are of the multisampled texture. The picture stays multisampled, so that
-    // whatever draws after this still has the map's depth to go by.
     struct Targets {
-        ID3D11RenderTargetView* linear = nullptr;  // Encodes on the way in.
-        ID3D11RenderTargetView* encoded = nullptr; // Takes values as they are.
+        ID3D11RenderTargetView* linear = nullptr; // Encodes on the way in.
         ID3D11DepthStencilView* depth = nullptr;
         ID3D11ShaderResourceView* depthView = nullptr;
-        ID3D11Texture2D* multisampled = nullptr;
-        ID3D11Texture2D* resolved = nullptr;
-        ID3D11ShaderResourceView* resolvedLinear = nullptr;
         UINT width = 0, height = 0;
     };
 
@@ -71,8 +65,8 @@ namespace MatchLedger::MapLookGpu {
         // Draws a few, out of sight, on the caller's own bindings: three, then more while the time lasts, as ones the
         // driver kept from an earlier run take it next to none. True once all have been drawn.
         bool WarmSomeShaders(std::chrono::steady_clock::duration budget);
-        // Draws the map and its after-effects into cleared targets, and leaves the encoded view bound
-        // with the depth. Binds whatever it needs, so the caller's own bindings have to be set again.
+        // Draws the map and its fog into cleared targets, as linear light that the caller finishes with Lookup once all
+        // else is drawn. Binds whatever it needs, so the caller's own bindings have to be set again.
         // Materials that move with the time show these seconds on the replay's clock.
         // onSolid draws what lies on the solid map, under its fog and what of it is see-through, into the targets bound then.
         void Draw(const View& view, const Targets& targets, float seconds, const std::function<void()>& onSolid = {});
@@ -101,8 +95,7 @@ namespace MatchLedger::MapLookGpu {
             return indexCount_;
         }
 
-        // The colour table the last pass of Draw reads and its filter, for what is drawn after that pass to finish
-        // the same way. Null until uploaded.
+        // The map's colour table and its filter. Null until uploaded.
         [[nodiscard]] ID3D11ShaderResourceView* Lookup() const {
             return lookup_.Get();
         }
@@ -202,7 +195,7 @@ namespace MatchLedger::MapLookGpu {
         std::vector<std::array<float, 4>> liveConstants_;
 
         Microsoft::WRL::ComPtr<ID3D11VertexShader> screenVs_, plainVs_;
-        Microsoft::WRL::ComPtr<ID3D11PixelShader> fogPs_, fogMsPs_, depthPs_, depthMsPs_, lookupPs_, finishPs_, plainPs_;
+        Microsoft::WRL::ComPtr<ID3D11PixelShader> fogPs_, fogMsPs_, depthPs_, depthMsPs_, lookupPs_, plainPs_;
         Microsoft::WRL::ComPtr<ID3D11InputLayout> plainLayout_;
         std::array<Microsoft::WRL::ComPtr<ID3D11RasterizerState>, 4> rasterizers_; // By flipped, then by two sided.
         Microsoft::WRL::ComPtr<ID3D11RasterizerState> screenRaster_;

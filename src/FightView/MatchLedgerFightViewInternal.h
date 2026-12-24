@@ -139,7 +139,6 @@ namespace MatchLedger::FightView::Detail {
         float look = 0;
         float rayForward[4]{}, rayRight[4]{}, rayUp[4]{};
         float depthToView[4]{};
-        float modelOutput[4]{};
     };
 
     constexpr int MostPointLights = 4;
@@ -204,7 +203,7 @@ namespace MatchLedger::FightView::Detail {
 
     // baseloutline_color of fx_gen_mat_instances' MIC_Stealth_Friend and MIC_Stealth_Enemy.
     constexpr std::array<float, 3> FriendStealthOutline{1.2f, 0.9f, 8}, EnemyStealthOutline{3, 0.4f, 0.3f};
-    static_assert(sizeof(SceneConstants) == 160 && sizeof(ModelConstants) == 320 && sizeof(MaterialConstants) == 64 && sizeof(CasterConstants) == 176);
+    static_assert(sizeof(SceneConstants) == 144 && sizeof(ModelConstants) == 320 && sizeof(MaterialConstants) == 64 && sizeof(CasterConstants) == 176);
     // A caster's tile around its middle: -1 to 1 across it either way, and 0 to 1 through the caster along the light.
 
     enum ShaderId {
@@ -231,6 +230,7 @@ namespace MatchLedger::FightView::Detail {
         OutlinePs,
         StealthPs,
         OverlayPs,
+        TonePs,
         DesaturatePs,
         CopyPs,
         GradePs,
@@ -239,8 +239,6 @@ namespace MatchLedger::FightView::Detail {
         ShadowMsPs,
         OutlineGlowPs,
         OutlineGlowMsPs,
-        FinishModelsPs,
-        FinishModelsMsPs,
         FocusHalvePs,
         FocusHalveMsPs,
         FocusBokehPs,
@@ -275,18 +273,17 @@ namespace MatchLedger::FightView::Detail {
     struct Targets {
         int width = 0, height = 0;
         UINT samples = 1;
-        bool forLook = false, whole = false;
+        bool whole = false;
         ComPtr<ID3D11Texture2D> shown, multisampled, behind;
-        ComPtr<ID3D11ShaderResourceView> shownView, shownLinearView, pictureView, depthReadView, stencilReadView, modelLightView, behindView, behindLinearView, floatCopyView, frameDepthView;
-        ComPtr<ID3D11RenderTargetView> drawTarget, linearTarget, modelLightTarget, floatCopyTarget, frameDepthTarget;
+        ComPtr<ID3D11ShaderResourceView> shownView, pictureView, depthReadView, stencilReadView, behindView, behindLinearView, floatCopyView, frameDepthView;
+        ComPtr<ID3D11RenderTargetView> shownTarget, drawTarget, linearTarget, floatCopyTarget, frameDepthTarget;
         ComPtr<ID3D11DepthStencilView> depthView, depthReadOnlyView;
     };
 
     struct MadeTargets {
-        MadeTargets(int wantedWidth, int wantedHeight, UINT wantedSamples, bool wantedForLook) : width(wantedWidth), height(wantedHeight), samples(wantedSamples), forLook(wantedForLook) {}
+        MadeTargets(int wantedWidth, int wantedHeight, UINT wantedSamples) : width(wantedWidth), height(wantedHeight), samples(wantedSamples) {}
         const int width, height;
         const UINT samples;
-        const bool forLook;
         Targets targets;
         std::atomic<bool> done{false};
     };
@@ -444,7 +441,7 @@ namespace MatchLedger::FightView::Detail {
         MapLight::Light ThrownLight();
         MapLight::Light PawnLight(const std::optional<LightFade>& lit, const Position& otherwise);
         void WriteModelLight(const MapLight::Light& light, const Glow& glow, Float3 at, std::span<const PointLight> lights, Float3 origin = {});
-        HRESULT CreateGameShadingObjects(const CompiledShaders& compiled);
+        HRESULT CreateGameShadingObjects();
         [[nodiscard]] bool GameShading() const;
         [[nodiscard]] UINT ResolvedSamples(unsigned wanted) const;
         [[nodiscard]] int ScaledSize(int pixels) const;
@@ -462,8 +459,10 @@ namespace MatchLedger::FightView::Detail {
         void Render(const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, const Hands* hands, int width, int height, ImU32 background, std::span<const Sight> sights = {}, std::span<const PointLight> lights = {}, std::span<const PointState> points = {},
                     std::span<const MoverState> movers = {});
         bool MakeSurface(Surface& surface, int width, int height, DXGI_FORMAT format);
-        void ResolvePicture();
-        bool Focus(const Camera& camera, int width, int height);
+        // The picture drawn so far into the one that shows, finished as the game finishes its own.
+        void Tone();
+        // The picture given into focused_, which takes the given one's encoding.
+        bool Focus(ID3D11ShaderResourceView* picture, const Camera& camera, int width, int height);
         void FocusBehind(const Camera& camera, int width, int height);
         bool Regrade(const Grade& grade, int width, int height);
         ID3D11ShaderResourceView* FinishedView() const;
@@ -510,12 +509,11 @@ namespace MatchLedger::FightView::Detail {
         void DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights);
         void DrawOverlaid(const Overlay& overlay, const MapLight::Light& light, ID3D11Buffer* instances, std::span<const std::pair<const GpuBody*, UINT>> parts);
         const GameSection* OverlaySection(const std::shared_ptr<const ChampionLook::Look>& look);
-        // The picture so far into behind_, which must exist.
+        // The picture so far into behind_.
         void CopyPicture();
         void BeginStealth();
         void WriteStealth(const Stealth& stealth);
         void EndStealth();
-        void FinishModels();
         void DrawShadowTiles(std::span<const Actor> actors);
         void DrawShadows();
         void DrawDarkness(const Darkness& darkness);
@@ -610,13 +608,13 @@ namespace MatchLedger::FightView::Detail {
         ComPtr<ID3D11SamplerState> sampler_;
         ComPtr<ID3D11DepthStencilState> depthWrite_, depthInFront_, depthWriteMarked_, tintOnce_, markOutlined_, besideOutlined_;
         ComPtr<ID3D11VertexShader> shadowCastVs_, shadowBoxVs_, screenVs_;
-        ComPtr<ID3D11PixelShader> litPs_, litCutoutPs_, shadowPs_, shadowMsPs_, outlineGlowPs_, outlineGlowMsPs_, outlinePs_, stealthPs_, overlayPs_, finishModelsPs_, finishModelsMsPs_;
+        ComPtr<ID3D11PixelShader> litPs_, litCutoutPs_, shadowPs_, shadowMsPs_, outlineGlowPs_, outlineGlowMsPs_, outlinePs_, stealthPs_, overlayPs_, tonePs_;
         ComPtr<ID3D11Buffer> outlineConstants_, stealthConstants_;
         ComPtr<ID3D11BlendState> addBlend_, modulateBlend_; // Overlays': light added, and the picture multiplied.
         // Overlays' game objects, each in a holder of one section, by their looks, kept alive beside them.
         std::map<const ChampionLook::Look*, std::pair<std::shared_ptr<const ChampionLook::Look>, GpuBody>> overlays_;
         ComPtr<ID3D11SamplerState> clampSampler_;
-        // A single-sample copy of the picture under stealthed models and on-demand sections that read it, at its size.
+        // A single-sample copy of the picture, for what reads it and for the pass that finishes it.
         ComPtr<ID3D11Texture2D> behind_;
         ComPtr<ID3D11ShaderResourceView> behindView_, behindLinearView_;
         // What the effects blend in and read, at the picture's size (MakeCopies).
@@ -658,12 +656,9 @@ namespace MatchLedger::FightView::Detail {
         float glowTexel_ = 1; // The picture's pixels to each of the glow's.
         ComPtr<ID3D11RasterizerState> scissorRaster_;
         Matrix worldToClip_; // The picture's, as of this redraw.
-        // The game's shaders for champions: what they bind beside their own, and where models draw their linear light.
+        // What the game's shaders for champions bind beside their own.
         std::array<ComPtr<ID3D11SamplerState>, 9> gameSamplers_; // By the address modes across and down.
-        ComPtr<ID3D11Buffer> gameGlobals_;
-        ComPtr<ID3D11DepthStencilState> onModels_;
-        ComPtr<ID3D11RenderTargetView> modelLightTarget_;
-        ComPtr<ID3D11ShaderResourceView> modelLightView_;
+        ComPtr<ID3D11Buffer> gameGlobals_;                       // Null where the GPU can't run those shaders.
         std::vector<std::array<float, 4>> gameScratch_;
         std::vector<ChampionLook::Setting> agingScratch_;
         // By the look's cube, which the bodies holding it keep alive until ReleaseModels.
@@ -692,9 +687,11 @@ namespace MatchLedger::FightView::Detail {
         std::vector<MapLookGpu::MoverState> moverStates_;
         D3D11_VIEWPORT viewport_{};
         ComPtr<ID3D11BlendState> blend_;
+        // Everything draws its light into multisampled_ as the game does before its last pass, linear light through linearTarget_
+        // and colours already encoded through drawTarget_; Tone finishes it into shown_.
         ComPtr<ID3D11Texture2D> shown_, multisampled_;
-        ComPtr<ID3D11ShaderResourceView> shownView_, shownLinearView_, depthReadView_, pictureView_;
-        ComPtr<ID3D11RenderTargetView> drawTarget_, linearTarget_;
+        ComPtr<ID3D11ShaderResourceView> shownView_, depthReadView_, pictureView_;
+        ComPtr<ID3D11RenderTargetView> shownTarget_, drawTarget_, linearTarget_;
         ComPtr<ID3D11DepthStencilView> depthView_;
         std::unique_ptr<MapLookGpu::Renderer> look_;
         // The look while a worker makes it.
@@ -707,7 +704,7 @@ namespace MatchLedger::FightView::Detail {
         std::string lookProblem_;
         std::vector<ComPtr<IUnknown>> retiring_;
         // A piece of each map may be on the GPU, whichever one shows.
-        bool plainStarted_ = false, lookStarted_ = false, lookReady_ = false, showingLook_ = false, targetsForLook_ = false;
+        bool plainStarted_ = false, lookStarted_ = false, lookReady_ = false, showingLook_ = false;
         // The look's load isn't following the plain map's, so it has the tool to start.
         bool plainFailed_ = false, barRunning_ = false, barWantsLook_ = false;
         float plainSecondsDone_ = 0, lookSecondsDone_ = 0, barAt_ = 0;

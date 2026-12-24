@@ -123,22 +123,13 @@ namespace MatchLedger::FightView {
                 device->CreateShaderResourceView(depth, &stencil, &made.stencilReadView);
             }
 
-            // The game's look draws into the same texture as what comes after it, with one view that
-            // encodes on the way in and one that doesn't, and reads back the map's depth for its fog.
-            bool MakeLookTargets(ID3D11Device* device, UINT samples, Targets& made) {
-                auto description = TargetDescription(made, DXGI_FORMAT_R8G8B8A8_TYPELESS, 1, D3D11_BIND_SHADER_RESOURCE);
-                const auto colorView = [](DXGI_FORMAT format) {
-                    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-                    view.Format = format;
-                    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                    view.Texture2D.MipLevels = 1;
-                    return view;
-                };
-
-                const auto plainView = colorView(DXGI_FORMAT_R8G8B8A8_UNORM), linearView = colorView(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
-                if (FAILED(device->CreateTexture2D(&description, nullptr, &made.shown)) || FAILED(device->CreateShaderResourceView(made.shown.Get(), &plainView, &made.shownView)) || FAILED(device->CreateShaderResourceView(made.shown.Get(), &linearView, &made.shownLinearView))) return false;
+            // The picture that shows, and the one everything draws into, with one view that encodes on the way in and one that
+            // doesn't, and a depth that can be read back.
+            bool MakePictures(ID3D11Device* device, UINT samples, Targets& made) {
+                auto description = TargetDescription(made, DXGI_FORMAT_R8G8B8A8_UNORM, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+                if (FAILED(device->CreateTexture2D(&description, nullptr, &made.shown)) || FAILED(device->CreateShaderResourceView(made.shown.Get(), nullptr, &made.shownView)) || FAILED(device->CreateRenderTargetView(made.shown.Get(), nullptr, &made.shownTarget))) return false;
+                description.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
                 description.SampleDesc.Count = samples;
-                description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
                 if (FAILED(device->CreateTexture2D(&description, nullptr, &made.multisampled)) || !MakePictureView(device, samples, made.multisampled.Get(), made)) return false;
                 const auto targetView = [samples](DXGI_FORMAT format) {
                     D3D11_RENDER_TARGET_VIEW_DESC view{};
@@ -165,77 +156,18 @@ namespace MatchLedger::FightView {
                 return true;
             }
 
-            bool MakePlainTargets(ID3D11Device* device, UINT samples, Targets& made) {
-                // Typeless, so that the game's effect shaders can draw in linear light through a view that encodes.
-                auto description = TargetDescription(made, DXGI_FORMAT_R8G8B8A8_TYPELESS, 1, D3D11_BIND_SHADER_RESOURCE | (samples == 1 ? D3D11_BIND_RENDER_TARGET : 0));
-                D3D11_SHADER_RESOURCE_VIEW_DESC plainView{};
-                plainView.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                plainView.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                plainView.Texture2D.MipLevels = 1;
-                if (FAILED(device->CreateTexture2D(&description, nullptr, &made.shown)) || FAILED(device->CreateShaderResourceView(made.shown.Get(), &plainView, &made.shownView))) return false;
-                ComPtr<ID3D11Texture2D> color = made.shown;
-                description.SampleDesc.Count = samples;
-                if (samples > 1) {
-                    description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-                    color.Reset();
-                    if (FAILED(device->CreateTexture2D(&description, nullptr, &color))) return false;
-                    made.multisampled = color;
-                }
-                if (!MakePictureView(device, samples, color.Get(), made)) return false;
-                D3D11_RENDER_TARGET_VIEW_DESC target{};
-                target.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                target.ViewDimension = samples > 1 ? D3D11_RTV_DIMENSION_TEXTURE2DMS : D3D11_RTV_DIMENSION_TEXTURE2D;
-                if (FAILED(device->CreateRenderTargetView(color.Get(), &target, &made.drawTarget))) return false;
-                target.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-                if (FAILED(device->CreateRenderTargetView(color.Get(), &target, &made.linearTarget))) return false;
-                description.Format = DXGI_FORMAT_R24G8_TYPELESS;
-                description.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
-                ComPtr<ID3D11Texture2D> depth;
-                D3D11_DEPTH_STENCIL_VIEW_DESC depthTarget{};
-                depthTarget.Format = DepthFormat;
-                depthTarget.ViewDimension = samples > 1 ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
-                D3D11_SHADER_RESOURCE_VIEW_DESC depthRead{};
-                depthRead.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-                depthRead.ViewDimension = samples > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
-                depthRead.Texture2D.MipLevels = 1;
-                if (FAILED(device->CreateTexture2D(&description, nullptr, &depth)) || FAILED(device->CreateDepthStencilView(depth.Get(), &depthTarget, &made.depthView)) || FAILED(device->CreateShaderResourceView(depth.Get(), &depthRead, &made.depthReadView))) return false;
-                MakeReadOnlyDepth(device, samples, depth.Get(), made);
-                return true;
-            }
-
-            // Where models draw their light, sharing the picture's depth, for FinishModels to finish as the map's picture is: the
-            // game's shaders write linear light. Without it they are finished as they draw, and the game's shaders are left out.
-            void MakeModelTarget(ID3D11Device* device, UINT samples, Targets& made) {
-                const auto description = TargetDescription(made, DXGI_FORMAT_R8G8B8A8_TYPELESS, samples, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-                ComPtr<ID3D11Texture2D> texture;
-                D3D11_RENDER_TARGET_VIEW_DESC target{};
-                target.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-                target.ViewDimension = samples > 1 ? D3D11_RTV_DIMENSION_TEXTURE2DMS : D3D11_RTV_DIMENSION_TEXTURE2D;
-                D3D11_SHADER_RESOURCE_VIEW_DESC read{};
-                read.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-                read.ViewDimension = samples > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
-                read.Texture2D.MipLevels = 1;
-                if (SUCCEEDED(device->CreateTexture2D(&description, nullptr, &texture)) && SUCCEEDED(device->CreateRenderTargetView(texture.Get(), &target, &made.modelLightTarget)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), &read, &made.modelLightView))) return;
-                made.modelLightTarget.Reset();
-                made.modelLightView.Reset();
-            }
-
-            // The single-sample copy of the picture that StealthPS sees through, and what the effects blend in and read: a float
-            // copy of the picture with its samples, as the game's go past white, and its depth in one sample for soft particles.
-            // Each is left out where the GPU won't take it, and so is what draws with it.
-            void MakeCopies(ID3D11Device* device, UINT samples, Targets& made) {
-                auto description = TargetDescription(made, DXGI_FORMAT_R8G8B8A8_TYPELESS, 1, D3D11_BIND_SHADER_RESOURCE);
+            // The single-sample copy of the picture that is finished and seen through, and what the effects blend in and read: a
+            // float copy of the picture with its samples, as the game's go past white, and its depth in one sample for soft
+            // particles. Those two are left out where the GPU won't take them, and so is what draws with them.
+            bool MakeCopies(ID3D11Device* device, UINT samples, Targets& made) {
+                const auto description = TargetDescription(made, DXGI_FORMAT_R8G8B8A8_TYPELESS, 1, D3D11_BIND_SHADER_RESOURCE);
                 D3D11_SHADER_RESOURCE_VIEW_DESC view{};
                 view.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
                 view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
                 view.Texture2D.MipLevels = 1;
                 D3D11_SHADER_RESOURCE_VIEW_DESC linearView = view;
                 linearView.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-                if (FAILED(device->CreateTexture2D(&description, nullptr, &made.behind)) || FAILED(device->CreateShaderResourceView(made.behind.Get(), &view, &made.behindView)) || FAILED(device->CreateShaderResourceView(made.behind.Get(), &linearView, &made.behindLinearView))) {
-                    made.behind.Reset();
-                    made.behindView.Reset();
-                    made.behindLinearView.Reset();
-                }
+                if (FAILED(device->CreateTexture2D(&description, nullptr, &made.behind)) || FAILED(device->CreateShaderResourceView(made.behind.Get(), &view, &made.behindView)) || FAILED(device->CreateShaderResourceView(made.behind.Get(), &linearView, &made.behindLinearView))) return false;
                 const auto targetAndView = [device](const D3D11_TEXTURE2D_DESC& texture, ComPtr<ID3D11RenderTargetView>& target, ComPtr<ID3D11ShaderResourceView>& read) {
                     ComPtr<ID3D11Texture2D> made;
                     if (SUCCEEDED(device->CreateTexture2D(&texture, nullptr, &made)) && SUCCEEDED(device->CreateRenderTargetView(made.Get(), nullptr, &target)) && SUCCEEDED(device->CreateShaderResourceView(made.Get(), nullptr, &read))) return;
@@ -245,18 +177,16 @@ namespace MatchLedger::FightView {
 
                 targetAndView(TargetDescription(made, DXGI_FORMAT_R16G16B16A16_FLOAT, samples, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE), made.floatCopyTarget, made.floatCopyView);
                 targetAndView(TargetDescription(made, DXGI_FORMAT_R32_FLOAT, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE), made.frameDepthTarget, made.frameDepthView);
+                return true;
             }
 
             // Any thread, where the device allows it.
-            Targets MakeTargets(ID3D11Device* device, int width, int height, bool forLook, UINT samples, bool gameShading) {
+            Targets MakeTargets(ID3D11Device* device, int width, int height, UINT samples) {
                 Targets made;
                 made.width = width;
                 made.height = height;
                 made.samples = samples;
-                made.forLook = forLook;
-                if (!(forLook ? MakeLookTargets(device, samples, made) : MakePlainTargets(device, samples, made))) return {};
-                if (gameShading) MakeModelTarget(device, samples, made);
-                MakeCopies(device, samples, made);
+                if (!MakePictures(device, samples, made) || !MakeCopies(device, samples, made)) return {};
                 made.whole = true;
                 return made;
             }
@@ -815,7 +745,8 @@ namespace MatchLedger::FightView {
             if (FAILED(hr = createVertexShader(MapVs, mapVs_)) || FAILED(hr = createVertexShader(ActorVs, actorVs_)) || FAILED(hr = createVertexShader(SkinVs, skinVs_)) || FAILED(hr = createVertexShader(SkinMarkVs, skinMarkVs_)) || FAILED(hr = createVertexShader(RingVs, ringVs_)) || FAILED(hr = createVertexShader(SightVs, sightVs_)) || FAILED(hr = createVertexShader(PropVs, propVs_)) ||
                 FAILED(hr = createVertexShader(ShadowCastVs, shadowCastVs_)) || FAILED(hr = createVertexShader(ShadowBoxVs, shadowBoxVs_)) || FAILED(hr = createVertexShader(ScreenVs, screenVs_)))
                 return hr;
-            if (FAILED(hr = createPixelShader(LitPs, litPs_)) || FAILED(hr = createPixelShader(LitCutoutPs, litCutoutPs_)) || FAILED(hr = createPixelShader(ShadowPs, shadowPs_)) || FAILED(hr = createPixelShader(OutlinePs, outlinePs_)) || FAILED(hr = createPixelShader(StealthPs, stealthPs_)) || FAILED(hr = createPixelShader(OverlayPs, overlayPs_))) return hr;
+            if (FAILED(hr = createPixelShader(LitPs, litPs_)) || FAILED(hr = createPixelShader(LitCutoutPs, litCutoutPs_)) || FAILED(hr = createPixelShader(ShadowPs, shadowPs_)) || FAILED(hr = createPixelShader(OutlinePs, outlinePs_)) || FAILED(hr = createPixelShader(StealthPs, stealthPs_)) || FAILED(hr = createPixelShader(OverlayPs, overlayPs_)) || FAILED(hr = createPixelShader(TonePs, tonePs_)))
+                return hr;
             if (feature >= D3D_FEATURE_LEVEL_11_0) {
                 (void)createPixelShader(ShadowMsPs, shadowMsPs_);
                 (void)createPixelShader(OutlineGlowPs, outlineGlowPs_);
@@ -834,10 +765,7 @@ namespace MatchLedger::FightView {
             (void)createPixelShader(DarknessPs, darknessPs_);
 
             // Without them every model draws with the view's own shaders.
-            if (FAILED(CreateGameShadingObjects(compiled))) {
-                finishModelsPs_.Reset();
-                finishModelsMsPs_.Reset();
-            }
+            if (FAILED(CreateGameShadingObjects())) gameGlobals_.Reset();
             if (FAILED(hr = createPixelShader(MapPs, mapPs_)) || FAILED(hr = createPixelShader(CutoutPs, cutoutPs_)) || FAILED(hr = createPixelShader(GreyPs, greyPs_)) || FAILED(hr = createPixelShader(ActorPs, actorPs_)) || FAILED(hr = createPixelShader(PropImagePs, propImagePs_)) || FAILED(hr = createPixelShader(PropFlatPs, propFlatPs_)) ||
                 FAILED(hr = createPixelShader(PieceTintPs, pieceTintPs_)) || FAILED(hr = createPixelShader(DesaturatePs, desaturatePs_)))
                 return hr;
@@ -957,10 +885,8 @@ namespace MatchLedger::FightView {
             ID3D11Buffer* const blocks[4] = {constants_.Get(), modelConstants_.Get(), nullptr, casterConstants_.Get()};
             context_->VSSetConstantBuffers(0, 4, blocks);
             context_->PSSetConstantBuffers(0, 4, blocks);
-            ID3D11SamplerState* const samplers[3] = {sampler_.Get(), showingLook_ ? look_->LookupFilter() : nullptr, shadowSampler_.Get()};
+            ID3D11SamplerState* const samplers[3] = {sampler_.Get(), nullptr, shadowSampler_.Get()};
             context_->PSSetSamplers(0, 3, samplers);
-            ID3D11ShaderResourceView* const table = showingLook_ ? look_->Lookup() : nullptr;
-            context_->PSSetShaderResources(5, 1, &table);
         }
 
         void Renderer::UnbindLitInputs() {
@@ -985,7 +911,6 @@ namespace MatchLedger::FightView {
             std::memcpy(scene.rayUp, rays[2], sizeof(rays[2]));
             const float toView[4] = {eye.nearPlane * depth, depth, 1.0f / static_cast<float>(width_), 1.0f / static_cast<float>(height_)};
             std::memcpy(scene.depthToView, toView, sizeof(toView));
-            scene.modelOutput[0] = modelLightTarget_ ? 1.0f : 0.0f;
             context_->UpdateSubresource(constants_.Get(), 0, nullptr, &scene, 0, 0);
             if (!gameGlobals_) return;
             // As the map's look sets them: the screen's scale and bias, depth to distance in engine units, no colour override, the time.
@@ -1044,28 +969,18 @@ namespace MatchLedger::FightView {
             context_->UpdateSubresource(modelConstants_.Get(), 0, nullptr, &constants, 0, 0);
         }
 
-        HRESULT Renderer::CreateGameShadingObjects(const CompiledShaders& compiled) {
+        HRESULT Renderer::CreateGameShadingObjects() {
             if (device_->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return S_OK;
-            HRESULT hr = S_OK;
-            const auto code = [&compiled](ShaderId id) { return compiled.code[static_cast<std::size_t>(id)].Get(); };
-            if (FAILED(hr = device_->CreatePixelShader(code(FinishModelsPs)->GetBufferPointer(), code(FinishModelsPs)->GetBufferSize(), nullptr, &finishModelsPs_)) || FAILED(hr = device_->CreatePixelShader(code(FinishModelsMsPs)->GetBufferPointer(), code(FinishModelsMsPs)->GetBufferSize(), nullptr, &finishModelsMsPs_))) return hr;
             if (!D3D11Util::CreateAnisoSamplerGrid(device_.Get(), gameSamplers_, appliedQuality_.maxAnisotropy)) return E_FAIL;
             D3D11_BUFFER_DESC globals{};
             globals.ByteWidth = sizeof(MapLook::GlobalConstants);
             globals.Usage = D3D11_USAGE_DEFAULT;
             globals.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-            if (FAILED(hr = device_->CreateBuffer(&globals, nullptr, &gameGlobals_))) return hr;
-            // Where any model drew, which DrawModels and DrawHands mark from StencilFirstModel up.
-            D3D11_DEPTH_STENCIL_DESC depth{};
-            depth.StencilEnable = TRUE;
-            depth.StencilReadMask = StencilFirstModel;
-            depth.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_EQUAL};
-            depth.BackFace = depth.FrontFace;
-            return device_->CreateDepthStencilState(&depth, &onModels_);
+            return device_->CreateBuffer(&globals, nullptr, &gameGlobals_);
         }
 
         bool Renderer::GameShading() const {
-            return samples_ > 1 ? finishModelsMsPs_ != nullptr : finishModelsPs_ != nullptr;
+            return gameGlobals_ != nullptr;
         }
 
         UINT Renderer::ResolvedSamples(unsigned wanted) const {
@@ -1217,16 +1132,16 @@ namespace MatchLedger::FightView {
         }
 
         bool Renderer::EnsureTargets(int width, int height) {
-            if (shownView_ && width == width_ && height == height_ && samples_ == targetsSamples_ && showingLook_ == targetsForLook_) return true;
+            if (shownView_ && width == width_ && height == height_ && samples_ == targetsSamples_) return true;
             if (!makeAside_) {
                 FightProbe::Timed fightProbeTarget(FightProbe::Current().target);
-                AdoptTargets(MakeTargets(device_.Get(), width, height, showingLook_, samples_, GameShading()));
+                AdoptTargets(MakeTargets(device_.Get(), width, height, samples_));
                 return shownView_ != nullptr;
             }
-            if (!madeTargets_ || madeTargets_->width != width || madeTargets_->height != height || madeTargets_->samples != samples_ || madeTargets_->forLook != showingLook_) {
-                madeTargets_ = std::make_shared<MadeTargets>(width, height, samples_, showingLook_);
-                GameFiles::RunAsideFirst([made = madeTargets_, device = device_, gameShading = GameShading()] {
-                    made->targets = MakeTargets(device.Get(), made->width, made->height, made->forLook, made->samples, gameShading);
+            if (!madeTargets_ || madeTargets_->width != width || madeTargets_->height != height || madeTargets_->samples != samples_) {
+                madeTargets_ = std::make_shared<MadeTargets>(width, height, samples_);
+                GameFiles::RunAsideFirst([made = madeTargets_, device = device_] {
+                    made->targets = MakeTargets(device.Get(), made->width, made->height, made->samples);
                     made->done.store(true, std::memory_order_release);
                 });
             }
@@ -1243,18 +1158,16 @@ namespace MatchLedger::FightView {
             multisampled_ = std::move(made.multisampled);
             behind_ = std::move(made.behind);
             shownView_ = std::move(made.shownView);
-            shownLinearView_ = std::move(made.shownLinearView);
             pictureView_ = std::move(made.pictureView);
             depthReadView_ = std::move(made.depthReadView);
             stencilReadView_ = std::move(made.stencilReadView);
-            modelLightView_ = std::move(made.modelLightView);
             behindView_ = std::move(made.behindView);
             behindLinearView_ = std::move(made.behindLinearView);
             floatCopyView_ = std::move(made.floatCopyView);
             frameDepthView_ = std::move(made.frameDepthView);
+            shownTarget_ = std::move(made.shownTarget);
             drawTarget_ = std::move(made.drawTarget);
             linearTarget_ = std::move(made.linearTarget);
-            modelLightTarget_ = std::move(made.modelLightTarget);
             floatCopyTarget_ = std::move(made.floatCopyTarget);
             frameDepthTarget_ = std::move(made.frameDepthTarget);
             depthView_ = std::move(made.depthView);
@@ -1262,14 +1175,13 @@ namespace MatchLedger::FightView {
             width_ = made.width;
             height_ = made.height;
             targetsSamples_ = made.samples;
-            targetsForLook_ = made.forLook;
             dirty_ = true;
         }
 
         void Renderer::RetireTargets() {
             const auto retire = [this](auto&... objects) { (retiring_.emplace_back(std::move(objects)), ...); };
-            retire(shown_, multisampled_, behind_, shownView_, shownLinearView_, pictureView_, depthReadView_, stencilReadView_, modelLightView_, behindView_, behindLinearView_, floatCopyView_, frameDepthView_);
-            retire(drawTarget_, linearTarget_, modelLightTarget_, floatCopyTarget_, frameDepthTarget_, depthView_, depthReadOnlyView_);
+            retire(shown_, multisampled_, behind_, shownView_, pictureView_, depthReadView_, stencilReadView_, behindView_, behindLinearView_, floatCopyView_, frameDepthView_);
+            retire(shownTarget_, drawTarget_, linearTarget_, floatCopyTarget_, frameDepthTarget_, depthView_, depthReadOnlyView_);
             retire(greyed_, greyedView_, greyedTarget_, models_, modelsView_, modelsTarget_);
             for (Surface* surface : {&focused_, &focusHalves_[0], &focusHalves_[1], &focusHalves_[2], &graded_, &outlineGlow_})
                 retire(surface->texture, surface->view, surface->target);
@@ -1365,9 +1277,9 @@ namespace MatchLedger::FightView {
                 DrawEffects(camera, effects, width, height, EffectPass::Hands);
             }
             StageProbe::Mark(context_.Get(), "resolve");
-            ResolvePicture();
+            Tone();
             gradedShown_ = false;
-            focusedShown_ = focuses && !depthReused && Focus(camera, width, height);
+            focusedShown_ = focuses && !depthReused && Focus(shownView_.Get(), camera, width, height);
             greyedShown_ = camera.desaturation > 0 && Desaturate(camera.desaturation, width, height);
             gradedShown_ = !(camera.grade == Grade{}) && Regrade(camera.grade, width, height);
             modelsShown_ = camera.modelsApart && SetModelsApart(width, height);
@@ -1391,11 +1303,27 @@ namespace MatchLedger::FightView {
             return false;
         }
 
-        void Renderer::ResolvePicture() {
-            if (samples_ > 1)
-                context_->ResolveSubresource(shown_.Get(), 0, multisampled_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM);
-            else if (multisampled_)
-                context_->CopyResource(shown_.Get(), multisampled_.Get());
+        void Renderer::Tone() {
+            CopyPicture();
+            context_->OMSetRenderTargets(1, shownTarget_.GetAddressOf(), nullptr);
+            context_->RSSetViewports(1, &viewport_);
+            context_->RSSetState(raster_.Get());
+            context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+            context_->OMSetDepthStencilState(nullptr, 0);
+            context_->IASetInputLayout(nullptr);
+            context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context_->VSSetShader(screenVs_.Get(), nullptr, 0);
+            context_->PSSetShader(tonePs_.Get(), nullptr, 0);
+            context_->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
+            ID3D11ShaderResourceView* const table = showingLook_ ? look_->Lookup() : nullptr;
+            ID3D11SamplerState* const tableFilter = showingLook_ ? look_->LookupFilter() : nullptr;
+            context_->PSSetShaderResources(0, 1, behindLinearView_.GetAddressOf());
+            context_->PSSetShaderResources(5, 1, &table);
+            context_->PSSetSamplers(1, 1, &tableFilter);
+            context_->Draw(3, 0);
+            ID3D11ShaderResourceView* const noView = nullptr;
+            context_->PSSetShaderResources(0, 1, &noView);
+            context_->PSSetShaderResources(5, 1, &noView);
         }
 
         ID3D11ShaderResourceView* Renderer::FinishedView() const {
@@ -1405,10 +1333,9 @@ namespace MatchLedger::FightView {
         // The hands, and whatever else is drawn right before the eyes, clear the depth for themselves. So the rest is
         // blurred before them and put back for them to be drawn over, sharp.
         void Renderer::FocusBehind(const Camera& camera, int width, int height) {
-            // Without a texture of its own to draw into, the picture is the one that is read.
-            if (!copyPs_ || !multisampled_) return;
-            ResolvePicture();
-            if (!Focus(camera, width, height)) return;
+            if (!copyPs_) return;
+            CopyPicture();
+            if (!Focus(behindView_.Get(), camera, width, height)) return;
             context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), nullptr);
             context_->PSSetShader(copyPs_.Get(), nullptr, 0);
             context_->PSSetShaderResources(0, 1, focused_.view.GetAddressOf());
@@ -1418,7 +1345,7 @@ namespace MatchLedger::FightView {
             context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
         }
 
-        bool Renderer::Focus(const Camera& camera, int width, int height) {
+        bool Renderer::Focus(ID3D11ShaderResourceView* picture, const Camera& camera, int width, int height) {
             const bool multisampled = samples_ > 1;
             ID3D11PixelShader* const halve = multisampled ? focusHalveMsPs_.Get() : focusHalvePs_.Get();
             ID3D11PixelShader* const combine = multisampled ? focusCombineMsPs_.Get() : focusCombinePs_.Get();
@@ -1450,7 +1377,7 @@ namespace MatchLedger::FightView {
             context_->PSSetSamplers(3, 1, clampSampler_.GetAddressOf());
             context_->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
             context_->PSSetConstantBuffers(7, 1, focusConstants_.GetAddressOf());
-            ID3D11ShaderResourceView* const sources[3] = {shownView_.Get(), multisampled ? nullptr : depthReadView_.Get(), multisampled ? depthReadView_.Get() : nullptr};
+            ID3D11ShaderResourceView* const sources[3] = {picture, multisampled ? nullptr : depthReadView_.Get(), multisampled ? depthReadView_.Get() : nullptr};
             ID3D11ShaderResourceView* const noViews[3] = {};
             const D3D11_VIEWPORT half{0, 0, static_cast<float>(halfWidth), static_cast<float>(halfHeight), 0, 1};
             context_->RSSetViewports(1, &half);
@@ -1604,7 +1531,7 @@ namespace MatchLedger::FightView {
             const auto marks = appliedQuality_.dynamicDecals || appliedQuality_.dropShadows ? decals_.Lay(effects) : std::span<const Decals::Mark>();
             std::function<void()> drawDecals;
             if (!marks.empty()) drawDecals = [&] { EffectsRenderer().DrawDecals(marks, EffectsView(frame, aspect), EffectsTargets(width, height), seconds); };
-            look_->Draw(view, {linearTarget_.Get(), drawTarget_.Get(), depthView_.Get(), depthReadView_.Get(), multisampled_.Get(), shown_.Get(), shownLinearView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height)}, seconds, drawDecals);
+            look_->Draw(view, {linearTarget_.Get(), depthView_.Get(), depthReadView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height)}, seconds, drawDecals);
         }
 
         void Renderer::AskSights(std::span<const Sight> sights) {
@@ -1911,7 +1838,7 @@ namespace MatchLedger::FightView {
                         ambient[c] = light.harmonics[0][c] * SkyAverage + light.color[c] * MainShare;
                     for (std::size_t batch = before; batch < effectFrame_.batches.size(); ++batch)
                         effectFrame_.batches[batch].ambient = ambient;
-                    if (const auto& look = loaded.system->look; look && behind_) readsPicture = readsPicture || std::any_of(look->shadings.begin(), look->shadings.end(), [](const EffectLook::Shading& shading) { return shading.sceneColorSlot != 0; });
+                    if (const auto& look = loaded.system->look; look) readsPicture = readsPicture || std::any_of(look->shadings.begin(), look->shadings.end(), [](const EffectLook::Shading& shading) { return shading.sceneColorSlot != 0; });
                 }
                 if (std::find(effectSystems_.begin(), effectSystems_.end(), loaded.system) == effectSystems_.end()) effectSystems_.push_back(loaded.system);
             }

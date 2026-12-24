@@ -74,8 +74,7 @@ namespace MatchLedger::MapLookGpu {
         const auto& effects = *scene.effects;
         if (FAILED(device_->CreateVertexShader(effects.screenVs.data(), effects.screenVs.size(), nullptr, &screenVs_)) || FAILED(device_->CreateVertexShader(effects.plainVs.data(), effects.plainVs.size(), nullptr, &plainVs_))) return false;
         if (FAILED(device_->CreatePixelShader(effects.fogPs.data(), effects.fogPs.size(), nullptr, &fogPs_)) || FAILED(device_->CreatePixelShader(effects.fogMsPs.data(), effects.fogMsPs.size(), nullptr, &fogMsPs_)) || FAILED(device_->CreatePixelShader(effects.depthPs.data(), effects.depthPs.size(), nullptr, &depthPs_)) ||
-            FAILED(device_->CreatePixelShader(effects.depthMsPs.data(), effects.depthMsPs.size(), nullptr, &depthMsPs_)) || FAILED(device_->CreatePixelShader(effects.lookupPs.data(), effects.lookupPs.size(), nullptr, &lookupPs_)) || FAILED(device_->CreatePixelShader(effects.finishPs.data(), effects.finishPs.size(), nullptr, &finishPs_)) ||
-            FAILED(device_->CreatePixelShader(effects.plainPs.data(), effects.plainPs.size(), nullptr, &plainPs_)))
+            FAILED(device_->CreatePixelShader(effects.depthMsPs.data(), effects.depthMsPs.size(), nullptr, &depthMsPs_)) || FAILED(device_->CreatePixelShader(effects.lookupPs.data(), effects.lookupPs.size(), nullptr, &lookupPs_)) || FAILED(device_->CreatePixelShader(effects.plainPs.data(), effects.plainPs.size(), nullptr, &plainPs_)))
             return false;
         const auto [plainElements, plainCount] = MapLook::InputElements(MapLook::Light::None);
         if (FAILED(device_->CreateInputLayout(plainElements, plainCount, effects.plainVs.data(), effects.plainVs.size(), &plainLayout_))) return false;
@@ -864,24 +863,5 @@ namespace MatchLedger::MapLookGpu {
                 DrawItem(*item, bound);
             }
         }
-
-        StageProbe::Mark(context_, "look-finish");
-        // Without the game's bloom, this is the rest of its main pass: gamma, then the table.
-        context_->OMSetRenderTargets(0, nullptr, nullptr);
-        if (multisampled)
-            context_->ResolveSubresource(targets.resolved, 0, targets.multisampled, 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
-        else
-            context_->CopyResource(targets.resolved, targets.multisampled);
-        context_->OMSetRenderTargets(1, &targets.encoded, nullptr);
-        context_->OMSetDepthStencilState(depthOff_.Get(), 0);
-        context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-        context_->RSSetState(screenRaster_.Get());
-        const SrvPtr inputs[2] = {targets.resolvedLinear, lookup_.Get()};
-        context_->PSSetShaderResources(0, 2, inputs);
-        context_->PSSetSamplers(0, 1, lookupFilter_.GetAddressOf());
-        DrawScreen(finishPs_.Get());
-        const SrvPtr none[2] = {nullptr, nullptr};
-        context_->PSSetShaderResources(0, 2, none);
-        context_->OMSetRenderTargets(1, &targets.encoded, targets.depth);
     }
 } // namespace MatchLedger::MapLookGpu
