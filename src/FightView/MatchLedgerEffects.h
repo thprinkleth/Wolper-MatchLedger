@@ -603,7 +603,14 @@ namespace MatchLedger::Effects {
         };
 
         std::optional<OnActor> onActor;
-        bool collides = false;                        // An emitter's particles meet the map (Emitter::collision).
+        bool collides = false; // An emitter's particles meet the map (Emitter::collision).
+
+        // On the effect's axes, what the game takes it to fill wherever its particles are (FixedRelativeBoundingBox).
+        struct Box {
+            Vec3 low, high;
+        };
+
+        std::optional<Box> box;                       // None where the game goes by the particles.
         std::shared_ptr<const EffectLook::Look> look; // The game's shaders for its materials, null when none could be read.
         // A decal, which has no emitters and in `look` one material for each Relation.
         std::optional<Decal> decal;
@@ -826,6 +833,14 @@ namespace MatchLedger::Effects {
     // Adds what the effect shows at its age to an eye there, or without one all it has, turned to nothing and meeting no map.
     // The system must stay alive while the frame is used.
     void Simulate(const System& system, const Placement& placement, const Eye* eye, Frame& frame);
+
+    struct Sphere {
+        Vec3 center;
+        float radius = 0;
+    };
+
+    // Round the system's box: while that is out of the picture the game draws none of the effect, not even a trail in full view.
+    std::optional<Sphere> BoundsOf(const System& system, const Placement& placement);
     // Whether it has anything that only its owner sees, who is shown one side or the other of it without.
     bool HasOwnersSide(const System& system);
     // Whether an effect of this system is over at this age, having stopped spawning after activeFor.

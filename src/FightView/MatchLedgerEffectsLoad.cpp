@@ -1353,6 +1353,13 @@ namespace MatchLedger::Effects::Detail {
         system->warmup = (std::max)(Number(Field(own, "warmuptime"), 0), 0.0f);
         system->delay = (std::max)(Number(Field(own, "delay"), 0), 0.0f);
         system->delayLow = Flag(Field(own, "busedelayrange"), false) ? std::clamp(Number(Field(own, "delaylow"), 0), 0.0f, system->delay) : system->delay;
+        if (Flag(Field(own, "busefixedrelativeboundingbox"), false)) {
+            const auto corner = [&box = Members(Field(own, "fixedrelativeboundingbox"))](const char* name) {
+                const Json& at = Members(Field(box, name));
+                return Vec3{Number(Field(at, "x"), 0), Number(Field(at, "y"), 0), Number(Field(at, "z"), 0)};
+            };
+            system->box = System::Box{corner("min"), corner("max")};
+        }
         for (const auto& emitter : system->emitters)
             system->longest = (std::max)(system->longest, OneOffSpawning(*system, emitter, system->delay) + LongestLife(emitter));
         return system->emitters.empty() ? nullptr : system;

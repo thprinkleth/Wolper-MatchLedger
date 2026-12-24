@@ -1642,6 +1642,16 @@ namespace MatchLedger::Effects {
         return true;
     }
 
+    std::optional<Sphere> BoundsOf(const System& system, const Placement& placement) {
+        if (!system.box) return std::nullopt;
+        const Basis here = BasisAt(placement, placement.age);
+        const auto [low, high] = *system.box;
+        const Vec3 half = (high - low) * 0.5f;
+        const auto reach = [&half](float x, float y, float z) { return std::abs(x) * half.x + std::abs(y) * half.y + std::abs(z) * half.z; };
+        const Vec3 extent{reach(here.x.x, here.y.x, here.z.x), reach(here.x.y, here.y.y, here.z.y), reach(here.x.z, here.y.z, here.z.z)};
+        return Sphere{here.at + here.ToWorld((low + high) * 0.5f), Length(extent)};
+    }
+
     bool HasOwnersSide(const System& system) {
         return std::any_of(system.emitters.begin(), system.emitters.end(), [](const Emitter& emitter) { return emitter.channels & static_cast<std::uint8_t>(Channel::Owner); });
     }

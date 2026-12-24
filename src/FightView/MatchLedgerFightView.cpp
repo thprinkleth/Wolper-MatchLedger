@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "FightView/MatchLedgerFrustum.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerStageProbe.h"
 #include "src/Platform/Ticks.h"
@@ -1832,6 +1833,11 @@ namespace MatchLedger::FightView {
 
             // The frame's eye is in the map's metres.
             const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
+            const EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height), clock_);
+            const auto inPicture = [frustum = Frustum(view.worldToClip)](const Effects::System& system, const Effects::Placement& placement) {
+                const auto bounds = Effects::BoundsOf(system, placement);
+                return !bounds || frustum.Sees(Math::ToMap({bounds->center.x, bounds->center.y, bounds->center.z}), bounds->radius * MetresPerUnit);
+            };
             bool readsPicture = false;
             for (const auto& placement : effects) {
                 if (pass != (placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World)) continue;
@@ -1840,7 +1846,7 @@ namespace MatchLedger::FightView {
                 // Decals went onto the map with it (DrawLook).
                 if (!loaded.system || loaded.system->decal) continue;
                 const std::size_t before = effectFrame_.batches.size();
-                Effects::Simulate(*loaded.system, placement, &seenFrom, effectFrame_);
+                if (pass != EffectPass::World || inPicture(*loaded.system, placement)) Effects::Simulate(*loaded.system, placement, &seenFrom, effectFrame_);
                 if (effectFrame_.batches.size() > before) {
                     // A lit material takes one colour for all the light around it: the sky's average and half the main light,
                     // as a surface facing it at an angle gets.
@@ -1857,7 +1863,6 @@ namespace MatchLedger::FightView {
             }
             if (effectFrame_.batches.empty()) return;
             StageProbe::Mark(context_.Get(), "effects-draw");
-            const EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height), clock_);
             EffectsGpu::Targets targets = EffectsTargets(width, height);
             targets.overScene = pass == EffectPass::Lens;
             if (readsPicture) {
