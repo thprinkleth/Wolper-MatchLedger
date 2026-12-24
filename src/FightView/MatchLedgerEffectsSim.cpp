@@ -1160,12 +1160,11 @@ namespace MatchLedger::Effects {
 
         Sprite SpriteOf(const Instance& instance, const Particle& particle) {
             const Emitter& emitter = instance.emitter;
-            const Basis& here = instance.scene.now;
             const Vec3 size = Times(particle.size, instance.scene.scale);
             Sprite sprite;
             sprite.at = particle.at;
             sprite.width = size.x;
-            sprite.height = emitter.rectangle ? size.y : size.x;
+            sprite.height = emitter.rectangle ? size.y : emitter.mirrorsBySides ? std::copysign(size.x, size.y) : size.x;
             sprite.rotation = particle.rotation;
             sprite.color = particle.color;
             sprite.dynamic = particle.dynamic;
@@ -1173,12 +1172,10 @@ namespace MatchLedger::Effects {
             sprite.nextFrame = particle.nextFrame;
             sprite.frameBlend = particle.frameBlend;
             sprite.facing = emitter.facing;
-            if (emitter.facing == Facing::Velocity) {
-                sprite.axis = particle.step;
-            } else if (emitter.facing == Facing::LockedFacing || emitter.facing == Facing::LockedRoll) {
-                const Vec3 axes[3] = {here.x, here.y, here.z};
-                sprite.axis = Normal(axes[emitter.lockAxis], {0, 0, 1}) * emitter.lockSign;
-            }
+            sprite.step = particle.step;
+            const auto lockOf = [&](Vec3 axis) { return emitter.localSpace ? Normal(instance.scene.now.ToWorld(axis), {}) : axis; };
+            sprite.lockUp = lockOf(emitter.lockUp);
+            sprite.lockRight = lockOf(emitter.lockRight);
             return sprite;
         }
 

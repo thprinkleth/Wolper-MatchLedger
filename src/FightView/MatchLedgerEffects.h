@@ -167,8 +167,8 @@ namespace MatchLedger::Effects {
         Camera,       // Square, facing the eye.
         Rectangle,    // As Camera, with its own width and height.
         Velocity,     // Stretched along where it moves.
-        LockedFacing, // Lying across an axis of the emitter, as rings on a wall.
-        LockedRoll    // Turning about an axis of the emitter to face the eye.
+        LockedFacing, // Lying across an axis, as rings on a wall.
+        LockedRoll    // Turning about an axis to face the eye.
     };
 
     struct Burst {
@@ -227,9 +227,14 @@ namespace MatchLedger::Effects {
         bool randomFrame = false;
         Facing facing = Facing::Camera;
         bool rectangle = false; // Sized by its X and Y; any other sprite is a square of its X.
-        int lockAxis = 0;       // 0 x, 1 y, 2 z of the emitter.
-        float lockSign = 1;     // Toward or away from the axis.
-        Curve rate, rateScale;  // Particles a second over the loop.
+        // A square one mirrors across by a negative X and up and down by a negative Y, else both by its X.
+        bool mirrorsBySides = false;
+        // What the engine makes of a locked one's axis (FParticleSystemSceneProxy::GetAxisLockValues), in the effect's axes for a
+        // local emitter, else the world's. Unturned, one that lies across an axis has its width against the first and its
+        // height against the second; one that turns about an axis has it along its width as the first, or down its height as
+        // the second, the other zero.
+        Vec3 lockUp, lockRight;
+        Curve rate, rateScale; // Particles a second over the loop.
         // Where the rate changes over the loop, as an explosion's fire that starts a moment in and dies away: the particles
         // made by each of even steps through its first `madeUntil` seconds, and a second after that. Empty for a steady rate.
         std::vector<float> made;
@@ -585,8 +590,10 @@ namespace MatchLedger::Effects {
     // own, as the game's shaders take them; FallbackColor gives what the plain drawing paints.
     struct Sprite {
         Vec3 at;
-        Vec3 axis; // How far it went in the game's last frame, or the locked axis; zero for none.
-        float width = 0, height = 0, rotation = 0;
+        Vec3 step;                   // How far it went in the game's last frame.
+        Vec3 lockUp, lockRight;      // Its emitter's, in the world.
+        float width = 0, height = 0; // Below zero for a mirrored one.
+        float rotation = 0;          // Clockwise as the eye sees it, in radians.
         std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
         std::uint16_t frame = 0, nextFrame = 0; // Of the image's framesX by framesY.
         float frameBlend = 0;                   // How far toward nextFrame.

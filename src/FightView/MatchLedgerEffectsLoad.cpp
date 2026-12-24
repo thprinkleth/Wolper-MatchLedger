@@ -752,9 +752,16 @@ namespace MatchLedger::Effects::Detail {
                 } else if (kind == "particlemoduleorientationaxislock") {
                     const std::string lock = TextValue(Field(p, "lockaxisflags"));
                     if (lock.empty() || Has(lock, "none")) return;
-                    emitter.lockAxis = Has(lock, "_x") ? 0 : Has(lock, "_y") ? 1 : 2;
-                    emitter.lockSign = Has(lock, "negative") ? -1.0f : 1.0f;
-                    emitter.facing = Has(lock, "rotate") ? Facing::LockedRoll : Facing::LockedFacing;
+                    const float sign = Has(lock, "negative") ? -1.0f : 1.0f;
+                    if (Has(lock, "rotate")) {
+                        emitter.facing = Facing::LockedRoll;
+                        emitter.lockUp = Has(lock, "_x") ? Vec3{1, 0, 0} : Has(lock, "_y") ? Vec3{0, 1, 0} : Vec3{};
+                        emitter.lockRight = Has(lock, "_z") ? Vec3{0, 0, -1} : Vec3{};
+                        return;
+                    }
+                    emitter.facing = Facing::LockedFacing;
+                    emitter.lockUp = Has(lock, "_z") ? Vec3{1, 0, 0} : Vec3{0, 0, 1};
+                    emitter.lockRight = Has(lock, "_y") ? Vec3{-sign, 0, 0} : Vec3{0, Has(lock, "_z") ? -sign : sign, 0};
                 } else if (kind == "particlemodulespawnperunit") {
                     const float unit = Number(Field(p, "unitscalar"), 50);
                     const Curve perUnit = CurveIn(p, "spawnperunit");
@@ -947,6 +954,7 @@ namespace MatchLedger::Effects::Detail {
                 // Without an interpolation the engine draws the whole image whatever its sub-image counts say, as Io's
                 // muzzle flash (2 by 2): one frame of it showed the middle of its glow in a corner, cut off square.
                 if (!subImages) emitter.framesX = emitter.framesY = 1;
+                emitter.mirrorsBySides = !subImages && Flag(Field(required, "ballowimageflipping"), false) && !Flag(Field(required, "bsquareimageflipping"), false);
                 using EffectLook::Factory;
                 if (emitter.kind == Kind::Mesh) {
                     emitter.factory = Factory::Mesh;

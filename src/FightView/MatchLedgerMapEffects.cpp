@@ -92,7 +92,7 @@ namespace MatchLedger::MapEffects {
                             reach = (std::max)(reach, Distance({mesh.transform[0][3], mesh.transform[1][3], mesh.transform[2][3]}, placement.at) + radius * scale);
                         } else if (emitter.kind == Effects::Kind::Sprite) {
                             const auto& sprite = frame.sprites[i];
-                            reach = (std::max)(reach, Distance(sprite.at, placement.at) + (std::max)(sprite.width, sprite.height));
+                            reach = (std::max)(reach, Distance(sprite.at, placement.at) + (std::max)(std::abs(sprite.width), std::abs(sprite.height)));
                         } else {
                             const auto& point = frame.points[i];
                             reach = (std::max)(reach, Distance(point.at, placement.at) + point.halfWidth);

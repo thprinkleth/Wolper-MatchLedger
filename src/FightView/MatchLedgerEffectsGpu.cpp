@@ -546,38 +546,35 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const Point eye{view.eye[0], view.eye[1], view.eye[2]}, cameraRight{view.right[0], view.right[1], view.right[2]}, cameraUp{view.up[0], view.up[1], view.up[2]};
         const Point center = ToMap(sprite.at);
         const float halfWidth = sprite.width * MetresPerUnit * 0.5f, halfHeight = sprite.height * MetresPerUnit * 0.5f;
-        if (halfWidth <= 0 || halfHeight <= 0) return;
+        if (halfWidth == 0 || halfHeight == 0) return;
 
+        // As the game's vertex shader stands one. It makes no length under a tenth a whole one: what has hardly moved since the
+        // last frame is that much shorter, and what is seen nearly end on narrower.
+        const auto normalized = [](Point v) { return v * (1 / (std::max)(std::sqrt(Dot(v, v)), 0.1f)); };
         const float c = std::cos(sprite.rotation), s = std::sin(sprite.rotation);
-        Point right = cameraRight, up = cameraUp;
-        const Point axis = Direction(sprite.axis);
-        const bool hasAxis = Dot(axis, axis) > 1e-8f;
+        Point right, up;
         switch (sprite.facing) {
             case Effects::Facing::Velocity:
             case Effects::Facing::LockedRoll: {
-                // The game's vertex shader makes no length under a tenth a whole one: what has hardly moved since the last frame
-                // is that much shorter, and what is seen nearly end on narrower.
-                const auto normalized = [](Point v) { return v * (1 / (std::max)(std::sqrt(Dot(v, v)), 0.1f)); };
-                up = normalized(axis);
-                right = normalized(Cross(up, Normal(eye - center, cameraRight)));
+                const Point toEye = Normal(eye - center, cameraRight);
+                if (sprite.facing == Effects::Facing::LockedRoll && sprite.lockUp != Effects::Vec3{}) {
+                    right = Direction(sprite.lockUp);
+                    up = normalized(Cross(toEye, right));
+                    break;
+                }
+                up = sprite.facing == Effects::Facing::Velocity ? normalized(Direction(sprite.step)) : Direction(sprite.lockRight) * -1.0f;
+                right = normalized(Cross(up, toEye));
                 break;
             }
-            case Effects::Facing::LockedFacing:
-                if (hasAxis) {
-                    const Point n = Normal(axis, {0, 1, 0});
-                    const Point helper = std::abs(n.y) < 0.99f ? Point{0, 1, 0} : Point{1, 0, 0};
-                    const Point across = Normal(Cross(helper, n), {1, 0, 0}), other = Cross(n, across);
-                    // Locked to a level axis, a sprite's width starts upright: Atlas's wall, 670 by 340, lies wide only by
-                    // its quarter turn back.
-                    const bool level = std::abs(n.y) < 0.99f;
-                    const Point width = level ? other : across, height = level ? across * -1.0f : other;
-                    right = width * c + height * s;
-                    up = height * c - width * s;
-                }
+            case Effects::Facing::LockedFacing: {
+                const Point lockUp = Direction(sprite.lockUp), lockRight = Direction(sprite.lockRight);
+                right = lockRight * s - lockUp * c;
+                up = (lockRight * c + lockUp * s) * -1.0f;
                 break;
+            }
             default:
-                right = cameraRight * c + cameraUp * s;
-                up = cameraUp * c - cameraRight * s;
+                right = cameraRight * c - cameraUp * s;
+                up = cameraUp * c + cameraRight * s;
                 break;
         }
 
