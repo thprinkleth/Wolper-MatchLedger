@@ -145,9 +145,11 @@ namespace MatchLedger::Ui::Detail {
         }
 
         std::optional<FightPose::Track> BodyOffMap(const Snapshot& s, const Player& player, int slot, double end) {
+            // Some maps have scenery below their edges, so the floor doesn't tell. Slower ones are a round's reset during a jump.
+            constexpr double SlowestFall = -400;
             auto track = TrackBetween(s, slot, end - LastSeconds, end);
             track.fall = FallOffMap(track, player, end);
-            if (!track.fall || !std::isinf(DropUnder(track.fall->from, true, ChampionAssets::Read(LookOf(player)).model.get()))) return std::nullopt;
+            if (!track.fall || track.fall->speed.z > SlowestFall) return std::nullopt;
             return track;
         }
     } // namespace
