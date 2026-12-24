@@ -9,8 +9,6 @@ namespace MatchLedger::FightPose::Detail {
     using ChampionMoves::TreeSlot;
 
     namespace {
-        // Records of one moment in different streams, whose times can differ by a rounding.
-        constexpr float SameMoment = 0.005f;
         // The slot that raises the weapon, which the view starts (Doings::drawn) and no device's event.
         constexpr int Draw = static_cast<int>(TreeSlot::Retrieve);
         constexpr std::uint8_t NoEquip = 0xff;

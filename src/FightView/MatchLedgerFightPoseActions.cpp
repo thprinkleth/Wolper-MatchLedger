@@ -615,7 +615,7 @@ namespace MatchLedger::FightPose {
 
         // Forward declaration for FireByMode.
         namespace {
-            ChainClip ChainAt(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, float stopped, float clock);
+            ChainClip ChainAt(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, float stopped, float clock, Pace pace = {});
             // The mode the weapon fires in at the clock: its newest Start's, which comes before the shot by up to its wind-up
             // (Vora's last stage, 0.4 s), or in recordings without events the newest primary shot's. 0 with none near.
         } // namespace
@@ -715,14 +715,21 @@ namespace MatchLedger::FightPose {
             return warming;
         }
 
+        Pace PaceOf(const Doings& doings, std::uint8_t equip, const ChampionMoves::SlotPlay& play, float started) {
+            if (!play.fitsDuration) return {};
+            for (const FlashRecord& record : Window(doings.flash, started - SameMoment, started + SameMoment))
+                if (record.player == doings.slot && record.slot == equip && record.value > 0 && (play.startsOnFire ? IsFire(record) : Is(record, EventCode::Start))) return {record.value / play.rateScale};
+            return {};
+        }
+
         namespace {
             // The slot leaves as the last of the clips is over, or, where the tree says so, as the device stops, and that clip
             // stays under its blend out. One that doesn't loop holds its last frame until the next is up, as a tree's sequence
             // does: Androxus's Reversal buildup until it hits or misses.
-            ChainClip ChainAt(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, float stopped, float clock) {
+            ChainClip ChainAt(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChampionMoves::SlotPlay& play, const Use& use, float stopped, float clock, Pace pace) {
                 ChainClip shown;
                 if (!chain.Any() || clock < use.start) return shown;
-                const auto lengthOf = [&clips](int clip) { return clip >= 0 ? SecondsOf(clips, clip) : 0.0f; };
+                const auto lengthOf = [&](int clip) { return clip >= 0 ? pace.LengthOf(clips, clip) : 0.0f; };
                 const float holdBegins = use.start + lengthOf(chain.start);
                 // A loop that would only start once the use is over has nothing to hold.
                 const bool holds = chain.hold >= 0 && !(chain.holdLoops && use.end <= holdBegins);
@@ -740,7 +747,7 @@ namespace MatchLedger::FightPose {
                     shown.began = use.start;
                 }
                 if (shown.clip < 0) return shown;
-                const float seconds = SecondsOf(clips, shown.clip), into = clock - shown.began;
+                const float seconds = SecondsOf(clips, shown.clip), into = (clock - shown.began) * pace.RateOf(clips, shown.clip);
                 shown.time = loops ? Looped(seconds, into) : (std::min)(into, LastFrame(seconds));
 
                 float over = holdBegins;
@@ -1166,9 +1173,10 @@ namespace MatchLedger::FightPose {
                 shot.start = stanceOf((std::max)(row.count, 1) - 1);
                 before = stanceOf(row.count + static_cast<int>(stances.size()) - 2);
             }
-            if (row.count >= 2 && before >= 0 && start - row.previous < SecondsOf(clips, before)) play.blendIn = 0;
+            const Pace pace = PaceOf(doings, ChampionMoves::SupportEquipSlot, play, start);
+            if (row.count >= 2 && before >= 0 && start - row.previous < pace.LengthOf(clips, before)) play.blendIn = 0;
             const Use use{start, (std::max)(start, used->end)};
-            ChainClip clip = ChainAt(clips, shot, play, use, use.end, clock);
+            ChainClip clip = ChainAt(clips, shot, play, use, use.end, clock, pace);
             clip.support = true;
             clip.use = use;
             return clip;
@@ -1181,7 +1189,7 @@ namespace MatchLedger::FightPose {
             Use use{slot.play.startsOnFire && used->fired != FLT_MAX ? used->fired : started, used->end};
             if (clock < use.start) return {};
             use.end = ShownUntil(clips, slot.chain, slot.play, use, points, index, clock);
-            ChainClip clip = ChainAt(clips, slot.chain, slot.play, use, use.end, clock);
+            ChainClip clip = ChainAt(clips, slot.chain, slot.play, use, use.end, clock, PaceOf(doings, slot.equip, slot.play, use.start));
             clip.support = true;
             clip.use = use;
             return clip;
@@ -1204,14 +1212,15 @@ namespace MatchLedger::FightPose {
                 use.start = started = start->at;
             }
 
-            ChainClip clip = ChainAt(clips, chain, play, use, stopped, clock);
+            const Pace pace = PaceOf(doings, EquipOf(ability), play, started);
+            ChainClip clip = ChainAt(clips, chain, play, use, stopped, clock, pace);
             if (clip.clip < 0) return clip;
             clip.ability = ability;
             clip.use = use;
             clip.started = clip.took = started;
             // A play that comes while the clip of the one before still runs only starts the clip over.
             const bool blendsIn = clock < started + clip.blendIn && chain.start >= 0;
-            if (blendsIn && play.replays && !play.untilStopped && StartsInRow(doings, EquipOf(ability), started, SecondsOf(clips, chain.start)).count > 1) clip.blendIn = 0;
+            if (blendsIn && play.replays && !play.untilStopped && StartsInRow(doings, EquipOf(ability), started, pace.LengthOf(clips, chain.start)).count > 1) clip.blendIn = 0;
             clip.weight = clip.WeightAt(clock);
             // A shot plays at once over the hold and blends back as the trees blend a shot out.
             constexpr float ShotBlendOut = 0.2f;

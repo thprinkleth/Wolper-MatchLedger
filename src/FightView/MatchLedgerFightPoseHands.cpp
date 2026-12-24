@@ -458,19 +458,23 @@ namespace MatchLedger::FightPose {
                 if (!played) continue;
                 const auto& chain = played->chain;
                 const Use& use = played->use;
-                const float lead = chain.start >= 0 ? SecondsOf(clips, chain.start) : 0;
+                const auto& slot = tree.abilities[static_cast<std::size_t>(ability)];
+                const Pace pace = PaceOf(doings, static_cast<std::uint8_t>(ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability)]), slot, played->started);
+                const float lead = chain.start >= 0 ? pace.LengthOf(clips, chain.start) : 0;
                 // The lead-in plays out after a use that was over at once, as a punch's, unless a way out takes over.
                 const float leadEnds = chain.end >= 0 ? (std::min)(use.start + lead, use.end) : use.start + lead;
                 const float lasts = (std::max)(use.end, leadEnds);
                 const std::size_t before = plays.size();
-                if (chain.start >= 0) plays.push_back({chain.start, use.start, 1, leadEnds, lead, false, lasts});
+                if (chain.start >= 0) plays.push_back({chain.start, use.start, pace.RateOf(clips, chain.start), leadEnds, lead, false, lasts});
                 if (chain.hold >= 0 && use.end > use.start + lead) {
-                    const float holdSeconds = SecondsOf(clips, chain.hold);
-                    plays.push_back({chain.hold, use.start + lead, 1, chain.holdLoops ? use.end : (std::min)(use.end, use.start + lead + holdSeconds), holdSeconds, chain.holdLoops && holdSeconds > 0, lasts});
+                    const float holdSeconds = pace.LengthOf(clips, chain.hold);
+                    plays.push_back({chain.hold, use.start + lead, pace.RateOf(clips, chain.hold), chain.holdLoops ? use.end : (std::min)(use.end, use.start + lead + holdSeconds), holdSeconds, chain.holdLoops && holdSeconds > 0, lasts});
                 }
-                if (chain.end >= 0 && use.end < FLT_MAX) plays.push_back({chain.end, use.end, 1, use.end + SecondsOf(clips, chain.end), SecondsOf(clips, chain.end), false, use.end + SecondsOf(clips, chain.end)});
+                if (chain.end >= 0 && use.end < FLT_MAX) {
+                    const float endSeconds = pace.LengthOf(clips, chain.end), over = use.end + endSeconds;
+                    plays.push_back({chain.end, use.end, pace.RateOf(clips, chain.end), over, endSeconds, false, over});
+                }
                 if (!nodes.empty()) {
-                    const auto& slot = tree.abilities[static_cast<std::size_t>(ability)];
                     const float stops = slot.untilStopped && played->stopped > use.start ? played->stopped + slot.blendOut : FLT_MAX;
                     const float until = goesUntil(static_cast<TreeSlot>(static_cast<int>(TreeSlot::Alt) + ability), played->started, stops);
                     for (std::size_t each = before; each < plays.size(); ++each)

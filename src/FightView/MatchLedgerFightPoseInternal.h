@@ -123,6 +123,21 @@ namespace MatchLedger::FightPose::Detail {
         return clips.all[clip].seconds;
     }
 
+    // Records of one moment in different streams, whose times can differ by a rounding.
+    inline constexpr float SameMoment = 0.005f;
+
+    // How fast the clips of a slot's play go: each in this many seconds, or 0 for at their own rates.
+    struct Pace {
+        float seconds = 0;
+        float LengthOf(const Clips& clips, int clip) const {
+            return seconds > 0 ? seconds : SecondsOf(clips, clip);
+        }
+
+        float RateOf(const Clips& clips, int clip) const {
+            return seconds > 0 ? SecondsOf(clips, clip) / seconds : 1;
+        }
+    };
+
     // Where a clip that doesn't loop stays once it is over.
     inline float LastFrame(float seconds) {
         return (std::max)(0.0f, seconds - 0.001f);
@@ -469,6 +484,10 @@ namespace MatchLedger::FightPose::Detail {
     std::optional<Use> AbilityUse(const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     AimedUse AimedUseAt(const Doings& doings, std::uint8_t equip, float clock);
     std::optional<AbilityPlay> AbilityPlayAt(const ChampionMoves::AbilityClips& chain, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
+    // The pace of a device slot's play from a moment. A slot that fits its clips to a duration (bAutoScaleByDuration) gives each
+    // of them the seconds that the Start, or the shot it waits for, carries: Koga's body has 0.44 s to change to his guns. A
+    // build-up carries none.
+    Pace PaceOf(const Doings& doings, std::uint8_t equip, const ChampionMoves::SlotPlay& play, float started);
     // Whether an ability's device is in use at a moment, and the bits of those that are, by their place among the abilities.
     bool InUseAt(const Doings& doings, int ability, float moment);
     unsigned AbilitiesInUse(const Doings& doings, float moment);
