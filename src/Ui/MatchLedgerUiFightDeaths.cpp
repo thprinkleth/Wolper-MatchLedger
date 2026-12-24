@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <limits>
 #include <optional>
 
@@ -10,6 +11,9 @@
 namespace MatchLedger::Ui::Detail {
 
     namespace {
+        // Longer than anyone stays on a pawn they possess.
+        constexpr double LastSeconds = 30;
+
         // When a killed player is there again: at the first point of their next life.
         double BackAt(const Player& player, std::span<const TrackRecord> points, const KillEvent& kill) {
             constexpr double PointsMayOutlastTheKill = 0.25;
@@ -40,8 +44,6 @@ namespace MatchLedger::Ui::Detail {
         }
 
         std::optional<FightPose::Track> BodyOf(const Snapshot& s, const Player& player, int slot, const KillEvent& kill) {
-            // Longer than anyone stays on a pawn they possess.
-            constexpr double LastSeconds = 30;
             constexpr std::uint32_t OffFeet = TrackFalling | TrackPhysicsMask << TrackPhysicsShift;
             auto track = TrackBetween(s, slot, kill.at - LastSeconds, kill.at);
             const auto stood = BodyAt(track, static_cast<float>(kill.at));
@@ -62,6 +64,13 @@ namespace MatchLedger::Ui::Detail {
             track.fall = {kill.at, stood->at, DropUnder(stood->at, (last.flags & OffFeet) != 0, model.get())};
             return track;
         }
+
+        std::optional<FightPose::Track> BodyOffMap(const Snapshot& s, const Player& player, int slot, double end) {
+            auto track = TrackBetween(s, slot, end - LastSeconds, end);
+            track.fall = FallOffMap(track, player, end);
+            if (!track.fall || !std::isinf(DropUnder(track.fall->from, true, ChampionAssets::Read(LookOf(player)).model.get()))) return std::nullopt;
+            return track;
+        }
     } // namespace
 
     std::map<int, FightPose::Track> DeadBodies(const Snapshot& s, const Fight& fight, double moment, int watching, double othersEarlier) {
@@ -76,6 +85,13 @@ namespace MatchLedger::Ui::Detail {
             if (!player || slot < 0 || kill->at > shownAt || HiddenWhileFightRuns(s, fight, *player)) continue;
             if (BackAt(*player, s.streams->Of(slot).tracks.View(), *kill) <= shownAt) continue;
             if (auto body = BodyOf(s, *player, slot, *kill)) bodies.insert_or_assign(player->id, std::move(*body));
+        }
+        for (const auto& [id, player] : s.players) {
+            const double shownAt = id == watching ? moment : moment - othersEarlier;
+            const auto life = std::find_if(player.lives.rbegin(), player.lives.rend(), [shownAt](const Life& each) { return each.end <= shownAt; });
+            const int slot = SlotOfPlayer(s, id);
+            if (life == player.lives.rend() || life == player.lives.rbegin() || life->killer || life.base()->start <= shownAt || slot < 0 || HiddenWhileFightRuns(s, fight, player)) continue;
+            if (auto body = BodyOffMap(s, player, slot, life->end)) bodies.insert_or_assign(id, std::move(*body));
         }
         return bodies;
     }

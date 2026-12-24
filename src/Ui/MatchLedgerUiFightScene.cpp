@@ -10,9 +10,11 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <span>
@@ -282,7 +284,7 @@ namespace MatchLedger::Ui::Detail {
         const KillEvent* KillAfter(const FightPose::Track& track, const TrackRecord& last) {
             const auto first = std::ranges::lower_bound(track.kills, last.at, {}, &KillEvent::at);
             const auto kill = std::find_if(first, track.kills.end(), [&](const KillEvent& each) { return each.victim == track.player || each.at > last.at + LongestTrackGap; });
-            return kill != track.kills.end() && kill->victim == track.player && KnownSpot(kill->where) ? &*kill : nullptr;
+            return kill != track.kills.end() && kill->at <= last.at + LongestTrackGap && KnownSpot(kill->where) ? &*kill : nullptr;
         }
 
         Position OnTheWayTo(const KillEvent& kill, const TrackRecord& last, double time) {
@@ -291,6 +293,18 @@ namespace MatchLedger::Ui::Detail {
         }
 
     } // namespace
+
+    std::optional<FightPose::Fall> FallOffMap(const FightPose::Track& track, const Player& player, double clock) {
+        const auto life = std::find_if(player.lives.rbegin(), player.lives.rend(), [clock](const Life& each) { return each.start <= clock; });
+        if (life == player.lives.rend() || life == player.lives.rbegin() || life->killer) return std::nullopt;
+        const TrackRecord* last = FightPose::PointAt(track, life->end);
+        if (!last || last == track.points.data() || !(last->flags & TrackFalling) || life->end - last->at > LongestTrackGap) return std::nullopt;
+        const TrackRecord& before = *(last - 1);
+        const double seconds = last->at - before.at, onward = life->end - last->at;
+        if (seconds <= 0 || seconds > LongestTrackGap) return std::nullopt;
+        const Position speed{(last->x - before.x) / seconds, (last->y - before.y) / seconds, (last->z - before.z) / seconds};
+        return FightPose::Fall{life->end, {last->x + speed.x * onward, last->y + speed.y * onward, last->z + speed.z * onward}, std::numeric_limits<double>::infinity(), speed};
+    }
 
     bool JumpsBetween(const FightPose::Track& track, double from, double to) {
         if (to < from) std::swap(from, to);
@@ -402,6 +416,11 @@ namespace MatchLedger::Ui::Detail {
                 const Position at = OnTheWayTo(*kill, nearest, time);
                 const auto looked = FightAim::At(track->second, (std::min)(time, kill->at));
                 return FightEyes{{at.x, at.y, at.z + eyeHeight}, looked->yaw, looked->pitch, time > kill->at};
+            }
+            if (const auto fall = FallOffMap(track->second, player, time); fall && nearest.at <= fall->killedAt) {
+                const double until = (std::min)(time, fall->killedAt), left = fall->killedAt - until;
+                const auto looked = FightAim::At(track->second, until);
+                return FightEyes{{fall->from.x - fall->speed.x * left, fall->from.y - fall->speed.y * left, fall->from.z - fall->speed.z * left + eyeHeight}, looked->yaw, looked->pitch, time > fall->killedAt};
             }
             return FightEyes{{nearest.x, nearest.y, nearest.z + eyeHeight}, static_cast<float>(nearest.yaw), static_cast<float>(nearest.pitch), true};
         }
@@ -3183,64 +3202,26 @@ namespace MatchLedger::Ui::Detail {
             camera.fieldOfView += shake.fieldOfView;
         }
 
-        struct DeathView {
-            int target = 0; // Whom the camera is behind; 0 while it is still in the eyes.
-            bool killer = false;
-            float flash = 0, desaturation = 0;
-        };
-
-        DeathView DeathViewAt(const Snapshot& s, const Player& player, const std::map<int, FightWalker>& walkers, double clock, const std::optional<RecordedView>& recorded) {
-            constexpr double FlashWhole = 0.1, FlashGone = 0.35, LeavesEyes = 0.1, OnKiller = 5, Greying = 0.1;
-            constexpr float Desaturation = 0.65f;
-            DeathView view;
-            const auto ended = std::find_if(player.lives.rbegin(), player.lives.rend(), [clock](const Life& life) { return life.end <= clock; });
-            if (ended == player.lives.rend()) return view;
-            const double since = clock - ended->end;
-            view.flash = static_cast<float>(std::clamp((FlashGone - since) / (FlashGone - FlashWhole), 0.0, 1.0));
-            view.desaturation = Desaturation * static_cast<float>(std::clamp(since / Greying, 0.0, 1.0));
-            if (recorded) {
-                view.target = recorded->target == player.id ? 0 : recorded->target;
-                view.killer = view.target == ended->killer;
-                return view;
-            }
-            if (since < LeavesEyes) return view;
-            if (since < OnKiller && ended->killer != player.id && walkers.contains(ended->killer)) {
-                view.target = ended->killer;
-                view.killer = true;
-                return view;
-            }
-            for (const auto& row : TeamRows(s))
-                for (const Player* mate : row)
-                    if (mate->team == player.team && mate->id != player.id && walkers.contains(mate->id)) {
-                        view.target = mate->id;
-                        return view;
-                    }
-            return view;
-        }
-
-        FightView::Camera DeadCameraOn(const FightWalker& target, double eyeHeight, bool killer) {
-            constexpr double Altitude = 150, HalfCollisionHeight = 35;
-            if (killer) {
-                const Position eyes{target.at.x, target.at.y, target.at.z + eyeHeight - ChampionAssets::MeshBelowCylinder};
-                return CameraFrom(eyes, eyes, target.yaw, target.pitch, {-250, 0, 30});
-            }
-            const Position pivot{target.at.x, target.at.y, target.at.z + HalfCollisionHeight};
-            return CameraFrom(target.at, pivot, target.yaw, target.pitch, {-Altitude, 0, 0});
-        }
-
-        // Whether a box around the camera meets a cylinder the pawn collides as (TgPlayerCamera.CheckPenetration): its own or,
-        // while it rides, its mount's.
-        bool PenetratedBy(const Position& eye, double boxHalf, const Position& body, const ChampionAssets::Model* model, const ChampionAssets::Mount* mount) {
-            constexpr double Radius = 35;
-            constexpr double HalfHeight = 68;
-            constexpr double MountedUp = 24;
-            const double x = (std::max)(std::abs(eye.x - body.x) - boxHalf, 0.0);
-            const double y = (std::max)(std::abs(eye.y - body.y) - boxHalf, 0.0);
-            const double aside = std::hypot(x, y), above = eye.z - body.z;
-            const double radius = model && model->radius > 0 ? model->radius : Radius;
-            const double halfHeight = model && model->halfHeight > 0 ? model->halfHeight : HalfHeight;
-            if (aside <= radius && std::abs(above) < halfHeight + boxHalf) return true;
-            return mount && aside <= mount->hitRadius && std::abs(above - MountedUp) < mount->hitHalfHeight + boxHalf;
+        // A share of the way a view turns from one look to another, as the game turns it: as quaternions, the shorter way round.
+        void TurnToward(FightView::Camera& camera, const Position& at, double share) {
+            using Quaternion = std::array<double, 4>;
+            const auto turned = [](double yaw, double pitch) { return Quaternion{std::sin(yaw / 2) * std::sin(pitch / 2), -std::cos(yaw / 2) * std::sin(pitch / 2), std::sin(yaw / 2) * std::cos(pitch / 2), std::cos(yaw / 2) * std::cos(pitch / 2)}; };
+            const Position eye = FightView::EyeOf(camera);
+            // Closer than this to straight above or below, the recorded places are too coarse to tell which way it lies.
+            constexpr double LeastAside = 32;
+            const double x = at.x - eye.x, y = at.y - eye.y, z = at.z - eye.z, aside = std::hypot(x, y);
+            const Quaternion from = turned(camera.yaw, camera.pitch), to = turned(aside < LeastAside ? camera.yaw : std::atan2(y, x), std::atan2(z, aside));
+            const double cosine = std::inner_product(from.begin(), from.end(), to.begin(), 0.0);
+            const double angle = std::acos((std::min)(std::abs(cosine), 1.0));
+            if (angle < 1e-4) return;
+            const double kept = std::sin((1 - share) * angle), gone = std::copysign(std::sin(share * angle), cosine);
+            Quaternion between;
+            for (std::size_t part = 0; part < between.size(); ++part)
+                between[part] = (kept * from[part] + gone * to[part]) / std::sin(angle);
+            const auto [i, j, k, w] = between;
+            const double yaw = std::atan2(2 * (i * j + w * k), 1 - 2 * (j * j + k * k)), pitch = std::asin(std::clamp(2 * (i * k - w * j), -1.0, 1.0));
+            constexpr double Degrees = 180 / std::numbers::pi;
+            FightView::Turn(camera, static_cast<float>((yaw - camera.yaw) * Degrees), static_cast<float>((pitch - camera.pitch) * Degrees), 0);
         }
 
         // The recoil records are as their game applied them, so at the clock; the hands' own kicks follow their doings.
@@ -3263,6 +3244,162 @@ namespace MatchLedger::Ui::Detail {
                 eyes.at.y += ahead * std::cos(pitch) * std::sin(yaw) + right * std::cos(yaw) - up * std::sin(pitch) * std::sin(yaw);
                 eyes.at.z += ahead * std::sin(pitch) + up * std::cos(pitch);
             }
+        }
+
+        // What a living player looks through, before anything shakes it.
+        struct LivingView {
+            FightView::Camera camera;
+            FightEyes eyes;
+            bool outside = false, lensShown = false, mounted = false;
+            // Their own pawn, by TgPlayerCamera.CheckPenetration, while the camera module's fZoomFactorInterp is under a half.
+            bool ownHidden = false;
+        };
+
+        LivingView LivingViewAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock, bool mayLoad) {
+            const auto& track = tracks.at(player.id);
+            const double acting = clock + ActionsLead(s, player.id);
+            const auto doings = DoingsOf(s, player.id);
+            LivingView view{.eyes = EyesAt(tracks, player, clock).value_or(FightEyes{})};
+            AddRecoil(s, tracks, player, clock, view.eyes);
+            const ViewWhileFiring firing = WhileFiringAt(s, player, acting, mayLoad);
+            view.eyes.at.z += firing.eyeShift;
+            // On a pawn they possess, or just off it while the camera comes back in.
+            constexpr double CameraMoveSeconds = CameraMoveSteps / 60.0;
+            const auto possessed = PossessedAt(player, track, clock), wasPossessed = possessed ? std::nullopt : PossessedAt(player, track, clock - CameraMoveSeconds);
+            std::vector<std::pair<float, float>> heldOut;
+            // TgPawn_ImaniAvatar.ShouldBeFirstPersonThisTick is never true.
+            if (const auto& nearPawn = possessed ? possessed : wasPossessed) heldOut.push_back(nearPawn->Times(track));
+            if (const PlayerStreams* streams = s.StreamsOf(player.id)) AddForcedThirdPerson(*streams, static_cast<float>(clock), static_cast<float>(acting - clock), mayLoad, heldOut);
+            const CameraOut out = CameraOutAt(&track, doings, acting, mayLoad, heldOut);
+            view.outside = out.share > 0;
+            view.lensShown = out.now == Outside::No;
+            TrailPawn(s, player, track, clock, view.eyes, 1 - out.share);
+            const TrackRecord* point = FightPose::PointAt(track, clock);
+            view.mounted = point && ((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
+            const auto pawn = possessed ? PawnStandAt(s, player, track, *possessed, clock) : std::nullopt;
+            if (const auto onPawn = pawn ? PawnCamera(*pawn) : std::nullopt) {
+                view.camera = *onPawn;
+                view.outside = true;
+            } else if (view.outside) {
+                const auto mount = ChampionAssets::ReadMount(LookOf(player), player.mountSkin);
+                const OutOfEyes behind = BehindEyes(view.eyes, out, mount.get(), MountOffsetShare(doings.states, static_cast<float>(clock)));
+                view.camera = behind.camera;
+                view.ownHidden = behind.zoom < 0.5f;
+            } else {
+                view.camera = FightView::ThroughEyes(view.eyes.at, view.eyes.yaw, view.eyes.pitch);
+                view.camera.fieldOfView += firing.fieldOfView;
+            }
+            return view;
+        }
+
+        // Whom a dead player watches from a moment on, until that teammate dies too. The game's server takes the first of the
+        // living pawns it lists (TgPlayerController.StartWatchOthers), in an order that isn't recorded.
+        const Player* TeammateWatched(const Snapshot& s, const Player& player, double from, double clock) {
+            const Player* watched = nullptr;
+            for (double at = from; at <= clock;) {
+                const Player* next = nullptr;
+                const Life* theirs = nullptr;
+                for (const auto& [id, mate] : s.players) {
+                    if (mate.team != player.team || id == player.id) continue;
+                    const auto life = std::ranges::find_if(mate.lives, [at](const Life& each) { return each.end > at; });
+                    if (life == mate.lives.end() || (next && (std::max)(life->start, at) >= (std::max)(theirs->start, at))) continue;
+                    next = &mate;
+                    theirs = &*life;
+                }
+                if (!next || theirs->start > clock) break;
+                watched = next;
+                at = theirs->end;
+            }
+            return watched;
+        }
+
+        // Where the killer's summon stands, as Io's Luna, if it was that which killed the player: the game counts the pawn that
+        // struck as the killer (TgPawn.Died).
+        std::optional<Position> KillingSummonAt(const Snapshot& s, int player, int killer, double diedAt, double clock) {
+            constexpr double HitWithin = 0.25;
+            constexpr float LongestStep = 0.75f;
+            if (!s.streams) return std::nullopt;
+            const int target = SlotOfPlayer(s, player), source = SlotOfPlayer(s, killer);
+            const auto hits = Window(s.streams->Combat().View(), static_cast<float>(diedAt - HitWithin), static_cast<float>(diedAt + HitWithin));
+            const auto last = std::find_if(hits.rbegin(), hits.rend(), [&](const CombatRecord& hit) { return HitCode(hit) && hit.target == target && hit.source == source; });
+            const int bot = last == hits.rend() ? 0 : SummonOf(*last);
+            if (!bot) return std::nullopt;
+            const auto pieces = s.streams->Pieces().View();
+            const auto frame = PieceFrameAt(pieces, static_cast<float>(clock)), after = PieceFrameAfter(pieces, frame);
+            const auto theirs = [&](const PieceRecord& piece) { return piece.kind >= static_cast<std::uint8_t>(PieceKind::Pet) && piece.bot == bot && piece.owner == source && !(piece.flags & PieceDead); };
+            const auto now = std::ranges::find_if(frame, theirs), next = std::ranges::find_if(after, theirs);
+            if (now == frame.end()) return std::nullopt;
+            Position at{now->x, now->y, now->z};
+            if (next != after.end() && next->at - now->at <= LongestStep) {
+                const double share = (clock - now->at) / (next->at - now->at);
+                at = {at.x + (next->x - at.x) * share, at.y + (next->y - at.y) * share, at.z + (next->z - at.z) * share};
+            }
+            return at;
+        }
+
+        // Through dead eyes (TgPlayerController's state Dead). The camera stays where the kill left it and turns to the killer,
+        // then goes behind a teammate (TgCameraModule_Dead), whom this returns. Off the edge of the map it stays for good
+        // (TgCameraModule_FallOutOfWorld): it turns after the player's own fall first, then to the teammate.
+        const Player* TakeDeadView(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, const Player& player, double clock, bool mayLoad, FightPicture& picture) {
+            constexpr double OnKiller = 5;
+            constexpr double TurnSeconds = 0.6;
+            constexpr double GreySeconds = 0.1;
+            constexpr double BehindMate = 150;
+            constexpr double TypicalHalfHeight = 68;
+            constexpr float Grey = 0.65f;
+
+            const auto life = std::find_if(player.lives.rbegin(), player.lives.rend(), [clock](const Life& each) { return each.end <= clock; });
+            const double diedAt = life == player.lives.rend() ? clock : life->end, since = clock - diedAt;
+            const int killer = life == player.lives.rend() || life->killer == player.id ? 0 : life->killer;
+            const auto placeOf = [&](int id) {
+                const auto walker = picture.walkers.find(id);
+                if (walker != picture.walkers.end()) return std::optional(walker->second);
+                const auto body = dead.find(id);
+                return body == dead.end() ? std::nullopt : BodyAt(body->second, static_cast<float>(clock - picture.othersEarlier));
+            };
+            const Player* mate = since < OnKiller ? nullptr : TeammateWatched(s, player, diedAt + OnKiller, clock);
+            const auto mateAt = mate ? placeOf(mate->id) : std::nullopt;
+            const bool offMap = !killer && dead.contains(player.id);
+            if (mateAt && !offMap) {
+                const auto model = ChampionAssets::Read(LookOf(*mate)).model;
+                const double halfHeight = model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight;
+                const Position over{mateAt->at.x, mateAt->at.y, mateAt->at.z + halfHeight / 2 - ChampionAssets::MeshBelowCylinder};
+                picture.camera = CameraFrom(mateAt->at, over, mateAt->yaw, 0, {-BehindMate * (model ? model->scale : 1), 0, 0});
+            } else {
+                picture.camera = LivingViewAt(s, tracks, player, diedAt, mayLoad).camera;
+                picture.camera.fieldOfView = FightView::GameFieldOfView;
+                const Position eye = FightView::EyeOf(picture.camera);
+                const auto& track = tracks.at(player.id);
+                if (mateAt) {
+                    TurnToward(picture.camera, mateAt->at, 1);
+                } else if (track.own && !track.aims.empty() && track.aims.front().at <= diedAt) {
+                    // The game turns the player's controller along, whose turns the recording player's aims are.
+                    const auto turned = FightAim::KeptAt(track, clock);
+                    picture.camera = FightView::ThroughEyes(eye, turned->yaw, turned->pitch);
+                } else {
+                    const auto summonAt = killer ? KillingSummonAt(s, player.id, killer, diedAt, clock - picture.othersEarlier) : std::nullopt;
+                    const auto body = placeOf(killer ? killer : player.id);
+                    const double left = 1 - (std::min)(since / TurnSeconds, 1.0);
+                    if (summonAt || body) TurnToward(picture.camera, summonAt ? *summonAt : body->at, 1 - left * left);
+                }
+            }
+            picture.camera.desaturation = Grey * static_cast<float>((std::min)(since / GreySeconds, 1.0));
+            return mateAt ? mate : nullptr;
+        }
+
+        // Whether a box around the camera meets a cylinder the pawn collides as (TgPlayerCamera.CheckPenetration): its own or,
+        // while it rides, its mount's.
+        bool PenetratedBy(const Position& eye, double boxHalf, const Position& body, const ChampionAssets::Model* model, const ChampionAssets::Mount* mount) {
+            constexpr double Radius = 35;
+            constexpr double HalfHeight = 68;
+            constexpr double MountedUp = 24;
+            const double x = (std::max)(std::abs(eye.x - body.x) - boxHalf, 0.0);
+            const double y = (std::max)(std::abs(eye.y - body.y) - boxHalf, 0.0);
+            const double aside = std::hypot(x, y), above = eye.z - body.z;
+            const double radius = model && model->radius > 0 ? model->radius : Radius;
+            const double halfHeight = model && model->halfHeight > 0 ? model->halfHeight : HalfHeight;
+            if (aside <= radius && std::abs(above) < halfHeight + boxHalf) return true;
+            return mount && aside <= mount->hitRadius && std::abs(above - MountedUp) < mount->hitHalfHeight + boxHalf;
         }
 
         // How far the eyes are from their place on the pawn while it walks: they follow its height at 15 a second only
@@ -3548,68 +3685,39 @@ namespace MatchLedger::Ui::Detail {
             if (auto eyes = EyesAt(tracks, player, clock)) {
                 viewerEye = eyes->at;
                 if (mayLoad) ChampionAssets::RequestHands({player.profile, player.skin, player.weaponSkin, player.champion});
-                AddRecoil(s, tracks, player, clock, *eyes);
                 const double acting = clock + ActionsLead(s, watching);
-                const ViewWhileFiring firing = WhileFiringAt(s, player, acting, mayLoad);
-                eyes->at.z += firing.eyeShift;
-                picture.watching = viewTarget = watching;
+                picture.watching = watching;
                 picture.watchedDead = eyes->held && std::none_of(player.lives.begin(), player.lives.end(), [clock](const Life& life) { return life.start <= clock && clock <= life.end; });
-                if (picture.watchedDead) picture.respawnIn = RespawnIn(s, player, clock);
-                const auto track = tracks.find(watching);
-                const PlayerStreams* streams = s.StreamsOf(watching);
                 // Read ahead of their first use, so the camera knows at once where to stand.
-                if (streams && mayLoad)
+                if (const PlayerStreams* streams = mayLoad ? s.StreamsOf(watching) : nullptr)
                     if (const auto* loadout = LastAt(streams->loadout.View(), static_cast<float>(clock))) ChampionAssets::RequestDeviceViews(loadout->devices);
-                const auto doings = DoingsOf(s, watching);
-                // On a pawn they possess, or just off it while the camera comes back in.
-                constexpr double CameraMoveSeconds = CameraMoveSteps / 60.0;
-                std::optional<Possessed> possessed, wasPossessed;
-                if (track != tracks.end() && !picture.watchedDead) {
-                    possessed = PossessedAt(player, track->second, clock);
-                    if (!possessed) wasPossessed = PossessedAt(player, track->second, clock - CameraMoveSeconds);
-                }
-
-                std::vector<std::pair<float, float>> heldOut;
-                // TgPawn_ImaniAvatar.ShouldBeFirstPersonThisTick is never true.
-                if (const Possessed* nearPawn = possessed ? &*possessed : wasPossessed ? &*wasPossessed : nullptr) heldOut.push_back(nearPawn->Times(track->second));
-                if (streams && !picture.watchedDead) AddForcedThirdPerson(*streams, static_cast<float>(clock), static_cast<float>(acting - clock), mayLoad, heldOut);
-                const CameraOut out = picture.watchedDead ? CameraOut{} : CameraOutAt(track == tracks.end() ? nullptr : &track->second, doings, acting, mayLoad, heldOut);
                 auto recorded = RecordedViewAt(s, tracks, player, clock);
-                if (recorded && !picture.watchedDead && recorded->target != watching) recorded.reset();
-                picture.outsideEyes = recorded && !picture.watchedDead ? recorded->outsideEyes : out.share > 0;
-                picture.lensShown = out.now == Outside::No;
-                if (track != tracks.end() && !picture.watchedDead) TrailPawn(s, player, track->second, clock, *eyes, 1 - out.share);
-                picture.camera = FightView::ThroughEyes(eyes->at, eyes->yaw, eyes->pitch);
-                picture.camera.fieldOfView += firing.fieldOfView;
-                const TrackRecord* point = track == tracks.end() ? nullptr : FightPose::PointAt(track->second, clock);
-                mounted = point && ((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
-                penetrates = true;
-                const auto pawn = possessed ? PawnStandAt(s, player, track->second, *possessed, clock) : std::nullopt;
-                if (const auto onPawn = pawn ? PawnCamera(*pawn) : std::nullopt) {
-                    picture.camera = *onPawn;
-                    picture.outsideEyes = true;
-                } else if (picture.outsideEyes) {
-                    const auto mount = ChampionAssets::ReadMount({player.profile, player.skin, player.weaponSkin, player.champion}, player.mountSkin);
-                    const OutOfEyes behind = BehindEyes(*eyes, out, mount.get(), MountOffsetShare(doings.states, static_cast<float>(clock)));
-                    picture.camera = behind.camera;
-                    // The player's own pawn as well, while the camera module's fZoomFactorInterp is under a half.
-                    ownHidden = out.share > 0 && behind.zoom < 0.5f;
-                } else if (picture.watchedDead) {
-                    const DeathView death = DeathViewAt(s, player, picture.walkers, clock, recorded);
-                    if (death.target) {
-                        if (!recorded) picture.camera = DeadCameraOn(picture.walkers.at(death.target), EyeHeight(KnownPlayer(s, death.target)), death.killer);
-                        picture.deathCam = true;
-                        viewTarget = death.target;
-                        penetrates = false;
-                        if (!death.killer) picture.spectating = PlayerName(KnownPlayer(s, death.target));
+                if (picture.watchedDead) {
+                    picture.respawnIn = RespawnIn(s, player, clock);
+                    const Player* mate = TakeDeadView(s, tracks, dead, player, clock, mayLoad, picture);
+                    if (recorded) {
+                        const Player& target = KnownPlayer(s, recorded->target);
+                        mate = target.team == player.team && target.id != player.id ? &target : nullptr;
                     }
-                    picture.camera.desaturation = death.desaturation;
-                    picture.deathFlash = death.flash;
+                    if (mate) {
+                        viewTarget = mate->id;
+                        picture.spectating = PlayerName(*mate);
+                    }
                 } else {
-                    picture.walkers.erase(watching);
+                    if (recorded && recorded->target != watching) recorded.reset();
+                    const LivingView view = LivingViewAt(s, tracks, player, clock, mayLoad);
+                    picture.camera = view.camera;
+                    picture.outsideEyes = recorded ? recorded->outsideEyes : view.outside;
+                    picture.lensShown = view.lensShown;
+                    viewTarget = watching;
+                    penetrates = true;
+                    mounted = view.mounted;
+                    ownHidden = view.ownHidden;
+                    eyes = view.eyes;
+                    if (!picture.outsideEyes) picture.walkers.erase(watching);
                 }
 
-                if (!picture.deathCam) Shake(picture.camera, ShakeOfEyes(s, tracks, watching, clock, mayLoad));
+                Shake(picture.camera, ShakeOfEyes(s, tracks, watching, clock, mayLoad));
                 if (!picture.watchedDead && !picture.outsideEyes) {
                     scope = ScopeAt(s, player, acting, mayLoad);
                     picture.camera.fieldOfView = scope.Narrowed(picture.camera.fieldOfView);
@@ -3786,10 +3894,8 @@ namespace MatchLedger::Ui::Detail {
 
         // Seen from behind, the watched player is a model like any other, with no bar or icon of their own.
         picture.walkers.erase(picture.watching);
-        // The dead have no icon to click. No camera is kept out of them, as nothing touches them any more, and nobody sees
-        // their own body from inside it.
+        // The dead have no icon to click, and no camera is kept out of them, as nothing touches them any more.
         for (const auto& [id, track] : dead) {
-            if (id == picture.watching && !picture.deathCam) continue;
             const Player& player = KnownPlayer(s, id);
             const double shownAt = bodyClock(id), lead = ActionsLead(s, id), killedAt = track.fall->killedAt;
             const auto body = ShownBodyAt(track, static_cast<float>(shownAt), id == picture.watching);

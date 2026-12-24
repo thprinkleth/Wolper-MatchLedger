@@ -310,11 +310,7 @@ namespace MatchLedger::Ui::Detail {
         // Whether what the game's camera has in front of the eye in first person shows: from the start of the way back, and
         // with the camera so close behind them, as by a wall at their back, that their own body isn't drawn.
         bool lensShown = false;
-        // Through dead eyes: the game's camera behind their killer or a teammate, whose name is kept for the latter; and
-        // how much of the white flash at the death is left, 0 to 1.
-        bool deathCam = false;
-        std::string spectating;
-        float deathFlash = 0;
+        std::string spectating; // The teammate a dead player watches.
         std::optional<FightView::Hands> hands;
         // The game's overlay over these eyes while a scope is up.
         std::optional<MovieArt::Art> scope;
@@ -446,6 +442,9 @@ namespace MatchLedger::Ui::Detail {
     std::map<int, FightPose::Track> FightTracks(const Snapshot& s, const Fight& fight);
     // The track of the player in a stream slot between two moments.
     FightPose::Track TrackBetween(const Snapshot& s, int slot, double from, double to);
+    // How someone who fell off the edge of the map, whom nobody killed, went on from their last point of the life they are in
+    // at a moment or had before it.
+    std::optional<FightPose::Fall> FallOffMap(const FightPose::Track& track, const Player& player, double clock);
     std::optional<FightWalker> BodyAt(const FightPose::Track& track, float clock);
     // Whether the body jumps from one place to the other between two moments, as by a teleport, rather than moving there.
     bool JumpsBetween(const FightPose::Track& track, double from, double to);

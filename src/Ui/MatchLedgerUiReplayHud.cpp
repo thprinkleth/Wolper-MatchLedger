@@ -1450,9 +1450,6 @@ namespace MatchLedger::Ui::Detail {
 
     void DeadLabel(const FightPicture& picture, ImVec2 at, ImVec2 size) {
         if (!picture.watching || !picture.watchedDead) return;
-        auto* draw = ImGui::GetWindowDrawList();
-        const float alpha = ImGui::GetStyle().Alpha;
-        if (picture.deathFlash > 0) draw->AddRectFilled(at, {at.x + size.x, at.y + size.y}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha * picture.deathFlash));
         constexpr float TextScale = 1.15f;
         const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale;
         const auto label = [&](const std::string& text, float x, float y, bool centred) {

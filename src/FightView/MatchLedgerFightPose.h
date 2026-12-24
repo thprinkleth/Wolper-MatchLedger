@@ -20,6 +20,7 @@ namespace MatchLedger::FightPose {
         double killedAt = 0;
         Position from;   // Where they were killed.
         double drop = 0; // How far down it goes: 0 on the ground, infinite where no floor is under it.
+        Position speed;  // What it keeps when no kill but the edge of the map ended them, with no floor under it.
         double LandsAt() const;
         Position At(double time) const;
     };

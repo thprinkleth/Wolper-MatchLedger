@@ -1549,7 +1549,7 @@ namespace MatchLedger::FightPose {
 
     Position Fall::At(double time) const {
         const double since = (std::max)(time - killedAt, 0.0);
-        return {from.x, from.y, from.z - (std::min)(Gravity * since * since / 2, drop)};
+        return {from.x + speed.x * since, from.y + speed.y * since, from.z + speed.z * since - (std::min)(Gravity * since * since / 2, drop)};
     }
 
     namespace {
