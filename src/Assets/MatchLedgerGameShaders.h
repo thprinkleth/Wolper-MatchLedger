@@ -146,6 +146,9 @@ namespace MatchLedger::GameShaders {
         bool lit = true; // False for a skinned shader with no light, which has neither.
         // Where a decal's shader reads how far before and behind the decal it still draws, in game units.
         std::optional<std::uint16_t> decalPlanesBase;
+        // Where one that lays a picture over the whole of an effect reads that effect's place on the screen, and what turns
+        // the distance from there into the picture's (ObjectNDCPosition and ObjectMacroUVScales).
+        std::optional<std::uint16_t> screenPlaceBase, macroScalesBase;
     };
 
     struct MaterialMap {

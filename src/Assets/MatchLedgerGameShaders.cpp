@@ -377,6 +377,16 @@ namespace MatchLedger::GameShaders {
                 }
                 if (sky.Failed() || !shader.ambientBase) return std::nullopt;
             }
+            if (static constexpr std::size_t MacroFromEnd = 96; !shader.hasLightMap && record.end - reader.Position() >= MacroFromEnd) {
+                Reader macro(bytes.first(record.end), record.end - MacroFromEnd);
+                const auto scalesBase = macro.Read<std::uint16_t>(), scalesBytes = macro.Read<std::uint16_t>();
+                macro.Skip(2); // buffer
+                const auto placeBase = macro.Read<std::uint16_t>(), placeBytes = macro.Read<std::uint16_t>();
+                if (scalesBytes == 16 && placeBytes == 12) {
+                    shader.macroScalesBase = scalesBase;
+                    shader.screenPlaceBase = placeBase;
+                }
+            }
             if (wanted.decal) {
                 // Seen in all 671 decal shaders of the packages the game's decals name.
                 static constexpr std::size_t PlanesFromEnd = 108, PlanesBytes = 8;

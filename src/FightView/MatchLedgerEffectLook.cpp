@@ -679,6 +679,12 @@ Out main(In input) {
                     shading.constants[*planes] = {-reach, reach, 0, 0};
                 }
                 if (const auto ambient = shader.ambientBase ? registerOf(shader.ambientBase) : std::nullopt) shading.ambientRegister = static_cast<int>(*ambient);
+                if (shader.macroScalesBase) {
+                    const auto scales = registerOf(*shader.macroScalesBase), place = registerOf(*shader.screenPlaceBase);
+                    if (!scales || !place) return -1;
+                    shading.macroScalesRegister = static_cast<int>(*scales);
+                    shading.screenPlaceRegister = static_cast<int>(*place);
+                }
                 for (const auto& texture : shader.textures) {
                     const int root = table.textures[texture.expression];
                     ObjectRef target;

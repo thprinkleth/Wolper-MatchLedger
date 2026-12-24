@@ -1002,6 +1002,9 @@ namespace MatchLedger::Effects::Detail {
                 if (!subImages) emitter.framesX = emitter.framesY = 1;
                 emitter.mirrorsBySides = !subImages && Flag(Field(required, "ballowimageflipping"), false) && !Flag(Field(required, "bsquareimageflipping"), false);
                 using EffectLook::Factory;
+                const Json& macro = Flag(Field(required, "boverridesystemmacrouv"), false) ? required : Properties(Child(files.system, "system"));
+                if (const auto at = ColorOf(Field(macro, "macrouvposition"))) emitter.macroAt = {(*at)[0], (*at)[1], (*at)[2]};
+                emitter.macroRadius = Number(Field(macro, "macrouvradius"), &macro == &required ? 0.0f : 200.0f);
                 if (emitter.kind == Kind::Mesh) {
                     emitter.factory = Factory::Mesh;
                 } else if (emitter.kind == Kind::Ribbon || emitter.kind == Kind::Beam) {

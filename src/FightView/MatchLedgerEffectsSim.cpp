@@ -1513,3 +1513,5 @@ namespace MatchLedger::Effects {
         }
     }
 } // namespace MatchLedger::Effects
+            batch.macroAt = here.at + here.ToWorld(emitter.macroAt);
+            batch.macroRadius = emitter.macroRadius;

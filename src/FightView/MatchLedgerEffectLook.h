@@ -91,6 +91,12 @@ namespace MatchLedger::EffectLook {
         std::vector<std::array<float, 4>> constants; // Buffer 0 at age zero.
         std::vector<Moving> moving;
         int ambientRegister = -1; // Where a lit material's shader takes the light around it as diffuse times this colour; -1 for none.
+        // Where it takes what lays a picture over the whole effect (GameShaders::PixelShader::screenPlaceBase), -1 for none.
+        int screenPlaceRegister = -1, macroScalesRegister = -1;
+        // Whether its constants are the same for every effect and moment.
+        bool Constant() const {
+            return moving.empty() && ambientRegister < 0 && macroScalesRegister < 0;
+        }
     };
 
     struct Material {

@@ -130,7 +130,6 @@ namespace MatchLedger::EffectsGpu {
             std::uint32_t first = 0, count = 0;
             const Effects::System* system = nullptr;
             int shading = -1, material = -1;
-            float age = 0;
         };
 
         bool Ready();
@@ -150,13 +149,13 @@ namespace MatchLedger::EffectsGpu {
         void DrawMeshes(const Effects::Frame& frame, const Effects::Batch& batch, const std::shared_ptr<const Effects::System>& system, const View& view, bool solid);
         // The material's shading for this factory, when the game's shaders draw it here.
         int GameShading(const Effects::System& system, int material, EffectLook::Factory factory) const;
-        bool BindGame(const Effects::System& system, int material, int shading, float age, const std::array<float, 3>& ambient, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic);
+        bool BindGame(const Effects::System& system, int material, int shading, const Effects::Batch& batch, const View& view, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic);
         // Everything of a shading but its constants (buffer 0).
         bool BindShading(const Effects::System& system, const EffectLook::Material& lookMaterial, int shading, float seconds);
         bool BindConstants(const std::vector<std::array<float, 4>>& constants);
         // What the game's shaders read of the view, with everything `nearer` toward the eye in depth.
         void SetCamera(const View& view, float nearer);
-        void DrawGameQuads(const Step& step, const std::array<float, 3>& ambient);
+        void DrawGameQuads(const Step& step, const Effects::Batch& batch, const View& view);
         void DrawGameMeshes(const Effects::Frame& frame, const Effects::Batch& batch, const std::shared_ptr<const Effects::System>& system, const View& view, bool solid);
         // The pixels this draw's quads and meshes can cover; empty when there are none.
         D3D11_RECT Reach(const Effects::Frame& frame, const View& view, const Targets& targets) const;

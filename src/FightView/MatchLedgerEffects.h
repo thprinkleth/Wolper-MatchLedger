@@ -514,6 +514,10 @@ namespace MatchLedger::Effects {
     };
 
     // Reads each system not yet asked for: ahead of what the tool has waiting by default, as for a picture that shows it now,
+        // Where a material that lays one picture over all of the effect's particles, such as the clouds of Grohk's storm, has
+        // its middle, in the effect's axes, and how far from there it reaches (MacroUVPosition and MacroUVRadius).
+        Vec3 macroAt;
+        float macroRadius = 200;
     // in turn when read ahead for later, or only once the tool is idle. Asking sooner for one still waiting brings it
     // forward. Any thread.
     void Request(const ShotEffects& effects, GameFiles::Priority priority = GameFiles::Priority::Urgent);
@@ -712,3 +716,6 @@ namespace MatchLedger::Effects {
     // Whether it has a beam that shows only between the effect and Placement::target.
     bool ReachesTarget(const System& system);
 } // namespace MatchLedger::Effects
+        // Its emitter's macroAt, in the world, and macroRadius.
+        Vec3 macroAt;
+        float macroRadius = 0;

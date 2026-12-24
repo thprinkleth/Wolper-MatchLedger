@@ -208,6 +208,29 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             float eye[4]; // Engine units.
         };
 
+        struct Macro {
+            std::array<float, 4> place{}, scales{};
+        };
+
+        // What a material that lays a picture over the whole effect reads of its middle and radius on the screen
+        // (FParticleSystemSceneProxy::GetObjectPositionAndScale).
+        Macro MacroOf(const Effects::Batch& batch, const View& view) {
+            const auto onScreen = [&view](Point at) {
+                float clip[4];
+                for (int row = 0; row < 4; ++row)
+                    clip[row] = view.worldToClip[row][0] * at.x + view.worldToClip[row][1] * at.y + view.worldToClip[row][2] * at.z + view.worldToClip[row][3];
+                const float deep = (std::max)(clip[3], 1e-4f);
+                return std::array{clip[0] / deep, clip[1] / deep};
+            };
+
+            const Point middle = ToMap(batch.macroAt);
+            const float radius = batch.macroRadius * MetresPerUnit;
+            const auto [x, y] = onScreen(middle);
+            const float across = onScreen(middle + Point{view.right[0], view.right[1], view.right[2]} * radius)[0] - x;
+            const float up = onScreen(middle + Point{view.up[0], view.up[1], view.up[2]} * radius)[1] - y;
+            return {{x, y}, {0, 0, across != 0 ? 1 / across : 0, up != 0 ? -1 / up : 0}};
+        }
+
         int ShadingOf(const Effects::System& system, int material, EffectLook::Factory factory) {
             if (!system.look || material < 0 || static_cast<std::size_t>(material) >= system.materials.size()) return -1;
             const int look = system.materials[static_cast<std::size_t>(material)].look;
@@ -319,7 +342,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         at -= textures.size();
         if (at < constants.size()) {
             const EffectLook::Shading& own = look->shadings[at];
-            if (own.moving.empty() && own.ambientRegister < 0 && !own.constants.empty()) {
+            if (own.Constant() && !own.constants.empty()) {
                 constants[at] = D3D11Util::CreateConstantBuffer(device, static_cast<UINT>(own.constants.size() * sizeof(own.constants[0])), own.constants.data(), false);
             }
             return at + 1 == constants.size();
@@ -777,18 +800,23 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         return D3D11Util::SamplerFor(samplers_, image->addressU, image->addressV);
     }
 
-    bool Renderer::BindGame(const Effects::System& system, int material, int shading, float age, const std::array<float, 3>& ambient, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic) {
+    bool Renderer::BindGame(const Effects::System& system, int material, int shading, const Effects::Batch& batch, const View& view, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic) {
         const EffectLook::Shading& own = system.look->shadings[static_cast<std::size_t>(shading)];
         const EffectLook::Material& lookMaterial = system.look->materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)];
-        if (!BindShading(system, lookMaterial, shading, age)) return false;
-        if (own.moving.empty() && own.ambientRegister < 0) {
+        if (!BindShading(system, lookMaterial, shading, batch.age)) return false;
+        if (own.Constant()) {
             const ComPtr<ID3D11Buffer>& constants = MadeOf(system)->constants[static_cast<std::size_t>(shading)];
             if (!own.constants.empty() && !constants) return false;
             context_->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
             return true;
         }
-        EffectLook::Constants(lookMaterial, own, age, meshColor, meshDynamic, parameterScratch_, constantScratch_);
-        if (own.ambientRegister >= 0 && static_cast<std::size_t>(own.ambientRegister) < constantScratch_.size()) constantScratch_[static_cast<std::size_t>(own.ambientRegister)] = {ambient[0], ambient[1], ambient[2], 0};
+        EffectLook::Constants(lookMaterial, own, batch.age, meshColor, meshDynamic, parameterScratch_, constantScratch_);
+        if (own.ambientRegister >= 0 && static_cast<std::size_t>(own.ambientRegister) < constantScratch_.size()) constantScratch_[static_cast<std::size_t>(own.ambientRegister)] = {batch.ambient[0], batch.ambient[1], batch.ambient[2], 0};
+        if (own.macroScalesRegister >= 0) {
+            const auto [place, scales] = MacroOf(batch, view);
+            constantScratch_[static_cast<std::size_t>(own.screenPlaceRegister)] = place;
+            constantScratch_[static_cast<std::size_t>(own.macroScalesRegister)] = scales;
+        }
         return BindConstants(constantScratch_);
     }
 
@@ -867,9 +895,9 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         return true;
     }
 
-    void Renderer::DrawGameQuads(const Step& step, const std::array<float, 3>& ambient) {
+    void Renderer::DrawGameQuads(const Step& step, const Effects::Batch& batch, const View& view) {
         UseTarget(true);
-        if (!BindGame(*step.system, step.material, step.shading, step.age, ambient, nullptr, nullptr)) return;
+        if (!BindGame(*step.system, step.material, step.shading, batch, view, nullptr, nullptr)) return;
         const UINT stride = sizeof(EffectLook::ParticleVertex), offset = 0;
         context_->IASetVertexBuffers(0, 1, gameVertices_.GetAddressOf(), &stride, &offset);
         context_->IASetIndexBuffer(quadIndices_.Get(), DXGI_FORMAT_R32_UINT, 0);
@@ -911,7 +939,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             ID3D11Buffer* const buffers[2] = {gpu->vertices.Get(), gameInstances_.Get()};
             for (UINT i = 0; i < (perParticle ? batch.count : 1u); ++i) {
                 // Without dynamic parameters of its own, a mesh particle leaves the material's default.
-                if (!BindGame(*system, material, shading, batch.age, batch.ambient, perParticle ? &particles[i].color : nullptr, perParticle && emitter.dynamic ? &particles[i].dynamic : nullptr)) break;
+                if (!BindGame(*system, material, shading, batch, view, perParticle ? &particles[i].color : nullptr, perParticle && emitter.dynamic ? &particles[i].dynamic : nullptr)) break;
                 context_->IASetVertexBuffers(0, 2, buffers, strides, offsets);
                 context_->IASetIndexBuffer(gpu->indices.Get(), DXGI_FORMAT_R32_UINT, 0);
                 context_->RSSetState(lookMaterial.twoSided ? bothSides_.Get() : frontOnly_.Get());
@@ -1136,7 +1164,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
                     for (const auto& sprite : std::span(frame.sprites).subspan(batch.first, batch.count))
                         AddSprite(sprite, system, emitter, 0, view, true);
                 }
-                if (quads() > first) steps_.push_back({Step::What::GameQuads, index, first, quads() - first, &system, shading, emitter.material, batch.age});
+                if (quads() > first) steps_.push_back({Step::What::GameQuads, index, first, quads() - first, &system, shading, emitter.material});
                 depthWanted = depthWanted || system.look->shadings[static_cast<std::size_t>(shading)].readsFrameDepth;
                 continue;
             }
@@ -1202,7 +1230,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
                     DrawPlainQuads(step.first, step.count);
                     break;
                 case Step::What::GameQuads:
-                    DrawGameQuads(step, batch.ambient);
+                    DrawGameQuads(step, batch, view);
                     break;
                 case Step::What::PlainMeshes:
                     DrawMeshes(frame, batch, *holderOf(batch.system), view, false);
