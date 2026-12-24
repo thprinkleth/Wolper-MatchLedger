@@ -3252,6 +3252,25 @@ namespace MatchLedger::Ui::Detail {
             bool ownHidden = false;
         };
 
+        // Terminus's ultimate lets a blow only bring him down (TgPawn_Lazarus): the kill is in the log, but his life goes on
+        // until he gets up with the ultimate or it is over four seconds later.
+        std::optional<HeldOut> DownButAliveAt(const FightPose::Track& track, const Player& player, const FightPose::Doings& doings, double clock, double lead) {
+            constexpr double LongestDown = 5;
+            constexpr double SameMoment = 0.5;
+            constexpr float Distance = 1.5f;
+            constexpr std::size_t Ultimate = 3; // Of ChampionMoves::AbilityEquipSlotOf.
+            for (auto kill = std::ranges::upper_bound(track.kills, clock, {}, &KillEvent::at); kill != track.kills.begin() && std::prev(kill)->at > clock - LongestDown; --kill) {
+                const KillEvent& last = *std::prev(kill);
+                if (last.victim != player.id) continue;
+                const auto life = std::ranges::find_if(player.lives, [&last](const Life& each) { return each.start <= last.at && each.end > last.at + SameMoment; });
+                if (life == player.lives.end()) return std::nullopt;
+                const auto from = static_cast<float>(last.at + lead);
+                const auto rise = FightPose::LatestUse(doings, Ultimate, static_cast<float>(clock + lead));
+                return HeldOut{from, rise && rise->start > from ? rise->start : static_cast<float>(life->end + lead), Distance};
+            }
+            return std::nullopt;
+        }
+
         LivingView LivingViewAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock, bool mayLoad) {
             const auto& track = tracks.at(player.id);
             const double acting = clock + ActionsLead(s, player.id);
@@ -3263,14 +3282,18 @@ namespace MatchLedger::Ui::Detail {
             // On a pawn they possess, or just off it while the camera comes back in.
             constexpr double CameraMoveSeconds = CameraMoveSteps / 60.0;
             const auto possessed = PossessedAt(player, track, clock), wasPossessed = possessed ? std::nullopt : PossessedAt(player, track, clock - CameraMoveSeconds);
-            std::vector<std::pair<float, float>> heldOut;
+            std::vector<HeldOut> heldOut;
             // TgPawn_ImaniAvatar.ShouldBeFirstPersonThisTick is never true.
-            if (const auto& nearPawn = possessed ? possessed : wasPossessed) heldOut.push_back(nearPawn->Times(track));
+            if (const auto& nearPawn = possessed ? possessed : wasPossessed) {
+                const auto [from, until] = nearPawn->Times(track);
+                heldOut.push_back({from, until});
+            }
+            if (const auto down = DownButAliveAt(track, player, doings, clock, acting - clock)) heldOut.push_back(*down);
             if (const PlayerStreams* streams = s.StreamsOf(player.id)) AddForcedThirdPerson(*streams, static_cast<float>(clock), static_cast<float>(acting - clock), mayLoad, heldOut);
             const CameraOut out = CameraOutAt(&track, doings, acting, mayLoad, heldOut);
-            view.outside = out.share > 0;
+            view.outside = out.zoom > 0;
             view.lensShown = out.now == Outside::No;
-            TrailPawn(s, player, track, clock, view.eyes, 1 - out.share);
+            TrailPawn(s, player, track, clock, view.eyes, (std::max)(0.0f, 1 - out.zoom));
             const TrackRecord* point = FightPose::PointAt(track, clock);
             view.mounted = point && ((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
             const auto pawn = possessed ? PawnStandAt(s, player, track, *possessed, clock) : std::nullopt;

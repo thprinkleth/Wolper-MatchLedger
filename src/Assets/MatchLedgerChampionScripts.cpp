@@ -855,12 +855,38 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             return rules;
         }
+
+        // The classes whose scripts or pawn (TgPawn.GetCameraZoomOverride) move the camera in another time or to another
+        // distance than the usual one, or whose ShouldForce3P goes on after they stop: Vora's spin, Talus's teleport.
+        DeviceView::CameraWay CameraWayOf(std::span<const std::string> chain) {
+            static constexpr auto Ways = std::to_array<std::pair<std::string_view, DeviceView::CameraWay>>({
+                {"tgdevice_corrupterspin", {.past = 0.5f}},
+                {"tgdevice_demonteleport", {.out = 0.01f, .past = 0.5f}},
+                {"tgdevice_dragonslam", {.back = 0.01f}},
+                {"tgdevice_kingbomb", {.back = 0.1f}},
+                {"tgdevice_shellspin", {.back = 0.1f, .distance = 1.5f}},
+                {"tgdevice_shellshield", {.distance = 1.5f}},
+                {"tgdevice_gaebolg", {.out = 0.1f, .back = 0.1f, .distance = 0.5f}},
+                {"tgdevice_whirl", {.out = 0.05f}},
+                {"tgdevice_shoulderbash", {.out = 0.05f, .back = 0.05f}},
+                {"tgdevice_shatterfall", {.out = 0.15f, .distance = 2.2f}},
+                {"tgdevice_selfresurrection", {.distance = 1.5f}},
+                {"tgdevice_lightspeed", {.distance = 1.5f}},
+                {"tgdevice_cyclonestrike", {.distance = 2.2f}},
+                {"tgdevice_tempest", {.distance = 2}},
+                {"tgdevice_whirlwind2", {.distance = 2}},
+            });
+            for (const std::string& each : chain)
+                if (const auto way = std::ranges::find(Ways, each, [](const auto& known) { return known.first; }); way != Ways.end()) return way->second;
+            return {};
+        }
     } // namespace
 
     // TgDevice.m_bForce3PViewWhileFiring and m_bForce3PViewInBuildup, or property 1654 "Force 3P View (0/1)" in an
-    // effect group the device puts on its user while in use, as Evie's Ice Block does. Eight classes, such as Vora's spin
-    // and Talus's teleport, decide in native code instead, which isn't read: they count by these alone. Drogoz's pawn
-    // class keeps the view outside while his ultimate flies and hasn't hit (m_bDragonSlamIsBlocking, m_bDragonSlamHasHit).
+    // effect group the device puts on its user while in use, as Evie's Ice Block does; m_bForce1PViewWhileFiring wins over
+    // both, as in Omen's dash. Eight classes decide in native code (ShouldForce3P). Omen's ultimate is out for 0.5 s from
+    // its start, which is all it lasts, and Yagorath's and Zhin's for the whole of it. Drogoz's pawn class keeps the view
+    // outside while his ultimate flies and hasn't hit (m_bDragonSlamIsBlocking, m_bDragonSlamHasHit).
     // Scopes follow the scripts that set them: TgDevice_SniperMode zooms Kinessa, whose pawn class then shows the
     // sniper overlay; TgDeviceForm_Scope's EnableZoom narrows Strix's view and shows the owl overlay; a
     // TgDevice_ToggleADS form narrows the view to its m_fDesiredScopeWorld1pFOV with no overlay. Two ultimates put
@@ -873,7 +899,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
         if (!device.is_object()) return view;
         std::vector<std::string> chain;
-        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_feyeheightsmoothfactor", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay"}, &chain);
+        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_feyeheightsmoothfactor", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay"}, &chain);
         const auto flag = [&values](const char* name) {
             const auto found = values.find(name);
             return found != values.end() && found->second.is_boolean() && found->second.get<bool>();
@@ -883,7 +909,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         view.inHand = device.value("IN_HAND_DEVICE_FLAG", std::string()) == "y";
         view.lockRules = LockRulesOf(chain);
         if (const auto outro = values.find("m_foutrolockouttime"); flag("m_busesoutrolockout") && outro != values.end() && outro->second.is_number()) view.lockPast = outro->second.get<float>();
-        view.thirdPerson = flag("m_bforce3pviewwhilefiring");
+        view.thirdPerson = flag("m_bforce3pviewwhilefiring") && !flag("m_bforce1pviewwhilefiring");
         view.thirdPersonWhileAiming = flag("m_bforce3pviewinbuildup");
         if (const auto bar = values.find("m_devicetimerbartype"); bar != values.end()) {
             // EDeviceTimerBarType in its declared order.
@@ -938,6 +964,11 @@ namespace MatchLedger::ChampionAssets::Detail {
 
         const auto inChain = [&chain](std::string_view name) { return std::find(chain.begin(), chain.end(), name) != chain.end(); };
         view.thirdPersonUntilHit = inChain("tgdevice_dragonslam");
+        view.thirdPersonOnceHit = inChain("tgdevice_vanguardult");
+        view.eyesForThrow = inChain("tgdevice_azaanult");
+        // Terminus's pawn class keeps the view outside as he gets up again.
+        if (inChain("tgdevice_omenult") || inChain("tgdevice_selfresurrection")) view.thirdPerson = true;
+        view.cameraWay = CameraWayOf(chain);
         view.moonlight = inChain("tgdevice_druidrmb");
         view.setsOffShots = inChain("tgdevice_bombkingdetonator");
         if (inChain("tgdevice_kinessainhand")) view.scopeChargeSeconds = lastCustomValue1;

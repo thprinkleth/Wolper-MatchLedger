@@ -401,15 +401,23 @@ namespace MatchLedger::Ui::Detail {
     enum class Outside : std::uint8_t {
         No,
         Mount,
-        UntilHit, // ChampionAssets::DeviceView::thirdPersonUntilHit.
         Other
+    };
+
+    // When something else than the player's own doings keeps the camera out of their eyes: the pawn they possess, a status,
+    // a blow they get up from again.
+    struct HeldOut {
+        float from = 0;
+        float until = 0;
+        float distance = 1; // ChampionAssets::DeviceView::CameraWay::distance.
     };
 
     // The sixtieths of a second CameraOutAt walks back over to settle how far out the camera is.
     inline constexpr int CameraMoveSteps = 24;
 
     struct CameraOut {
-        float share = 0;
+        float zoom = 0; // How far behind the eyes, 1 for the usual way.
+        float back = 0; // The seconds its way back takes.
         Outside why = Outside::No;
         Outside now = Outside::No; // Why it should be out at this moment.
     };
@@ -533,9 +541,8 @@ namespace MatchLedger::Ui::Detail {
     // DoingsOf with the devices that switch the first-person tree's toggles, for the hands.
     FightPose::Doings HandDoingsOf(const Snapshot& s, int id, double clock);
     ViewWhileFiring WhileFiringAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
-    // HeldOut is when, from and to, something else than the player's own doings keeps the camera out of their eyes, near the
-    // moment and on its clock: the pawn they possess, a status.
-    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const std::pair<float, float>> heldOut);
+    // HeldOut near the moment and on its clock.
+    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const HeldOut> heldOut);
     float MountOffsetShare(std::span<const PlayerStateRecord> states, float clock);
     double ClearShare(const Position& pivot, const Position& eye);
     Position ClearOfWalls(const Position& pivot, const Position& eye);
@@ -625,7 +632,7 @@ namespace MatchLedger::Ui::Detail {
     void PlaceDropShadow(const FightView::Actor& actor, const FightPose::Track& track, double moment, bool mayLoad, std::vector<Effects::Placement>& out);
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
     // From when to when the statuses around the clock show their player from behind, each so much later.
-    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<std::pair<float, float>>& spans);
+    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans);
     // Whether shots a device fired during a use of it, by what shows them (ShotsAt), show its rows of a role themselves
     // (AbilityEffect::ofShots).
     bool ShotsShow(const FightPose::Doings& doings, const ChampionAssets::Look& look, bool own, std::uint8_t equip, float start, float end, Effects::Role role);

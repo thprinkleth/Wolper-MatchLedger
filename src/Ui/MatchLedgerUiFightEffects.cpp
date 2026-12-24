@@ -618,7 +618,7 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        float LastBackInEyes(const FightPose::Doings& doings, std::span<const std::pair<float, float>> heldOut, double moment);
+        float LastBackInEyes(const FightPose::Doings& doings, std::span<const HeldOut> heldOut, double moment);
 
         // When the weapon was last raised anew. One picture asks for the same moment several times.
         float DrawnAt(const Snapshot& s, int id, const FightPose::Doings& doings, double clock) {
@@ -633,7 +633,7 @@ namespace MatchLedger::Ui::Detail {
             if (!streams) return FLT_MAX;
             if (kept.streams == s.streams.get() && kept.id == id && kept.clock == clock) return kept.drawn;
             const double lead = ActionsLead(s, id);
-            std::vector<std::pair<float, float>> heldOut;
+            std::vector<HeldOut> heldOut;
             AddForcedThirdPerson(*streams, static_cast<float>(clock - lead), static_cast<float>(lead), false, heldOut);
             kept = {s.streams.get(), id, clock, LastBackInEyes(doings, heldOut, clock)};
             return kept.drawn;
@@ -689,48 +689,66 @@ namespace MatchLedger::Ui::Detail {
             return std::ranges::any_of(Window(doings.flash, start, clock), [&](const FlashRecord& record) { return record.player == doings.slot && record.slot == equip && record.code == static_cast<std::uint8_t>(EventCode::Hit); });
         }
 
-        Outside OutsideEyesAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const std::pair<float, float>> heldOut) {
+        // Whether the hammer of Azaan's ultimate winds up, whose LastShotCancelTimer then puts the camera back into his eyes.
+        // The timer isn't set while more than its five seconds are left of the ultimate's seven.
+        bool WindsUpThrow(const FightPose::Doings& doings, float start, float clock) {
+            constexpr float Unset = 2;
+            const auto events = Window(doings.flash, start + Unset, clock);
+            const auto last = std::find_if(events.rbegin(), events.rend(), [&](const FlashRecord& record) { return record.player == doings.slot && record.slot == ChampionMoves::SupportEquipSlot; });
+            return last != events.rend() && last->code == static_cast<std::uint8_t>(EventCode::Start);
+        }
+
+        bool OutsideForUse(const ChampionAssets::DeviceView& view, const FightPose::Doings& doings, std::size_t ability, const FightPose::Use& use, float clock) {
+            if (clock >= use.end) return clock < use.end + view.cameraWay.past;
+            if (view.thirdPersonUntilHit) return !HasHit(doings, ability, use.start, clock);
+            if (view.thirdPersonOnceHit) return HasHit(doings, ability, use.start, clock);
+            if (view.eyesForThrow && WindsUpThrow(doings, use.start, clock)) return false;
+            return view.thirdPerson || view.thirdPersonWhileAiming;
+        }
+
+        struct Away {
+            Outside why = Outside::No;
+            ChampionAssets::DeviceView::CameraWay way;
+        };
+
+        // Where the camera is to be at a moment.
+        Away AwayFromEyesAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const HeldOut> heldOut) {
+            const Away mounted{Outside::Mount, {.back = 0.1f}};
             const auto clock = static_cast<float>(moment);
-            if (FightPose::EmoteAt(doings, clock)) return Outside::Other;
-            if (std::ranges::any_of(heldOut, [clock](const auto& span) { return clock >= span.first && clock < span.second; })) return Outside::Other;
+            if (FightPose::EmoteAt(doings, clock)) return {Outside::Other};
+            if (const auto span = std::ranges::find_if(heldOut, [clock](const HeldOut& each) { return clock >= each.from && clock < each.until; }); span != heldOut.end()) return {Outside::Other, {.distance = span->distance}};
             if (const TrackRecord* point = track ? FightPose::PointAt(*track, moment) : nullptr) {
-                if (((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted) return Outside::Mount;
-                if ((point->flags >> TrackPolymorphShift) & TrackPolymorphMask) return Outside::Other;
+                if (((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted) return mounted;
+                if ((point->flags >> TrackPolymorphShift) & TrackPolymorphMask) return {Outside::Other};
             }
-            if (const auto* state = LastAt(doings.states, clock); state && state->mount) return Outside::Mount;
+            if (const auto* state = LastAt(doings.states, clock); state && state->mount) return mounted;
             for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
                 const auto& stream = doings.abilities[ability];
                 if (const auto* last = LastAt(stream, clock)) {
                     if (mayLoad) ChampionAssets::RequestDeviceViews({&last->device, 1});
-                    const auto use = FightPose::LatestUse(doings, ability, clock);
-                    if (use && clock < use->end) {
+                    if (const auto use = FightPose::LatestUse(doings, ability, clock); use && clock < use->end + ChampionAssets::DeviceView::CameraWay::LongestPast) {
                         const auto view = ChampionAssets::ReadDeviceView(last->device);
-                        if (view.thirdPerson || view.thirdPersonWhileAiming) return Outside::Other;
-                        if (view.thirdPersonUntilHit && !HasHit(doings, ability, use->start, clock)) return Outside::UntilHit;
+                        if (OutsideForUse(view, doings, ability, *use, clock)) return {Outside::Other, view.cameraWay};
                     }
                 }
                 const auto next = std::upper_bound(stream.begin(), stream.end(), clock, [](float at, const AbilityRecord& record) { return at < record.at; });
                 if (next != stream.end() && next->code == static_cast<std::uint8_t>(EventCode::Start) && (next->flags & AbilityActive)) {
                     if (mayLoad) ChampionAssets::RequestDeviceViews({&next->device, 1});
                     const auto view = ChampionAssets::ReadDeviceView(next->device);
-                    if (view.setupTime > 0 && (view.thirdPersonWhileAiming || view.thirdPerson) && clock >= next->at - view.setupTime) return Outside::Other;
+                    if (view.setupTime > 0 && (view.thirdPersonWhileAiming || view.thirdPerson) && clock >= next->at - view.setupTime) return {Outside::Other, view.cameraWay};
                 }
             }
-            return Outside::No;
-        }
-
-        float InSeconds(Outside from) {
-            return from == Outside::Mount ? 0.1f : from == Outside::UntilHit ? 0.01f : 0.2f;
+            return {};
         }
 
         // When the camera last came back into a player's eyes by a moment, FLT_MAX for not within the time a weapon takes to
         // raise. TgWeaponMeshActor shows the hands and raises the weapon once the camera is this near to them.
-        float LastBackInEyes(const FightPose::Doings& doings, std::span<const std::pair<float, float>> heldOut, double moment) {
+        float LastBackInEyes(const FightPose::Doings& doings, std::span<const HeldOut> heldOut, double moment) {
             // The shortest the camera stays out is longer than a step.
             constexpr double LongestDraw = 1.8, Step = 0.3, Settled = 0.001;
             constexpr float ShownFrom = 0.05f;
             const FightPose::Track track{doings.points};
-            const auto outside = [&](double at) { return OutsideEyesAt(&track, doings, at, false, heldOut) != Outside::No; };
+            const auto outside = [&](double at) { return AwayFromEyesAt(&track, doings, at, false, heldOut).why != Outside::No; };
             if (outside(moment)) return FLT_MAX;
             double out = std::floor(moment / Step) * Step;
             for (; !outside(out); out -= Step)
@@ -740,35 +758,42 @@ namespace MatchLedger::Ui::Detail {
                 (outside(middle) ? out : in) = middle;
             }
             const CameraOut left = CameraOutAt(&track, doings, out, false, heldOut);
-            return static_cast<float>(out + (std::max)(left.share - ShownFrom, 0.0f) * InSeconds(left.why));
+            return left.zoom > ShownFrom ? static_cast<float>(out) + (1 - ShownFrom / left.zoom) * left.back : static_cast<float>(out);
         }
 
     } // namespace
 
-    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const std::pair<float, float>> heldOut) {
+    CameraOut CameraOutAt(const FightPose::Track* track, const FightPose::Doings& doings, double moment, bool mayLoad, std::span<const HeldOut> heldOut) {
         constexpr double Step = 1.0 / 60;
-        constexpr float OutSeconds = 0.2f;
-        // Longer than any move, so the share is settled where the walk starts.
+        // Longer than any move, so the camera has arrived where the walk starts.
         constexpr int Steps = CameraMoveSteps;
         const double last = std::floor(moment / Step);
-        Outside wanted = OutsideEyesAt(track, doings, (last - Steps) * Step, false, heldOut);
-        CameraOut out{wanted != Outside::No ? 1.0f : 0.0f, wanted};
+        Away wanted = AwayFromEyesAt(track, doings, (last - Steps) * Step, false, heldOut);
+        CameraOut out{wanted.why != Outside::No ? wanted.way.distance : 0, wanted.way.back, wanted.why};
+        // As TgCameraModule_ThirdPerson.UpdateCameraZoom: even, and anew over the whole time wherever it is told to go elsewhere.
+        float from = out.zoom, to = out.zoom, taken = 0;
         const auto follow = [&](double seconds) {
-            if (wanted != Outside::No) {
-                out.share = (std::min)(1.0f, out.share + static_cast<float>(seconds) / OutSeconds);
-                out.why = wanted;
-            } else {
-                out.share = (std::max)(0.0f, out.share - static_cast<float>(seconds) / InSeconds(out.why));
+            const bool leaves = wanted.why != Outside::No;
+            if (leaves) {
+                out.why = wanted.why;
+                out.back = wanted.way.back;
             }
+            if (const float target = leaves ? wanted.way.distance : 0; target != to) {
+                from = out.zoom;
+                to = target;
+                taken = 0;
+            }
+            taken += static_cast<float>(seconds);
+            out.zoom = std::lerp(from, to, (std::min)(1.0f, taken / (leaves ? wanted.way.out : out.back)));
         };
 
         for (int step = Steps - 1; step >= 0; --step) {
             follow(Step);
-            wanted = OutsideEyesAt(track, doings, (last - step) * Step, mayLoad && step == 0, heldOut);
+            wanted = AwayFromEyesAt(track, doings, (last - step) * Step, mayLoad && step == 0, heldOut);
         }
 
         follow(moment - last * Step);
-        out.now = wanted;
+        out.now = wanted.why;
         return out;
     }
 
@@ -833,7 +858,7 @@ namespace MatchLedger::Ui::Detail {
             most = 1 + ((mount ? mount->cameraZoom : 1) - 1) * mountArrived;
         }
 
-        const float zoom = out.share * most;
+        const float zoom = out.zoom * most;
         const double blend = (std::min)(zoom, 1.0f);
         std::array<double, 3> offset{};
         for (std::size_t axis = 0; axis < offset.size(); ++axis)
@@ -1473,10 +1498,10 @@ namespace MatchLedger::Ui::Detail {
         return spans;
     }
 
-    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<std::pair<float, float>>& spans) {
+    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans) {
         for (const StatusSpan& status : StatusesAround(own.effectIndex.View(), own.effects.View(), clock)) {
             if (mayLoad) ChampionAssets::RequestStatusLooks({&status.entry.group, 1});
-            if (ChampionAssets::ForcesThirdPerson(status.entry.group)) spans.emplace_back(status.start + later, status.start + status.lasted + later);
+            if (ChampionAssets::ForcesThirdPerson(status.entry.group)) spans.push_back({status.start + later, status.start + status.lasted + later});
         }
     }
 

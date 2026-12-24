@@ -534,6 +534,22 @@ namespace MatchLedger::ChampionAssets {
         bool thirdPerson = false, thirdPersonWhileAiming = false;
         // Only until it hits someone, whereupon the view is back at once, as it is when it ends without a hit.
         bool thirdPersonUntilHit = false;
+        // Only from its first hit on, as Khan's ultimate once it has someone.
+        bool thirdPersonOnceHit = false;
+        // Not while the hammer of Azaan's ultimate winds up, whose throw is a device of its own.
+        bool eyesForThrow = false;
+
+        // How the camera leaves its user's eyes for it and comes back.
+        struct CameraWay {
+            float out = 0.2f;   // Seconds.
+            float back = 0.2f;  // Seconds.
+            float distance = 1; // How far behind it goes, as a share of the usual way.
+            float past = 0;     // Seconds it is out for once the use has ended, up to LongestPast.
+
+            static constexpr float LongestPast = 0.5f;
+        };
+
+        CameraWay cameraWay;
         // Its fire moves its user at once (TgPawn.AdvancedTeleport and kin in its class's script), not by a dash's velocity.
         bool teleports = false;
         // A weapon whose shots end where its swing reached, not where its user looked: its first mode's range (property 5)
