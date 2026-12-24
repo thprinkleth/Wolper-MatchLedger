@@ -186,6 +186,7 @@ namespace MatchLedger::Runtime {
             const wchar_t* nameData = nullptr;
             int nameCount = 0;
             const UClass* pawnClass = nullptr;
+            ATgPawn* pawn = nullptr;
         };
 
         struct Watched {
@@ -426,8 +427,13 @@ namespace MatchLedger::Runtime {
             return result.empty() ? "Current match" : result;
         }
 
+        // A body this game made up by itself, as a killcam mod does. It borrows a player's info for as long as it is shown.
+        bool StandIn(ATgPawn* pawn) {
+            return LiveAs(pawn, pawnCharacterClass) && pawn->RemoteRole.GetValue() == ENetRole::ROLE_None;
+        }
+
         bool PlayerPawn(ATgPawn* pawn) {
-            return LiveAs(pawn, pawnCharacterClass) && !pawn->bDeleteMe && !pawn->r_CloneParentPRI && pawn->r_nPawnId > 0;
+            return LiveAs(pawn, pawnCharacterClass) && !pawn->bDeleteMe && !pawn->r_CloneParentPRI && pawn->r_nPawnId > 0 && pawn->RemoteRole.GetValue() != ENetRole::ROLE_None;
         }
 
         PlayerIdentity Identity(ATgRepInfo_Player* pri, ATgPawn* pawn = nullptr) {
@@ -827,6 +833,14 @@ namespace MatchLedger::Runtime {
             SoundCapture::Take();
         }
 
+        // The body a player still has while a stand-in is in its place in their info, as the poll before found it.
+        ATgPawn* OwnBody(const ATgRepInfo_Player* pri) {
+            for (const auto& meta : std::span(cachedRosterMeta.data(), cachedRosterMetaCount)) {
+                if (PlayerPawn(meta.pawn) && meta.pawn->PlayerReplicationInfo == pri) return meta.pawn;
+            }
+            return nullptr;
+        }
+
         bool CollectRoster(AGameReplicationInfo* game, bool namesDue, RosterPass& out) {
             ArrayView<APlayerReplicationInfo*> roster{};
             std::memcpy(&roster, &game->PRIArray, sizeof(roster));
@@ -837,6 +851,7 @@ namespace MatchLedger::Runtime {
                 if (!LiveAs(pri, repInfoPlayerClass) || pri->bDeleteMe || pri->bOnlySpectator) continue;
 
                 auto* pawn = pri->r_PawnOwner;
+                if (StandIn(pawn)) pawn = OwnBody(pri);
                 if (!PlayerPawn(pawn) || pawn->PlayerReplicationInfo != pri) pawn = nullptr;
 
                 const int id = playerIdentities.Resolve(Identity(pri, pawn));
@@ -848,6 +863,7 @@ namespace MatchLedger::Runtime {
                 if (pawn) pawnPlayers.Set(pawn->r_nPawnId, player->id);
 
                 auto& meta = GetCachedRosterMeta(id);
+                meta.pawn = pawn;
                 if (namesDue || player->name.empty()) {
                     ArrayView<wchar_t> nameView{};
                     std::memcpy(&nameView, &pri->PlayerName, sizeof(nameView));
