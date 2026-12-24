@@ -219,7 +219,7 @@ namespace MatchLedger::Effects {
         struct Scene {
             const System& system;
             const Placement& placement;
-            const Vec3* eye; // Null for none.
+            const Eye* eye; // Null for none.
             Frame& frame;
             Relation relation = Relation::Enemy; // Whose emitters it runs.
             float systemDelay = 0;
@@ -553,7 +553,7 @@ namespace MatchLedger::Effects {
         }
 
         // A particle at a moment of the effect, nothing when it isn't alive then or `eye`, unless null, is surely too far to see it.
-        std::optional<Particle> Evaluate(const Instance& instance, const Birth& birth, float at, const Vec3* eye) {
+        std::optional<Particle> Evaluate(const Instance& instance, const Birth& birth, float at, const Eye* eye) {
             const Emitter& emitter = instance.emitter;
             const Scene& scene = instance.scene;
             const Placement& placement = scene.placement;
@@ -576,7 +576,7 @@ namespace MatchLedger::Effects {
                 particle.at = particle.at + orbited;
                 particle.step = particle.step + orbited - axes.ToWorld(Turn(orbit, turns + rate * (age - GameFrame)));
             }
-            if (eye && emitter.farCulled && !emitter.cameraOffset.Present() && !placement.foreground && Length(*eye - particle.at) >= emitter.farCull) return std::nullopt;
+            if (eye && emitter.farCulled && !emitter.cameraOffset.Present() && !placement.foreground && Length(eye->at - particle.at) >= emitter.farCull) return std::nullopt;
 
             Shade(emitter, loopTime, random, particle);
             for (float& channel : particle.color)
@@ -625,7 +625,7 @@ namespace MatchLedger::Effects {
         const ShotFlight::Collision* CollidesWith(const Instance& instance) {
             const auto& collision = instance.emitter.collision;
             const Scene& scene = instance.scene;
-            return collision.on && scene.eye && (collision.within <= 0 || Length(*scene.eye - scene.now.at) <= collision.within) ? scene.world : nullptr;
+            return collision.on && scene.eye && (collision.within <= 0 || Length(scene.eye->at - scene.now.at) <= collision.within) ? scene.world : nullptr;
         }
 
         // A particle that met the map on its way since its emitter's check began: false where that kills it, else it stays where
@@ -1158,6 +1158,32 @@ namespace MatchLedger::Effects {
             return seen >= Least;
         }
 
+        // What a sprite goes by in its emitter's order, the greatest first (FDynamicSpriteEmitterDataBase::SortSpriteParticles).
+        float OrderKey(Emitter::Order order, const Eye& eye, const Particle& particle) {
+            switch (order) {
+                case Emitter::Order::Deepest:
+                    return Dot(particle.at - eye.at, eye.ahead);
+                case Emitter::Order::Farthest:
+                    return Length(particle.at - eye.at);
+                case Emitter::Order::MostLived:
+                    return particle.lived;
+                case Emitter::Order::LeastLived:
+                    return -particle.lived;
+                case Emitter::Order::Born:
+                    break;
+            }
+            return 0;
+        }
+
+        // Lays the sprites of Frame::placing, the last ones of the frame, out in their order. Those that go by the same keep theirs.
+        void PlaceInOrder(Frame& frame) {
+            std::sort(frame.placing.begin(), frame.placing.end(), [](const Frame::Placing& a, const Frame::Placing& b) { return a.key != b.key ? a.key > b.key : a.sprite < b.sprite; });
+            frame.placed.clear();
+            for (const Frame::Placing& each : frame.placing)
+                frame.placed.push_back(frame.sprites[each.sprite]);
+            std::copy(frame.placed.begin(), frame.placed.end(), frame.sprites.end() - static_cast<std::ptrdiff_t>(frame.placed.size()));
+        }
+
         Sprite SpriteOf(const Instance& instance, const Particle& particle) {
             const Emitter& emitter = instance.emitter;
             const Vec3 size = Times(particle.size, instance.scene.scale);
@@ -1216,7 +1242,7 @@ namespace MatchLedger::Effects {
                 return axes;
             }
 
-            const Vec3 toEye = scene.eye ? Normal(*scene.eye - particle.at, X) : X;
+            const Vec3 toEye = scene.eye ? Normal(scene.eye->at - particle.at, X) : X;
             Vec3 ahead = toEye;
             if (turn.by == By::Axis || turn.by == By::AxisToEye)
                 ahead = turn.axis;
@@ -1386,7 +1412,7 @@ namespace MatchLedger::Effects {
         return (std::min)(needed, Longest);
     }
 
-    void Simulate(const System& system, const Placement& given, const Vec3* eye, Frame& frame) {
+    void Simulate(const System& system, const Placement& given, const Eye* eye, Frame& frame) {
         // The emitters' clock runs ahead of the effect's age by the system's warm-up. Whatever is born before the effect
         // began is born where it began. The system's delay is each effect's own between the system's two.
         Placement started;
@@ -1427,6 +1453,8 @@ namespace MatchLedger::Effects {
             const auto drawn = [&frame, &emitter] { return static_cast<std::uint32_t>(emitter.kind == Kind::Mesh ? frame.meshes.size() : emitter.kind == Kind::Ribbon ? frame.points.size() : frame.sprites.size()); };
             batch.first = drawn();
             const ShotFlight::Collision* meets = CollidesWith(instance);
+            const bool ordered = eye && emitter.kind == Kind::Sprite && emitter.order != Emitter::Order::Born;
+            frame.placing.clear();
             for (const Birth& birth : BirthsOf(instance)) {
                 auto particle = Evaluate(instance, birth, now, eye);
                 if (!particle || (meets && !Collide(instance, *meets, birth, now, *particle))) continue;
@@ -1434,12 +1462,16 @@ namespace MatchLedger::Effects {
                     frame.points.push_back({particle->at, particle->size.x * scale.x, 0, particle->color, particle->dynamic});
                     continue;
                 }
-                if (eye && !SeenFrom(instance, *eye, *particle)) continue;
-                if (emitter.kind == Kind::Mesh)
+                const float key = ordered ? OrderKey(emitter.order, *eye, *particle) : 0;
+                if (eye && !SeenFrom(instance, eye->at, *particle)) continue;
+                if (emitter.kind == Kind::Mesh) {
                     frame.meshes.push_back(MeshOf(instance, *particle));
-                else
-                    frame.sprites.push_back(SpriteOf(instance, *particle));
+                    continue;
+                }
+                if (ordered) frame.placing.push_back({key, static_cast<std::uint32_t>(frame.sprites.size())});
+                frame.sprites.push_back(SpriteOf(instance, *particle));
             }
+            if (ordered) PlaceInOrder(frame);
             // The engine draws an emitter's meshes from its last particle to its first.
             if (emitter.kind == Kind::Mesh) std::reverse(frame.meshes.begin() + batch.first, frame.meshes.end());
             if (emitter.kind == Kind::Ribbon && !FinishRibbon(instance, batch.first)) continue;

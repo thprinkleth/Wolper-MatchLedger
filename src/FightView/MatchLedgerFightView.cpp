@@ -1883,7 +1883,7 @@ namespace MatchLedger::FightView {
             }
 
             // The frame's eye is in the map's metres.
-            const Effects::Vec3 eyeAt{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit};
+            const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
             for (const auto& placement : effects) {
                 if (pass != (placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World)) continue;
                 const auto loaded = Effects::Read(placement.system);
@@ -1891,7 +1891,7 @@ namespace MatchLedger::FightView {
                 // Decals went onto the map with it (DrawLook).
                 if (!loaded.system || loaded.system->decal) continue;
                 const std::size_t before = effectFrame_.batches.size();
-                Effects::Simulate(*loaded.system, placement, &eyeAt, effectFrame_);
+                Effects::Simulate(*loaded.system, placement, &seenFrom, effectFrame_);
                 if (effectFrame_.batches.size() > before) {
                     // A lit material takes one colour for all the light around it: the sky's average and half the main light,
                     // as a surface facing it at an angle gets.

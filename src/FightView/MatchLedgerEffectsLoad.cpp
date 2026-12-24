@@ -918,6 +918,9 @@ namespace MatchLedger::Effects::Detail {
                 const std::string alignment = TextValue(Field(required, "screenalignment"));
                 emitter.facing = Has(alignment, "velocity") ? Facing::Velocity : Has(alignment, "rectangle") ? Facing::Rectangle : Facing::Camera;
                 emitter.rectangle = emitter.facing != Facing::Camera;
+                const std::string order = TextValue(Field(required, "sortmode"));
+                using Order = Emitter::Order;
+                emitter.order = Has(order, "viewprojdepth") ? Order::Deepest : Has(order, "distancetoview") ? Order::Farthest : Has(order, "oldestfirst") ? Order::MostLived : Has(order, "newestfirst") ? Order::LeastLived : Order::Born;
                 const Json& spawn = Properties(Child(lod, "spawn"));
                 emitter.rate = CurveIn(spawn, "rate");
                 if (!emitter.rate.Present()) emitter.rate = CurveIn(required, "spawnrate");
@@ -947,6 +950,8 @@ namespace MatchLedger::Effects::Detail {
                 } else {
                     emitter.material = MaterialOf(material);
                     emitter.unseen = emitter.material < 0;
+                    // What only adds its light comes to the same in any order.
+                    if (!emitter.unseen && system.materials[static_cast<std::size_t>(emitter.material)].blend == Blend::Additive) emitter.order = Order::Born;
                 }
                 const std::string interpolation = TextValue(Field(required, "interpolationmethod"));
                 const bool subImages = emitter.framesX * emitter.framesY > 1 && !interpolation.empty() && !Has(interpolation, "none");

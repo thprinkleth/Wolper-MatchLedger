@@ -227,6 +227,14 @@ namespace MatchLedger::Effects {
         bool randomFrame = false;
         Facing facing = Facing::Camera;
         bool rectangle = false; // Sized by its X and Y; any other sprite is a square of its X.
+        // Which of its particles the game draws first (ParticleModuleRequired.SortMode).
+        enum class Order : std::uint8_t {
+            Born,
+            Deepest, // Along where the eye looks.
+            Farthest,
+            MostLived, // By the share of its life.
+            LeastLived
+        } order = Order::Born;
         // A square one mirrors across by a negative X and up and down by a negative Y, else both by its X.
         bool mirrorsBySides = false;
         // What the engine makes of a locked one's axis (FParticleSystemSceneProxy::GetAxisLockValues), in the effect's axes for a
@@ -652,6 +660,16 @@ namespace MatchLedger::Effects {
         };
 
         std::vector<Made> made;
+
+        // The sprites of an emitter that is being put in its order: what each goes by, and room to lay them out anew.
+        struct Placing {
+            float key = 0;
+            std::uint32_t sprite = 0;
+        };
+
+        std::vector<Placing> placing;
+        std::vector<Sprite> placed;
+
         void Clear() {
             batches.clear();
             sprites.clear();
@@ -660,9 +678,14 @@ namespace MatchLedger::Effects {
         }
     };
 
+    struct Eye {
+        Vec3 at;
+        Vec3 ahead{1, 0, 0};
+    };
+
     // Adds what the effect shows at its age to an eye there, or without one all it has, turned to nothing and meeting no map.
     // The system must stay alive while the frame is used.
-    void Simulate(const System& system, const Placement& placement, const Vec3* eye, Frame& frame);
+    void Simulate(const System& system, const Placement& placement, const Eye* eye, Frame& frame);
     // Whether an effect of this system is over at this age, having stopped spawning after activeFor.
     bool Over(const System& system, float age, float activeFor);
     // Whether every effect of it comes to an end with nothing to stop it.
