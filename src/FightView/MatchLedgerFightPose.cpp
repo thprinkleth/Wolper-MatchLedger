@@ -139,8 +139,8 @@ namespace MatchLedger::FightPose {
             return Eased(StillSpeed, RunningSpeed, speed);
         }
 
-        // As the tree's nodes tick it. The speed node goes over to the run while the player moves at all, however slowly,
-        // and back as they stand, at a steady pace each way. The direction node eases each part toward where the player
+        // As the tree's nodes tick it. The speed node goes over to the run while the player moves, and back as they stand, at
+        // a steady pace each way. The direction node eases each part toward where the player
         // goes from where they face, straight ahead while they stand. Both start settled as the stance comes into the
         // tree and hold still while a climb takes its place, or a jump where the nodes aren't in the air's part of the tree.
         Running RunningAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, bool inAir) {

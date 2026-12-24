@@ -16,10 +16,13 @@ namespace MatchLedger::ChampionMoves {
     constexpr int RunDirections = 8;
     constexpr int MostFireClips = 4;
 
+    // Units a second. Others' places come in whole units, which alone moves someone who stands by up to 23 a second.
+    inline constexpr float SlowestRun = 24;
+
     // How a tree goes between standing and running and from one way of running to another: its speed node
     // (TgAnimBlendBySpeed) and the direction node under it (TgAnimNodeBlendAnimsByDirection). The defaults are most trees'.
     struct Gait {
-        float above = 0;                    // Units a second along the floor. A player no faster than this stands, or keeps to a slower run.
+        float above = SlowestRun;           // Units a second along the floor. A player no faster than this stands, or keeps to a slower run.
         float toRun = 0.2f, toStand = 0.4f; // The seconds each blend takes.
         float turnRate = 8;                 // How fast each direction's share follows where the player goes (m_BlendSpeed).
         float rate = 1;                     // What the runs play at, however fast the player goes.

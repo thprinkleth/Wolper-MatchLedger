@@ -1306,7 +1306,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         ChampionMoves::Gait gait;
         if (speed.child < constraints.size()) {
             const float below = constraints[speed.child - 1];
-            gait.above = below + (constraints[speed.child] - below) * NumberIn(Field(properties, "blenddownperc"), ClassDownShare);
+            gait.above = (std::max)(gait.above, below + (constraints[speed.child] - below) * NumberIn(Field(properties, "blenddownperc"), ClassDownShare));
         }
         gait.toRun = NumberIn(Field(properties, "blenduptime"), ClassBlend);
         gait.toStand = NumberIn(Field(properties, "blenddowntime"), ClassBlend);
