@@ -976,7 +976,7 @@ namespace MatchLedger::Ui::Detail {
         const auto records = s.streams->Objective().View();
         if (const auto* objective = LastAt(records, clock)) {
             const auto payload = Playback::PayloadAt(records, clock);
-            top.objective = *objective;
+            top.objective = Playback::WithTimersHeld(records, *objective);
             top.payload = payload ? payload->share : Playback::TrackShare(objective->payload);
         }
         top.setupSeconds = Playback::SetupSecondsAt(records, clock);
@@ -2572,6 +2572,23 @@ namespace MatchLedger::Ui::Detail {
             return entry.health <= (std::max)(entry.maxHealth * LittleLeft, static_cast<float>(blow));
         };
 
+        const auto isDestroyed = [](const DeployableRecord* entry) { return entry && entry->flags & DeployableDestroyed; };
+
+        // Whether what a player held up until `ends` was taken from them, shot down or by their death, and not let go. The lists
+        // up to that moment say so, from whichever of them it is asked.
+        const auto takenAway = [&](const ListIndexRecord* list, const DeployableRecord* entry, float ends) {
+            constexpr float DiesWithin = 0.1f;
+            if (Playback::DeadAt(streams.Of(entry->owner).state.View(), ends + DiesWithin)) return true;
+            const DeployableRecord* after = nullptr;
+            for (const ListIndexRecord* next = list + 1; next < listEnd; ++next) {
+                after = findIn(listOf(next), entry->id);
+                if (!after || isDestroyed(after) || next->at > ends) break;
+                list = next;
+                entry = after;
+            }
+            return broughtDown(*list, *entry, isDestroyed(after) ? after : nullptr, false);
+        };
+
         // None before it was made, and of a bomb its owner has set off: its burst comes from their press.
         const auto lifeOf = [&](const ListIndexRecord& named, const DeployableRecord& listed) -> std::optional<Life> {
             constexpr float HeldListedAhead = 4;
@@ -2581,7 +2598,6 @@ namespace MatchLedger::Ui::Detail {
             // The lists still hold a bomb for up to a second after that.
             if (look && look->setOffBySlot && ShotFlight::SetOffAt(streams, named, listed, look->setOffBySlot, clock)) return std::nullopt;
 
-            const auto isDestroyed = [](const DeployableRecord* entry) { return entry && entry->flags & DeployableDestroyed; };
             const ListIndexRecord* last = &named;
             life.entry = &listed;
             while (isDestroyed(life.entry) && last != index.data()) {
@@ -2638,15 +2654,12 @@ namespace MatchLedger::Ui::Detail {
 
             const bool timeUp = entry.endsAt > 0 && entry.endsAt <= gone + EndsBeforeFrame;
             life.ends = timeUp ? entry.endsAt : (std::max)(stood ? last->at : life.born, gone - EndsBeforeFrame);
-            const DeployableRecord* const ended = isDestroyed(after) ? after : nullptr;
-            if (const Player* owner = carry && look && look->effectOnShape ? ownerOf(entry.owner) : nullptr) {
-                // Fernando's own game puts his shield away as he lets go of it. One that is shot down or goes with his death waits
-                // for the server's word, as any other one does.
-                constexpr float DiesWithin = 0.1f;
-                if (!broughtDown(*last, entry, ended, timeUp) && !Playback::DeadAt(streams.Of(entry.owner).state.View(), carry->ends + DiesWithin)) carry->ends -= static_cast<float>(ActionsLead(s, owner->id));
-            }
+            // Fernando's own game puts his shield away as he lets go of it. One that is taken away waits for the server's word, as
+            // any other one does.
+            if (carry && look && look->effectOnShape)
+                if (const auto lead = static_cast<float>(ActionsLead(s, ownerOf(entry.owner)->id)); lead > 0 && !takenAway(last, &entry, carry->ends)) carry->ends -= lead;
             if (carry) life.ends = (std::min)(life.ends, carry->ends);
-            life.killed = broughtDown(*last, entry, ended, timeUp || (carry && life.ends == carry->ends));
+            life.killed = broughtDown(*last, entry, isDestroyed(after) ? after : nullptr, timeUp || (carry && life.ends == carry->ends));
 
             life.carry = carry;
             life.at = placeAt(life, (std::min)({clock, life.ends, seen}));
@@ -3047,12 +3060,12 @@ namespace MatchLedger::Ui::Detail {
             const ChampionAssets::Look petLook{pet.bot, pet.skin, 0, {}};
             const auto model = look && look->champion ? ChampionAssets::Read(petLook).model : nullptr;
             // Destroyed, a pet with a clip for that plays it once where it stood and is gone, as Barik's turret folds up and
-            // Luna dissolves; any other is gone at once.
+            // Luna dissolves; any other is gone at once, as an illusion that shatters.
             float diedAt = pet.at;
             int dying = -1;
             if (pet.flags & PieceDead) {
                 constexpr int MostFramesBack = 16;
-                if (model) dying = model->moves.tree.destroyed >= 0 ? model->moves.tree.destroyed : model->moves.stance.death;
+                if (model) dying = model->moves.tree.destroyed >= 0 || pet.kind == static_cast<std::uint8_t>(PieceKind::IllusionPawn) ? model->moves.tree.destroyed : model->moves.stance.death;
                 if (dying < 0) continue;
                 // A dead one out of sight for a while is recorded again later, and hasn't died a second time.
                 bool sawAlive = false;

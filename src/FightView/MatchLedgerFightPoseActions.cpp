@@ -1090,13 +1090,15 @@ namespace MatchLedger::FightPose {
             }
 
             // Whether the pawn is in its secondary stance (Imani's fire) from a moment on. The recording doesn't have it, but
-            // the device at `change` always goes to the other stance, and a shot tells which one it was made in: the weapon and
-            // the alternate fire are of the first, the support devices of the second.
-            bool SecondStanceFrom(const Doings& doings, std::uint8_t change, float moment) {
+            // the ability that changes it always goes to the other stance, and a shot tells which one it was made in: the weapon
+            // and the alternate fire are of the first, the support devices of the second. With no shot near, only her changes
+            // count, as she comes into a match in the first.
+            bool SecondStanceFrom(const Doings& doings, int ability, float moment) {
                 constexpr float Within = 60;
                 constexpr std::uint8_t AltFireSlot = 16, SecondSupportSlot = 12;
+                const std::uint8_t change = EquipOf(ability);
                 const auto tells = [&](const FlashRecord& record) -> std::optional<bool> {
-                    if (!IsFire(record)) return std::nullopt;
+                    if (!IsFire(record) || LetGoByStart(record, doings.flash)) return std::nullopt;
                     const bool second = record.slot == ChampionMoves::SupportEquipSlot || record.slot == SecondSupportSlot;
                     if (!second && record.slot != WeaponSlot && record.slot != AltFireSlot) return std::nullopt;
                     // Her dragon breathes from the weapon's slot in either.
@@ -1114,7 +1116,9 @@ namespace MatchLedger::FightPose {
                 };
 
                 if (const auto next = stanceBy(Window(doings.flash, moment + SameMoment, moment + Within))) return *next;
-                return stanceBy(std::views::reverse(Window(doings.flash, moment - Within, moment + SameMoment))).value_or(false);
+                if (const auto before = stanceBy(std::views::reverse(Window(doings.flash, moment - Within, moment + SameMoment)))) return *before;
+                const auto changes = Window(doings.abilities[static_cast<std::size_t>(ability)], -FLT_MAX, moment + SameMoment);
+                return std::ranges::count(changes, static_cast<std::uint8_t>(EventCode::Start), &AbilityRecord::code) % 2 != 0;
             }
 
             // The clip is that of the stance the player's own game has them in, so from the press on it is the way into the one
@@ -1122,7 +1126,7 @@ namespace MatchLedger::FightPose {
             // the new one from its beginning (TgAnimNodeBlendBySimpleStance.ChangeStance).
             void MoveOnByStance(AbilityPlay& play, const Doings& doings, float clock, int ability) {
                 const float told = play.use.start + doings.lead;
-                const bool second = SecondStanceFrom(doings, EquipOf(ability), play.use.start);
+                const bool second = SecondStanceFrom(doings, ability, play.use.start);
                 if (second == (clock >= told)) play.chain.start = play.chain.secondStance;
                 if (clock >= told) play.use = {told, (std::max)(told, play.use.end)};
             }
@@ -1617,7 +1621,7 @@ namespace MatchLedger::FightPose {
 
     bool InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock) {
         const auto swap = std::find_if(chains.begin(), chains.end(), [](const ChampionMoves::AbilityClips& chain) { return chain.secondStance >= 0; });
-        return swap != chains.end() && HasEvents(doings) && SecondStanceFrom(doings, EquipOf(static_cast<int>(swap - chains.begin())), clock);
+        return swap != chains.end() && HasEvents(doings) && SecondStanceFrom(doings, static_cast<int>(swap - chains.begin()), clock);
     }
 
     std::optional<Dance> EmoteAt(const Doings& doings, float clock) {

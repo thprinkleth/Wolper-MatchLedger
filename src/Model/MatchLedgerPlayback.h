@@ -519,6 +519,20 @@ namespace MatchLedger::Playback {
     // From this phase on (EGameTimerState) the main timer runs down over the match; before it, until the match starts.
     constexpr std::uint8_t MatchRuns = 3;
 
+    // The game sets its timers to nothing as a match ends and takes its HUD away. A replay's stays, with the times they had.
+    inline ObjectiveRecord WithTimersHeld(std::span<const ObjectiveRecord> stream, const ObjectiveRecord& now) {
+        const auto over = [](const ObjectiveRecord& record) { return record.phase > MatchRuns && record.clockEndsAt <= 0 && record.clockLeft <= 0; };
+        const ObjectiveRecord* ended = &now;
+        while (ended != stream.data() && over(*ended) && over(ended[-1]))
+            --ended;
+        ObjectiveRecord held = now;
+        if (!over(now) || ended == stream.data()) return held;
+        const ObjectiveRecord& last = ended[-1];
+        held.clockLeft = MainTimerLeft(last, ended->at);
+        if (now.secondEndsAt <= 0 && now.secondLeft <= 0) held.secondLeft = SecondTimerLeft(last, ended->at);
+        return held;
+    }
+
     // The seconds counted over the middle while a round is set up (UIHudScore's Activation), 0 for none. The count ends as
     // the round's gates open.
     inline int SetupSecondsAt(std::span<const ObjectiveRecord> stream, float clock) {

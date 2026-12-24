@@ -17,15 +17,13 @@ namespace MatchLedger::FightPose::Detail {
         bool AtOnce(float one, float other) {
             return std::abs(one - other) < SameMoment;
         }
-
-        // Whether another device's start let go of a shot already held: Imani's change of stance throws the fireball in her
-        // hand before it begins itself (TgDevice_ImaniSwap.StartFiringLogic), though the server's word of the shot comes last.
-        bool LetGoByStart(const FlashRecord& shot, std::span<const FlashRecord> ring) {
-            for (const FlashRecord& before : std::views::reverse(Window(ring, shot.at - SameMoment, shot.at + SameMoment)))
-                if (&before < &shot && before.player == shot.player && Is(before, EventCode::Start)) return before.slot != shot.slot;
-            return false;
-        }
     } // namespace
+
+    bool LetGoByStart(const FlashRecord& shot, std::span<const FlashRecord> ring) {
+        for (const FlashRecord& before : std::views::reverse(Window(ring, shot.at - SameMoment, shot.at + SameMoment)))
+            if (&before < &shot && before.player == shot.player && Is(before, EventCode::Start)) return before.slot != shot.slot;
+        return false;
+    }
 
     SlotNode::SlotNode(const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, bool shoots, bool reloads, const Doings& doings) : tree_(tree), doings_(doings) {
         const auto hold = [this](int child, const SlotPlay& play, std::uint8_t equip) {

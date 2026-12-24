@@ -115,12 +115,17 @@ namespace MatchLedger::Ui::Detail {
             from = before;
         float left = 0;
         float speedBefore = 0;
-        for (const auto* to = After(pieces, *from); to && from->at <= clock; from = to, to = After(pieces, *to)) {
-            const float span = to->at - from->at;
-            const float way = Apart(PlaceOf(*from), PlaceOf(*to));
-            const float speed = span <= LongestStep ? way / span : 0;
+        const auto speedOf = [](const PieceRecord& start, const PieceRecord* end) {
+            const float span = end ? end->at - start.at : 0;
+            return span > 0 && span <= LongestStep ? Apart(PlaceOf(start), PlaceOf(*end)) / span : 0;
+        };
+        const PieceRecord* next = nullptr;
+        for (const auto* to = After(pieces, *from); to && from->at <= clock; from = to, to = next) {
+            next = After(pieces, *to);
+            const float speed = speedOf(*from, to);
             // The last step of a way is over before its frame, as slow as it looks beside the one before.
-            const float over = speed >= RunsFaster && speedBefore > speed ? from->at + way / speedBefore : to->at;
+            const bool last = speed >= RunsFaster && speedOf(*to, next) < RunsFaster;
+            const float over = last && speedBefore > speed ? from->at + (to->at - from->at) * speed / speedBefore : to->at;
             if (speed >= RunsFaster) {
                 if (speedBefore < RunsFaster) left = from->at;
                 moment.arrives = over;

@@ -944,10 +944,15 @@ namespace MatchLedger::GameReads {
                 model.SetPieces(std::span<const PieceRecord>(pieces.data(), count));
             }
         } else {
-            for (const auto& entry : roster.entries) {
+            // Taking turns, as at a low frame rate there are more reads due than polls left for them.
+            const std::size_t count = roster.entries.size();
+            for (std::size_t tried = 0; tried < count; ++tried) {
+                const std::size_t turn = (slowInfoTurn_ + tried) % count;
+                const auto& entry = roster.entries[turn];
                 if (!model.SlowInfoReadDue(entry.id)) continue;
                 SlowInfoReading reading{};
                 if (ReadSlowInfo(entry.info, reading)) model.SetSlowInfo(entry.id, reading);
+                slowInfoTurn_ = turn + 1;
                 break;
             }
         }

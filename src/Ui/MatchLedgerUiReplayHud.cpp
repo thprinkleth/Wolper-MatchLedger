@@ -2324,7 +2324,7 @@ namespace MatchLedger::Ui::Detail {
                     const float from = attacks == ours ? -138.0f : 67.0f;
                     ClipText(clip, from, from + 76, 28.5f, 18, HudAlign::Center, way > 0 ? std::to_string(static_cast<int>(Playback::TrackShare(way) * 100)) + "%" : "-", IM_COL32(238, 238, 238, 0xff));
                 }
-                if (bar.pushShown > 0) PushClip(stage, bar, 100, clock, false);
+                if (bar.pushShown > 0 && !bar.setupSeconds) PushClip(stage, bar, 100, clock, false);
                 return;
             }
 

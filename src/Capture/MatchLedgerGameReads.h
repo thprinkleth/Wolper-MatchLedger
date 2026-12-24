@@ -368,6 +368,7 @@ namespace MatchLedger::GameReads {
         std::array<KnownObject, 4> capturePoints_{};
         KnownObject controller_{};
         int lastProjectile_ = NoProjectileYet;
+        std::size_t slowInfoTurn_ = 0; // Whose slow read comes next, by place in the roster.
     };
 
 } // namespace MatchLedger::GameReads

@@ -1918,8 +1918,13 @@ namespace MatchLedger::Ui::Detail {
             return std::nullopt;
         }
 
+        struct ServerShots {
+            std::span<const ServerShot> all;
+            float until = FLT_MAX; // From here on they aren't found yet.
+        };
+
         // All of them so far, found once for a recording. Presentation thread.
-        std::span<const ServerShot> ServerShotsOf(const Snapshot& s) {
+        ServerShots ServerShotsOf(const Snapshot& s) {
             // The shots about a spawn are read first.
             constexpr float ReadAfter = 0.5f;
             struct Known {
@@ -1946,7 +1951,7 @@ namespace MatchLedger::Ui::Detail {
                 }
                 if (!waits) known.looked = i + 1;
             }
-            return known.shots;
+            return {known.shots, known.looked < ring.size() ? ring[known.looked].at : FLT_MAX};
         }
 
         std::shared_ptr<const ChampionAssets::ShotStyle> StyleOf(const ServerShot& shot, const Player& owner) {
@@ -2167,7 +2172,7 @@ namespace MatchLedger::Ui::Detail {
                 }
             }
 
-            for (const ServerShot& shot : Window(ServerShotsOf(s), static_cast<float>((std::max)(from, clock - ShotFlight::LongestFlight - EffectTailSeconds)), static_cast<float>((std::min)(to, clock)))) {
+            for (const ServerShot& shot : Window(ServerShotsOf(s).all, static_cast<float>((std::max)(from, clock - ShotFlight::LongestFlight - EffectTailSeconds)), static_cast<float>((std::min)(to, clock)))) {
                 const Player* owner = PlayerById(s, ids[shot.owner]);
                 if (!owner || HiddenWhileFightRuns(s, fight, *owner)) continue;
                 const auto style = StyleOf(shot, *owner);
@@ -2352,7 +2357,9 @@ namespace MatchLedger::Ui::Detail {
                 finder.Flying(shot, index, *style);
             }
         }
-        for (const ServerShot& shot : Window(ServerShotsOf(s), static_cast<float>(from), static_cast<float>(to)))
+        const ServerShots spawned = ServerShotsOf(s);
+        if (spawned.until < to) finder.found.known = false;
+        for (const ServerShot& shot : Window(spawned.all, static_cast<float>(from), static_cast<float>(to)))
             if (shot.owner == slot && shot.at >= from && shot.at < to) finder.Spawned(shot);
         return std::move(finder.found);
     }
@@ -3207,7 +3214,7 @@ namespace MatchLedger::Ui::Detail {
         // An ability's shot shows for a few seconds at most, as Evie's ice storm, too short to wait for an idle tool to read it.
         if (models) {
             ChampionAssets::RequestAbilityShotStyles(state.abilityShots, InTurn);
-            for (const auto spawned = ServerShotsOf(s); state.serverShots < spawned.size(); ++state.serverShots) {
+            for (const auto spawned = ServerShotsOf(s).all; state.serverShots < spawned.size(); ++state.serverShots) {
                 const ServerShot& shot = spawned[state.serverShots];
                 if (const Player* owner = PlayerById(s, ids[shot.owner])) StyleOf(shot, *owner);
             }

@@ -126,6 +126,10 @@ namespace MatchLedger::FightPose::Detail {
     // Records of one moment in different streams, whose times can differ by a rounding.
     inline constexpr float SameMoment = 0.005f;
 
+    // Whether another device's start let go of a shot already held: Imani's change of stance throws the fireball in her hand
+    // before it begins itself (TgDevice_ImaniSwap.StartFiringLogic), though the server's word of the shot comes last.
+    bool LetGoByStart(const FlashRecord& shot, std::span<const FlashRecord> ring);
+
     // How fast the clips of a slot's play go: each in this many seconds, or 0 for at their own rates (TreePlays::rates).
     struct Pace {
         float seconds = 0;
