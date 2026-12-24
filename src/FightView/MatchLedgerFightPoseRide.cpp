@@ -82,7 +82,8 @@ namespace MatchLedger::FightPose {
         }
 
         // How a mount's tree or its rider's has gone between its standing and its running loop by a moment. A loop plays at
-        // its own pace and only while it is in the tree, so its time is how long that has been.
+        // its own pace and from its start each time it comes into the tree (bAutoPlay), as after a jump, so its time is how
+        // long it has been there.
         struct RidePace {
             float running = 0; // As Running::share.
             float idleTime = 0;
@@ -124,8 +125,13 @@ namespace MatchLedger::FightPose {
                     lands -= landing;
                     shown -= landing;
                     shownFrom += landing;
-                    if (shown > 0) fades = takesOff;
+                    if (shown > 0) {
+                        if (fades <= 0) pace.idleTime = pace.runTime = 0;
+                        fades = takesOff;
+                    }
                 }
+                if (going && pace.running <= 0) pace.runTime = 0;
+                if (!going && pace.running >= 1) pace.idleTime = 0;
 
                 const float changes = (std::min)(shown, going ? (1 - pace.running) * gait.toRun : pace.running * gait.toStand);
                 const float stood = going ? changes : shown;
@@ -345,7 +351,7 @@ namespace MatchLedger::FightPose {
             const float until = from + seconds;
             if (clip < 0 || until < clock - Shows) return;
             const auto last = std::find_if(plays.rbegin(), plays.rend(), [clip](const ClipPlay& play) { return play.clip == clip; });
-            if (last != plays.rend() && from - last->ends < Gap) {
+            if (last != plays.rend() && played > 0 && from - last->ends < Gap) {
                 last->ends = last->lasts = until;
                 return;
             }
