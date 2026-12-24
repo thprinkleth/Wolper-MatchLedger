@@ -301,6 +301,9 @@ namespace MatchLedger::ChampionAssets {
         std::string tracer, muzzle, loop;
     };
 
+    // The muzzle of every weapon as the game's scripts ask for it (TgWeaponMeshActor.GetFiringSocketTransform).
+    inline const std::string FiringSocket = "wso_emit_01";
+
     // A further row of a group the game turns on whole, on another socket of the held model than the role's own: Raum's second
     // barrel, Grohk's range ring around his beam. Only muzzle and loop rows.
     struct SocketRow {

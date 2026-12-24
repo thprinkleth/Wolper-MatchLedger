@@ -629,7 +629,6 @@ namespace MatchLedger::ChampionAssets::Detail {
         const bool restoreSoul = formName.ends_with("tgdeviceform_restoresoul");
         const bool holdsTarget = restoreSoul || formName.ends_with("tgdeviceform_silencebeam") || formName.ends_with("tgdeviceform_recharge");
         const bool lightningStaff = formName.ends_with("tgdeviceform_grohkinhand");
-        constexpr std::string_view FiringSocket = "wso_emit_01";
         // The speed of the projectile a flying tracer rides (TgProj_Tracer's own), read the first time one is met.
         std::optional<float> tracerProjectileSpeed;
         const auto tracerSpeed = [&] {

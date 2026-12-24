@@ -749,6 +749,15 @@ namespace MatchLedger::Ui::Detail {
 
         constexpr std::array<float, 3> GuessedStart{30, 12, -14};
 
+        // Whether what a shot hit lies past its weapon's muzzle. The game shows neither tracer nor hit of one that doesn't, as at
+        // a wall right before the shooter (TgDeviceForm.PlayImpactEffects).
+        template<class SocketAt>
+        bool PastMuzzle(const ShotAim& aim, const Position& end, const SocketAt& socketAt) {
+            constexpr double LongestWeapon = 250; // From the eyes to its muzzle.
+            const auto ahead = [&](const Position& from) { return (end.x - from.x) * aim.along.x + (end.y - from.y) * aim.along.y + (end.z - from.z) * aim.along.z; };
+            return ahead(aim.eyes) > LongestWeapon || ahead(socketAt(ChampionAssets::FiringSocket).value_or(FromEyes(aim, GuessedStart))) > 0;
+        }
+
         // One projectile of a fanned burst: the shot's aim turned about the vertical through the eyes, as
         // TgDevice_Kunai.GetAdjustedAim turns each of its burst before the projectile is aimed from where it spawns.
         ShotAim BurstAim(const ShotAim& aim, int each, const ShotFlight::Burst& burst) {
@@ -1887,16 +1896,19 @@ namespace MatchLedger::Ui::Detail {
                         // turns by the shot's place in the recording.
                         const auto& turn = style.turnSockets;
                         const std::size_t starts = turn.empty() || !style.bothAtOnce ? 1 : turn.size();
-                        for (std::size_t each = 0; each < starts && (muzzleShows || RoleShows(effects, Effects::Role::Tracer, age)); ++each) {
+                        const bool hitShows = PastMuzzle(*aim, aim->end, [&](const std::string& socket) { return socketAt(socket, firedAt, true); });
+                        const bool tracerShows = hitShows && RoleShows(effects, Effects::Role::Tracer, age);
+                        for (std::size_t each = 0; each < starts && (muzzleShows || tracerShows); ++each) {
                             const std::string& tracerSocket = turn.empty() ? sockets.tracer : turn[(index + each) % turn.size()];
                             const Position guessed = FromEyes(*aim, GuessedStart);
                             placed.seed ^= static_cast<std::uint32_t>(each) * 0x9e3779b9u;
-                            if (RoleShows(effects, Effects::Role::Tracer, age)) PlaceTracer(effects, placed, socketAt(tracerSocket, firedAt, true).value_or(guessed), aim->end, tracerSpeed, result.effects);
+                            if (tracerShows) PlaceTracer(effects, placed, socketAt(tracerSocket, firedAt, true).value_or(guessed), aim->end, tracerSpeed, result.effects);
                             if (muzzleShows) {
                                 placed.forward = along;
                                 PlaceMuzzle(*effects, style, own, hands, index + each, placed, guessed, socketNow, result);
                             }
                         }
+                        if (!hitShows) continue;
                         // As the game's PlayInstantHitImpactEffects: a player hit shows the weapon's hit effect alone, which
                         // pawns never swap.
                         placed.at = EffectVector(aim->end);
@@ -2066,16 +2078,18 @@ namespace MatchLedger::Ui::Detail {
                 const auto aim = AimOfShot(track, player, shot, false, lead);
                 if (!aim) return;
 
+                // By the weapon others see, for the shooter too, as hands are read only for whoever is watched.
+                const auto pastMuzzle = [&](const Position& end) { return PastMuzzle(*aim, end, [&](const std::string& socket) { return BodySocketAt(s, player, track, socket, shot.at - lead, true); }); };
                 const std::uint32_t seed = static_cast<std::uint32_t>(shooter) << 24 ^ static_cast<std::uint32_t>(index);
                 const auto volley = style.pellets > 1 ? VolleyAt(s, fight, tracks, shooter, shot, index, *aim, style) : nullptr;
                 if (!volley) {
-                    if (RanOut(*aim, style.ballistics.range) || InstantShotHit(*s.streams, shooter, shot, aim->end)) return;
+                    if (RanOut(*aim, style.ballistics.range) || InstantShotHit(*s.streams, shooter, shot, aim->end) || !pastMuzzle(aim->end)) return;
                     hit.seed = seed;
                     return Add(std::move(hit), SurfaceNear(aim->end, aim->along), aim->along, aim->eyes);
                 }
                 for (std::size_t each = 0; each < volley->pellets.size(); ++each) {
                     const PelletEnd& pellet = volley->pellets[each];
-                    if (pellet.role != Effects::Role::Impact) continue;
+                    if (pellet.role != Effects::Role::Impact || !pastMuzzle(pellet.end)) continue;
                     const Position toEnd{pellet.end.x - aim->eyes.x, pellet.end.y - aim->eyes.y, pellet.end.z - aim->eyes.z};
                     const double length = (std::max)(std::hypot(toEnd.x, toEnd.y, toEnd.z), 1e-6);
                     const Position way{toEnd.x / length, toEnd.y / length, toEnd.z / length};
