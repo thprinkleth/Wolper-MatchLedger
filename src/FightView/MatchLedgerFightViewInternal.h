@@ -705,6 +705,7 @@ namespace MatchLedger::FightView::Detail {
         std::vector<ComPtr<IUnknown>> retiring_;
         // A piece of each map may be on the GPU, whichever one shows.
         bool plainStarted_ = false, lookStarted_ = false, lookReady_ = false, showingLook_ = false;
+        bool lookLit_ = false; // look_'s meshes without baked light have what light_ says.
         // The look's load isn't following the plain map's, so it has the tool to start.
         bool plainFailed_ = false, barRunning_ = false, barWantsLook_ = false;
         float plainSecondsDone_ = 0, lookSecondsDone_ = 0, barAt_ = 0;

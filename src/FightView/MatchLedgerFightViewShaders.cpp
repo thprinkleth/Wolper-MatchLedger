@@ -126,10 +126,7 @@ float3 Encoded(float3 light) {
 }
 // The light from everywhere but the one direction, on a surface facing along a normal in the map's axes.
 float3 Surrounding(float3 normal) {
-    const float3 n = normal.xzy;
-    const float4 first = float4(-1.023328 * n.y, 1.023328 * n.z, -1.023328 * n.x, 0.858085 * n.x * n.y);
-    const float4 second = float4(-0.858085 * n.y * n.z, 0.247708 * (3 * n.z * n.z - 1), -0.858085 * n.x * n.z, 0.429043 * (n.x * n.x - n.y * n.y));
-    return max(0, harmonics[0].rgb * 0.886228 + float3(dot(harmonics[1], first) + dot(harmonics[2], second), dot(harmonics[3], first) + dot(harmonics[4], second), dot(harmonics[5], first) + dot(harmonics[6], second)));
+    return Surrounding(harmonics, normal.xzy);
 }
 // The game's t_ramp image, a grey ramp, in linear light.
 float Ramp(float u) {
@@ -582,9 +579,10 @@ float4 OverlayPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
         CompiledShaders CompileShaders() {
             static constexpr const char* Entries[ShaderCount] = {"MapVS",     "ActorVS",   "SkinVS",    "SkinMarkVS", "RingVS",       "SightVS", "PropVS",  "ShadowCastVS", "ShadowBoxVS", "ScreenVS",      "MapPS",           "CutoutPS",     "GreyPS",         "ActorPS",      "PropImagePS",    "PropFlatPS",       "PieceTintPS", "LitPS",      "LitCutoutPS", "ShadowPS",
                                                                  "OutlinePS", "StealthPS", "OverlayPS", "TonePS",     "DesaturatePS", "CopyPS",  "GradePS", "DarknessPS",   "ShadowMsPS",  "OutlineGlowPS", "OutlineGlowMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS",    "ModelsMsPS", "DarknessMsPS"};
+            const std::string source = std::string(MapLight::SurroundingHlsl) + ShaderSource;
             CompiledShaders compiled;
             for (int id = 0; id < ShaderCount && SUCCEEDED(compiled.result); ++id)
-                compiled.result = D3DCompile(ShaderSource, sizeof(ShaderSource) - 1, nullptr, nullptr, nullptr, Entries[id], id < MapPs ? "vs_4_0" : id >= ShadowMsPs ? "ps_5_0" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &compiled.code[static_cast<std::size_t>(id)], nullptr);
+                compiled.result = D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, Entries[id], id < MapPs ? "vs_4_0" : id >= ShadowMsPs ? "ps_5_0" : "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &compiled.code[static_cast<std::size_t>(id)], nullptr);
             return compiled;
         }
 

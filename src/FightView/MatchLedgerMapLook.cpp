@@ -115,7 +115,8 @@ namespace MatchLedger::MapLook {
 
         struct PendingMaterial {
             const ResolvedMaterial* resolved = nullptr;
-            LightPolicy policy = LightPolicy::None;
+            Light light = Light::None;
+            bool simpleLightMap = false;
             const Shaders::PixelShader* shader = nullptr;
             std::uint32_t buffer0Registers = 0;
             std::vector<std::array<float, 4>> constants;
@@ -738,14 +739,18 @@ namespace MatchLedger::MapLook {
                 const LoadedMesh* loaded = placed.mesh;
                 const Placement& placement = placed.placement;
                 std::optional<Objects::Component> component;
+                auto data = level.package.ExportData(placed.componentIndex);
+                Light light = Light::Place;
+                if (data)
+                    Objects::ReadComponentProperties(level.package, level.package.exports[placed.componentIndex], *data, [&light](const Objects::Property& property) {
+                        if (property.name == "bacceptslights" && !property.flag) light = Light::None;
+                    });
                 if (!loaded->skeletal) {
-                    auto data = level.package.ExportData(placed.componentIndex);
                     if (data) component = Objects::ReadComponent(level.package, level.package.exports[placed.componentIndex], std::move(*data));
                     if (!component) ++placementsWithoutLight_;
                 }
 
                 const Objects::Mesh& mesh = *loaded->mesh;
-                Light light = Light::None;
                 if (component) {
                     if (component->light == Objects::LightKind::Texture && component->pages[0] != 0 && component->pages[1] != 0) light = Light::Texture;
                     if (component->light == Objects::LightKind::Vertex && component->sampleCount == mesh.vertices && component->samples.size() >= std::size_t{mesh.vertices} * 8) light = Light::Vertex;
@@ -754,7 +759,6 @@ namespace MatchLedger::MapLook {
                 BakeVertices(scene_->vertices, mesh, placement, component ? &*component : nullptr, light);
 
                 const Json materials = part.value("materials", Json::array());
-                const LightPolicy policy = light == Light::Texture ? LightPolicy::Texture : light == Light::Vertex ? LightPolicy::Vertex : LightPolicy::None;
                 for (std::size_t s = 0; s < mesh.sections.size(); ++s) {
                     const Objects::MeshSection& section = mesh.sections[s];
                     if (section.triangles == 0) continue;
@@ -780,7 +784,7 @@ namespace MatchLedger::MapLook {
                     pending.draw.mover = placed.mover;
                     pending.bounds = placed.bounds;
                     pending.recolour = placed.recolour;
-                    pending.pending = PendingFor(resolved, policy);
+                    pending.pending = PendingFor(resolved, light);
                     if (light == Light::Texture) SetLightPages(pending, level, *component);
                     pendingDraws_.push_back(pending);
                     indicesPlaced_ += pending.draw.indexCount;
@@ -789,7 +793,7 @@ namespace MatchLedger::MapLook {
 
             void SetLightPages(PendingDraw& pending, LevelPackage& level, const Objects::Component& component) {
                 // The two directional pages; a simple light map only has the third.
-                const bool simple = pendingMaterials_[static_cast<std::size_t>(pending.pending)].policy == LightPolicy::SimpleTexture;
+                const bool simple = pendingMaterials_[static_cast<std::size_t>(pending.pending)].simpleLightMap;
                 const std::size_t first = simple && component.pages[2] != 0 ? 2 : 0;
                 pending.pages[0] = TextureAt(level, component.pages[first]);
                 pending.scales[0] = component.scales[first];
@@ -879,23 +883,25 @@ namespace MatchLedger::MapLook {
                 return &result;
             }
 
-            int PendingFor(const ResolvedMaterial* resolved, LightPolicy policy) {
-                const auto key = std::make_pair(resolved, policy);
+            int PendingFor(const ResolvedMaterial* resolved, Light light) {
+                const auto key = std::make_pair(resolved, light);
                 if (const auto known = pendingIndex_.find(key); known != pendingIndex_.end()) return known->second;
+                // The shader for vertex light takes a colour and how it changes with the direction, which says a place's light as well.
+                const LightPolicy policy = light == Light::Texture ? LightPolicy::Texture : light == Light::None ? LightPolicy::None : LightPolicy::Vertex;
                 PendingMaterial pending;
                 pending.resolved = resolved;
-                pending.policy = policy;
+                pending.light = light;
                 if (resolved && resolved->shaders && resolved->shaders->table) {
                     const auto& shaders = resolved->shaders->shaders;
                     if (shaders[static_cast<std::size_t>(policy)]) {
                         pending.shader = &*shaders[static_cast<std::size_t>(policy)];
                     } else if (policy == LightPolicy::Texture && shaders[static_cast<std::size_t>(LightPolicy::SimpleTexture)]) {
                         pending.shader = &*shaders[static_cast<std::size_t>(LightPolicy::SimpleTexture)];
-                        pending.policy = LightPolicy::SimpleTexture;
+                        pending.simpleLightMap = true;
                     } else if (shaders[static_cast<std::size_t>(LightPolicy::None)]) {
                         // Unlit materials only have this one, whatever the placement stored.
                         pending.shader = &*shaders[static_cast<std::size_t>(LightPolicy::None)];
-                        pending.policy = LightPolicy::None;
+                        pending.light = Light::None;
                     }
                 }
                 const int index = static_cast<int>(pendingMaterials_.size());
@@ -959,7 +965,7 @@ namespace MatchLedger::MapLook {
                     if (cancelled_()) return;
                     PendingMaterial& pending = pendingMaterials_[p];
                     Material& material = scene_->materials[p];
-                    material.light = pending.policy == LightPolicy::Vertex ? Light::Vertex : pending.policy == LightPolicy::None ? Light::None : Light::Texture;
+                    material.light = pending.light;
                     if (pending.resolved) {
                         material.name = pending.resolved->name;
                         material.blend = pending.resolved->blend;
@@ -1240,7 +1246,7 @@ namespace MatchLedger::MapLook {
             std::map<ObjectRef, std::vector<std::array<float, 9>>> shapes_;
             std::map<ObjectRef, ResolvedMaterial> resolved_;
             std::map<ObjectRef, int> textureIndex_, cubeIndex_;
-            std::map<std::pair<const ResolvedMaterial*, LightPolicy>, int> pendingIndex_;
+            std::map<std::pair<const ResolvedMaterial*, Light>, int> pendingIndex_;
             std::vector<PlacedPart> placedParts_;
             std::vector<std::array<float, 3>> capturePoints_;
             std::vector<PendingMaterial> pendingMaterials_;

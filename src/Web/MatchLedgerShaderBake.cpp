@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
     MapLook::Detail::Effects();
     for (const GameShaders::ShaderInput& input : EveryInput()) {
         const std::vector<GameShaders::ShaderInput> one{input};
-        for (const MapLook::Light light : {MapLook::Light::None, MapLook::Light::Vertex, MapLook::Light::Texture})
+        for (const MapLook::Light light : {MapLook::Light::None, MapLook::Light::Vertex, MapLook::Light::Texture, MapLook::Light::Place})
             MapLook::Detail::CompileVertexShader(one, light);
         for (const bool mesh : {false, true})
             EffectLook::VertexShaderFor(one, mesh);

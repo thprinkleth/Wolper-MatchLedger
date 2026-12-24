@@ -474,6 +474,7 @@ namespace MatchLedger::FightView {
             lightWorld_ = light_ && !light_->WantsShadows() ? std::move(world) : nullptr;
             sunsSeen_.clear();
             litPlaces_.clear();
+            lookLit_ = false;
             dirty_ = true;
         }
 
@@ -533,6 +534,7 @@ namespace MatchLedger::FightView {
                 lookSecondsDone_ = TotalSeconds(LookStages) + LookUploadSeconds + LookWarmSeconds * look_->WarmShare();
                 if (!warmed) return;
                 lookReady_ = true;
+                lookLit_ = false;
                 ShotFlight::UseMap(map, read.scene);
                 MapEffects::UseMap(map, read.scene->emitters);
                 if (appliedQuality_.dynamicDecals) decals_.UseMap(read.scene);
@@ -1516,6 +1518,11 @@ namespace MatchLedger::FightView {
         }
 
         void Renderer::DrawLook(const Camera& camera, std::span<const Effects::Placement> effects, float aspect, int width, int height) {
+            if (!lookLit_) {
+                lookLit_ = true;
+                look_->LightPlaces([this](const std::array<float, 3>& at) { return LightAt({at[0], at[1], at[2]}, MapLight::Receiver::Placed); });
+            }
+
             const EyeFrame frame = FrameOf(camera, LookFarPlane);
             const auto toArray = [](Float3 v) { return std::array<float, 3>{v.x, v.y, v.z}; };
             const auto scaled = [](Float3 v, float by) { return Float3{v.x * by, v.y * by, v.z * by}; };

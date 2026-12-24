@@ -36,7 +36,8 @@ namespace MatchLedger::MapLook {
     enum class Light : std::uint8_t {
         None,
         Vertex,
-        Texture
+        Texture,
+        Place // Nothing is baked into it, so the game works its light out where it stands, as for gates and what else moves.
     };
 
     enum class Blend : std::uint8_t {
@@ -73,6 +74,8 @@ namespace MatchLedger::MapLook {
     //     float4 oppositeColor;           // With the least share of the scene in w.
     //     float4 lightColor;
     //     float4 lightDirection;
+    // Light::Place also takes what MapLight says of the place in constant buffer 2:
+    //     float4 placeToLight, placeColor, placeHarmonics[7];
     // The axis swap mirrors the world, so a game's front face comes out counter-clockwise.
     struct VertexShader {
         Light light = Light::None;

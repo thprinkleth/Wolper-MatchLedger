@@ -29,6 +29,15 @@ namespace MatchLedger::MapLight {
         bool operator==(const Light&) const = default;
     };
 
+    // For a shader: what the harmonics light a surface with that faces along a normal in the game's axes.
+    inline constexpr char SurroundingHlsl[] = R"(
+float3 Surrounding(float4 harmonics[7], float3 n) {
+    const float4 first = float4(-1.023328 * n.y, 1.023328 * n.z, -1.023328 * n.x, 0.858085 * n.x * n.y);
+    const float4 second = float4(-0.858085 * n.y * n.z, 0.247708 * (3 * n.z * n.z - 1), -0.858085 * n.x * n.z, 0.429043 * (n.x * n.x - n.y * n.y));
+    return max(0, harmonics[0].rgb * 0.886228 + float3(dot(harmonics[1], first) + dot(harmonics[2], second), dot(harmonics[3], first) + dot(harmonics[4], second), dot(harmonics[5], first) + dot(harmonics[6], second)));
+}
+)";
+
     // The same everywhere, for a map whose light can't be read or hasn't been yet.
     Light Plain();
 

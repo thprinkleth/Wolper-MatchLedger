@@ -45,6 +45,12 @@ namespace MatchLedger::MapLookGpu {
             float tableShare[4];
         };
 
+        struct PlaceConstants {
+            float toLight[4]{};
+            float color[4]{};
+            std::array<std::array<float, 4>, 7> harmonics{};
+        };
+
         bool IsBlockFormat(UINT format) {
             return (format >= DXGI_FORMAT_BC1_TYPELESS && format <= DXGI_FORMAT_BC5_SNORM) || (format >= DXGI_FORMAT_BC6H_TYPELESS && format <= DXGI_FORMAT_BC7_UNORM_SRGB);
         }
@@ -470,6 +476,7 @@ namespace MatchLedger::MapLookGpu {
             item.center = {draw.center[0] * 0.01f, draw.center[2] * 0.01f, draw.center[1] * 0.01f};
             item.radius = draw.radius * 0.01f;
             if (draw.mover >= 0 && static_cast<std::size_t>(draw.mover) < movers_.size() && movers_[static_cast<std::size_t>(draw.mover)].buffer) item.mover = draw.mover;
+            if (material.light == MapLook::Light::Place) item.place = D3D11Util::CreateConstantBuffer(device_.Get(), sizeof(PlaceConstants));
             items_.push_back(item);
             indexCount_ += draw.indexCount;
             if (material.blend <= MapLook::Blend::Masked) firstBlended_ = items_.size();
@@ -562,6 +569,18 @@ namespace MatchLedger::MapLookGpu {
             const auto state = std::find_if(states.begin(), states.end(), [&mover](const MoverState& each) { return each.exportIndex == mover.which.exportIndex && each.level == mover.which.level; });
             mover.wanted = state != states.end() ? state->moved : Unmoved;
             mover.hidden = state != states.end() && state->hidden;
+        }
+    }
+
+    void Renderer::LightPlaces(const std::function<MapLight::Light(const std::array<float, 3>&)>& lightAt) {
+        for (const Item& item : items_) {
+            if (!item.place) continue;
+            const MapLight::Light light = lightAt({item.center[0] * 100, item.center[2] * 100, item.center[1] * 100});
+            PlaceConstants constants;
+            std::copy(light.toLight.begin(), light.toLight.end(), constants.toLight);
+            std::copy(light.color.begin(), light.color.end(), constants.color);
+            constants.harmonics = light.harmonics;
+            context_->UpdateSubresource(item.place.Get(), 0, nullptr, &constants, 0, 0);
         }
     }
 
@@ -697,6 +716,7 @@ namespace MatchLedger::MapLookGpu {
             bound.moved = moved;
             context_->VSSetConstantBuffers(1, 1, &moved);
         }
+        if (item.place) context_->VSSetConstantBuffers(2, 1, item.place.GetAddressOf());
         if (bound.rasterizer != item.rasterizer) {
             bound.rasterizer = item.rasterizer;
             context_->RSSetState(rasterizers_[static_cast<std::size_t>(item.rasterizer)].Get());

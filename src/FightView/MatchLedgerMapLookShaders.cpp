@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "FightView/MatchLedgerMapLight.h"
 
 namespace MatchLedger::MapLook {
     namespace {
@@ -33,6 +34,11 @@ cbuffer Moved : register(b1) {
 };
 float3 Moved(float3 p) { return float3(dot(movedX, float4(p, 1)), dot(movedY, float4(p, 1)), dot(movedZ, float4(p, 1))); }
 float3 Turned(float3 v) { return float3(dot(movedX.xyz, v), dot(movedY.xyz, v), dot(movedZ.xyz, v)); }
+// What the game's light environment has for a mesh with nothing baked into it.
+cbuffer Place : register(b2) {
+    float4 placeToLight, placeColor, placeHarmonics[7];
+};
+float3 PlaceLight(float3 normal) { return Surrounding(placeHarmonics, normal) + placeColor.rgb * saturate(dot(normal, placeToLight.xyz)); }
 // What a see-through surface shows of the fog in front of it, the same sum as the fog pass makes per sample.
 float4 VertexFog(float3 toPoint) {
     const float risen = abs(toPoint.z) > 0.01 ? toPoint.z : 0.01;
@@ -62,6 +68,16 @@ Out main(In input) {
 #if LIGHT == 1
     const float3 lightA = input.lightA.rgb * input.lightA.rgb * input.lightA.a * LIGHT_RANGE;
     const float3 lightB = input.lightB.rgb * input.lightB.rgb * input.lightB.a * LIGHT_RANGE;
+#elif LIGHT == 3
+    // The game's shader lights a bumped normal m with lightA times the sum of lightB[i] * dot(m, Side[i])^2, whose three sides
+    // lie around the surface's own normal. Their mean is one, so that a smooth surface gets the place's light, and what they
+    // differ by turns with m as the place's light does.
+    static const float3 Sides[3] = {float3(0, 0.816497, 0.57735), float3(-0.707107, -0.408248, 0.57735), float3(0.707107, -0.408248, 0.57735)};
+    const float3 lightA = PlaceLight(n), grey = float3(0.3, 0.59, 0.11);
+    float3 around;
+    for (int side = 0; side < 3; ++side)
+        around[side] = dot(PlaceLight(Sides[side].x * t + Sides[side].y * b + Sides[side].z * n), grey);
+    const float3 lightB = max(0, 1 + 0.866025 * (around - dot(around, 1.0 / 3)) / max(dot(lightA, grey), 0.0001));
 #endif
     Out output;
     ASSIGNS
@@ -97,8 +113,8 @@ Out main(In input) {
             }
             if (input.index == 0) return "float4(input.uv0, input.uv1.yx)";
             if (input.index == 1) return "float4(input.uv2, input.uv3.yx)";
-            if (light == Light::Vertex && input.index == 2) return "float4(lightA, 0)";
-            if (light == Light::Vertex && input.index == 3) return "float4(lightB, 0)";
+            if (light != Light::None && input.index == 2) return "float4(lightA, 0)";
+            if (light != Light::None && input.index == 3) return "float4(lightB, 0)";
             return "float4(0, 0, 0, 0)";
         }
 
@@ -216,8 +232,9 @@ float4 PlainPS(PlainOut input) : SV_Target {
             }
             const std::string lightNumber = std::to_string(static_cast<int>(light)), range = std::to_string(LightRange);
             const D3D_SHADER_MACRO macros[] = {{"LIGHT", lightNumber.c_str()}, {"LIGHT_RANGE", range.c_str()}, {"OUTPUTS", outputs.c_str()}, {"ASSIGNS", assigns.c_str()}, {nullptr, nullptr}};
+            const std::string source = std::string(MapLight::SurroundingHlsl) + VertexSource;
             Microsoft::WRL::ComPtr<ID3DBlob> code;
-            if (FAILED(D3DCompile(VertexSource, std::strlen(VertexSource), nullptr, macros, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, nullptr))) return std::nullopt;
+            if (FAILED(D3DCompile(source.data(), source.size(), nullptr, macros, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, nullptr))) return std::nullopt;
             const auto* bytes = static_cast<const std::uint8_t*>(code->GetBufferPointer());
             return std::vector<std::uint8_t>(bytes, bytes + code->GetBufferSize());
         }

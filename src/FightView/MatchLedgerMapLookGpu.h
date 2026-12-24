@@ -13,6 +13,7 @@
 #include <span>
 #include <utility>
 #include <vector>
+#include "FightView/MatchLedgerMapLight.h"
 #include "FightView/MatchLedgerMapLook.h"
 
 // Draws a MapLook scene with the game's own shaders, fog and tone, on the presentation thread.
@@ -76,6 +77,8 @@ namespace MatchLedger::MapLookGpu {
         void ShowTo(int viewersTeam);
         // Where the next Draw puts each mover given; any other stands where its level puts it.
         void ShowMovers(std::span<const MoverState> states);
+        // Lights what has nothing baked into it (Light::Place) by the light of its middle, in game units. Black until then.
+        void LightPlaces(const std::function<MapLight::Light(const std::array<float, 3>&)>& lightAt);
         // Moves everything sizeable out for the caller to let go of a little at a time. This can't draw after that.
         void HandOverObjects(std::vector<Microsoft::WRL::ComPtr<IUnknown>>& out);
 
@@ -129,8 +132,9 @@ namespace MatchLedger::MapLookGpu {
             int rasterizer = 0;
             std::array<float, 3> center{}; // Metres, in the view's axes.
             float radius = 0;
-            int live = -1;  // The constants' live block, written again as it changes.
-            int mover = -1; // In movers_.
+            int live = -1;                              // The constants' live block, written again as it changes.
+            int mover = -1;                             // In movers_.
+            Microsoft::WRL::ComPtr<ID3D11Buffer> place; // The light of its place, for Light::Place.
         };
 
         struct Mover {
