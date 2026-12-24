@@ -3097,7 +3097,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 slots.roll = ReadRoll(file, *found);
                 slots.turn = ReadTurnInPlace(file, *found, reader);
                 slots.calm.turn = ReadCalmTurn(file, *found, reader);
-                ReadBodyPlays(file, *found, slots);
+                ReadBodyPlays(file, *found, nodes, slots);
                 for (const int index : file.Inside(found->index, "tganimblendbyfire"))
                     for (const auto& child : reader.Children(index)) {
                         const auto* shot = child.name == "in-hand" && child.index >= 0 && slots.pawnFire.empty() ? file.At(child.index) : nullptr;

@@ -498,5 +498,5 @@ namespace MatchLedger::ChampionAssets::Detail {
     void AssignDeviceSlots(const Call& call, ChampionMoves::TreeSlots& slots);
 
     // ---- Defined in MatchLedgerChampionBodyParts.cpp ----
-    void ReadBodyPlays(PackageFile& file, const Found& tree, ChampionMoves::TreeSlots& slots);
+    void ReadBodyPlays(PackageFile& file, const Found& tree, std::span<const int> slotNodes, ChampionMoves::TreeSlots& slots);
 } // namespace MatchLedger::ChampionAssets::Detail

@@ -292,26 +292,10 @@ namespace MatchLedger::FightPose {
         playOf(plays, TreeSlot::Support) = ShownOf(clips, SupportUsed(clips, moves.support, moves.tree, doings, doingsClock), doingsClock);
         playOf(plays, TreeSlot::Retrieve) = DrawShown(clips, moves.tree, toggle, motion, doings, doingsClock);
         const SlotNode::Plays weaponPlays = moves.splits.empty() ? SlotNode::Plays{} : plays;
-        // The other slots' plays, by what the node `on` is made of, and then what it shows of them all.
         const auto settle = [&](const SlotNode& on, const auto& part, SlotNode::Plays& each) {
-            const auto abilityPlay = [&](int ability, float from) { return AbilityClipAt(clips, part.abilities[ability], part.tree, doings, points, doingsIndex, doingsClock, ability, from); };
-            for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability)
-                each[static_cast<std::size_t>(TreeSlot::Alt) + ability] = abilityPlay(ability, -FLT_MAX);
-            for (const auto& slot : part.deviceSlots)
-                if (slot.child > 0 && slot.child < SlotNode::Children) each[slot.child] = ShownOf(clips, DeviceSlotUsed(clips, slot, doings, points, doingsIndex, doingsClock), doingsClock);
-
-            // Of a use whose start was ignored, a later one may still get the node: Dredge's second broadside, where the
-            // first came while his harpoon's clip played.
-            auto order = on.Settle(each, doingsClock);
-            for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
-                ChainClip& play = each[static_cast<std::size_t>(TreeSlot::Alt) + ability];
-                if (play.clip >= 0 || play.left >= doingsClock) continue;
-                play = abilityPlay(ability, play.left);
-                if (play.clip >= 0) order = on.Settle(each, doingsClock);
-            }
-            return order;
+            AddAbilityPlays(each, clips, part.abilities, part.deviceSlots, part.tree, doings, points, doingsIndex, doingsClock);
+            return SettleAbilities(on, each, clips, part.abilities, part.tree, doings, points, doingsIndex, doingsClock);
         };
-
         const auto order = settle(node, moves, plays);
         // What a posture's own stance plays shows only in it, and under the clip into it: the first swing of Makoa's anchor
         // is over before he has raised it.

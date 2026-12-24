@@ -32,6 +32,19 @@ namespace MatchLedger::FightPose::Detail {
             if (slot.chain.Any()) hold(slot.child, slot.play, slot.equip);
     }
 
+    SlotNode SlotNode::On(unsigned nodes) const {
+        const auto isOn = [nodes](const Slot& slot) { return slot.play && (!slot.play->nodes || (slot.play->nodes & nodes)); };
+        unsigned inside = 0; // The slots of nodes inside the branches of these ones' slots.
+        for (const Slot& slot : slots_)
+            if (isOn(slot)) inside |= slot.play->holds;
+
+        SlotNode on = *this;
+        on.nodes_ = nodes;
+        for (int child = 0; child < Children; ++child)
+            if (!isOn(slots_[child]) && !((inside >> child) & 1u)) on.slots_[child] = {};
+        return on;
+    }
+
     bool SlotNode::Starts(const FlashRecord& record, int child) const {
         const auto& [play, equip] = slots_[child];
         if (!play || record.player != doings_.slot) return false;
@@ -43,7 +56,11 @@ namespace MatchLedger::FightPose::Detail {
     }
 
     bool SlotNode::SameNode(int child, int other) const {
-        const unsigned own = slots_[child].play->nodes, others = slots_[other].play->nodes;
+        const auto nodesOf = [this](int slot) {
+            const unsigned all = slots_[slot].play->nodes;
+            return all & nodes_ ? all & nodes_ : all;
+        };
+        const unsigned own = nodesOf(child), others = nodesOf(other);
         const unsigned fullest = own & (0u - own);
         return !own || !others || (others & fullest);
     }
@@ -99,9 +116,11 @@ namespace MatchLedger::FightPose::Detail {
                 taken[child] = TakenFrom(child, started, plays[child].left, clock);
                 continue;
             }
-            // Older files without the events leave the node to the newest start.
-            for (const int other : shown)
-                if (plays[other].started > started && plays[other].started < taken[child].at) taken[child] = {plays[other].started, other};
+            // Older files without the events leave the node to the newest start that takes it.
+            for (const int other : shown) {
+                const float at = plays[other].started;
+                if (at > started && at < taken[child].at && (at + SameMoment > plays[child].left || !LeavesAlone(other, child))) taken[child] = {at, other};
+            }
         }
         const auto startedBefore = [&](int one, int other) {
             if (!AtOnce(plays[one].started, plays[other].started)) return plays[one].started < plays[other].started;

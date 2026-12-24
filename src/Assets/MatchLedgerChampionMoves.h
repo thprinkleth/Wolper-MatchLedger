@@ -777,6 +777,7 @@ namespace MatchLedger::ChampionMoves {
         // The clips of one direction node, which keep one time, share a number. -1 for a clip of its own.
         int set = -1;
         bool withRun = false; // A run of the slot's own under it, in step with the usual one.
+        unsigned nodes = 0;   // Of the slot nodes that play it (SlotPlay::nodes), with all that hold the same slots.
         // For each way the body goes, all the places it plays at (into TreeSlots::places), -1 for none.
         std::array<int, ChampionModel::BodyWay::Count> at{};
         bool operator==(const BodyClipNames&) const = default;
@@ -1113,9 +1114,15 @@ namespace MatchLedger::ChampionMoves {
             bool withRun = false;
             int part = -1; // Into Moves::bodyParts.
         };
+        // What some of its slot nodes (BodyClipNames::nodes) show of it.
+        struct On {
+            unsigned nodes = 0;
+            std::vector<Shown> clips;
+            int whole = -1; // The part its clips take together.
+        };
         int child = 0;
-        std::vector<Shown> clips;
-        int whole = -1; // The part its clips take together.
+        // All of its nodes first, then each run of them in the order of Moves::slotNodes, for while others play something else.
+        std::vector<On> on;
     };
 
     struct Moves {
@@ -1157,6 +1164,8 @@ namespace MatchLedger::ChampionMoves {
         // stands, the upper one of any other.
         std::shared_ptr<const ChampionModel::BodyParts> bodyParts;
         std::vector<BodyPlay> bodyPlays;
+        // The slot nodes that settle apart (BodyClipNames::nodes), the fullest last. Empty for a tree that couldn't be read.
+        std::vector<unsigned> slotNodes;
         int usualPart = -1;
         // A single run clip has no way of showing sideways, so the model turns to where it goes.
         bool facesMovement = false;

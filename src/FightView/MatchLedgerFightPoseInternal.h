@@ -332,9 +332,7 @@ namespace MatchLedger::FightPose::Detail {
     struct ChainClip {
         int clip = -1;
         float time = 0, weight = 0, began = 0;
-        int ability = -1;     // Its place in the chains: alternate fire, Q, F, ultimate.
-        bool support = false; // The support device's shot instead, over the upper body as a weapon's.
-        int deviceSlot = -1;  // One of the champion's own slots instead, its place in Moves::deviceSlots.
+        int ability = -1; // Its place in the chains: alternate fire, Q, F, ultimate.
         // The start its play is of, since when the slot has been on the node without a break, and when it leaves by itself.
         float started = 0, took = 0, left = FLT_MAX;
         float blendIn = 0, blendOut = 0;
@@ -342,16 +340,7 @@ namespace MatchLedger::FightPose::Detail {
         // the weight.
         int shot = -1;
         float shotTime = 0, shotWeight = 0;
-        // What the slot showed before this play took it over, which the slot node blends from as this one blends in: Imani's
-        // swap into frost under the Frost Bomb thrown 0.25 s into it. -1 for none.
-        int under = -1;
-        float underTime = 0, underWeight = 0;
         Use use; // What the clip is of.
-        // A weapon shot the chain's shot clip plays for instead.
-        bool TakesShot(float at) const {
-            return shot >= 0 && at >= use.start && at <= use.end;
-        }
-
         // How much of it shows over standing at a moment, as far as no other slot takes the node.
         float WeightAt(float moment) const {
             return Blended(blendIn, moment - took) * (moment < left ? 1 : 1 - Blended(blendOut, moment - left));
@@ -402,6 +391,9 @@ namespace MatchLedger::FightPose::Detail {
         bool Has(int child) const {
             return slots_[child].play != nullptr;
         }
+        // As some of the tree's nodes that all hold the same slots have it (SlotPlay::nodes), where this one goes by the
+        // fullest node each slot is on.
+        SlotNode On(unsigned nodes) const;
 
         // The first start of another slot by a moment that takes the node from a slot's play, which leaves by itself at `left`.
         Takeover TakenFrom(int child, float started, float left, float until) const;
@@ -425,6 +417,7 @@ namespace MatchLedger::FightPose::Detail {
         const ChampionMoves::TreePlays& tree_;
         const Doings& doings_;
         std::array<Slot, Children> slots_{};
+        unsigned nodes_ = ~0u;
     };
 
     struct DroneLife {
@@ -541,13 +534,14 @@ namespace MatchLedger::FightPose::Detail {
     // What such a play has come to at the clock, and an ability's newest use, which plays from its first start from a moment on.
     ChainClip ShownOf(const Clips& clips, const std::optional<SlotUse>& used, float clock);
     ChainClip AbilityClipAt(const Clips& clips, const ChampionMoves::AbilityClips& own, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability, float from = -FLT_MAX);
-    // The newest of those, for a view whose slot node isn't followed. Skipped holds a bit for each ability, by its place in
-    // the chains, that shows some other way.
-    ChainClip AbilityShown(const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped = 0);
-    float ReloadCutAt(const ChampionMoves::AbilityChains& chains, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, const ReloadEvent& reload, float clock);
+    // Adds the plays of the abilities and the champion's own slots. Skipped holds a bit for each ability, by its place in the
+    // chains, that shows some other way.
+    void AddAbilityPlays(SlotNode::Plays& plays, const Clips& clips, const ChampionMoves::AbilityChains& chains, std::span<const ChampionMoves::DeviceSlot> deviceSlots, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped = 0);
+    // SlotNode::Settle where of an ability's use whose start was ignored a later one may still get the node: Dredge's second
+    // broadside, where the first came while his harpoon's clip played.
+    std::array<int, SlotNode::Children> SettleAbilities(const SlotNode& node, SlotNode::Plays& plays, const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped = 0);
     ReloadState ReloadStateAt(const ChampionMoves::Reload& reload, const ToggleState& toggle, const Motion& motion, const Doings& doings, const ReloadEvent& event, float clock);
-    // A reload's clip from its start, which gives way early at `cutAt`, where something else took its slot over.
-    ChainClip ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float clock, float cutAt = FLT_MAX);
+    ChainClip ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float clock);
     // What raises the weapon as the camera comes back into the player's eyes (Doings::drawn): the retrieve slot's branch, or
     // after some abilities one of their own (TreePlays::ownDraws).
     struct DrawBranch {

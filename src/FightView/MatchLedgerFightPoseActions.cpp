@@ -603,20 +603,19 @@ namespace MatchLedger::FightPose {
             return std::pair{chosen.clip, rate > 0 ? rate : 1.0f};
         }
 
-        ChainClip ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float clock, float cutAt) {
-            constexpr float CutBlend = 0.1f;
+        ChainClip ReloadShownAt(const Clips& clips, const ChampionMoves::TreePlays& tree, int named, const ReloadEvent& event, const ReloadState& state, float clock) {
             ChainClip shown;
             const auto chosen = ReloadClipAndRate(clips, tree, named, event, state);
             if (!chosen) return shown;
             const auto [clip, rate] = *chosen;
             const ChampionMoves::SlotPlay& play = tree.read ? tree.reload : UnreadReloadPlay;
-            const float seconds = SecondsOf(clips, clip), over = event.at + seconds / rate;
+            const float seconds = SecondsOf(clips, clip);
             shown.clip = clip;
             shown.time = (std::min)((clock - event.at) * rate, LastFrame(seconds));
             shown.began = shown.started = shown.took = event.at;
-            shown.left = (std::min)(over, cutAt);
+            shown.left = event.at + seconds / rate;
             shown.blendIn = play.blendIn;
-            shown.blendOut = cutAt < over ? (std::min)(play.blendOut, CutBlend) : play.blendOut;
+            shown.blendOut = play.blendOut;
             shown.weight = shown.WeightAt(clock);
             return shown;
         }
@@ -1277,7 +1276,6 @@ namespace MatchLedger::FightPose {
         ChainClip ShownOf(const Clips& clips, const std::optional<SlotUse>& used, float clock) {
             if (!used) return {};
             ChainClip clip = ChainAt(clips, used->chain, used->play, used->use, used->use.end, clock, used->paces);
-            clip.support = true;
             clip.use = used->use;
             return clip;
         }
@@ -1320,67 +1318,26 @@ namespace MatchLedger::FightPose {
             return clip;
         }
 
-        ChainClip AbilityShown(const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped) {
-            ChainClip shown = ShownOf(clips, SupportUsed(clips, support, tree, doings, clock), clock);
-            if (shown.weight <= 0) shown = {};
-            // The newest of the others, which the slot left for the one shown.
-            ChainClip left;
-            const auto consider = [&](const ChainClip& clip, bool takesOver) {
-                if (clip.weight <= 0) return;
-                if (takesOver) {
-                    if (shown.clip >= 0) left = shown;
-                    shown = clip;
-                } else if (left.clip < 0 || clip.started > left.started) {
-                    left = clip;
-                }
-            };
-            // A champion's own slot started with a support shot is the one shown, as Strix's flare fires with his pistol.
-            for (std::size_t slot = 0; slot < deviceSlots.size(); ++slot) {
-                ChainClip clip = ShownOf(clips, DeviceSlotUsed(clips, deviceSlots[slot], doings, points, index, clock), clock);
-                clip.deviceSlot = static_cast<int>(slot);
-                consider(clip, shown.clip < 0 || clip.began >= shown.began);
-            }
-            for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
-                if ((skipped >> ability) & 1) continue;
-                const ChainClip clip = AbilityClipAt(clips, chains[static_cast<std::size_t>(ability)], tree, doings, points, index, clock, ability);
-                // Going on from its lead-in to its hold is no new play, so another ability started since, or a support play (not
-                // its way out), keeps the slot: Koga's first strike as his claws come out.
-                const bool underSupport = shown.support && shown.began == shown.use.start && clip.use.start < shown.began && clip.began < clip.use.end;
-                const bool newer = shown.support ? clip.began > shown.began && !underSupport : clip.started > shown.started;
-                consider(clip, shown.clip < 0 || newer);
-            }
-            // As the one shown blends in, the slot node blends from the child it left.
-            if (shown.weight < 1 && left.clip >= 0) {
-                shown.under = left.clip;
-                shown.underTime = left.time;
-                shown.underWeight = left.weight;
-            }
-            return shown;
+        namespace {
+            constexpr auto FirstAbilitySlot = static_cast<std::size_t>(ChampionMoves::TreeSlot::Alt);
+        } // namespace
+
+        void AddAbilityPlays(SlotNode::Plays& plays, const Clips& clips, const ChampionMoves::AbilityChains& chains, std::span<const ChampionMoves::DeviceSlot> deviceSlots, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped) {
+            for (std::size_t ability = 0; ability < ChampionMoves::AbilitySlots; ++ability)
+                if (!((skipped >> ability) & 1)) plays[FirstAbilitySlot + ability] = AbilityClipAt(clips, chains[ability], tree, doings, points, index, clock, static_cast<int>(ability));
+            for (const auto& slot : deviceSlots)
+                if (slot.child > 0 && slot.child < SlotNode::Children) plays[static_cast<std::size_t>(slot.child)] = ShownOf(clips, DeviceSlotUsed(clips, slot, doings, points, index, clock), clock);
         }
 
-        // When something else took a reload's slot of the tree over: the weapon's next shot, or an ability with a clip
-        // of its own in this view. FLT_MAX for a reload nothing cut.
-        float ReloadCutAt(const ChampionMoves::AbilityChains& chains, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, const ReloadEvent& event, float clock) {
-            float cut = FLT_MAX;
-            if (HasEvents(doings)) {
-                for (const auto& record : Window(doings.flash, event.at, clock)) {
-                    if (!OfWeapon(record, doings) || record.at <= event.at || !Is(record, EventCode::Start)) continue;
-                    cut = record.at;
-                    break;
-                }
-            } else {
-                for (const auto& shot : Window(doings.shots, event.at, clock)) {
-                    if (shot.slot > 1 || shot.at <= event.at) continue;
-                    cut = shot.at;
-                    break;
-                }
+        std::array<int, SlotNode::Children> SettleAbilities(const SlotNode& node, SlotNode::Plays& plays, const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped) {
+            auto order = node.Settle(plays, clock);
+            for (std::size_t ability = 0; ability < ChampionMoves::AbilitySlots; ++ability) {
+                ChainClip& play = plays[FirstAbilitySlot + ability];
+                if (((skipped >> ability) & 1) || play.clip >= 0 || play.left >= clock) continue;
+                play = AbilityClipAt(clips, chains[ability], tree, doings, points, index, clock, static_cast<int>(ability), play.left);
+                if (play.clip >= 0) order = node.Settle(plays, clock);
             }
-            for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
-                if (!chains[static_cast<std::size_t>(ability)].Any()) continue;
-                const auto use = AbilityUse(tree, doings, points, index, clock, ability);
-                if (use && use->start > event.at) cut = (std::min)(cut, use->start);
-            }
-            return cut;
+            return order;
         }
 
         ReloadState ReloadStateAt(const ChampionMoves::Reload& reload, const ToggleState& toggle, const Motion& motion, const Doings& doings, const ReloadEvent& event, float clock) {
