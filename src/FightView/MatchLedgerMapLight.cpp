@@ -339,7 +339,8 @@ namespace MatchLedger::MapLight {
                 lampAll[lamp] = lampWide[lamp] = 0;
             }
         }
-        for (std::size_t sun = 0; sun < suns; ++sun) {
+        const bool skyOnly = receiver == Receiver::ThrownUnderSky;
+        for (std::size_t sun = 0; sun < suns && !skyOnly; ++sun) {
             if (seenHere && places && traced(sun) && suns_[sun].traced) seen[sun] = (*seenHere)[sun];
             AddFrom(light, suns_[sun].toLight, suns_[sun].color, traced(sun) && places ? seen[sun] : 1);
         }
@@ -359,7 +360,7 @@ namespace MatchLedger::MapLight {
         const float lengthSquared = toLight[0] * toLight[0] + toLight[1] * toLight[1] + toLight[2] * toLight[2];
         const float contrast = character ? settings_.lightingContrast : 1;
         Color color{}, shadow{1, 1, 1};
-        if (lengthSquared >= 1e-10f) {
+        if (lengthSquared >= 1e-10f && !skyOnly) {
             const float length = std::sqrt(lengthSquared);
             for (float& axis : toLight)
                 axis /= length;

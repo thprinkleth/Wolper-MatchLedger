@@ -44,9 +44,10 @@ namespace MatchLedger::MapLight {
     SkyLight SkyLightOf(const Light& light);
 
     enum class Receiver : std::uint8_t {
-        Character, // A pawn, with what it holds and rides: the world's character settings apply.
-        Placed,    // A deployable: the same lights without those settings.
-        Thrown     // A projectile, which has no light environment: the composited lights alone.
+        Character,     // A pawn, with what it holds and rides: the world's character settings apply.
+        Placed,        // A deployable: the same lights without those settings.
+        Thrown,        // A projectile, which has no light environment: the composited lights alone.
+        ThrownUnderSky // The same with the game's DynamicLights off, which leaves it the sky lights.
     };
 
     class Field {

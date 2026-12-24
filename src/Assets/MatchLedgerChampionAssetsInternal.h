@@ -145,13 +145,22 @@ namespace MatchLedger::ChampionAssets::Detail {
     struct ProjectileTurn {
         float seconds = 0;
         bool flat = false;
+        // A clip or a control of its tree turns its mesh in a way that isn't read: its longest side is taken to fly ahead.
+        bool guessed = false;
+    };
+
+    struct DeployedClips {
+        std::string intro, loop, outro;
     };
 
     struct ProjectileFiles {
         std::vector<std::uint8_t> mesh, image;
         float scale = 1;
         bool ownMesh = false;
+        bool skinned = false;
         ProjectileTurn turn;
+        int posed = 0;
+        DeployedClips clips;
     };
 
     // Of the row's own assembly, or of the one given that a skin swaps it for.
@@ -441,10 +450,6 @@ namespace MatchLedger::ChampionAssets::Detail {
     ProjectileTurn ReadProjectileTurn(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadIntroAndLoop(const Call& call, const Json& assembly);
     std::string ReadArrival(const Call& call, const Json& assembly);
-
-    struct DeployedClips {
-        std::string intro, loop, outro;
-    };
 
     DeployedClips ReadDeployedClips(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadLobbyClips(PackageFile& file, const Found& tree);

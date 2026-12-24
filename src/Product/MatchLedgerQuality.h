@@ -65,6 +65,7 @@ namespace MatchLedger::Quality {
         bool dropShadows = true;
         int materialQuality = 0;
         bool shSecondaryLighting = true;
+        bool dynamicLights = true;
 
         bool operator==(const LiveGame&) const = default;
     };
@@ -106,6 +107,8 @@ namespace MatchLedger::Quality {
         int materialQuality = 0;
         // The engine's SHSecondaryLighting: characters lit by harmonics, else by a sky light.
         bool shSecondaryLighting = true;
+        // The engine's DynamicLights: without them only the sky lights reach what has no light environment, as projectiles.
+        bool dynamicLights = true;
 
         TextureSizing Textures(unsigned largest) const {
             return {largest, textureGroups};

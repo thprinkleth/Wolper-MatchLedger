@@ -985,7 +985,7 @@ namespace MatchLedger::FightView::Detail {
         actorLights_.resize(actors.size());
         for (std::size_t i = 0; i < actors.size(); ++i) {
             if (!posed_[i].gpu) continue;
-            actorLights_[i] = PawnLight(actors[i].lit, actors[i].where);
+            actorLights_[i] = actors[i].thrown ? ThrownLight() : PawnLight(actors[i].lit, actors[i].where);
             if (actors[i].skyLight) KeepSkyLight(actorLights_[i]);
         }
 

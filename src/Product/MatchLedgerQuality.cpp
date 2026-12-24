@@ -100,6 +100,7 @@ namespace MatchLedger::Quality {
             const volatile LONG* dropShadows = nullptr;
             const volatile LONG* materialQuality = nullptr;
             const volatile LONG* shSecondaryLighting = nullptr;
+            const volatile LONG* dynamicLights = nullptr;
             const volatile BYTE* textureGroups = nullptr;
         };
 
@@ -195,6 +196,7 @@ namespace MatchLedger::Quality {
             out.dropShadows = live.dropShadows && !out.shadowAtlasSize;
             out.materialQuality = live.materialQuality;
             out.shSecondaryLighting = live.shSecondaryLighting;
+            out.dynamicLights = live.dynamicLights;
             if (!live.textureGroups) return;
             out.textureGroups = live.textureGroups;
             out.characterTextureSize = out.handsTextureSize = out.mapLayerTextureSize = out.mapLightMapSize = out.mapCubeFaceSize = FullSize;
@@ -313,6 +315,7 @@ namespace MatchLedger::Quality {
                     {L"bAllowDropShadows", reinterpret_cast<const volatile void**>(&systemSettingGlobals.dropShadows)},
                     {L"MaterialQualityLevel", reinterpret_cast<const volatile void**>(&systemSettingGlobals.materialQuality)},
                     {L"SHSecondaryLighting", reinterpret_cast<const volatile void**>(&systemSettingGlobals.shSecondaryLighting)},
+                    {L"DynamicLights", reinterpret_cast<const volatile void**>(&systemSettingGlobals.dynamicLights)},
                     {L"OnlyStreamInTextures", reinterpret_cast<const volatile void**>(&onlyStreamInTextures)},
                 };
                 for (const int direction : {-1, 1}) {
@@ -510,6 +513,7 @@ namespace MatchLedger::Quality {
             // As the engine holds a material's quality level: below zero the highest.
             if (ReadVolatileGlobal(systemSettingGlobals.materialQuality, &value)) live.materialQuality = std::clamp(static_cast<int>(value), 0, 2);
             if (ReadVolatileGlobal(systemSettingGlobals.shSecondaryLighting, &value)) live.shSecondaryLighting = value != 0;
+            if (ReadVolatileGlobal(systemSettingGlobals.dynamicLights, &value)) live.dynamicLights = value != 0;
             TextureGroups groups{};
             if (ReadTextureGroups(systemSettingGlobals.textureGroups, &groups)) live.textureGroups = groups;
 
@@ -650,6 +654,8 @@ namespace MatchLedger::Quality {
                 live.materialQuality = std::clamp(IniNumber(value), 0, 2);
             } else if (key == "shsecondarylighting") {
                 live.shSecondaryLighting = IniFlag(value);
+            } else if (key == "dynamiclights") {
+                live.dynamicLights = IniFlag(value);
             }
         }
         // A group the file leaves out keeps the engine's default, which no texture of a match falls under.
@@ -687,6 +693,7 @@ namespace MatchLedger::Quality {
             live.dropShadows = fromIni->dropShadows;
             live.materialQuality = fromIni->materialQuality;
             live.shSecondaryLighting = fromIni->shSecondaryLighting;
+            live.dynamicLights = fromIni->dynamicLights;
             live.textureGroups = fromIni->textureGroups;
         } else if (fromIni) {
             live.textureGroups = fromIni->textureGroups;

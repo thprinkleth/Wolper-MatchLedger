@@ -2162,7 +2162,8 @@ namespace MatchLedger::ChampionAssets {
                 return files;
             }
 
-            // A deployable's skinned assembly with its anim set's clips, at the assembly's scale, its origin at its feet.
+            // A deployable's or projectile's skinned assembly with its anim set's clips, at the scale of the assembly and its
+            // tree's control, as Bomb King's Grumpy Bomb's 2.7, its origin at its feet.
             ModelFiles ReadAssemblyModelFiles(const Call& call, int id, unsigned generation, const Limits& limits) {
                 const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", id);
                 // One dressed in an effect's material is drawn in it by an overlay (PieceLook::overlay) alone.
@@ -2172,7 +2173,7 @@ namespace MatchLedger::ChampionAssets {
                 if (!mesh || !set) throw std::runtime_error("This model has no clips.");
                 ModelFiles files;
                 files.model = std::make_shared<Model>();
-                files.model->scale = FloatOf(assembly, "SCALE", 1);
+                files.model->scale = FloatOf(assembly, "SCALE", 1) * ReadTreeScale(call, IntOf(assembly, "ANIM_TREE_RES_ID"));
                 files.model->halfHeight = FloatOf(assembly, "COLLISION_HEIGHT", 0);
                 files.model->radius = FloatOf(assembly, "COLLISION_RADIUS", 0);
                 files.mesh = *mesh;

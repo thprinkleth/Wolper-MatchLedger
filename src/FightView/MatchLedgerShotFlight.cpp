@@ -835,7 +835,7 @@ namespace MatchLedger::ShotFlight {
     }
 
     template<typename Visit>
-    void Collision::Walk(const float (&origin)[3], const float (&direction)[3], float reach, const float& nearest, Visit&& visit) const {
+    void Collision::Walk(const float (&origin)[3], const float (&direction)[3], const float (&reach)[3], const float& nearest, Visit&& visit) const {
         if (nodes_.empty() || triangles_.empty()) return;
         float inverse[3];
         for (int axis = 0; axis < 3; ++axis)
@@ -843,7 +843,7 @@ namespace MatchLedger::ShotFlight {
         const auto enters = [&](const Node& node, float limit) {
             float low = 0, high = limit;
             for (int axis = 0; axis < 3; ++axis) {
-                float a = (node.low[axis] - reach - origin[axis]) * inverse[axis], b = (node.high[axis] + reach - origin[axis]) * inverse[axis];
+                float a = (node.low[axis] - reach[axis] - origin[axis]) * inverse[axis], b = (node.high[axis] + reach[axis] - origin[axis]) * inverse[axis];
                 if (a > b) std::swap(a, b);
                 low = (std::max)(low, a);
                 high = (std::min)(high, b);
@@ -884,7 +884,7 @@ namespace MatchLedger::ShotFlight {
         const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
         float nearest = 1;
         const Triangle* nearestTriangle = nullptr;
-        Walk(origin, direction, 0, nearest, [&](const Triangle& t) {
+        Walk(origin, direction, {0, 0, 0}, nearest, [&](const Triangle& t) {
             const float p[3] = {direction[1] * t.edge2[2] - direction[2] * t.edge2[1], direction[2] * t.edge2[0] - direction[0] * t.edge2[2], direction[0] * t.edge2[1] - direction[1] * t.edge2[0]};
             const float determinant = t.edge1[0] * p[0] + t.edge1[1] * p[1] + t.edge1[2] * p[2];
             if (std::abs(determinant) < 1e-12f) return;
@@ -912,31 +912,48 @@ namespace MatchLedger::ShotFlight {
     }
 
     double Collision::SweepBox(const Position& from, const Position& to, double halfSize) const {
+        const auto hit = SweepBox(from, to, {halfSize, halfSize, halfSize});
+        return hit ? hit->fraction : 1;
+    }
+
+    std::optional<Collision::Hit> Collision::SweepBox(const Position& from, const Position& to, const std::array<double, 3>& halfSizes) const {
         const float origin[3] = {static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)};
         const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
+        const float grown[3] = {static_cast<float>(halfSizes[0]), static_cast<float>(halfSizes[1]), static_cast<float>(halfSizes[2])};
         const Vector way = Minus(to, from);
         float nearest = 1;
-        // Box and triangle touch while they overlap along every axis that could part them.
-        Walk(origin, direction, static_cast<float>(halfSize), nearest, [&](const Triangle& t) {
+        Vector touched{};
+        // Box and triangle touch while they overlap along every axis that could part them, so the last to overlap is the one
+        // they meet along.
+        Walk(origin, direction, grown, nearest, [&](const Triangle& t) {
             const Vector corner{t.corner[0] - from.x, t.corner[1] - from.y, t.corner[2] - from.z};
             const Vector edge1{t.edge1[0], t.edge1[1], t.edge1[2]}, edge2{t.edge2[0], t.edge2[1], t.edge2[2]}, edge3 = {edge2[0] - edge1[0], edge2[1] - edge1[1], edge2[2] - edge1[2]};
             double enter = 0, leave = nearest;
+            Vector along{};
             const auto overlaps = [&](const Vector& axis) {
-                const double reach = halfSize * (std::abs(axis[0]) + std::abs(axis[1]) + std::abs(axis[2]));
+                const double reach = halfSizes[0] * std::abs(axis[0]) + halfSizes[1] * std::abs(axis[1]) + halfSizes[2] * std::abs(axis[2]);
                 const double at = Dot(corner, axis), first = Dot(edge1, axis), second = Dot(edge2, axis), speed = Dot(way, axis);
                 const double low = at + (std::min)({0.0, first, second}) - reach, high = at + (std::max)({0.0, first, second}) + reach;
                 if (std::abs(speed) < 1e-9) return low <= 0 && high >= 0;
-                enter = (std::max)(enter, (std::min)(low / speed, high / speed));
+                if (const double enters = (std::min)(low / speed, high / speed); enters > enter) {
+                    enter = enters;
+                    along = axis;
+                }
                 leave = (std::min)(leave, (std::max)(low / speed, high / speed));
                 return enter <= leave;
             };
             if (!overlaps(Cross(edge1, edge2))) return;
             for (const Vector& side : {Vector{1, 0, 0}, Vector{0, 1, 0}, Vector{0, 0, 1}})
                 if (!overlaps(side) || !overlaps(Cross(side, edge1)) || !overlaps(Cross(side, edge2)) || !overlaps(Cross(side, edge3))) return;
-            if (enter > 0) nearest = static_cast<float>(enter);
+            if (enter <= 0) return;
+            nearest = static_cast<float>(enter);
+            touched = along;
         });
 
-        return nearest;
+        const double length = Length(touched);
+        if (length <= 0) return std::nullopt;
+        const double facing = (Dot(touched, way) > 0 ? -1 : 1) / length;
+        return Hit{nearest, {static_cast<float>(touched[0] * facing), static_cast<float>(touched[1] * facing), static_cast<float>(touched[2] * facing)}};
     }
 
     std::shared_ptr<const Collision> CollisionOf(const MapLook::Scene& scene) {
@@ -1018,12 +1035,14 @@ namespace MatchLedger::ShotFlight {
             std::array<float, 3> normal{0, 0, 1};
             if (ballistics.range > 0)
                 if (const auto leaves = LeaveSphere(now.at, there, from, ballistics.range)) first = *leaves;
-            if (world && ballistics.hitsWorld)
-                if (const auto hit = world->Trace(now.at, there); hit && hit->fraction < first) {
+            if (world && ballistics.hitsWorld) {
+                const auto hit = ballistics.halfHeight > 0 ? world->SweepBox(now.at, there, {ballistics.halfWidth, ballistics.halfWidth, ballistics.halfHeight}) : world->Trace(now.at, there);
+                if (hit && hit->fraction < first) {
                     first = hit->fraction;
                     what = End::World;
                     normal = hit->normal;
                 }
+            }
             const float middle = launchAt + static_cast<float>((t + next) / 2);
             for (const int target : targets)
                 if (const auto center = playerAt(target, middle))

@@ -737,6 +737,11 @@ namespace MatchLedger::ChampionAssets::Detail {
             const float classSpeed = classResource && !properties.contains(SpeedProperty) ? NumberIn(projectileClass, "speed", ProjectileSpeed) : speed;
             ShotFlight::Ballistics ballistics = BallisticsOf(projectile.is_object() ? projectile : Json::object(), projectileClass, properties, speed);
             if (!ballistics.hugsGround) ballistics.speed = classSpeed;
+            // ATgProjectile::Initialize gives it its assembly's.
+            if (const Json assembly = projectile.is_object() ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(projectile, "ASM_ID")) : Json(); assembly.is_object()) {
+                ballistics.halfWidth = FloatOf(assembly, "COLLISION_RADIUS", 0);
+                ballistics.halfHeight = FloatOf(assembly, "COLLISION_HEIGHT", 0);
+            }
             if (fire.valid && fire.type == ProjectileType && (ballistics.speed > 0 || ballistics.hugsGround)) {
                 style.kind = ShotKind::Flying;
                 style.projectile = projectileId;
@@ -757,6 +762,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 // (TgDevice_FuriaQ's native targeting aim); flown from her eyes it went straight down and lay flat.
                 if (classRows.genericFlies) style.ballistics.hugsGround = true;
                 style.grenade = OfClass(projectileClass, "tgproj_freegrenade");
+                style.grumpyBomb = OfClass(projectileClass, "tgproj_grumpybomb");
                 style.bounceEffectSpeed = NumberIn(projectileClass, "m_fspeedtoactivatebouncefx", style.bounceEffectSpeed);
                 const bool leavesProp = OfClass(projectileClass, "tgproj_shadowstickybomb");
                 constexpr int VatuStuckBomb = 11687; // TgPawn_Shadow.GetStickyBombAsmId, which is native.

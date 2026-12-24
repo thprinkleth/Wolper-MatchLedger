@@ -56,6 +56,9 @@ namespace MatchLedger::ShotFlight {
         // Stopped by the map, it stays there, still going, until its range at its speed would have taken it.
         bool staysAtWalls = false;
         bool hitsWorld = true; // False for a class that passes through the map (bCollideWorld off), as Furia's Pyre Strike.
+        // Half the width and half the height of the box that meets the map, 0 for most, which meet it as a point.
+        float halfWidth = 0;
+        float halfHeight = 0;
         // The shooter's own game shows it only once the server's word of it comes; others it spawns itself, at the shot.
         bool serverFirst = false;
         // It runs along the ground the shooter stands on, the way they face, growing by growth for every unit it runs, as Raum's
@@ -147,6 +150,8 @@ namespace MatchLedger::ShotFlight {
         // The share of the way a box with sides along the axes, halfSize from its centre, goes before it touches the map.
         // What it touches from the start doesn't stop it.
         double SweepBox(const Position& from, const Position& to, double halfSize) const;
+        // The same with a size for each axis, and which way what it touched faces.
+        std::optional<Hit> SweepBox(const Position& from, const Position& to, const std::array<double, 3>& halfSizes) const;
         std::size_t Triangles() const {
             return triangles_.size();
         }
@@ -163,10 +168,10 @@ namespace MatchLedger::ShotFlight {
             float corner[3], edge1[3], edge2[3];
         };
 
-        // Visits the triangles whose nodes, grown by `reach` to every side, the segment enters before `nearest`, nearer
+        // Visits the triangles whose nodes, grown by `reach` along each axis, the segment enters before `nearest`, nearer
         // nodes first. The visitor lowers `nearest` as it finds hits.
         template<typename Visit>
-        void Walk(const float (&origin)[3], const float (&direction)[3], float reach, const float& nearest, Visit&& visit) const;
+        void Walk(const float (&origin)[3], const float (&direction)[3], const float (&reach)[3], const float& nearest, Visit&& visit) const;
 
         std::vector<Node> nodes_;
         std::vector<Triangle> triangles_;

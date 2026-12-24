@@ -2358,18 +2358,9 @@ namespace MatchLedger::Ui::Detail {
             if (!loaded.model) return false;
 
             const auto& clips = *loaded.model->clips;
-            const auto find = [&clips](const std::string& name) { return name.empty() ? -1 : clips.Find(name); };
-            const auto secondsOf = [&clips](int clip) { return clip < 0 ? 0.0f : clips.all[static_cast<std::size_t>(clip)].seconds; };
-            const int intro = find(look.intro), loop = find(look.loop), outro = find(look.outro);
-            const float age = clock - life.born;
-            ChampionModel::Pose played;
-            if (outro >= 0 && clock >= life.ends) {
-                played.Add({outro, (std::min)(clock - life.ends, secondsOf(outro))});
-            } else if (intro >= 0 && (age < secondsOf(intro) || loop < 0)) {
-                played.Add({intro, std::clamp(age, 0.0f, secondsOf(intro))});
-            } else if (loop >= 0) {
-                played.Add({loop, secondsOf(loop) > 0 ? std::fmod(age - secondsOf(intro), secondsOf(loop)) : 0.0f});
-            }
+            const int outro = clips.Find(look.outro);
+            const bool goes = outro >= 0 && clock >= life.ends;
+            const ChampionModel::Pose played = goes ? IntroThenLoop(clips, outro, -1, clock - life.ends) : IntroThenLoop(clips, clips.Find(look.intro), clips.Find(look.loop), clock - life.born);
             if (!played.count) return false;
 
             // Its mesh's origin is its feet. A model faces a quarter turn round from its mesh, as a pawn's does.

@@ -439,6 +439,7 @@ namespace MatchLedger::FightView::Detail {
         void UnbindLitInputs();
         void WriteScene(const EyeFrame& eye, float aspect);
         MapLight::Light LightAt(const Position& where, MapLight::Receiver receiver, bool ownSunlight = true);
+        MapLight::Light ThrownLight();
         MapLight::Light PawnLight(const std::optional<LightFade>& lit, const Position& otherwise);
         void WriteModelLight(const MapLight::Light& light, const Glow& glow, Float3 at, std::span<const PointLight> lights, Float3 origin = {});
         HRESULT CreateGameShadingObjects(const CompiledShaders& compiled);

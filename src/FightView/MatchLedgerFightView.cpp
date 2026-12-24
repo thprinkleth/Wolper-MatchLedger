@@ -999,7 +999,7 @@ namespace MatchLedger::FightView {
             if (!light_) return MapLight::Plain();
             const std::array<float, 3> at{static_cast<float>(where.x), static_cast<float>(where.y), static_cast<float>(where.z)};
             constexpr std::size_t MostKept = 8192;
-            ownSunlight = ownSunlight && lightWorld_ && receiver != MapLight::Receiver::Thrown;
+            ownSunlight = ownSunlight && lightWorld_;
             // What stands still between redraws, as effects, pieces and a paused fight, is lit the same each time.
             LitPlace place{{}, receiver, ownSunlight};
             std::memcpy(place.at.data(), at.data(), sizeof(at));
@@ -1015,6 +1015,13 @@ namespace MatchLedger::FightView {
                 known = sunsSeen_.emplace(key, light_->SunsSeenFrom(*lightWorld_, at)).first;
             }
             return litPlaces_.emplace(place, light_->At(at, receiver, known->second ? &*known->second : nullptr)).first->second;
+        }
+
+        // A projectile has no light environment, so its light is the same everywhere, and it casts no shadow.
+        MapLight::Light Renderer::ThrownLight() {
+            MapLight::Light light = LightAt({}, appliedQuality_.dynamicLights ? MapLight::Receiver::Thrown : MapLight::Receiver::ThrownUnderSky, false);
+            light.shadow = {1, 1, 1};
+            return light;
         }
 
         MapLight::Light Renderer::PawnLight(const std::optional<LightFade>& lit, const Position& otherwise) {
@@ -1831,8 +1838,7 @@ namespace MatchLedger::FightView {
             context_->VSSetShader(propVs_.Get(), nullptr, 0);
             context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
             context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-            // A projectile has no light environment: the map's composited lights alone, the same everywhere.
-            WriteModelLight(LightAt({}, MapLight::Receiver::Thrown), {}, {}, {});
+            WriteModelLight(ThrownLight(), {}, {}, {});
             for (std::size_t first = 0; first < propScratch_.size();) {
                 const GpuProp& prop = *propScratch_[first].prop;
                 const UINT indexCount = propScratch_[first].indexCount;

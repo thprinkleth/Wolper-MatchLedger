@@ -1346,6 +1346,12 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
+    std::array<float, 3> VectorIn(const PackageObjects::Property* property) {
+        std::array<float, 3> vector{};
+        if (property && property->value.size() == sizeof(vector)) std::memcpy(vector.data(), property->value.data(), sizeof(vector));
+        return vector;
+    }
+
     // The first of the controls a gate lets through (TgSkelCon_SkinGate, TgSkelCon_MountType), -1 for none.
     int ControlBehind(PackageFile& file, const PackageFile::Object& gate, const Outfit& worn) {
         std::vector<std::pair<int, int>> children; // The control and its skin.
@@ -1488,38 +1494,48 @@ namespace MatchLedger::ChampionAssets::Detail {
         return 1;
     }
 
-    // A projectile turns by its tree's looping clip, Grover's axe by projectile_vertical. Only the clip's name says which way,
-    // and one loop is taken as one whole turn.
+    // A projectile turns by its tree's spinner, as Maeve's daggers, or its looping clip, Grover's axe by projectile_vertical.
+    // Only the clip's name says which way, and one loop is taken as one whole turn.
     ProjectileTurn ReadProjectileTurn(const Call& call, const Json& assembly) {
         const Json sets = assembly.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array());
         const int treeResource = IntOf(assembly, "ANIM_TREE_RES_ID");
-        if (!treeResource || !sets.is_array() || sets.empty()) return {};
+        if (!treeResource) return {};
+        ProjectileTurn turn;
         try {
             const auto tree = FindResource(call, treeResource, "AnimTree");
-            const auto set = FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
-            if (!tree || !set) return {};
+            if (!tree) return {};
             PackageFile treeFile(tree->package);
+            ForEachControl(treeFile, *tree, {}, [&](const std::string&, const PackageFile::Object& control) {
+                const auto& properties = control.properties;
+                if (FlagIn(Field(properties, "bapplyrotation"), false)) turn.guessed = true;
+                if (control.className != "tgskelcon_spinner" || !FlagIn(Field(properties, "m_bisspinning"), false)) return;
+                const float degreesPerSecond = std::abs(NumberIn(Field(properties, "m_fdegreespersecond"), 0));
+                const auto axis = VectorIn(Field(properties, "m_vaxis"));
+                turn.seconds = degreesPerSecond > 0 ? 360 / degreesPerSecond : 0;
+                turn.flat = std::abs(axis[2]) >= std::abs(axis[1]);
+            });
+            const auto set = !sets.is_array() || sets.empty() ? std::nullopt : FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
+            if (!set) return turn;
             std::string clip;
             for (const int index : treeFile.Inside(tree->index, "sequence"))
                 if (const auto* node = treeFile.At(index); node && FlagIn(Field(node->properties, "blooping"), false)) {
                     clip = Lower(treeFile.NameIn(Field(node->properties, "animseqname")));
                     break;
                 }
-            ProjectileTurn turn;
-            turn.flat = clip.find("horizontal") != std::string::npos;
-            if (!turn.flat && clip.find("vertical") == std::string::npos) return {};
+            const bool flat = clip.find("horizontal") != std::string::npos;
+            if (!flat && clip.find("vertical") == std::string::npos) return turn;
             PackageFile setFile(set->package);
             const auto& exports = setFile.Package().exports;
             for (std::size_t index = 0; index < exports.size(); ++index) {
                 if (exports[index].outerIndex != set->index + 1) continue;
                 const auto* sequence = setFile.At(static_cast<int>(index));
                 if (!sequence || Lower(setFile.NameIn(Field(sequence->properties, "sequencename"))) != clip) continue;
-                turn.seconds = NumberIn(Field(sequence->properties, "sequencelength"), 0);
-                return turn.seconds > 0 ? turn : ProjectileTurn{};
+                if (const float seconds = NumberIn(Field(sequence->properties, "sequencelength"), 0); seconds > 0) turn = {seconds, flat, true};
+                break;
             }
         } catch (const std::exception&) {
         }
-        return {};
+        return turn;
     }
 
     namespace {
@@ -1807,12 +1823,6 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::array<float, 3> out{}, arrive{}, leave{};
         std::string mode;
     };
-
-    std::array<float, 3> VectorIn(const PackageObjects::Property* property) {
-        std::array<float, 3> vector{};
-        if (property && property->value.size() == sizeof(vector)) std::memcpy(vector.data(), property->value.data(), sizeof(vector));
-        return vector;
-    }
 
     std::array<float, 3> CurveAt(const std::vector<CurveKey>& keys, float time) {
         if (time <= keys.front().in) return keys.front().out;

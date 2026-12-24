@@ -512,6 +512,8 @@ namespace MatchLedger::Ui::Detail {
     std::array<float, 3> AlongJoint(const float (&m)[3][4], const std::array<float, 3>& v);
     std::optional<Effects::Stand> SocketOnBody(const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, float bodyScale, float feet, const ChampionAssets::MeshSocket& socket);
     std::optional<Effects::Stand> SocketOnModel(const ChampionAssets::Model& model, const ChampionModel::Clips& clips, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, const ChampionAssets::MeshSocket& socket);
+    // A clip played once and then another looped, or without one the first's end held. Empty without either (-1).
+    ChampionModel::Pose IntroThenLoop(const ChampionModel::Clips& clips, int intro, int loop, float age);
     std::optional<Position> KeptSocket(const SocketKey& key, bool keep, const std::function<std::optional<Position>()>& work);
     Effects::Vec3 EffectVector(const Position& p);
     bool PlaceSystems(std::span<const Effects::Placed> systems, Effects::Placement placement, std::vector<Effects::Placement>& out);

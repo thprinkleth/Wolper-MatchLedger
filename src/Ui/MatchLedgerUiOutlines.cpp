@@ -100,6 +100,13 @@ namespace MatchLedger::Ui::Detail {
         return Light(Friendly(team) ? Teammate : Opponent, {0.25f, 0.25f}, {}, 1, 0);
     }
 
+    std::optional<FightView::Outline> Outlines::OfShot(int shooter, int team, const Position& at) const {
+        constexpr FightView::Outline Own{0.25f, 0.175f, 0.047f}, Teammates{0, 0.25f, 0.25f}, Opponents{0.25f, 0, 0};
+        if (shooter == watching_) return Own;
+        if (!opponentsAlways_ && !InSight(at)) return std::nullopt;
+        return Friendly(team) ? Teammates : Opponents;
+    }
+
     std::optional<FightView::Outline> Outlines::OfPawn(const Pawn& pawn) {
         constexpr Strength Teammates{0.125f, 0.3f};
         constexpr Strength Opponents{1, 0.3f};

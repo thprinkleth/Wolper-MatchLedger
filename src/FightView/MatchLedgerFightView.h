@@ -156,6 +156,7 @@ namespace MatchLedger::FightView {
         // Lit as a pawn whose light environment makes no harmonics light (bSynthesizeSHLight off, as the payload's): the
         // engine gives what is left of the light all round as a sky light, which changes only from up to down.
         bool skyLight = false;
+        bool thrown = false;          // A projectile, lit as one (MapLight::Receiver::Thrown), which casts no shadow.
         std::optional<LightFade> lit; // Without, the light where it stands.
         // Degrees its mesh is turned besides its yaw, as a bomb that lies against a wall. A player stands upright.
         float meshPitch = 0;

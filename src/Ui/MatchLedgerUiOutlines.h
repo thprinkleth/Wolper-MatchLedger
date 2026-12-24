@@ -22,6 +22,8 @@ namespace MatchLedger::Ui::Detail {
         std::optional<FightView::Outline> OfPet(int id, int team, const Position& at, const ChampionAssets::PieceLook* look, float deadFor = -1);
         std::optional<FightView::Outline> OfDeployable(int id, int team, const Position& at, bool canBeHurt, const ChampionAssets::PieceLook* look);
         FightView::Outline OfPayload(int team) const;
+        // Of a shot whose projectile has one (TgProj_GrumpyBomb.TickSilhouette).
+        std::optional<FightView::Outline> OfShot(int shooter, int team, const Position& at) const;
 
     private:
         struct Pawn {

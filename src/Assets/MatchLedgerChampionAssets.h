@@ -291,6 +291,7 @@ namespace MatchLedger::ChampionAssets {
         int projectileAssembly = 0; // The model the shooter's skin swaps the row's for, 0 for the row's own.
         // A TgProj_FreeGrenade, whose hit on a player just after a bounce shows the wall effect instead.
         bool grenade = false;
+        bool grumpyBomb = false;       // A TgProj_GrumpyBomb, outlined and never tilted, that flashes from its landing on.
         float bounceEffectSpeed = 200; // How fast it leaves a bounce for that to show (m_fSpeedToActivateBounceFX).
         // Its flight effects stop once it lands, as Dredge's RMB shell (TgProj_DredgeRMB) turns off its AlwaysOn group.
         bool flightEndsOnLanding = false;
@@ -373,15 +374,22 @@ namespace MatchLedger::ChampionAssets {
     std::shared_ptr<const ShotStyle> ReadShotStyle(int device, int mode, const Look& shooter = {}, int projectile = 0);
 
     // A projectile as the game draws it: its own mesh, or the solid one among its effect's meshes,
-    // which carries no particles, glow or trails. In metres in the map's axes, centred, its longest side along +X to fly along.
+    // which carries no particles, glow or trails. In metres in the map's axes, flying along +X: its own mesh as its component
+    // holds it, any other and one that turns centred with its longest side that way.
     struct ProjectileMesh {
         std::vector<MapScene::Vertex> vertices;
         std::vector<std::uint32_t> indices;
         std::vector<Image> images; // None or one: without, it takes its shooter's team colour.
-        float radius = 0;          // Around its centre.
+        float radius = 0;          // Around its origin.
         bool ownMesh = false;      // Not taken from its effect, which then flies around it, as Grover's axe's rings.
-        // Its own looping clip turns it once in this long, 0 for none: end over end about its side with its broad face upright,
-        // as Grover's axe, or flat about its up.
+        // A skinned one whose tree plays clips of its own, as Bomb King's bombs swell and Tyra's bottle tumbles: drawn as the
+        // model AssemblyLook(posed), its intro once as it leaves and then its loop. This mesh stands in until that is read. 0
+        // for none.
+        int posed = 0;
+        std::string intro;
+        std::string loop;
+        // Its tree turns it once in this long, 0 for none: end over end about its side with its broad face upright, as Grover's
+        // axe, or flat about its up.
         float turnSeconds = 0;
         bool turnsFlat = false;
         // A chain's, whose far end (the hook) is at the origin and which runs along +X: how far along +X each triangle in index

@@ -94,13 +94,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         const std::string ownName = own.is_object() ? TextOf(own, "NAME") : std::string();
         if (!ownName.empty() && Lower(ownName).find("invisible") == std::string::npos) {
             mesh = FindObject(call, ownName, "StaticMesh");
+            files.skinned = !mesh;
             if (!mesh) mesh = FindObject(call, ownName, "SkeletalMesh");
-            files.scale *= FloatOf(assembly, "SCALE", 1);
             files.ownMesh = mesh.has_value();
             if (files.ownMesh) {
                 mesh = Dressed(call, std::move(*mesh), assembly);
-                files.scale *= ReadTreeScale(call, IntOf(assembly, "ANIM_TREE_RES_ID"));
                 files.turn = ReadProjectileTurn(call, assembly);
+                // The skinned model has no scale but its assembly's.
+                if (!files.turn.guessed && files.scale == 1) files.clips = ReadDeployedClips(call, assembly);
+                if (!files.clips.intro.empty() || !files.clips.loop.empty()) files.posed = IntOf(assembly, "ASM_ID");
+                files.scale *= FloatOf(assembly, "SCALE", 1) * ReadTreeScale(call, IntOf(assembly, "ANIM_TREE_RES_ID"));
             }
         }
 
@@ -176,9 +179,32 @@ namespace MatchLedger::ChampionAssets::Detail {
         return mesh;
     }
 
-    // Turned so that its longest side runs along +X, as a projectile flies, and centred on its middle.
+    // Its own mesh as it is. An effect's, which its emitter turns, and one whose turning is guessed at are turned so that their
+    // longest side runs along +X, as a projectile flies, and centred on their middle.
     std::shared_ptr<const ProjectileMesh> BakeProjectile(ProjectileFiles files) {
         auto mesh = PropGeometry(files);
+        mesh->ownMesh = files.ownMesh;
+        mesh->posed = files.posed;
+        mesh->intro = files.clips.intro;
+        mesh->loop = files.clips.loop;
+        mesh->turnSeconds = files.turn.seconds;
+        mesh->turnsFlat = files.turn.flat;
+        if (files.ownMesh && !files.turn.guessed) {
+            for (auto& vertex : mesh->vertices) {
+                auto& position = vertex.position;
+                auto& normal = vertex.normal;
+                for (float& along : position)
+                    along *= files.scale;
+                // A skinned mesh sits a quarter turn round in its component (USkeletalMesh::RotOrigin).
+                if (files.skinned) {
+                    position[0] = std::exchange(position[2], -position[0]);
+                    normal[0] = std::exchange(normal[2], static_cast<std::int8_t>(-normal[0]));
+                }
+                mesh->radius = (std::max)(mesh->radius, std::hypot(position[0], position[1], position[2]));
+            }
+            return mesh;
+        }
+
         float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f};
         for (const auto& vertex : mesh->vertices)
             for (int axis = 0; axis < 3; ++axis) {
@@ -216,9 +242,6 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
 
         mesh->radius = radius;
-        mesh->ownMesh = files.ownMesh;
-        mesh->turnSeconds = files.turn.seconds;
-        mesh->turnsFlat = files.turn.flat;
         return mesh;
     }
 

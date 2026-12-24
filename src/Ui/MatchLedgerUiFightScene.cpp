@@ -790,6 +790,17 @@ namespace MatchLedger::Ui::Detail {
         return SocketOnBody(clips, pose, where, yawDegrees, model.scale > 0 ? model.scale : 1, model.Feet(), socket);
     }
 
+    ChampionModel::Pose IntroThenLoop(const ChampionModel::Clips& clips, int intro, int loop, float age) {
+        const auto secondsOf = [&clips](int clip) { return clip < 0 ? 0.0f : clips.all[static_cast<std::size_t>(clip)].seconds; };
+        ChampionModel::Pose pose;
+        if (intro >= 0 && (age < secondsOf(intro) || loop < 0)) {
+            pose.Add({intro, std::clamp(age, 0.0f, secondsOf(intro))});
+        } else if (loop >= 0) {
+            pose.Add({loop, secondsOf(loop) > 0 ? std::fmod(age - secondsOf(intro), secondsOf(loop)) : 0.0f});
+        }
+        return pose;
+    }
+
     namespace {
         std::optional<FightView::Piece> RideAt(const ChampionAssets::Model& model, const FightPose::Doings& doings, const ChampionModel::Pose& pose, const Position& where, float yawDegrees, double clock) {
             constexpr std::size_t Ultimate = 3;
@@ -864,6 +875,8 @@ namespace MatchLedger::Ui::Detail {
 
         struct FightShots {
             std::vector<FightView::ShotShape> shapes;
+            std::vector<FightView::Actor> posed;
+            std::vector<ChampionAssets::Look> notLoaded; // Of what is posed.
             std::vector<Effects::Placement> effects;
             std::vector<HandEffect> onHands;
         };
@@ -1706,7 +1719,35 @@ namespace MatchLedger::Ui::Detail {
             return nullptr;
         }
 
-        FightShots ShotsAt(const Snapshot& s, const Fight& fight, double clock, const std::map<int, FightPose::Track>& tracks, int viewersTeam, int watching, int ownEyes, const ChampionAssets::Hands* ownHands, bool ownWeaponHidden, const OwnSocketAt& ownSocketAt) {
+        // A projectile's skinned model on the clips its tree plays, facing the way it goes. Null until that is read.
+        FightView::Actor* AddPosedShot(const ChampionAssets::ProjectileMesh& mesh, const Position& at, const Position& ahead, float age, ImU32 color, FightShots& result) {
+            const auto model = ChampionAssets::AssemblyLook(mesh.posed);
+            const auto loaded = ChampionAssets::Read(model);
+            if (loaded.status == ChampionAssets::Status::Loading) result.notLoaded.push_back(model);
+            if (!loaded.model) return nullptr;
+            const auto& clips = *loaded.model->clips;
+            const ChampionModel::Pose played = IntroThenLoop(clips, clips.Find(mesh.intro), clips.Find(mesh.loop), age);
+            if (!played.count) return nullptr;
+
+            constexpr double Degrees = 57.29577951308232;
+            FightView::Actor actor{{at.x, at.y, at.z + loaded.model->Feet()}, static_cast<float>(std::atan2(ahead.y, ahead.x) * Degrees), 0, color, model, played, std::nullopt, false};
+            // The mesh sits a quarter turn round in its component, so what pitches the projectile rolls the mesh.
+            actor.meshRoll = static_cast<float>(-std::atan2(ahead.z, std::hypot(ahead.x, ahead.y)) * Degrees);
+            actor.thrown = true;
+            return &result.posed.emplace_back(std::move(actor));
+        }
+
+        // Its wick burns down and it flashes, faster in its last second and faster still in the last half
+        // (ATgProj_GrumpyBomb::TickSpecial). Dark until it lands.
+        std::vector<ChampionLook::Setting> GrumpyBombSettings(const ShotFlight::Flight& flight, float since) {
+            const bool burns = flight.landed >= 0 && since >= flight.landed && flight.ends > flight.landed;
+            const float left = flight.ends - since;
+            const float burnt = burns ? 1 - left / (flight.ends - flight.landed) : 0.0f;
+            const float speed = !burns ? 0.0f : left <= 0.5f ? 8.0f : left <= 1 ? 4.0f : 2.0f;
+            return {{"EFlash Entire Mesh Brightness", {burnt, burnt, burnt, burnt}}, {"WickBurn", {burnt, burnt, burnt, burnt}}, {"EFlash Speed", {speed, speed, speed, speed}}};
+        }
+
+        FightShots ShotsAt(const Snapshot& s, const Fight& fight, double clock, const std::map<int, FightPose::Track>& tracks, int viewersTeam, int watching, int ownEyes, const ChampionAssets::Hands* ownHands, bool ownWeaponHidden, const OwnSocketAt& ownSocketAt, const Outlines& outlines) {
             // A model faces the way it went over this much of its flight.
             constexpr double TrailSeconds = 0.03;
             FightShots result;
@@ -1925,7 +1966,17 @@ namespace MatchLedger::Ui::Detail {
                             const float flew = stuck ? flight->landed : still ? flight->legs.back().start : since;
                             const auto tail = ShotFlight::StateAt(*flight, (std::max)(0.0f, flew - static_cast<float>(TrailSeconds)));
                             const auto nose = ShotFlight::StateAt(*flight, flew);
-                            result.shapes.push_back({{head.at.x + tail.at.x - nose.at.x, head.at.y + tail.at.y - nose.at.y, head.at.z + tail.at.z - nose.at.z}, head.at, color, flown.projectile, 0, flew, flown.projectileAssembly});
+                            Position ahead{nose.at.x - tail.at.x, nose.at.y - tail.at.y, nose.at.z - tail.at.z};
+                            // One that rolled out goes nowhere, and so faces the world's X (ATgProjectile::TickSpecial).
+                            if (still && flown.grenade) ahead = {1, 0, 0};
+                            if (flown.grumpyBomb) ahead.z = 0;
+                            if (auto* const posed = mesh->posed ? AddPosedShot(*mesh, head.at, ahead, since - flight->shows, color, result) : nullptr) {
+                                if (!flown.grumpyBomb) continue;
+                                posed->settings.body = GrumpyBombSettings(*flight, since);
+                                posed->outline = outlines.OfShot(id, player->team, head.at);
+                                continue;
+                            }
+                            result.shapes.push_back({{head.at.x - ahead.x, head.at.y - ahead.y, head.at.z - ahead.z}, head.at, color, flown.projectile, 0, flew, flown.projectileAssembly});
                             continue;
                         }
                         if (flight->end == ShotFlight::End::Placed) continue; // TakePieces shows it from there on.
@@ -3973,8 +4024,10 @@ namespace MatchLedger::Ui::Detail {
             const FightView::Hands& hands = *picture.hands;
             return SocketThroughEyes(picture.camera, *ownHands, hands.fieldOfView, hands.pose, ownHands->sockets.at(socket), nullptr, hands.lowered, nullptr, behindEyes);
         };
-        auto fired = ShotsAt(s, fight, clock, tracks, viewersTeam, picture.watching, ownEyes, ownHands.get(), picture.scope.has_value(), ownSocketAt);
+        auto fired = ShotsAt(s, fight, clock, tracks, viewersTeam, picture.watching, ownEyes, ownHands.get(), picture.scope.has_value(), ownSocketAt, outlines);
         picture.shots = std::move(fired.shapes);
+        std::move(fired.posed.begin(), fired.posed.end(), std::back_inserter(picture.actors));
+        notLoaded.insert(notLoaded.end(), fired.notLoaded.begin(), fired.notLoaded.end());
         picture.effects = std::move(fired.effects);
         PlaceMarks(s, fight, clock, picture.watching, viewersTeam, fades.atOnce, mayLoad, picture.effects);
         picture.effects.insert(picture.effects.end(), pawnEffects.begin(), pawnEffects.end());
