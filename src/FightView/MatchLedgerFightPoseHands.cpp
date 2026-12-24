@@ -305,7 +305,15 @@ namespace MatchLedger::FightPose {
             play.weight = 0;
         }
         if (!stunShows) AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
-        if (const int change = toggle.on ? toggled.intro : toggle.snapped ? -1 : toggled.outro; change >= 0 && toggle.since < SecondsOf(clips, change)) pose.Add({change, toggle.since});
+        if (const int change = toggle.on ? toggled.intro : toggle.snapped ? -1 : toggled.outro; change >= 0 && toggle.since < SecondsOf(clips, change)) {
+            pose.Add({change, toggle.since});
+            // Switched on again before the clip out was over, the node blends over from it.
+            if (const float into = doingsClock - toggle.from; toggle.on && toggled.outro >= 0 && into < toggled.turnBlend) {
+                const ToggleState before = ToggledAt(clips, toggled, doings, points[doingsIndex], std::nextafter(toggle.from, -FLT_MAX));
+                const float at = before.since + into, out = SecondsOf(clips, toggled.outro);
+                if (!before.on && !before.snapped && before.since < out) pose.Add({toggled.outro, (std::min)(at, out), 1 - into / toggled.turnBlend});
+            }
+        }
         const Falls falls = FallsUntil(points, index, clock, 0, {doings.flash, doings.slot, moves.tree.haltingDashes});
         // A moment on the doings' clock as the falls have it.
         const auto shownFrom = [&](float moment) { return moment - static_cast<float>(lead); };
@@ -392,7 +400,7 @@ namespace MatchLedger::FightPose {
         const bool hasToggled = toggled.stance.idle >= 0;
         // Switched off again, they blend back from as far as they had come in. `wait` is how long after the switch they start.
         const auto toggledShareAfter = [&](float wait) {
-            if (!hasToggled || doingsClock < toggle.from) return 0.0f;
+            if (doingsClock < toggle.from) return 0.0f;
             const float share = Blended(toggled.additiveBlend, (std::min)(doingsClock, toggle.until) - toggle.from - wait);
             return toggle.on ? share : share * (1 - Blended(toggled.additiveBlend, doingsClock - toggle.until));
         };

@@ -471,7 +471,8 @@ namespace MatchLedger::ChampionMoves {
         bool withAltFire = false;
         StanceNames stance;
         std::string intro, outro;
-        float blend = 0; // The seconds the toggle with those two blends over.
+        float blend = 0;     // The seconds the toggle with those two blends over.
+        float turnBlend = 0; // And from the clip out to the clip in, when it is switched on again before that is over.
         SlotNames fire;
         ShotNames shots; // As TreeSlots::shots.
         // First person: the toggles over the run and jump additives blend over this long (TgAnimNodeBlendList's
@@ -996,6 +997,9 @@ namespace MatchLedger::ChampionMoves {
     struct ScaleNames {
         std::string clip, joint;
         std::vector<std::pair<float, float>> keys;
+        // How far the joint goes in the model's space for each time its own size it grows, in engine units: Kinessa's rifle
+        // comes to her eye three times as large.
+        std::array<float, 3> move{};
     };
 
     // The value of keys, seconds and a value each in order of their time, at a moment: held before the first and after the last,
@@ -1006,6 +1010,7 @@ namespace MatchLedger::ChampionMoves {
     struct ScaleKeys {
         int clip = -1, joint = -1;
         std::vector<std::pair<float, float>> keys; // In order of their time.
+        std::array<float, 3> move{};               // As ScaleNames.
         float At(float seconds) const;
     };
 
@@ -1042,7 +1047,10 @@ namespace MatchLedger::ChampionMoves {
         bool withAltFire = false;
         Stance stance;
         int intro = -1, outro = -1;
-        float blend = 0; // As ToggleNames's.
+        float blend = 0, turnBlend = 0; // As ToggleNames's.
+        // First person: the slot of a shot holds the clip out too, which goes at its own pace there, as Kinessa's rifle
+        // comes down from her eye after a shot.
+        bool outByShot = false;
         int fire = -1;
         Shots shots; // As TreeSlots::shots.
         DurationFit fireFit;

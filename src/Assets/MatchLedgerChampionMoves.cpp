@@ -651,6 +651,7 @@ namespace MatchLedger::ChampionMoves {
             plays.toggled.intro = find(toggled.intro);
             plays.toggled.outro = find(toggled.outro);
             plays.toggled.blend = toggled.blend;
+            plays.toggled.turnBlend = toggled.turnBlend;
             plays.toggled.additiveBlend = toggled.additiveBlend;
             plays.toggled.stillsRun = toggled.stillsRun;
             plays.toggled.stillsJump = toggled.stillsJump;
@@ -754,7 +755,7 @@ namespace MatchLedger::ChampionMoves {
     std::vector<ScaleKeys> FindScales(const ChampionModel::Clips& clips, const std::vector<ScaleNames>& names, const AbilityChains& abilities, std::span<const Stance> postures, std::span<const PostureStance> treePostures, const Stance& usual) {
         std::vector<ScaleKeys> scales;
         for (const auto& each : names) {
-            ScaleKeys found{each.clip.empty() ? -1 : clips.Find(each.clip), clips.FindJoint(each.joint), each.keys};
+            ScaleKeys found{each.clip.empty() ? -1 : clips.Find(each.clip), clips.FindJoint(each.joint), each.keys, each.move};
             if ((found.clip < 0 && !each.clip.empty()) || found.joint < 0 || found.keys.empty()) continue;
             std::stable_sort(found.keys.begin(), found.keys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             scales.push_back(std::move(found));
@@ -999,6 +1000,7 @@ namespace MatchLedger::ChampionMoves {
         moves.fireModes = ReadFireModes(clips, slots, idle);
         TakeTreeFire(moves.fireModes, moves.stance, clips, names, slots, true);
         moves.tree = ReadTreePlays(clips, slots, moves.stance);
+        moves.tree.toggled.outByShot = moves.tree.toggled.outro >= 0 && std::ranges::any_of(moves.fireModes, [&](const AbilityClips& mode) { return mode.start == moves.tree.toggled.outro; });
         if (moves.tree.setsOffBomb >= 0) moves.tree.setsOffBomb = AbilityOf(TreeSlot::Alt);
         ShootByTree(moves.stance, moves.tree);
         moves.treePostures = ReadPostures(clips, slots);

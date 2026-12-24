@@ -372,20 +372,25 @@ namespace MatchLedger::ChampionAssets::Detail {
 
         // The clips a toggle under a node plays as it goes on and off, of the first that has any, and the seconds it blends
         // over.
-        std::tuple<std::string, std::string, float> ToggleTransitions(int index) {
+        void ToggleTransitions(int index, ChampionMoves::ToggleNames& names) {
             std::set<int> seen;
             std::vector<int> toggles;
             FindNodes(index, "tganimnodetogglewithtransition", 0, seen, toggles);
             for (const int toggle : toggles) {
-                std::string on, off;
-                for (const auto& child : ChildrenOf(file_, file_.At(toggle))) {
-                    if (child.index < 0) continue;
-                    if (child.name == "inactivetoactive") on = TransitionClip(child.index, child.name);
-                    if (child.name == "activetoinactive") off = TransitionClip(child.index, child.name);
+                const auto children = ChildrenOf(file_, file_.At(toggle));
+                int on = -1, off = -1;
+                for (int child = 0; child < static_cast<int>(children.size()); ++child) {
+                    const auto& [childIndex, name] = children[static_cast<std::size_t>(child)];
+                    if (childIndex < 0) continue;
+                    if (name == "inactivetoactive") on = child, names.intro = TransitionClip(childIndex, name);
+                    if (name == "activetoinactive") off = child, names.outro = TransitionClip(childIndex, name);
                 }
-                if (!on.empty() || !off.empty()) return {std::move(on), std::move(off), NumberIn(Field(file_.At(toggle)->properties, "defaultblendtime"), BlendListDefaultTime)};
+                if (names.intro.empty() && names.outro.empty()) continue;
+                const auto& node = *file_.At(toggle);
+                names.blend = NumberIn(Field(node.properties, "defaultblendtime"), BlendListDefaultTime);
+                names.turnBlend = BlendTimes(file_, node, BlendListDefaultTime).Between(off, on);
+                return;
             }
-            return {};
         }
 
         // The clip under a toggle's switch child. Running, it is the target of a blend over the legs, and a part of a
@@ -1433,6 +1438,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         float boneScale = 1; // At full strength.
         float nodeScale = 1; // While one of nodeNames plays.
         std::vector<std::string> nodeNames;
+        std::array<float, 3> move{}; // In the model's space, at full strength.
     };
 
     // The tree's skeletal controls, each by name, empty for King Bomb's, which have none. Several joints can share one
@@ -1452,6 +1458,13 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!inverted) entry.scale = 1;
                 entry.nodeScale = inverted ? 1.0f : boneScale;
                 entry.nodeNames = file.NamesIn(Field(control.properties, "strengthanimnodenamelist"));
+            }
+            if (FlagIn(Field(control.properties, "bapplytranslation"), false) && FlagIn(Field(control.properties, "baddtranslation"), false) && file.NameIn(Field(control.properties, "bonetranslationspace")) == "bcs_componentspace") {
+                // What a screen wider than 1.7 times its height adds, as every one is today.
+                const auto wide = VectorIn(Field(control.properties, "m_widescreenbonetranslationoffset"));
+                entry.move = VectorIn(Field(control.properties, "bonetranslation"));
+                for (std::size_t axis = 0; axis < wide.size(); ++axis)
+                    entry.move[axis] += wide[axis];
             }
             joints[name].push_back(std::move(entry));
         });
@@ -1792,9 +1805,15 @@ namespace MatchLedger::ChampionAssets::Detail {
                         if (joint == joints.end()) continue;
                         for (const auto& control : joint->second) {
                             ChampionMoves::ScaleNames scale{metadata.clip, control.joint, keys};
-                            if (keysStrength)
+                            if (keysStrength && !keys.empty()) {
+                                // UAnimMetaData_SkelControlKeyFrame: the strength grows from nothing up to the first key.
+                                if (keys.front().first > 0) scale.keys.insert(scale.keys.begin(), {0.0f, 0.0f});
+                                const float grown = control.boneScale - 1;
                                 for (auto& [time, value] : scale.keys)
-                                    value = 1 + (control.boneScale - 1) * value;
+                                    value = 1 + grown * value;
+                                for (std::size_t axis = 0; axis < scale.move.size() && grown != 0; ++axis)
+                                    scale.move[axis] = control.move[axis] / grown;
+                            }
                             scales.push_back(std::move(scale));
                         }
                     }
@@ -3038,7 +3057,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     }
                     if (stance.run[0].empty() && named(outside.run[0])) stance.run = outside.run;
                 }
-                std::tie(slots.toggled.intro, slots.toggled.outro, slots.toggled.blend) = reader.ToggleTransitions(idle);
+                reader.ToggleTransitions(idle, slots.toggled);
                 slots.toggled.fire = toggled.Slot(fire);
                 slots.toggled.shots = toggled.Shots(fire);
             }

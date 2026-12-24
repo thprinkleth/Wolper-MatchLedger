@@ -47,6 +47,14 @@ namespace MatchLedger::FightPose {
                 return stopped;
             }
 
+            // Whether the weapon is between a start and its stop.
+            bool ShootsAt(const Doings& doings, float moment) {
+                constexpr float LookBack = 1.5f;
+                const auto before = Window(doings.flash, moment - LookBack, moment);
+                const auto start = std::find_if(before.rbegin(), before.rend(), [&](const FlashRecord& record) { return OfWeapon(record, doings) && Is(record, EventCode::Start); });
+                return start != before.rend() && WeaponStopAfter(doings, start->at) > moment;
+            }
+
             // The weapon's first Start after a moment, `until` where none comes before it.
             float WeaponStartAfter(const Doings& doings, float after, float until) {
                 if (!HasEvents(doings)) return until;
@@ -174,6 +182,7 @@ namespace MatchLedger::FightPose {
                 state.reached = false;
                 start = (1 - gotIn / in) * out;
             }
+            if (toggled.outByShot && ShootsAt(doings, state.until)) state.wayOut = 0;
             const float outRate = state.wayOut > 0 && out > start ? (out - start) / state.wayOut : 1;
             state.since = start + (clock - state.until) * outRate;
             return state;

@@ -1368,14 +1368,32 @@ namespace MatchLedger::FightPose {
                 *found = {joint, size};
             };
 
+            struct Grows {
+                int joint = -1;
+                float by = 0;
+                std::array<float, 3> move{};
+            } grows;
             for (const auto& scale : scales)
                 if (scale.clip < 0) decide(scale.joint, scale.At(0), 1);
             for (int layer = 0; layer < pose.count; ++layer) {
                 const auto& each = pose.layers[static_cast<std::size_t>(layer)];
                 if (each.additiveTo >= 0) continue;
                 const float share = ChampionModel::ShareAt(pose, layer);
-                for (const auto& scale : scales)
-                    if (scale.clip == each.clip) decide(scale.joint, scale.At(each.time), share);
+                for (const auto& scale : scales) {
+                    if (scale.clip != each.clip) continue;
+                    const float size = scale.At(each.time);
+                    if (scale.move == std::array<float, 3>{}) {
+                        decide(scale.joint, size, share);
+                        continue;
+                    }
+                    // A control's strength is what the last clip playing sets it to, however little of that clip shows.
+                    decide(scale.joint, size, 1);
+                    grows = {scale.joint, size - 1, scale.move};
+                }
+            }
+            if (grows.by > 0) {
+                const auto moved = Math::ToMap({grows.move[0] * grows.by, grows.move[1] * grows.by, grows.move[2] * grows.by});
+                pose.TurnInModel({grows.joint, {0, 0, 0, 1}, {moved.x, moved.y, moved.z}});
             }
             for (int each = 0; each < count; ++each)
                 if (const auto& [joint, size] = decided[static_cast<std::size_t>(each)]; size != 1) pose.Resize(joint, size);
