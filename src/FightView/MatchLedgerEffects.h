@@ -313,22 +313,13 @@ namespace MatchLedger::Effects {
 
         std::vector<Raised> raises;
         std::vector<Answered> answers;
-        // Its particles meet the map (ParticleModuleCollision), looked for `ahead` times their size before them from `delay`
-        // seconds into their life, while the effect is within `within` units of the eye. Each meeting turns them back with
-        // `keeps` of their speed, none for Fernando's flames, which stay at the wall. The last of `times` ends them, holds them
-        // there or lets them through.
+        // Its particles stop where they meet the map (ParticleModuleCollision), checked `reach` times their size ahead of
+        // them from `delay` seconds into their life, while the effect is within `within` units of the eye: they die there,
+        // as Willo's exploding lines on the ground, or stay where they met it, as Fernando's flames on a wall. The bounces
+        // the game allows before that are not played.
         struct Collision {
-            enum class Last : std::uint8_t {
-                Ends,
-                Holds,
-                LetsThrough
-            };
-            bool on = false;
-            bool floorsCount = false; // Only what lies level is one of `times`.
-            Last last = Last::Ends;
-            float ahead = 0, delay = 0, within = 0;
-            Curve times, keeps;
-            std::uint32_t sizedBy = 0; // How many of `steps` have made their size by then.
+            bool on = false, kills = false;
+            float reach = 3.5f, delay = 0, within = 1000;
         } collision;
         bool unseen = false; // Nothing of it can be drawn: it is kept for what others make of its particles.
         // Seconds beyond their lives that others may still ask about its particles, which start on them or answer their events.
@@ -620,7 +611,7 @@ namespace MatchLedger::Effects {
     // What the player's graphics settings decide of the systems read from now on.
     struct Limits {
         Quality::TextureSizing textures{512};
-        // As the engine's ParticleLODBias: each emitter is read at this level of detail, or its last.
+        // As the engine's ParticleLODBias: how many levels of detail after the one a system shows up close it is read at.
         int particleLodBias = 0;
         bool decals = true;      // Those of play or drop shadows.
         int materialQuality = 0; // PackageObjects::ReadMaterial's.
@@ -743,22 +734,6 @@ namespace MatchLedger::Effects {
         // How the event that made it says it starts, without one at the emitter and at rest.
         std::optional<Motion> from;
         int leader = -1; // Which one of the emitter's that its own follows it goes along with, -1 for none.
-        // Its meetings with the map, in Frame::Made::meetings, and the seconds into its life at which one of them ends it.
-        std::uint32_t firstMeeting = 0, meetings = 0;
-        std::optional<float> ends;
-
-        float DiesAt() const {
-            return born + ends.value_or(life);
-        }
-    };
-
-    // What meeting the map does to a particle: from there on it goes its own way, `off` it, and `push` faster than on it since
-    // that had carried a speed of one as far as `since`; or it lies at `off` for good. In its emitter's space.
-    struct Meeting {
-        float at = 0; // Seconds into its life.
-        Vec3 point;   // What it met, in the world.
-        bool lies = false;
-        Vec3 off, push, since;
     };
 
     // Everything one emitter of one effect draws, which the GPU draws together.
@@ -784,7 +759,6 @@ namespace MatchLedger::Effects {
         struct Made {
             bool known = false;
             std::vector<Birth> births;
-            std::vector<Meeting> meetings;
         };
 
         std::vector<Made> made;

@@ -820,20 +820,17 @@ namespace MatchLedger::Effects::Detail {
                     for (const auto moment : {Emitter::Moment::Birth, Emitter::Moment::Death, Emitter::Moment::Contact})
                         if (!type || *type == moment) emitter.answers.push_back({EventNamed(TextValue(Field(p, "eventname"))), moment, CurveIn(p, "spawncount"), velocityShare});
                 } else if (kind == "particlemodulecollision") {
-                    // Unwritten values are the class's defaults (Engine.upk's Default__ParticleModuleCollision).
-                    using Last = Emitter::Collision::Last;
+                    // Unwritten values are the class's defaults (Engine.upk's Default__ParticleModuleCollision): killed at the
+                    // contact, a reach of 3.5 sizes, checked within 1000 units of the eye. One that only stops checking goes on
+                    // through the map after its bounces.
                     const std::string completion = TextValue(Field(p, "collisioncompletionoption"));
-                    if (!Flag(Field(p, "bcollidewithworld"), true) || emitter.kind == Kind::Beam) return;
+                    if (!Flag(Field(p, "bcollidewithworld"), true) || emitter.kind == Kind::Beam || Has(completion, "halt")) return;
                     auto& collision = emitter.collision;
                     collision.on = true;
-                    collision.floorsCount = Flag(Field(p, "bonlyverticalnormalsdecrementcount"), false);
-                    collision.last = completion.empty() || Has(completion, "kill") ? Last::Ends : Has(completion, "halt") ? Last::LetsThrough : Last::Holds;
-                    collision.ahead = 1 / Number(Field(p, "dirscalar"), 3.5f);
+                    collision.kills = completion.empty() || Has(completion, "kill");
+                    collision.reach = Number(Field(p, "dirscalar"), 3.5f);
                     collision.delay = FloatAt(CurveIn(p, "delayamount"), 0, 0);
                     collision.within = Number(Field(p, "maxcollisiondistance"), 1000);
-                    collision.times = CurveIn(p, "maxcollisions");
-                    collision.keeps = CurveIn(p, "dampingfactor");
-                    collision.sizedBy = static_cast<std::uint32_t>(emitter.steps.size());
                 } else if (kind == "particlemoduleorbit") {
                     const auto part = [&](const char* amount, const char* options) {
                         const Json& when = Members(Field(p, options));
@@ -1199,6 +1196,17 @@ namespace MatchLedger::Effects::Detail {
         bool LacksEmitters(const Json& reply) {
             return Members(Field(Properties(Child(reply, "system")), "emitters")).size() > Child(reply, "emitters").size();
         }
+
+        // The level of detail a system shows up close, as UParticleSystemComponent::DetermineLODLevelForLocation picks it: the
+        // last whose distance is reached, which of a system that never set its distances is the coarsest.
+        int LevelUpClose(const Json& reply, int particleLodBias) {
+            const Json& distances = Members(Field(Properties(Child(reply, "system")), "loddistances"));
+            const int last = (std::max)(static_cast<int>(distances.size()) - 1, 0);
+            int level = 0;
+            while (level < last && Number(&distances[static_cast<std::size_t>(level) + 1], 0) <= 0)
+                ++level;
+            return std::clamp(level + particleLodBias, 0, last);
+        }
     } // namespace
 
     std::optional<Files> ReadFiles(const Call& call, const std::string& asked, int particleLodBias) {
@@ -1223,19 +1231,22 @@ namespace MatchLedger::Effects::Detail {
                     call("package.close", {{"path", package}});
             }
         } closer{call, opened};
-        // Only the level of detail the game shows up close is drawn, the first unless the player's particle detail moves
-        // it on; the others would triple the answer and its materials.
-        const int firstLod = (std::max)(particleLodBias, 0);
-        auto reply = call("particle.system", {{"path", found->package}, {"index", found->index}, {"lods", 1}, {"lod", firstLod}});
+        // Only the level of detail the game shows up close is drawn; the others would triple the answer and its materials.
+        const int likely = (std::max)(particleLodBias, 0);
+        auto reply = call("particle.system", {{"path", found->package}, {"index", found->index}, {"lods", 1}, {"lod", likely}});
         if (!reply.error.empty()) return std::nullopt;
         if (LacksEmitters(reply.result)) {
             const std::string startup = GameFiles::Utf8(Runtime::CookedFolder() / L"Startup.upk");
             opened.insert(startup);
-            auto whole = call("particle.system", {{"path", startup}, {"object", name}, {"lods", 1}, {"lod", firstLod}});
+            auto whole = call("particle.system", {{"path", startup}, {"object", name}, {"lods", 1}, {"lod", likely}});
             if (whole.error.empty()) {
                 found->package = startup;
                 reply = std::move(whole);
             }
+        }
+        if (const int level = LevelUpClose(reply.result, particleLodBias); level > likely) {
+            auto coarser = call("particle.system", {{"path", found->package}, {"object", name}, {"lods", 1}, {"lod", level}});
+            if (coarser.error.empty()) reply = std::move(coarser);
         }
         Files files{found->package, std::move(reply.result), std::move(reply.payloads), {}};
         LowerKeys(files.system, "materials");
