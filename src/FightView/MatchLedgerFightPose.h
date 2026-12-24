@@ -102,8 +102,8 @@ namespace MatchLedger::FightPose {
     // the device went quiet though no record does: Imani's ultimate and Bomb King's Poppy Bomb flash no Stop, and their
     // streams run on to the next respawn.
     std::optional<Use> LatestUse(const Doings& doings, std::size_t ability, float clock);
-    // Whether the player holds the second of their two weapons, as Imani in her fire stance: the weapon of their latest
-    // shot since they last swapped (the ability with a second stance), else of the first shot after the swap.
+    // Whether the player holds the second of their two weapons, as Imani in her fire stance: told by the shots nearest to the
+    // clock and the swaps between (the ability with a second stance).
     bool InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock);
     // A stretch of a player's points that are of a pawn they possess in place of their champion's own body, as Imani her
     // dragon: where its points are in the track, when the first point after it comes, and their own body's last point

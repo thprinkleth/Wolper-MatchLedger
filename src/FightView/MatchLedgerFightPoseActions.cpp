@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <cmath>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <vector>
 
@@ -1107,17 +1108,33 @@ namespace MatchLedger::FightPose {
             return play;
         }
 
-        // Whether the pawn is in its secondary stance after a moment, which Imani's next shot tells: in her fire stance it
-        // is the support device's and not the weapon's.
         namespace {
-            bool SecondStanceAfter(const Doings& doings, float moment) {
-                constexpr float LookAhead = 60;
-                for (const FlashRecord& record : Window(doings.flash, moment, moment + LookAhead)) {
-                    if (record.player != doings.slot || !IsFire(record)) continue;
-                    if (record.slot == WeaponSlot) return false;
-                    if (record.slot == ChampionMoves::SupportEquipSlot) return true;
-                }
-                return false;
+            // Whether the pawn is in its secondary stance (Imani's fire) from a moment on. The recording doesn't have it, but
+            // the device at `change` always goes to the other stance, and a shot tells which one it was made in: the weapon and
+            // the alternate fire are of the first, the support devices of the second.
+            bool SecondStanceFrom(const Doings& doings, std::uint8_t change, float moment) {
+                constexpr float Within = 60;
+                constexpr std::uint8_t AltFireSlot = 16, SecondSupportSlot = 12;
+                const auto tells = [&](const FlashRecord& record) -> std::optional<bool> {
+                    if (!IsFire(record)) return std::nullopt;
+                    const bool second = record.slot == ChampionMoves::SupportEquipSlot || record.slot == SecondSupportSlot;
+                    if (!second && record.slot != WeaponSlot && record.slot != AltFireSlot) return std::nullopt;
+                    // Her dragon breathes from the weapon's slot in either.
+                    const TrackRecord* point = LastAt(doings.points, record.at);
+                    return point && MayBePossessed(*point) ? std::nullopt : std::optional(second);
+                };
+                const auto stanceBy = [&](auto&& records) -> std::optional<bool> {
+                    bool changed = false;
+                    for (const FlashRecord& record : records) {
+                        if (record.player != doings.slot) continue;
+                        if (record.slot == change && Is(record, EventCode::Start)) changed = !changed;
+                        if (const auto told = tells(record)) return *told != changed;
+                    }
+                    return std::nullopt;
+                };
+
+                if (const auto next = stanceBy(Window(doings.flash, moment + SameMoment, moment + Within))) return *next;
+                return stanceBy(std::views::reverse(Window(doings.flash, moment - Within, moment + SameMoment))).value_or(false);
             }
 
             // When a slot is through with a use. A leap plays its landing out where the slot doesn't go with its device, which
@@ -1199,7 +1216,7 @@ namespace MatchLedger::FightPose {
             const auto played = own.Any() ? AbilityPlayAt(own, tree, doings, points, index, clock, ability) : std::nullopt;
             if (!played) return {};
             auto [use, chain, started, stopped] = *played;
-            if (chain.secondStance >= 0 && SecondStanceAfter(doings, use.start)) chain.start = chain.secondStance;
+            if (chain.secondStance >= 0 && SecondStanceFrom(doings, EquipOf(ability), use.start)) chain.start = chain.secondStance;
             const auto& play = tree.read ? tree.abilities[static_cast<std::size_t>(ability)] : UnreadAbilityPlay;
             if (play.replays && ability != tree.throwsBomb && chain.hold < 0 && chain.end < 0) {
                 const float again = ReplayedFrom(doings.abilities[static_cast<std::size_t>(ability)], use, clock);
@@ -1559,17 +1576,8 @@ namespace MatchLedger::FightPose {
     }
 
     bool InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock) {
-        constexpr float LookBack = 60;
         const auto swap = std::find_if(chains.begin(), chains.end(), [](const ChampionMoves::AbilityClips& chain) { return chain.secondStance >= 0; });
-        if (swap == chains.end() || !HasEvents(doings)) return false;
-        const auto swapped = LatestUse(doings, static_cast<std::size_t>(swap - chains.begin()), clock);
-        const auto since = Window(doings.flash, swapped ? swapped->start : clock - LookBack, clock);
-        for (auto record = since.rbegin(); record != since.rend(); ++record) {
-            if (record->player != doings.slot || !IsFire(*record)) continue;
-            if (record->slot == WeaponSlot) return false;
-            if (record->slot == ChampionMoves::SupportEquipSlot) return true;
-        }
-        return swapped && SecondStanceAfter(doings, swapped->start);
+        return swap != chains.end() && HasEvents(doings) && SecondStanceFrom(doings, EquipOf(static_cast<int>(swap - chains.begin())), clock);
     }
 
     std::optional<Dance> EmoteAt(const Doings& doings, float clock) {
