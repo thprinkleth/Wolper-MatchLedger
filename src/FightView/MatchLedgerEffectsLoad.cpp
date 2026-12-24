@@ -153,6 +153,22 @@ namespace MatchLedger::Effects::Detail {
             emitter.madeAfter = rateAt(until);
         }
 
+        // Has an emitter draw no more than `most` of its particles where more can be alive. Without an order, the engine draws
+        // the first of its list, in which a new one takes the place of each that dies: some of every age.
+        void LimitDrawn(Emitter& emitter, float most) {
+            if (emitter.kind == Kind::Ribbon || emitter.kind == Kind::Beam) return;
+            const auto highest = [](const Curve& curve, float otherwise) { return curve.Present() ? *std::max_element(curve.values.begin(), curve.values.end()) : otherwise; };
+            const float life = LongestLife(emitter);
+            float alive = highest(emitter.rate, 0) * highest(emitter.rateScale, 1) * (emitter.loops == 1 ? (std::min)(life, emitter.duration) : life);
+            for (const Burst& burst : emitter.bursts)
+                alive += static_cast<float>(burst.count);
+            if (alive <= most) return;
+            if (emitter.kind == Kind::Sprite && emitter.order != Emitter::Order::Born)
+                emitter.mostDrawn = static_cast<int>(most);
+            else
+                emitter.shareDrawn = most / alive;
+        }
+
         // A multiplier over relative life summed from its start at even steps, for how far a rate it scales has carried a
         // particle by then. Empty for no curve.
         std::vector<std::array<float, 3>> LifeIntegral(const Curve& multiplier) {
@@ -520,6 +536,7 @@ namespace MatchLedger::Effects::Detail {
             };
 
             std::vector<StartsOn> startsOnOthers;
+            std::vector<std::pair<std::size_t, std::string>> followers; // The places of those with a leader, and its name.
             // Every emitter's place by its name, the first's of each, or -1 for one that makes no particles.
             std::map<std::string, int> byName;
             std::vector<std::string> meshMaterials; // The emitter being read's, while its modules are.
@@ -673,6 +690,9 @@ namespace MatchLedger::Effects::Detail {
                 } else if (kind == "particlemodulesizescale") {
                     Step step{Step::What::SizeScale, SizeCurveIn(p, "sizescale"), {}, {Flag(Field(p, "enablex"), true), Flag(Field(p, "enabley"), true), Flag(Field(p, "enablez"), true)}};
                     if (step.value.Present()) emitter.steps.push_back(std::move(step));
+                } else if (kind == "particlemodulesizescalebytime") {
+                    Step step{Step::What::SizeScaleByTime, SizeCurveIn(p, "sizescalebytime"), {}, {Flag(Field(p, "benablex"), true), Flag(Field(p, "benabley"), true), Flag(Field(p, "benablez"), true)}};
+                    if (step.value.Present()) emitter.steps.push_back(std::move(step));
                 } else if (kind == "particlemodulecolor") {
                     emitter.startColor = CurveIn(p, "startcolor");
                     emitter.startAlpha = CurveIn(p, "startalpha");
@@ -682,6 +702,10 @@ namespace MatchLedger::Effects::Detail {
                     emitter.steps.push_back({Step::What::ColorScaleOverLife, CurveIn(p, "colorscaleoverlife"), CurveIn(p, "alphascaleoverlife")});
                 } else if (kind == "particlemodulevelocity") {
                     emitter.starts.push_back(Emitter::Velocity{CurveIn(p, "startvelocity"), CurveIn(p, "startvelocityradial"), Flag(Field(p, "binworldspace"), false)});
+                } else if (kind == "particlemodulevelocitycone") {
+                    const Tint about = ColorOf(Field(p, "direction")).value_or(Tint{0, 0, 1});
+                    const Vec3 along{about[0], about[1], about[2]};
+                    emitter.starts.push_back(Emitter::VelocityCone{CurveIn(p, "velocity"), CurveIn(p, "angle"), along * (1 / (std::max)(Length(along), 1e-4f))});
                 } else if (kind == "particlemodulevelocityoverlifetime") {
                     MultiplyBy(emitter.velocityLife, CurveIn(p, "veloverlife"));
                     emitter.velocityLifeInWorld = Flag(Field(p, "binworldspace"), false);
@@ -692,14 +716,19 @@ namespace MatchLedger::Effects::Detail {
                 } else if (kind == "particlemoduleaccelerationoverlifetime") {
                     emitter.accelerationLife = CurveIn(p, "acceloverlife");
                     emitter.accelerationLifeInWorld = Flag(Field(p, "balwaysinworldspace"), false);
-                } else if (kind == "particlemodulelocation") {
-                    emitter.starts.push_back(Emitter::Location{CurveIn(p, "startlocation")});
+                } else if (kind == "particlemodulelocation" || kind == "particlemodulelocationworldoffset") {
+                    emitter.starts.push_back(Emitter::Location{CurveIn(p, "startlocation"), kind.ends_with("worldoffset")});
                 } else if (kind == "particlemodulelocationemitter") {
                     Emitter::OnOther on;
                     on.inTurn = Has(TextValue(Field(p, "selectionmethod")), "sequential");
                     if (Flag(Field(p, "binheritsourcevelocity"), false)) on.velocityShare = Number(Field(p, "inheritsourcevelocityscale"), 1);
                     startsOnOthers.push_back({system.emitters.size(), emitter.starts.size(), TextValue(Field(p, "emittername"))});
                     emitter.starts.push_back(on);
+                } else if (kind == "particlemodulelocationemitterdirect") {
+                    followers.emplace_back(system.emitters.size(), TextValue(Field(p, "emittername")));
+                } else if (kind == "particlemoduleattractorpoint") {
+                    // One that leaves the speed a particle keeps alone gives it a push that is gone by the next frame.
+                    if (Flag(Field(p, "baffectbasevelocity"), false)) emitter.attractors.push_back({CurveIn(p, "position"), CurveIn(p, "range"), CurveIn(p, "strength"), Flag(Field(p, "strengthbydistance"), true), Flag(Field(p, "buseworldspaceposition"), false)});
                 } else if (kind == "particlemodulelocationprimitivesphere") {
                     emitter.starts.push_back(Emitter::Sphere{SizeCurveIn(p, "startradius"), ShapeIn(p)});
                 } else if (kind == "particlemodulelocationprimitivecylinder") {
@@ -724,6 +753,8 @@ namespace MatchLedger::Effects::Detail {
                     emitter.meshRotationRates.push_back(CurveIn(p, "startrotationrate"));
                 } else if (kind == "particlemodulemeshrotationratemultiplylife") {
                     MultiplyBy(emitter.meshRotationRateLife, CurveIn(p, "lifemultiplier"));
+                } else if (kind == "particlemodulemeshrotationrateoverlife") {
+                    emitter.meshRotationRateAdded = CurveIn(p, "rotrate");
                 } else if (kind == "particlemodulebeamsource") {
                     emitter.beamSource.at = CurveIn(p, "source");
                     emitter.beamSource.stays = Flag(Field(p, "blocksource"), false);
@@ -754,6 +785,11 @@ namespace MatchLedger::Effects::Detail {
                     emitter.movieRate = CurveIn(p, "framerate");
                     const int start = static_cast<int>(Number(Field(p, "startingframe"), 1));
                     emitter.movieStart = start == 0 ? -1 : start == 1 ? 0 : start;
+                } else if (kind == "particlemodulesubuvdirect") {
+                    // Counted in sub-images; those of the game hold still, and span one of them or nothing.
+                    const Vec3 first = VectorAt(CurveIn(p, "subuvposition"), 0, {});
+                    emitter.onlyFrame = static_cast<int>(first.y) * emitter.framesX + static_cast<int>(first.x);
+                    emitter.onlyFramesCorner = VectorAt(CurveIn(p, "subuvsize"), 0, {}).x == 0;
                 } else if (kind == "particlemodulelocationdirect") {
                     emitter.directLocation = CurveIn(p, "location");
                     emitter.directOffset = CurveIn(p, "locationoffset");
@@ -787,9 +823,14 @@ namespace MatchLedger::Effects::Detail {
                         read.overLife = read.value.Present() && Flag(Field(when, "bprocessduringupdate"), false);
                         return read;
                     };
-                    Emitter::Orbit orbit{part("offsetamount", "offsetoptions"), part("rotationamount", "rotationoptions"), part("rotationrateamount", "rotationrateoptions")};
-                    if (orbit.rate.overLife) orbit.rateIntegral = LifeIntegral(orbit.rate.value);
-                    emitter.orbits.push_back(std::move(orbit));
+                    emitter.orbits.push_back({part("offsetamount", "offsetoptions"), part("rotationamount", "rotationoptions"), part("rotationrateamount", "rotationrateoptions")});
+                } else if (kind == "particlemodulekillbox") {
+                    using In = Emitter::Bound::In;
+                    const In in = Flag(Field(p, "babsolute"), false) ? In::World : emitter.localSpace || Flag(Field(p, "baxisalignedandfixedsize"), true) ? In::AboutEffect : In::Effect;
+                    emitter.bounds.push_back({VectorAt(CurveIn(p, "lowerleftcorner"), 0, {}), VectorAt(CurveIn(p, "upperrightcorner"), 0, {}), in, Flag(Field(p, "bkillinside"), false)});
+                } else if (kind == "particlemodulekillheight") {
+                    // Every one in the game ends what falls below a height.
+                    emitter.bounds.push_back({{-Never, -Never, FloatAt(CurveIn(p, "height"), 0, 0)}, {Never, Never, Never}});
                 } else if (kind == "particlemoduleorientationaxislock") {
                     const std::string lock = TextValue(Field(p, "lockaxisflags"));
                     if (lock.empty() || Has(lock, "none")) return;
@@ -915,6 +956,8 @@ namespace MatchLedger::Effects::Detail {
                     // bDeadTrailsOnDeactivate only keeps a stopped trail from growing: what hangs there stays for its particles' life
                     // (FDynamicRibbonEmitterData::FillVertexData draws dead trails too).
                     emitter.startsWithOne = Flag(Field(data, "bspawninitialparticle"), false);
+                    const std::string axis = TextValue(Field(data, "renderaxis"));
+                    emitter.spreads = Has(axis, "sourceup") ? Emitter::Spreads::ByEffect : Has(axis, "worldup") ? Emitter::Spreads::Upright : Emitter::Spreads::ToEye;
                 } else if (type == "particlemoduletypedatabeam2") {
                     emitter.kind = Kind::Beam;
                     emitter.beamCount = std::clamp(static_cast<int>(Number(Field(data, "maxbeamcount"), 1)), 1, MostBeams);
@@ -959,6 +1002,9 @@ namespace MatchLedger::Effects::Detail {
                 const std::string alignment = TextValue(Field(required, "screenalignment"));
                 emitter.facing = Has(alignment, "velocity") ? Facing::Velocity : Has(alignment, "rectangle") ? Facing::Rectangle : Facing::Camera;
                 emitter.rectangle = emitter.facing != Facing::Camera;
+                const Json& macro = Flag(Field(required, "boverridesystemmacrouv"), false) ? required : Properties(Child(files.system, "system"));
+                if (const auto at = ColorOf(Field(macro, "macrouvposition"))) emitter.macroAt = {(*at)[0], (*at)[1], (*at)[2]};
+                emitter.macroRadius = Number(Field(macro, "macrouvradius"), &macro == &required ? 0.0f : 200.0f);
                 const std::string order = TextValue(Field(required, "sortmode"));
                 using Order = Emitter::Order;
                 emitter.order = Has(order, "viewprojdepth") ? Order::Deepest : Has(order, "distancetoview") ? Order::Farthest : Has(order, "oldestfirst") ? Order::MostLived : Has(order, "newestfirst") ? Order::LeastLived : Order::Born;
@@ -986,13 +1032,11 @@ namespace MatchLedger::Effects::Detail {
                 if (Has(TextValue(Field(data, "beammethod")), "distance")) emitter.reaches = Emitter::Reaches::Ahead;
                 const std::string material = TextValue(Field(required, "material"));
                 if (emitter.kind == Kind::Mesh) {
-                    emitter.meshTurn = MeshTurnOf(data, Has(alignment, "velocity"), !emitter.meshRotations.empty() || !emitter.meshRotationRates.empty());
+                    emitter.meshTurn = MeshTurnOf(data, Has(alignment, "velocity"), !emitter.meshRotations.empty() || !emitter.meshRotationRates.empty() || emitter.meshRotationRateAdded.Present());
                     emitter.unseen = emitter.mesh < 0 || !GiveSectionMaterials(emitter, Flag(Field(data, "boverridematerial"), false) ? material : std::string());
                 } else {
                     emitter.material = MaterialOf(material);
                     emitter.unseen = emitter.material < 0;
-                    // What only adds its light comes to the same in any order.
-                    if (!emitter.unseen && system.materials[static_cast<std::size_t>(emitter.material)].blend == Blend::Additive) emitter.order = Order::Born;
                 }
                 const std::string interpolation = TextValue(Field(required, "interpolationmethod"));
                 const bool subImages = emitter.framesX * emitter.framesY > 1 && !interpolation.empty() && !Has(interpolation, "none");
@@ -1002,9 +1046,6 @@ namespace MatchLedger::Effects::Detail {
                 if (!subImages) emitter.framesX = emitter.framesY = 1;
                 emitter.mirrorsBySides = !subImages && Flag(Field(required, "ballowimageflipping"), false) && !Flag(Field(required, "bsquareimageflipping"), false);
                 using EffectLook::Factory;
-                const Json& macro = Flag(Field(required, "boverridesystemmacrouv"), false) ? required : Properties(Child(files.system, "system"));
-                if (const auto at = ColorOf(Field(macro, "macrouvposition"))) emitter.macroAt = {(*at)[0], (*at)[1], (*at)[2]};
-                emitter.macroRadius = Number(Field(macro, "macrouvradius"), &macro == &required ? 0.0f : 200.0f);
                 if (emitter.kind == Kind::Mesh) {
                     emitter.factory = Factory::Mesh;
                 } else if (emitter.kind == Kind::Ribbon || emitter.kind == Kind::Beam) {
@@ -1015,12 +1056,16 @@ namespace MatchLedger::Effects::Detail {
                 // The engine's lifetime of zero, or none at all, keeps a particle for as long as its effect runs, as a
                 // shield's dome does.
                 emitter.endless = MostLifetime(emitter) <= 0;
+                if (Flag(Field(required, "busemaxdrawcount"), true)) LimitDrawn(emitter, Number(Field(required, "maxdrawcount"), 500));
+                // What only adds its light comes to the same in any order.
+                if (emitter.kind == Kind::Sprite && emitter.mostDrawn == 0 && !emitter.unseen && system.materials[static_cast<std::size_t>(emitter.material)].blend == Blend::Additive) emitter.order = Order::Born;
                 // A colour a little below zero is still one: a hit's screen flash takes green and blue a tenth under to deepen its red.
                 const auto negative = [](const Curve& curve) { return std::any_of(curve.values.begin(), curve.values.end(), [](float value) { return value < -0.25f; }); };
                 emitter.colorIsData = negative(emitter.startColor) || std::any_of(emitter.steps.begin(), emitter.steps.end(), [&](const Step& step) { return (step.what == Step::What::ColorOverLife || step.what == Step::What::ColorScaleOverLife) && negative(step.value); });
                 emitter.velocityLifeIntegral = LifeIntegral(emitter.velocityLife);
                 emitter.rotationLifeIntegral = LifeIntegral(emitter.rotationRateLife);
                 emitter.meshRotationLifeIntegral = LifeIntegral(emitter.meshRotationRateLife);
+                emitter.meshRotationAddedIntegral = LifeIntegral(emitter.meshRotationRateAdded);
                 if (!emitter.accelerations.empty() && emitter.velocityLife.Present()) emitter.accelerationReach = ReachOf({}, emitter.velocityLife);
                 emitter.accelerationLifeSpeed = LifeIntegral(emitter.accelerationLife);
                 if (emitter.accelerationLife.Present()) emitter.accelerationLifeReach = ReachOf(emitter.accelerationLifeSpeed, emitter.velocityLife);
@@ -1035,6 +1080,15 @@ namespace MatchLedger::Effects::Detail {
                     const auto found = byName.find(on.other);
                     if (!on.other.empty() && found != byName.end()) std::get<Emitter::OnOther>(system.emitters[on.emitter].starts[on.start]).emitter = found->second;
                 }
+                for (const auto& [follower, name] : followers) {
+                    const auto found = byName.find(name);
+                    if (found == byName.end() || found->second < 0) continue;
+                    Emitter& emitter = system.emitters[follower];
+                    const Emitter& leader = system.emitters[static_cast<std::size_t>(found->second)];
+                    emitter.follows = found->second;
+                    emitter.lifetimes = leader.lifetimes;
+                    emitter.endless = leader.endless;
+                }
             }
         };
 
@@ -1044,6 +1098,7 @@ namespace MatchLedger::Effects::Detail {
         void EachAsked(const System& system, const Emitter& emitter, Each&& each) {
             for (const auto& start : emitter.starts)
                 if (const auto* on = std::get_if<Emitter::OnOther>(&start); on && on->emitter >= 0) each(static_cast<std::size_t>(on->emitter));
+            if (emitter.follows >= 0) each(static_cast<std::size_t>(emitter.follows));
             for (const Emitter::Answered& answered : emitter.answers)
                 for (std::size_t other = 0; other < system.emitters.size(); ++other)
                     if (Raises(system.emitters[other], answered)) each(other);
@@ -1067,9 +1122,11 @@ namespace MatchLedger::Effects::Detail {
                 moved[e] = static_cast<int>(left.size());
                 left.push_back(std::move(system.emitters[e]));
             }
-            for (Emitter& emitter : left)
+            for (Emitter& emitter : left) {
                 for (auto& start : emitter.starts)
                     if (auto* on = std::get_if<Emitter::OnOther>(&start); on && on->emitter >= 0) on->emitter = moved[static_cast<std::size_t>(on->emitter)];
+                if (emitter.follows >= 0) emitter.follows = moved[static_cast<std::size_t>(emitter.follows)];
+            }
             system.emitters = std::move(left);
         }
 

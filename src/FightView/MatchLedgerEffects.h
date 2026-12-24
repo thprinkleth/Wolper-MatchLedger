@@ -190,6 +190,7 @@ namespace MatchLedger::Effects {
             // Size times value times the particle's speed, each axis then held between lowest and highest where those
             // are above zero (Paladins' ParticleModuleSizeMultiplyVelocity with CapMinSize and CapMaxSize).
             SizeMultiplyVelocity,
+            SizeScaleByTime, // Size times value by the seconds it has lived.
             ColorOverLife,
             ColorScaleOverLife,
         } what;
@@ -231,6 +232,10 @@ namespace MatchLedger::Effects {
         int loops = 0; // 0 for ever.
         int framesX = 1, framesY = 1;
         bool randomFrame = false;
+        // The one image all its particles show (ParticleModuleSubUVDirect), -1 without: of its size, or of none, which spreads
+        // the point at its corner over the whole sprite.
+        int onlyFrame = -1;
+        bool onlyFramesCorner = false;
         Facing facing = Facing::Camera;
         bool rectangle = false; // Sized by its X and Y; any other sprite is a square of its X.
         // Which of its particles the game draws first (ParticleModuleRequired.SortMode).
@@ -241,6 +246,10 @@ namespace MatchLedger::Effects {
             MostLived, // By the share of its life.
             LeastLived
         } order = Order::Born;
+        // Where more can be alive than it draws at once (ParticleModuleRequired.MaxDrawCount): how many, the first in that order,
+        // 0 for all, or without an order the share of them, evenly.
+        int mostDrawn = 0;
+        float shareDrawn = 1;
         // A square one mirrors across by a negative X and up and down by a negative Y, else both by its X.
         bool mirrorsBySides = false;
         // What the engine makes of a locked one's axis (FParticleSystemSceneProxy::GetAxisLockValues), in the effect's axes for a
@@ -313,12 +322,20 @@ namespace MatchLedger::Effects {
         // effect's axes, any other's in the world, to which places and speeds are turned.
         struct Location {
             Curve at;
+            bool inWorld = false; // Along the world's axes, whatever the emitter's.
         };
 
         struct Velocity {
             Curve speed;
             Curve radial;         // Away from the emitter.
-            bool inWorld = false; // Speed is along the world's axes, whatever the emitter's.
+            bool inWorld = false; // As Location's.
+        };
+
+        // To any side at an angle from a direction (ParticleModuleVelocityCone), as Fernando's flames leave his launcher.
+        struct VelocityCone {
+            Curve speed;
+            Curve angle; // Degrees.
+            Vec3 about{0, 0, 1};
         };
 
         // Each axis of what carries the effect's speed times its share (ParticleModuleVelocityInheritParent).
@@ -356,7 +373,36 @@ namespace MatchLedger::Effects {
             float velocityShare = 0; // Of that particle's speed, which it takes on.
         };
 
-        std::vector<std::variant<Location, Velocity, ParentVelocity, Sphere, Cylinder, OnOther>> starts; // In the emitter's order.
+        std::vector<std::variant<Location, Velocity, VelocityCone, ParentVelocity, Sphere, Cylinder, OnOther>> starts; // In the emitter's order.
+
+        // A box that ends the particles outside it, or those that come into it (ParticleModuleKillBox and
+        // ParticleModuleKillHeight), as the sparks of a muzzle flash that would fly through the hands.
+        struct Bound {
+            Vec3 low, high;
+            // Its corners are places in the world, or lie about the effect: along the world's axes, or the effect's own with
+            // its size.
+            enum class In : std::uint8_t {
+                World,
+                AboutEffect,
+                Effect
+            } in = In::AboutEffect;
+            bool endsInside = false;
+        };
+
+        std::vector<Bound> bounds;
+
+        // A point that draws particles to it, faster and faster, or drives them from it (ParticleModuleAttractorPoint), as the
+        // marks of a hit run in from the edges of the view.
+        struct Attractor {
+            Curve at, reach, strength;
+            bool byNearness = true; // Its strength goes by how near a particle is, else by the time into the emitter's loop.
+            bool inWorld = false;   // Its place and strength are the world's, not the effect's.
+        };
+
+        std::vector<Attractor> attractors;
+        // In System::emitters, whose particles this one's go along with, each with one of theirs for as long as that lives
+        // (ParticleModuleLocationEmitterDirect), as the snow round someone who mounts. -1 for none.
+        int follows = -1;
 
         // Where a particle is over its life in place of all the above (ParticleModuleLocationDirect), in the emitter's axes
         // about where the emitter is now, and what is added to that as it stands: the four corners of Fernando's shield fly
@@ -383,8 +429,8 @@ namespace MatchLedger::Effects {
         bool accelerationLifeInWorld = false; // As Acceleration::inWorld.
         std::vector<std::array<float, 3>> accelerationLifeSpeed, accelerationLifeReach;
 
-        // What moves a particle round where it is (ParticleModuleOrbit): all of an emitter's add up, each value taken at the
-        // particle's birth, over its life or both, by its own time or the emitter's.
+        // What moves a particle round where it is (ParticleModuleOrbit), each value taken at the particle's birth, over its life
+        // or both, by its own time or the emitter's.
         struct Orbit {
             struct Part {
                 Curve value;
@@ -392,15 +438,17 @@ namespace MatchLedger::Effects {
             };
 
             Part offset, rotation, rate;
-            std::vector<std::array<float, 3>> rateIntegral; // As velocityLifeIntegral, of a rate over life.
         };
 
-        std::vector<Orbit> orbits;
+        std::vector<Orbit> orbits; // Each turned by those before it.
         std::vector<Curve> meshRotations, meshRotationRates;
         // Rotation rates over life as multipliers (ParticleModuleRotationRateMultiplyLife and its mesh one), each with its
         // integral as velocityLifeIntegral's, for how far a particle has turned: one whose turning slows to a stop stays turned.
         Curve meshRotationRateLife;
         std::vector<std::array<float, 3>> rotationLifeIntegral, meshRotationLifeIntegral;
+        // A rate over life on top of that (ParticleModuleMeshRotationRateOverLife), in turns a second, with its integral.
+        Curve meshRotationRateAdded;
+        std::vector<std::array<float, 3>> meshRotationAddedIntegral;
         Curve subImage;
         // Sub-images played as a film at this many a second, round and round (ParticleModuleSubUVMovie), from the image
         // movieStart, or from any when that is below zero: the wings of Lillith's bats.
@@ -442,6 +490,13 @@ namespace MatchLedger::Effects {
         } noise;
         float tileDistance = 0; // Ribbons and beams: units per repeat of the image along them, 0 for once.
         int trailLimit = 0;     // A ribbon's most particles, 0 for no limit of its own.
+        // Which way a ribbon spreads (ETrailsRenderAxisOption): across its way as the eye sees it, or along what was up for the
+        // effect as each particle was born, as the thin streaks of swings, or up in the world.
+        enum class Spreads : std::uint8_t {
+            ToEye,
+            ByEffect,
+            Upright
+        } spreads = Spreads::ToEye;
         // How the meshes of a mesh emitter are turned (FDynamicMeshEmitterData::Render).
         struct MeshTurn {
             enum class By : std::uint8_t {
@@ -459,6 +514,10 @@ namespace MatchLedger::Effects {
             Vec3 top{0, 0, 1};
             bool rolls = false; // Its rotation turns it about its x, not about the way to the eye.
         } meshTurn;
+        // Where a material that lays one picture over all of the effect's particles, such as the clouds of Grohk's storm, has
+        // its middle, in the effect's axes, and how far from there it reaches (MacroUVPosition and MacroUVRadius).
+        Vec3 macroAt;
+        float macroRadius = 200;
         // Its colour curves go well below zero: the material reads them as numbers of its own, not as a colour, so it draws in white.
         bool colorIsData = false;
         // Distances from the eye a sprite emitter's particles show between (ParticleModuleRequired's near and far culling): none
@@ -514,10 +573,6 @@ namespace MatchLedger::Effects {
     };
 
     // Reads each system not yet asked for: ahead of what the tool has waiting by default, as for a picture that shows it now,
-        // Where a material that lays one picture over all of the effect's particles, such as the clouds of Grohk's storm, has
-        // its middle, in the effect's axes, and how far from there it reaches (MacroUVPosition and MacroUVRadius).
-        Vec3 macroAt;
-        float macroRadius = 200;
     // in turn when read ahead for later, or only once the tool is idle. Asking sooner for one still waiting brings it
     // forward. Any thread.
     void Request(const ShotEffects& effects, GameFiles::Priority priority = GameFiles::Priority::Urgent);
@@ -635,6 +690,7 @@ namespace MatchLedger::Effects {
         Vec3 at;
         float halfWidth = 0, u = 0; // The engine takes a particle's size for what its strip reaches to each side.
         std::array<float, 4> color{}, dynamic{1, 1, 1, 1};
+        Vec3 up; // To its sides (Emitter::Spreads), zero where that is across its way as the eye sees it.
     };
 
     struct MeshParticle {
@@ -658,6 +714,7 @@ namespace MatchLedger::Effects {
         float life = 0;          // Seconds it lives.
         // How the event that made it says it starts, without one at the emitter and at rest.
         std::optional<Motion> from;
+        int leader = -1; // Which one of the emitter's that its own follows it goes along with, -1 for none.
     };
 
     // Everything one emitter of one effect draws, which the GPU draws together.
@@ -668,6 +725,9 @@ namespace MatchLedger::Effects {
         std::uint32_t first = 0, count = 0; // In sprites, strip points or meshes, by the emitter's kind.
         float age = 0;                      // The effect's, which the game's materials take as their time.
         std::array<float, 3> ambient{};     // The map's light where the effect is, which lit materials take; zero leaves them dark.
+        // Its emitter's macroAt, in the world, and macroRadius.
+        Vec3 macroAt;
+        float macroRadius = 0;
     };
 
     struct Frame {
@@ -716,6 +776,3 @@ namespace MatchLedger::Effects {
     // Whether it has a beam that shows only between the effect and Placement::target.
     bool ReachesTarget(const System& system);
 } // namespace MatchLedger::Effects
-        // Its emitter's macroAt, in the world, and macroRadius.
-        Vec3 macroAt;
-        float macroRadius = 0;

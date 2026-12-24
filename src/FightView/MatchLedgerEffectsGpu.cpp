@@ -605,7 +605,8 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const float du = 1.0f / framesX, dv = 1.0f / framesY;
         const float u0 = static_cast<float>(sprite.frame % framesX) * du, v0 = static_cast<float>(sprite.frame / framesX % framesY) * dv;
         const Point corners[4] = {center - right * halfWidth + up * halfHeight, center + right * halfWidth + up * halfHeight, center - right * halfWidth - up * halfHeight, center + right * halfWidth - up * halfHeight};
-        const float cornerU[4] = {0, 1, 0, 1}, cornerV[4] = {0, 0, 1, 1};
+        const float across = emitter.onlyFramesCorner ? 0.0f : 1.0f;
+        const float cornerU[4] = {0, across, 0, across}, cornerV[4] = {0, 0, across, across};
         if (game) {
             const float u1 = static_cast<float>(sprite.nextFrame % framesX) * du, v1 = static_cast<float>(sprite.nextFrame / framesX % framesY) * dv;
             for (int k = 0; k < 4; ++k) {
@@ -647,6 +648,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         // between its ends, which close to the eye fanned out into a curve.
         const bool onePiece = beam && points.size() == 2;
         const auto sideAt = [&](std::size_t i) {
+            if (points[i].up != Effects::Vec3{}) return Direction(points[i].up) * (points[i].halfWidth * MetresPerUnit);
             const Point at = ToMap(points[onePiece ? 0 : i].at);
             const Point before = ToMap(points[i == 0 ? 0 : i - 1].at), after = ToMap(points[(std::min)(i + 1, points.size() - 1)].at);
             const Point along = Normal(after - before, {1, 0, 0});
