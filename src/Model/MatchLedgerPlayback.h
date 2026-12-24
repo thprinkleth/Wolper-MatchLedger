@@ -97,10 +97,11 @@ namespace MatchLedger::Playback {
         return std::clamp((1 - distance / Far) * (1 - Smallest) + Smallest, Smallest, 1.0f);
     }
 
-    // Pixels to a unit of the overlay's stage, never so few that it can't be read.
+    // Pixels to a unit of the overlay's stage. Only a small view gets more of them than the game has, to stay readable.
     inline float OverlayScale(float distance, float hudScale) {
-        constexpr float Smallest = 0.5f;
-        return (std::max)(hudScale * DistanceScale(distance), Smallest);
+        constexpr float Readable = 0.5f;
+        const float share = DistanceScale(distance);
+        return (std::max)(hudScale * share, (std::min)(share, Readable));
     }
 
     inline float DistanceOpacity(float distance) {

@@ -24,6 +24,8 @@ namespace MatchLedger::Ui::Detail {
         FightView::Outline OfPayload(int team) const;
         // Of a shot whose projectile has one (TgProj_GrumpyBomb.TickSilhouette).
         std::optional<FightView::Outline> OfShot(int shooter, int team, const Position& at) const;
+        // Farther off than the weapon of whoever the camera goes with does all its damage.
+        bool PastFullDamage(const Position& at) const;
 
     private:
         struct Pawn {
@@ -55,6 +57,7 @@ namespace MatchLedger::Ui::Detail {
         bool Friendly(int team) const;
         bool InSight(const Position& at) const;
         bool Within(const Position& at, float distance) const;
+        double ToBody(const Position& at) const;
         // Someone or something lets whoever's eyes these are see the player through walls.
         bool Revealed(const PlayerStreams& streams, double shownAt) const;
         float SinceHit(const Player& player) const;

@@ -165,12 +165,19 @@ namespace MatchLedger::Ui::Detail {
     }
 
     FightView::Outline Outlines::OpponentsColor(const Pawn& pawn) const {
-        constexpr double BodyRadius = 35;
         if (!weapon_) return Opponent;
         if (!pawn.inSight) return OpponentBehindWalls;
-        const double away = Away(eye_, pawn.at) - BodyRadius;
-        if (away <= weapon_->fullDamageWithin) return Opponent;
-        return away <= weapon_->reach ? OpponentPastFullDamage : OpponentOutOfReach;
+        if (!PastFullDamage(pawn.at)) return Opponent;
+        return ToBody(pawn.at) <= weapon_->reach ? OpponentPastFullDamage : OpponentOutOfReach;
+    }
+
+    bool Outlines::PastFullDamage(const Position& at) const {
+        return weapon_ && ToBody(at) > weapon_->fullDamageWithin;
+    }
+
+    double Outlines::ToBody(const Position& at) const {
+        constexpr double BodyRadius = 35;
+        return Away(eye_, at) - BodyRadius;
     }
 
     FightView::Outline Outlines::Light(FightView::Outline color, const Strength& strength, const Position& at, float share, float flash) const {

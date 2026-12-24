@@ -438,7 +438,8 @@ namespace MatchLedger::Ui::Detail {
     }
 
     BarPlace PlaceBar(const FightBar& bar, ImVec2 anchor, float hudScale) {
-        constexpr float StageWidth = 120, StageBarHeight = 9, StageAbove = 37, StageArmorHeight = 3, StageNamePixels = 14, StageGap = 3, SmallestName = 11;
+        constexpr float StageWidth = 120, StageBarHeight = 9, StageAbove = 37, StageArmorAbove = 28, StageArmorHeight = 6;
+        constexpr float StageNameAbove = 41.5f, StageNamePixels = 14, SmallestName = 9, NameAscent = 1.08f, StageCaratAbove = 20;
         BarPlace place;
         place.scale = Playback::OverlayScale(bar.distance, hudScale);
         place.width = std::round(StageWidth * place.scale);
@@ -446,10 +447,10 @@ namespace MatchLedger::Ui::Detail {
         place.left = std::round(anchor.x - place.width * 0.5f);
         place.top = std::round(anchor.y - StageAbove * place.scale);
         place.armorHeight = bar.shape.armorRoom > 0 ? (std::max)(2.0f, std::round(StageArmorHeight * place.scale)) : 0;
-        const float gap = (std::max)(1.0f, std::round(StageGap * place.scale * 0.5f));
-        place.armorTop = place.top - gap - place.armorHeight;
-        place.namePixels = (std::max)(StageNamePixels * place.scale, SmallestName);
-        place.nameTop = (place.armorHeight > 0 ? place.armorTop : place.top) - gap - place.namePixels * 1.25f;
+        place.armorTop = (std::max)(std::round(anchor.y - StageArmorAbove * place.scale), place.top + place.height + 1);
+        place.caratTop = anchor.y - StageCaratAbove * place.scale;
+        place.namePixels = (std::max)(StageNamePixels * place.scale, (std::min)(StageNamePixels * Playback::DistanceScale(bar.distance), SmallestName));
+        place.nameTop = anchor.y - StageNameAbove * place.scale - NameAscent * place.namePixels;
         return place;
     }
 
@@ -2215,9 +2216,28 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        bool ActiveHarm(const EffectRecord& status) {
+            constexpr std::int32_t Buff = 1 << 24, Active = 1 << 25;
+            return !(status.extra & Buff) && (status.extra & Active);
+        }
+
+        // The share left of a status that runs out. Extra counts up when it starts over, which its recorded end may have missed.
+        float StatusLeft(const PlayerStreams& streams, const EffectRecord& status, float clock) {
+            const float began = ListedSince(streams.effectIndex.View(), streams.effects.View(), clock, [&status](const EffectRecord& each) { return each.group == status.group && each.slot == status.slot && each.extra == status.extra; });
+            return 1 - (clock - began) / status.length;
+        }
+
+        bool HealingCutAt(const PlayerStreams& streams, float clock) {
+            for (const EffectRecord& status : ListAt(streams.effectIndex.View(), streams.effects.View(), clock)) {
+                if (!ActiveHarm(status) || !ChampionAssets::KindOfStatus(status.group).cutsHealing) continue;
+                if (status.length <= 0 || StatusLeft(streams, status, clock) > 0) return true;
+            }
+            return false;
+        }
+
         constexpr double OverlayAnchorHeight = 60;
 
-        void TakeBars(const Snapshot& s, FightPicture& picture, BarFades& fades, bool enemiesShow, int viewersTeam) {
+        void TakeBars(const Snapshot& s, FightPicture& picture, BarFades& fades, const Outlines& outlines, bool enemiesShow, int viewersTeam) {
             constexpr float FadeInSeconds = 0.15f, FadeOutSeconds = 0.5f;
             const auto clock = static_cast<float>(picture.clock);
             const Position eye = FightView::EyeOf(picture.camera);
@@ -2242,7 +2262,10 @@ namespace MatchLedger::Ui::Detail {
                 const auto distance = static_cast<float>(std::hypot(walker.at.x - eye.x, walker.at.y - eye.y));
                 const bool throughWalls = viewersTeam < 0 || ally || enemiesShow;
                 const Playback::BarShape shape = BarOf(player, *vitals, Playback::TrailAt(streams->vitals.View(), clock));
-                picture.bars.push_back({id, {walker.at.x, walker.at.y, walker.at.z + OverlayAnchorHeight}, distance, shape, shown, throughWalls, Playback::StreakAt(streams->state.View(), clock)});
+                FightBar bar{id, {walker.at.x, walker.at.y, walker.at.z + OverlayAnchorHeight}, distance, shape, shown, throughWalls, Playback::StreakAt(streams->state.View(), clock)};
+                bar.pastFullDamage = !ally && outlines.PastFullDamage(walker.at);
+                bar.healingCut = ally && HealingCutAt(*streams, clock);
+                picture.bars.push_back(bar);
             }
 
             std::sort(picture.bars.begin(), picture.bars.end(), [](const FightBar& a, const FightBar& b) { return a.distance > b.distance; });
@@ -2540,16 +2563,13 @@ namespace MatchLedger::Ui::Detail {
 
         // Active statuses that do no good and run out, in the order of the effect list. Those with the same icon share a sign.
         std::vector<FightHud::StatusSign> StatusSignsAt(const PlayerStreams& own, float clock) {
-            constexpr std::int32_t Buff = 1 << 24, Active = 1 << 25;
             constexpr std::size_t MostSigns = 3;
             std::vector<FightHud::StatusSign> signs;
             for (const EffectRecord& entry : ListAt(own.effectIndex.View(), own.effects.View(), clock)) {
-                if (entry.length <= 0 || (entry.extra & Buff) || !(entry.extra & Active)) continue;
+                if (entry.length <= 0 || !ActiveHarm(entry)) continue;
                 const StatusSignLook* look = SignOfStatus(entry.group);
                 if (!look) continue;
-                // Extra counts up when a status starts over, which its recorded end may have missed.
-                const float began = ListedSince(own.effectIndex.View(), own.effects.View(), clock, [&entry](const EffectRecord& each) { return each.group == entry.group && each.slot == entry.slot && each.extra == entry.extra; });
-                const float left = 1 - (clock - began) / entry.length;
+                const float left = StatusLeft(own, entry, clock);
                 if (left <= 0) continue;
                 if (const auto same = std::ranges::find(signs, look->icon, &FightHud::StatusSign::icon); same != signs.end())
                     same->left = (std::max)(same->left, left);
@@ -4092,7 +4112,7 @@ namespace MatchLedger::Ui::Detail {
         if (picture.hands) PlaceHandEffects(s, *viewer, tracks, fired.onHands, picture, mayLoad);
         if (viewer && !picture.watchedDead) PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad);
         TakePieces(s, fight, tracks, dead, picture, viewersTeam, outlines, mayLoad, notLoaded);
-        TakeBars(s, picture, fades, enemiesShow, viewersTeam);
+        TakeBars(s, picture, fades, outlines, enemiesShow, viewersTeam);
         if (picture.watching) TakeDeadMarks(s, dead, picture, viewersTeam);
         TakeNumbers(s, fight, tracks, picture);
         TakeHud(s, fight, tracks, picture);

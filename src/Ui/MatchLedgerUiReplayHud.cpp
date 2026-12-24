@@ -128,6 +128,14 @@ namespace MatchLedger::Ui::Detail {
             draw->PopClipRect();
         }
 
+        // Names are in capitals all over the game's HUD.
+        std::string HudName(const Player& player) {
+            std::string name = StreamerMode::PlayerName(player.name, player.local);
+            for (char& letter : name)
+                if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
+            return name;
+        }
+
         void BarStreak(const BarPlace& place, const Playback::StreakShown& streak, float alpha);
 
         void DrawFightBar(const FightBar& bar, const Player& p, ImU32 team, const BarPlace& place) {
@@ -141,8 +149,10 @@ namespace MatchLedger::Ui::Detail {
                 draw->AddQuadFilled({left + shift, top}, {right + shift, top}, {right, top + height}, {left, top + height}, UiColor::ScaleAlpha(color, quadAlpha));
             };
 
-            constexpr ImU32 ShieldColor = IM_COL32(0xff, 0xcc, 0x33, 255);
-            const ImU32 empty = IM_COL32((team & 0xff) / 4, ((team >> 8) & 0xff) / 4, ((team >> 16) & 0xff) / 4, 0xbf);
+            constexpr ImU32 ShieldColor = IM_COL32(0xff, 0xcc, 0x33, 255), PastFullDamage = IM_COL32(0xfc, 0x82, 0x38, 255);
+            constexpr ImU32 HealingCutTop = IM_COL32(222, 184, 0, 255), HealingCutBottom = IM_COL32(145, 98, 0, 255), HealingCutEmpty = IM_COL32(53, 30, 37, 0xbf);
+            const ImU32 color = bar.healingCut ? HealingCutTop : bar.pastFullDamage ? PastFullDamage : team;
+            const ImU32 empty = bar.healingCut ? HealingCutEmpty : IM_COL32((color & 0xff) / 4, ((color >> 8) & 0xff) / 4, ((color >> 16) & 0xff) / 4, 0xbf);
             leaning(place.left + 1, place.left + place.width + 1, place.top + 1, place.height, IM_COL32(0, 0, 0, 0x40));
             // Sharp edges: at this size, softened ones would close the gaps between ticks.
             const auto flags = draw->Flags;
@@ -151,7 +161,7 @@ namespace MatchLedger::Ui::Detail {
             const float tick = (place.width - TickGap * static_cast<float>(shape.ticks - 1)) / static_cast<float>(shape.ticks);
             const std::array<float, 5> ends = shape.Ends();
             // The game sets blood apart on the viewer's side only.
-            const std::array<ImU32, 5> colors{team, team == GameAllyColor ? BloodPurple : team, ShieldColor, IM_COL32_WHITE, empty};
+            const std::array<ImU32, 5> colors{color, team == GameAllyColor ? BloodPurple : color, ShieldColor, IM_COL32_WHITE, empty};
             for (int index = 0; index < shape.ticks; ++index) {
                 const float first = static_cast<float>(index) / static_cast<float>(shape.ticks), last = static_cast<float>(index + 1) / static_cast<float>(shape.ticks);
                 const float tickLeft = place.left + static_cast<float>(index) * (tick + TickGap);
@@ -160,7 +170,9 @@ namespace MatchLedger::Ui::Detail {
                     const float to = part + 1 == ends.size() ? last : (std::min)(ends[part], last);
                     if (to <= from) continue;
                     const auto x = [&](float share) { return tickLeft + (share - first) * static_cast<float>(shape.ticks) * tick; };
+                    const int before = draw->VtxBuffer.Size;
                     leaning(x(from), x(to), place.top, place.height, colors[part]);
+                    if (bar.healingCut && part == 0) ImGui::ShadeVertsLinearColorGradientKeepAlpha(draw, before, draw->VtxBuffer.Size, {0, place.top}, {0, place.top + place.height}, HealingCutTop, HealingCutBottom);
                     from = to;
                 }
             }
@@ -169,10 +181,10 @@ namespace MatchLedger::Ui::Detail {
                 leaning(place.left, place.left + place.width * shape.armor, place.armorTop, place.armorHeight, IM_COL32_WHITE);
             }
             draw->Flags = flags;
-            const std::string name = PlayerName(p);
-            const float scale = place.namePixels / ImGui::GetFontSize(), widest = (std::max)(place.width * 1.5f, place.namePixels * 8), left = place.left + place.width * 0.5f - widest * 0.5f;
-            CenterText(left + 1, widest, place.nameTop + 1, name, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 255), alpha * 0.45f), true, scale);
-            CenterText(left, widest, place.nameTop, name, UiColor::ScaleAlpha(team, alpha), true, scale);
+            const float middle = place.left + place.width * 0.5f, carat = 5 * place.scale;
+            draw->AddTriangleFilled({middle - carat, place.caratTop}, {middle + carat, place.caratTop}, {middle, place.caratTop + carat}, UiColor::ScaleAlpha(color, quadAlpha));
+            const std::string name = HudName(p);
+            HudText({middle - HudTextWidth(place.namePixels, name) * 0.5f, place.nameTop}, place.namePixels, name, bar.pastFullDamage ? IM_COL32(0xff, 0x66, 0x33, 255) : team, alpha);
             if (bar.streak.kills) BarStreak(place, bar.streak, alpha);
         }
 
@@ -2008,13 +2020,6 @@ namespace MatchLedger::Ui::Detail {
 
     namespace {
         constexpr ImU32 NoticeWhite = IM_COL32(0xec, 0xe6, 0xda, 0xff), NoticeOwn = IM_COL32(0xe6, 0xc4, 0x6a, 0xff);
-
-        std::string HudName(const Player& player) {
-            std::string name = StreamerMode::PlayerName(player.name, player.local);
-            for (char& letter : name)
-                if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
-            return name;
-        }
 
         ImU32 NoticeColor(const Snapshot& s, const Player& player, const KillNotices& notices, int watching) {
             if (player.id == watching) return NoticeOwn;

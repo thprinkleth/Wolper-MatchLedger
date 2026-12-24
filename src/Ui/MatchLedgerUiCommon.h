@@ -32,7 +32,7 @@ namespace MatchLedger::Ui::Detail {
     inline constexpr ImU32 EnemyColor = IM_COL32(222, 106, 48, 255);
     inline constexpr ImU32 PotgGold = IM_COL32(0xe6, 0xc4, 0x6a, 0xff);
     inline constexpr ImU32 GameAllyColor = IM_COL32(0x50, 0xdb, 0xef, 255);
-    inline constexpr ImU32 GameEnemyColor = IM_COL32(0xff, 0x4a, 0x38, 255);
+    inline constexpr ImU32 GameEnemyColor = IM_COL32(0xff, 0x4a, 0x4a, 255);
     // What a share of damage or healing came from: a hue for each, clear of the team colours. The weapon's two fires
     // share one, as they are the largest parts of most rings.
     inline constexpr ImU32 WeaponColor = Palette::Hue::Teal;

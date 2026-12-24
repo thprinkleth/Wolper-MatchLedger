@@ -110,6 +110,8 @@ namespace MatchLedger::Ui::Detail {
         float shown = 0;           // An opponent's fades with whether they can be seen.
         bool throughWalls = false; // Shown wherever they are, as teammates and, by the setting, opponents are.
         Playback::StreakShown streak;
+        bool pastFullDamage = false; // An opponent farther off than the viewer's weapon does all its damage.
+        bool healingCut = false;     // A teammate who is healed for less than usual.
     };
 
     // The portrait the game puts over a teammate's body until they are back.
@@ -122,7 +124,8 @@ namespace MatchLedger::Ui::Detail {
     };
 
     struct BarPlace {
-        float scale = 1, left = 0, top = 0, width = 0, height = 0, nameTop = 0, namePixels = 0, armorTop = 0, armorHeight = 0;
+        float scale = 1, left = 0, top = 0, width = 0, height = 0, armorTop = 0, armorHeight = 0, caratTop = 0;
+        float nameTop = 0, namePixels = 0; // As HudText takes them.
     };
 
     enum class NumberLook {
