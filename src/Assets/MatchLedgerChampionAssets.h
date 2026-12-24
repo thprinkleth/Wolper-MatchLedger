@@ -844,8 +844,9 @@ namespace MatchLedger::ChampionAssets {
             Teleport,
             // From the start until the device first fires: Makoa's smash building up (TgDeviceForm_Smash.Generic1).
             Charge,
-            // Once at each fire, as Nyx's chains (TgDeviceForm_NyxMovementSubdevice.DragChain). Support devices only: an
-            // ability's groups turned on as it fires are often a talent's, which the script reader can't tell (Tiberius's Leap_Assault).
+            // As the device fires, at each fire of a support device: Nyx's chains (TgDeviceForm_NyxMovementSubdevice.DragChain),
+            // the blast of Bomb King's ultimate. Of the groups an ability's own script turns on then, none: they are often a
+            // talent's, which the script reader can't tell (Tiberius's Leap_Assault).
             Fire,
             // From the device's first fire until the use ends: Imani's flame cannon, on in Fire and off in StopFire
             // (TgDeviceForm_ImaniRMB2.SetFireloopState), not through the 0.5 s her hands take to come up.
@@ -870,6 +871,17 @@ namespace MatchLedger::ChampionAssets {
         // For a row of the mesh the ability's shots leave from, the part of a shot's own style that shows it instead while
         // the ability fires shots: its loop or its flash.
         std::optional<Effects::Role> ofShots;
+    };
+
+    // A decal that an ability's effect leaves on the ground its user stands on (UTgSpecialFx::ActivateDecal, straight down),
+    // as the scorch of Bomb King's ultimate.
+    struct AbilityMark {
+        AbilityEffect::When when = AbilityEffect::When::Start; // Start, Fire or Stop.
+        Effects::Placed decal;
+        float lifetime = 0;
+        // Laid this many units ahead of them instead, its width along the way they face: the crack that Terminus's Shatterfall
+        // breaks open (TgDeviceForm_Shatterfall.Generic1).
+        float ahead = 0;
     };
 
     // A row of the first-person held model that an ability turns on, seen through the owner's own eyes alone: its slot's
@@ -911,6 +923,7 @@ namespace MatchLedger::ChampionAssets {
     struct AbilityEffects {
         // By ability as ChampionMoves::AbilityChains: alternate fire, Q, F and ultimate.
         std::array<std::vector<AbilityEffect>, ChampionMoves::AbilitySlots> bySlot;
+        std::array<std::vector<AbilityMark>, ChampionMoves::AbilitySlots> marks;
         // The material laid over the whole champion while an ability fires, by ability as bySlot: a WhileFiring row's effect
         // with a material of its own, as Grohk's Ghost Walk (its device's assembly, FX 6435's MIC_RES_ID).
         std::array<OverlayMaterials, ChampionMoves::AbilitySlots> overlays;

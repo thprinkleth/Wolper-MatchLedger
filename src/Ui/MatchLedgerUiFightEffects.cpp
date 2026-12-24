@@ -3448,11 +3448,11 @@ namespace MatchLedger::Ui::Detail {
                     }
                     float age = acting - use->start, activeFor = Effects::PlaysOut;
                     if (effect.when == ChampionAssets::AbilityEffect::When::While) activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - use->start;
-                    if (effect.when == ChampionAssets::AbilityEffect::When::Firing) {
+                    if (effect.when == ChampionAssets::AbilityEffect::When::Fire || effect.when == ChampionAssets::AbilityEffect::When::Firing) {
                         const float fired = FightPose::FirstFireOf(stream, *use, acting);
                         if (fired == FLT_MAX) continue;
                         age = acting - fired;
-                        activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - fired;
+                        if (effect.when == ChampionAssets::AbilityEffect::When::Firing) activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - fired;
                     }
                     if (effect.when == ChampionAssets::AbilityEffect::When::Stop) {
                         if (use->end == FLT_MAX || acting < use->end) continue;

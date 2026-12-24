@@ -3181,6 +3181,9 @@ namespace MatchLedger::Ui::Detail {
             for (const auto& list : effects->bySlot)
                 for (const auto& effect : list)
                     abilityEffects.push_back(effect.placed);
+            for (const auto& list : effects->marks)
+                for (const auto& mark : list)
+                    abilityEffects.push_back(mark.decal);
             for (const auto& [equip, support] : effects->support) {
                 for (const auto& effect : support.effects)
                     abilityEffects.push_back(effect.placed);
@@ -3346,7 +3349,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto use = list.empty() ? std::nullopt : FightPose::LatestUse(doings, ability, clock);
                 if (!use) continue;
                 const float fired = FightPose::FirstFireOf(doings.abilities[ability], *use, clock);
-                placeList(list, ChampionMoves::AbilityEquipSlotOf[ability], {use->start, use->end, use->start, fired, fired}, 0, 0x100 + ability * 32);
+                placeList(list, ChampionMoves::AbilityEquipSlotOf[ability], {use->start, use->end, use->start, fired, fired, fired < FLT_MAX ? fired : -1}, 0, 0x100 + ability * 32);
             }
             for (const auto& [equip, support] : effects->support) {
                 const auto use = support.firstPerson.empty() ? std::nullopt : FightPose::SupportUseOf(doings, equip, clock);

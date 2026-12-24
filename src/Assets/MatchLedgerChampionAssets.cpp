@@ -1742,14 +1742,14 @@ namespace MatchLedger::ChampionAssets {
                                 found.held[each].heldWhen = *held;
                         }
 
-                        // The groups TgDeviceForm plays for the device's slot itself, then those its own script names. Its Fire
-                        // group plays at every fire, which for an ability is once as it starts. StartFire and StopFire play on
-                        // the body and the device's own mesh, never on the held weapon's (TgDeviceForm.ActivateFxGroup).
-                        const auto whenOf = [&](int slot, const ScriptedGroupSets& script, AbilityEffect::When fired) -> std::optional<AbilityEffect::When> {
+                        // The groups TgDeviceForm plays for the device's slot itself, then those its own script names. StartFire
+                        // and StopFire play on the body and the device's own mesh, never on the held weapon's
+                        // (TgDeviceForm.ActivateFxGroup).
+                        const auto whenOf = [&](int slot, const ScriptedGroupSets& script) -> std::optional<AbilityEffect::When> {
                             if (rowSlot == slot) {
                                 if (group == "whilefiring" || group == "fireloop") return AbilityEffect::When::While;
                                 if (group == "buildup" || (group == "startfire" && which != weaponAt)) return AbilityEffect::When::Start;
-                                if (group == "fire") return fired;
+                                if (group == "fire") return AbilityEffect::When::Fire;
                                 if (group == "stopfire" && which != weaponAt) return AbilityEffect::When::Stop;
                             }
                             if (rowSlot != 0 && rowSlot != slot) return std::nullopt;
@@ -1770,19 +1770,26 @@ namespace MatchLedger::ChampionAssets {
                                 list[each].ofShots = ofShots;
                         };
 
+                        const auto addMarks = [&](std::vector<AbilityMark>& list, AbilityEffect::When when, float ahead = 0) {
+                            for (const Effects::Decal& decal : DecalRowsOf(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")))))
+                                if (decal.lifetime > 0) list.push_back({when, {Effects::InternDecal(decal), 1}, decal.lifetime, ahead});
+                        };
+
                         for (const auto& support : supportForms)
-                            if (const auto when = whenOf(support.slot, support.scripted, AbilityEffect::When::Fire)) addFired(found.support[support.equip].effects, *when);
+                            if (const auto when = whenOf(support.slot, support.scripted)) addFired(found.support[support.equip].effects, *when);
                         for (std::size_t ability = 0; ability < SlotValues.size(); ++ability) {
-                            auto when = whenOf(SlotValues[ability], scripted[ability], AbilityEffect::When::Start);
+                            auto when = whenOf(SlotValues[ability], scripted[ability]);
                             if (!when && rowSlot == 0 && forms[ability] == "tgdeviceform_corvusdagger" && group == "corvusteleport_beam") when = AbilityEffect::When::Teleport;
                             // Imani's board and the frost from her hands: the core's Generic3, which Frostfire Glide turns on in
                             // native code (no script does; TgPawn_Imani.OnRespawn turns it off).
                             if (!when && rowSlot == 0 && which < OwnAssemblies && forms[ability] == "tgdeviceform_imanif" && group == "generic3") when = AbilityEffect::When::While;
-                            if (!when || *when == AbilityEffect::When::Fire) continue;
+                            if (which == weaponAt && rowSlot == 0 && forms[ability] == "tgdeviceform_shatterfall" && group == "generic1") addMarks(found.marks[ability], AbilityEffect::When::Fire, 500);
+                            if (!when || (*when == AbilityEffect::When::Fire && group != "fire")) continue;
                             // Grohk's Tempest arcs to the first and second player each of its shots hits, and to none without
                             // (TgDeviceForm_Tempest.SetTargetArcingBeamEffect).
                             const auto arc = group == "grohk_tempest1" ? std::optional<std::uint8_t>(0) : group == "grohk_tempest2" ? std::optional<std::uint8_t>(1) : std::nullopt;
                             addFired(found.bySlot[ability], *when, arc);
+                            if (*when != AbilityEffect::When::While && *when != AbilityEffect::When::Firing) addMarks(found.marks[ability], *when);
                             if (*when == AbilityEffect::When::While && !found.overlays[ability].Any()) found.overlays[ability] = OverlayOfEffect(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID"))));
                         }
                     }
@@ -1803,14 +1810,14 @@ namespace MatchLedger::ChampionAssets {
                             when = When::While;
                             ofShots = Effects::Role::Loop;
                         } else if (rowSlot == slot && group == "fire") {
-                            when = When::Start;
+                            when = When::Fire;
                             ofShots = Effects::Role::Muzzle;
                         } else if (rowSlot == slot && group == "buildup") {
                             when = When::Start;
                         } else if (const auto named = script.held.find(group); named != script.held.end() && (rowSlot == 0 || rowSlot == slot)) {
                             when = named->second;
                         }
-                        if (!when || *when == When::Fire || *when == When::Teleport) return;
+                        if (!when || (*when == When::Fire && group != "fire") || *when == When::Teleport) return;
                         std::string socket = Lower(nameOf(IntOf(effect, "SOCKET_RES_ID")));
                         if (socket == "none") socket.clear();
                         const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")));

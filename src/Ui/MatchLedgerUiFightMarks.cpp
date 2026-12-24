@@ -38,7 +38,7 @@ namespace MatchLedger::Ui::Detail {
         // The longest a decal of any shot lasts in the game's tables.
         constexpr float LongestMark = 10;
 
-        // A decal that a shot left on the map.
+        // A decal that a shot or an ability left on the map.
         struct Mark {
             enum class SeenBy : std::uint8_t {
                 Everyone,
@@ -151,16 +151,51 @@ namespace MatchLedger::Ui::Detail {
                 return everything;
             }
 
+            // What a player's abilities left on the ground between two moments. False while something it needs is being read.
+            static bool AddAbilityMarks(const Snapshot& s, const FightPose::Track& track, const Player& player, std::uint8_t slot, double from, double to, std::vector<Mark>& marks) {
+                const ChampionAssets::Look look = LookOf(player);
+                ChampionAssets::RequestAbilityEffects(look);
+                const auto effects = ChampionAssets::ReadAbilityEffects(look);
+                if (!effects) return false;
+                if (std::ranges::all_of(effects->marks, &std::vector<ChampionAssets::AbilityMark>::empty)) return true;
+                const auto model = ChampionAssets::Read(look).model;
+                if (!model) return false;
+
+                const auto doings = DoingsOf(s, player.id);
+                const double lead = ActionsLead(s, player.id);
+                const auto until = static_cast<float>(to + lead);
+                for (std::size_t ability = 0; ability < effects->marks.size(); ++ability) {
+                    const auto use = effects->marks[ability].empty() ? std::nullopt : FightPose::LatestUse(doings, ability, until);
+                    if (!use) continue;
+                    const float fired = FightPose::FirstFireOf(doings.abilities[ability], *use, until);
+                    for (const ChampionAssets::AbilityMark& left : effects->marks[ability]) {
+                        const auto span = SpanOf(left.when, {use->start, use->end, use->start, fired, fired, fired < FLT_MAX ? fired : -1}, 0, until);
+                        const double at = span ? span->since - lead : to;
+                        const auto body = at >= from && at < to ? BodyAt(track, static_cast<float>(at)) : std::nullopt;
+                        if (!body) continue;
+                        const Effects::Vec3 facing = Facing(body->yaw, 0);
+                        Mark mark{at, (std::min)(left.lifetime, LongestMark), slot, Mark::SeenBy::Everyone, left.decal};
+                        mark.where = EffectVector({body->at.x + facing.x * left.ahead, body->at.y + facing.y * left.ahead, body->at.z - model->Feet()});
+                        mark.into = {0, 0, -1};
+                        mark.up = left.ahead > 0 ? Effects::Vec3{facing.y, -facing.x, 0} : facing;
+                        marks.push_back(mark);
+                    }
+                }
+                return true;
+            }
+
             static std::vector<Mark> Work(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, long long number, bool& known) {
                 std::vector<Mark> marks;
                 known = true;
                 const Fight everything = Everything(s);
+                const double from = static_cast<double>(number) * Seconds, to = static_cast<double>(number + 1) * Seconds;
                 const auto ids = s.streams->PlayerIds();
                 for (std::size_t slot = 0; slot < ids.size(); ++slot) {
                     const Player* player = PlayerById(s, ids[slot]);
                     if (!player) continue;
                     const auto shooter = static_cast<std::uint8_t>(slot);
-                    const MapHits hits = MapHitsOf(s, everything, tracks, *player, static_cast<double>(number) * Seconds, static_cast<double>(number + 1) * Seconds);
+                    if (const auto track = tracks.find(player->id); track != tracks.end()) known &= AddAbilityMarks(s, track->second, *player, shooter, from, to, marks);
+                    const MapHits hits = MapHitsOf(s, everything, tracks, *player, from, to);
                     known &= hits.known;
                     for (const MapHit& hit : hits.hits) {
                         const auto shown = MarksIn(hit.effects);
@@ -171,7 +206,7 @@ namespace MatchLedger::Ui::Detail {
                     }
                 }
 
-                const SetOffBombs setOff = BombsSetOff(s, static_cast<float>(static_cast<double>(number) * Seconds), static_cast<float>(static_cast<double>(number + 1) * Seconds));
+                const SetOffBombs setOff = BombsSetOff(s, static_cast<float>(from), static_cast<float>(to));
                 known &= setOff.known;
                 for (const SetOffBomb& bomb : setOff.bombs) {
                     MapHit hit{bomb.at, bomb.where, bomb.normal, {-bomb.normal.x, -bomb.normal.y, -bomb.normal.z}};
