@@ -41,6 +41,7 @@
 #include "Ui/MatchLedgerUiClipExport.h"
 #include "Ui/MatchLedgerUiFightDeaths.h"
 #include "Ui/MatchLedgerUiOutlines.h"
+#include "Ui/MatchLedgerUiOwnActions.h"
 #include "Ui/MatchLedgerUiScreenEffects.h"
 #include "src/Game/ChampionNames.h"
 #include "src/Overlay/ChampionPortraits.h"
@@ -1725,7 +1726,8 @@ namespace MatchLedger::Ui::Detail {
                 const auto shooter = static_cast<std::uint8_t>(slot - ids.begin());
                 const auto all = s.streams->Of(shooter).shots.View();
                 // Their shots at acting; a shot's sockets at the picture's moment their hands or body fired it.
-                const double lead = ActionsLead(s, id), acting = clock + lead;
+                const double usualLead = ActionsLead(s, id), acting = clock + usualLead;
+                const OwnDoings* const pressed = OwnDoingsOf(s, id);
                 const ImU32 color = ViewTeamColor(s, *player, viewersTeam);
                 // With no team to go by, as in a replay's free camera, the first team is taken as the viewer's.
                 const Effects::Relation relation = id == watching ? Effects::Relation::Owner : player->team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
@@ -1745,7 +1747,8 @@ namespace MatchLedger::Ui::Detail {
                 // Each shot is looked up against the hits around it, every frame. No weapon fires this many in the
                 // time one stays in the picture; a stranger's recording can say one did.
                 constexpr std::size_t MostShotsShown = 512;
-                auto recent = Window(all, static_cast<float>((std::max)(from, acting - ShotFlight::LongestFlight - EffectTailSeconds)), static_cast<float>((std::min)(to, acting)));
+                const double upTo = pressed ? acting + LongestAnswer : acting;
+                auto recent = Window(all, static_cast<float>((std::max)(from, acting - ShotFlight::LongestFlight - EffectTailSeconds)), static_cast<float>((std::min)(to, upTo)));
                 recent = recent.last((std::min)(recent.size(), MostShotsShown));
                 // Shots a pawn they possessed fired are that pawn's to show, not their weapon's: the stretches on one
                 // that the oldest and the newest of these fall in.
@@ -1765,15 +1768,16 @@ namespace MatchLedger::Ui::Detail {
                 };
                 for (const auto& shot : recent) {
                     if (byPawn(shot.at)) continue;
+                    const auto index = static_cast<std::size_t>(&shot - all.data());
+                    const double lead = LeadOfShot(pressed, all, index, usualLead), firedAt = shot.at - lead;
+                    const auto age = static_cast<float>(clock - firedAt);
+                    if (age < 0) continue;
                     const auto read = ChampionAssets::ReadShotStyle(shot.device, shot.mode, shooterLook);
                     const ChampionAssets::ShotStyle& style = *read;
-                    const auto age = static_cast<float>(acting - shot.at);
-                    const double firedAt = shot.at - lead;
                     const Effects::ShotEffects* effects = own && style.ownEffects ? style.ownEffects.get() : style.effects.get();
-                    if (style.ultimateEffects && ultimateAt(shot.at)) effects = own && style.ownUltimateEffects ? style.ownUltimateEffects.get() : style.ultimateEffects.get();
+                    if (style.ultimateEffects && ultimateAt(static_cast<float>(firedAt + usualLead))) effects = own && style.ownUltimateEffects ? style.ownUltimateEffects.get() : style.ultimateEffects.get();
                     const ChampionAssets::ShotSockets& sockets = own ? style.ownSockets : style.sockets;
                     const bool flashShows = !(own && ownWeaponHidden) && RoleShows(effects, Effects::Role::Muzzle, age);
-                    const auto index = static_cast<std::size_t>(&shot - all.data());
                     Effects::Placement placed;
                     placed.relation = relation;
                     placed.seed = static_cast<std::uint32_t>(shooter) << 24 ^ static_cast<std::uint32_t>(index);
@@ -2077,20 +2081,24 @@ namespace MatchLedger::Ui::Detail {
         const auto track = tracks.find(player.id);
         const int slot = SlotOfPlayer(s, player.id);
         if (track == tracks.end() || slot < 0) return {};
-        MapHitFinder finder{s, fight, tracks, player, track->second, static_cast<std::uint8_t>(slot), ActionsLead(s, player.id), LookOf(player)};
+        MapHitFinder finder{s, fight, tracks, player, track->second, static_cast<std::uint8_t>(slot), 0, LookOf(player)};
         finder.teams.fill(-1);
         const auto ids = s.streams->PlayerIds();
         for (std::size_t each = 0; each < ids.size(); ++each)
             if (const Player* other = PlayerById(s, ids[each])) finder.teams[each] = other->team;
 
         const auto all = s.streams->Of(slot).shots.View();
-        for (const ShotRecord& shot : Window(all, static_cast<float>(from + finder.lead), static_cast<float>(to + finder.lead))) {
+        const double lead = ActionsLead(s, player.id);
+        const OwnDoings* const pressed = OwnDoingsOf(s, player.id);
+        const double off = pressed ? LongestAnswer : 0;
+        for (const ShotRecord& shot : Window(all, static_cast<float>(from + lead - off), static_cast<float>(to + lead + off))) {
+            const auto index = static_cast<std::size_t>(&shot - all.data());
+            finder.lead = LeadOfShot(pressed, all, index, lead);
             const double shown = shot.at - finder.lead;
             if (shown < from || shown >= to) continue;
             const auto possessed = PossessedAt(player, track->second, shot.at);
             if (possessed && shot.at >= track->second.points[possessed->span.first].at) continue;
             const auto style = ChampionAssets::ReadShotStyle(shot.device, shot.mode, finder.look);
-            const auto index = static_cast<std::size_t>(&shot - all.data());
             if (style->kind == ChampionAssets::ShotKind::Unknown) {
                 const ChampionAssets::AbilityShots unread{shot.device, finder.look};
                 ChampionAssets::RequestAbilityShotStyles(std::span(&unread, 1));

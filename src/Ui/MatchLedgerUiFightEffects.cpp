@@ -1,6 +1,7 @@
 #include "Ui/MatchLedgerUiFightScene.h"
 #include "Ui/MatchLedgerUiFightDeaths.h"
 #include "Ui/MatchLedgerUiOutlines.h"
+#include "Ui/MatchLedgerUiOwnActions.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
 #include "Ui/MatchLedgerUiScreenEffects.h"
 
@@ -538,6 +539,11 @@ namespace MatchLedger::Ui::Detail {
         doings.deployableIndex = s.streams->DeployableIndex().View();
         doings.deployables = s.streams->Deployables().View();
         doings.points = streams->tracks.View();
+        if (const OwnDoings* own = OwnDoingsOf(s, id)) {
+            std::ranges::copy(own->abilities, doings.abilities.begin());
+            doings.flash = own->flash;
+            doings.shots = own->shots;
+        }
         return doings;
     }
 
@@ -553,49 +559,60 @@ namespace MatchLedger::Ui::Detail {
     }
 
     // Their game fires on the click and moves their view at once; the server's word of the fire comes back a round trip and a
-    // tick later, and is what the recording holds. Measured between the recoil kicks their game applied and the weapon's
-    // Fires that followed (on Androxus's matches 53 to 58 ms, middle of each), or without enough kicks from their ping:
-    // those matches' 36 to 44 ms came within a few ms of the kicks with a tick added.
+    // tick later, and is what the recording holds. Measured between the weapon's starts in their game and the server's, in
+    // older recordings between the recoil kicks their game applied and the weapon's Fires that followed (on Androxus's
+    // matches 53 to 58 ms, middle of each), or without enough of either from their ping: those matches' 36 to 44 ms came
+    // within a few ms of the kicks with a tick added.
     double ActionsLead(const Snapshot& s, int id) {
-        constexpr std::size_t FewestKicks = 8;
+        constexpr std::size_t FewestEchoes = 8;
         constexpr std::uint8_t WeaponEquip = 1;
-        constexpr float KickBefore = 0.02f, LongestEcho = 0.2f;
+        constexpr float EchoBefore = 0.02f, LongestEcho = 0.2f;
         constexpr double ServerTick = 0.016, LongestLead = 0.6;
         const Player* player = PlayerById(s, id);
         const PlayerStreams* streams = player && player->local && !s.replay && s.streams ? s.StreamsOf(id) : nullptr;
         const int slot = streams ? SlotOfPlayer(s, id) : -1;
         if (slot < 0) return 0;
         const auto kicks = streams->recoils.View();
+        const auto actions = s.streams->OwnActions().View();
         const auto flash = s.streams->OwnFlash(static_cast<std::size_t>(slot));
         const auto scores = streams->scores.View();
         struct Kept {
             const Streams* streams = nullptr;
             int id = 0;
-            std::size_t kicks = 0, flash = 0, scores = 0;
+            std::size_t kicks = 0, actions = 0, flash = 0, scores = 0;
             double lead = 0;
         };
         static Kept kept;
-        if (kept.streams == s.streams.get() && kept.id == id && kept.kicks == kicks.size() && kept.flash == flash.size() && kept.scores == scores.size()) return kept.lead;
+        if (kept.streams == s.streams.get() && kept.id == id && kept.kicks == kicks.size() && kept.actions == actions.size() && kept.flash == flash.size() && kept.scores == scores.size()) return kept.lead;
 
-        std::vector<float> fires;
+        std::vector<float> starts, fires;
         for (const FlashRecord& record : flash) {
+            if (record.player != slot || record.slot != WeaponEquip) continue;
             const auto code = static_cast<EventCode>(record.code);
-            if (record.player == slot && record.slot == WeaponEquip && (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti)) fires.push_back(record.at);
+            if (code == EventCode::Start) starts.push_back(record.at);
+            if (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti) fires.push_back(record.at);
         }
         std::vector<float> echoes;
-        for (const RecoilRecord& kick : kicks) {
-            const auto fire = std::lower_bound(fires.begin(), fires.end(), kick.at - KickBefore);
-            if (fire != fires.end() && *fire - kick.at <= LongestEcho) echoes.push_back(*fire - kick.at);
+        const auto listen = [&echoes](std::span<const float> server, float did) {
+            const auto echo = std::ranges::lower_bound(server, did - EchoBefore);
+            if (echo != server.end() && *echo - did <= LongestEcho) echoes.push_back(*echo - did);
+        };
+        for (const OwnActionRecord& action : actions)
+            if (action.slot == WeaponEquip && action.kind == OwnActionKind::Start) listen(starts, action.at);
+        if (echoes.size() < FewestEchoes) {
+            echoes.clear();
+            for (const RecoilRecord& kick : kicks)
+                listen(fires, kick.at);
         }
         double lead = 0;
-        if (echoes.size() >= FewestKicks) {
+        if (echoes.size() >= FewestEchoes) {
             const auto middle = echoes.begin() + static_cast<std::ptrdiff_t>(echoes.size() / 2);
             std::nth_element(echoes.begin(), middle, echoes.end());
             lead = *middle;
         } else if (const double ping = PingSeconds(scores); ping > 0) {
             lead = ping + ServerTick;
         }
-        kept = {s.streams.get(), id, kicks.size(), flash.size(), scores.size(), std::clamp(lead, 0.0, LongestLead)};
+        kept = {s.streams.get(), id, kicks.size(), actions.size(), flash.size(), scores.size(), std::clamp(lead, 0.0, LongestLead)};
         return kept.lead;
     }
 

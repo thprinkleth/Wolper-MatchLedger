@@ -566,10 +566,13 @@ A class is recognised by the name of the first instance's class chain, read unde
 | pellets (kind 36) | A FireMulti's aim start, range, accuracy times 1000, seed, pellet count, equip slot and how far each of up to 20 pellets went in 255ths of the range, at its shot's moment | The ring entry's `r_vFlashLocation`; `TgPawn.r_nPackedFireMultiRanges[20]` `+0x62E`, `r_fFireMultiMaxRange` `+0x2024`, `r_nFireMultiSeed` `+0x2028`, `r_fFireMultiSpreadAngle` `+0x202C` (see "Pellets") | With the poll's newest FireMulti of a pawn, one read of 32 bytes | 12000 a player |
 | bomb bags (kind 38) | A bomb bag's id, its throws' 16 launch points, the point they fly out from, their speed and fuse (Betty's Hail of Bombs). The points come from a seed the server sends and a shuffle each client makes, so they are this client's | `TgDeploy_BombQueenBombBag.m_vDeployLocations` `+0x48C`, `Location` plus `m_vSpawnFocusOffset` `+0x4A0`, `m_fBombInitVelocity` `+0x4C0`, `m_fBombExplodeTime` | Once a bag's actor holds all 16 points, with the deployables' read | 520 |
 | own camera (kind 39) | The recording player's own camera: place in quarter units, turn beside the recorded aim, field of view in 256ths of a degree, whose pawn it goes with, whether from outside, pictures drawn in the last second (see "The player's own camera") | `TgPlayerCamera.CameraCache` `+0x468`, `ViewTarget.Target` `+0x4B8`, that pawn's `m_bBehindView` | Up to 500 times a second, written where the camera leaves the straight way between two records | 216000 |
+| own actions (kind 40) | What the recording player's own game did at once: a press or refire, a fire loop's start, a stop, a reload with its length, each with equip slot and fire mode (see "The player's own presses") | The devices in slots 1 to 4, 16 and 23: `m_CachedFireRequestId` `+0x3E0`, `m_nFireLoopInstanceId` `+0x4A4`, `m_nPendingReloadAmmoTransactionID` `+0x4F4`, `m_fEndFiringTimeStamp` `+0x9C8`, `m_fTotalReloadTime` `+0x454` | With the own camera, on change | 36000 |
 
 Limits are guesses from the design's estimated rates, for an hour. Over one, later records drop, and a list that doesn't fit drops whole.
 
 The state stream also holds the pawn's conditions, since 2026-12-24: dazed, marked, bleeding, on fire, rooted, knocked back (by others or by themselves), poisoned, slowed, frozen, immune to crowd control, crippled, silenced, disarmed, blinded, and `r_eDeathReason`. Their highest bit is set in every recording that has them.
+
+A mod can put a body of its own into a player's info for as long as it shows a killcam. Such a stand-in was never replicated, so its `RemoteRole` is `ROLE_None`; the recording passes it over and goes on with the player's real body.
 
 ### The player's own camera
 
@@ -579,7 +582,11 @@ The turn is kept beside the recorded aim, as recoil and shake change it far less
 
 Through the recording player's eyes, `RecordedViewAt` replaces the place, turn, tilt and field of view worked out from their track. While they are dead it is the camera on whoever they watched. Older recordings, and moments without a record, go by the track as before.
 
-**Stand-ins.** A mod can put a body of its own into a player's info for as long as it shows a killcam. Such a body was never replicated, so its `RemoteRole` is `ROLE_None`; the recording passes it over and goes on with the player's real one.
+### The player's own presses
+
+Added 2026-12-24, **not yet seen in a match**. The hands act on the key, while the recording has the server's word of it, a round trip and up to a tick later. `ActionsLead` takes the usual delay off for everything the player does, but against the recoil kicks of a saved match, which the player's own game applied, one word in ten was 18 ms early or late and the worst 62 ms.
+
+`OwnDoingsOf` pairs each recorded press with the server's word nearest to it, both ways nearest and at most 0.12 s off the usual delay, by device and by begin, end or reload. The player's flash events, uses of abilities and shots then stand where the press was; what comes in the same tick moves along, and each device keeps its order. A reload the server says nothing of within 0.3 s is added, as a second press starts the reload over in the player's game alone. What nothing answers stays at the usual delay, as does everything in older recordings and while a match still runs.
 
 ### Where other players aim
 
