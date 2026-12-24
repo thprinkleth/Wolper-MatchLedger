@@ -481,7 +481,7 @@ namespace MatchLedger::FightPose::Detail {
     void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock);
     void ResizeJoints(Pose& pose, const std::vector<ChampionMoves::ScaleKeys>& scales);
     // The engine's rotator of an angle about a control's axis (roll about its x, pitch about its y, yaw about its z) as a
-    // turn in the exported clips' axes, which swap the engine's y and z, `strength` of the way from none.
+    // turn with the engine's y and z swapped, `strength` of the way from none.
     std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength);
     void AddMovingParts(Pose& pose, const Clips& clips, const ChampionMoves::MovingParts& parts, const Doings& doings, float clock);
 

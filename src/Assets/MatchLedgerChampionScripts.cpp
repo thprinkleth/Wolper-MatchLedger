@@ -1249,8 +1249,6 @@ namespace MatchLedger::ChampionAssets::Detail {
         return shakes;
     }
 
-    // Each joint's three axes as unit directions in the exported model's space, by lowercase joint name.
-
     Axes Normalized(Axes axes) {
         for (auto& axis : axes) {
             const float length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);

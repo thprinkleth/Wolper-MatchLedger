@@ -158,6 +158,7 @@ namespace MatchLedger::ChampionModel {
         std::vector<Track> tracks; // Per clip, one for each joint.
         std::vector<PackedValue> values;
         float metresPerStep = 0;
+        std::vector<Axes> gameAxes;        // For each joint, the game's axes of it along those the clips' export gave it.
         std::vector<PaletteEntry> palette; // One for each joint of the body, then of the weapon.
         std::size_t bodyEntries = 0;
         std::vector<int> weaponPlacers; // The joints that place a weapon, from which a clip can throw it.
@@ -172,7 +173,7 @@ namespace MatchLedger::ChampionModel {
     template<typename Archive, typename Self>
         requires std::same_as<std::remove_const_t<Self>, Clips>
     void BlobFields(Archive& archive, Self& clips) {
-        archive(clips.parents, clips.ends, clips.joints, clips.all, clips.names, clips.tracks, clips.values, clips.metresPerStep, clips.palette, clips.bodyEntries, clips.weaponPlacers, clips.firstPerson, clips.hands);
+        archive(clips.parents, clips.ends, clips.joints, clips.all, clips.names, clips.tracks, clips.values, clips.metresPerStep, clips.gameAxes, clips.palette, clips.bodyEntries, clips.weaponPlacers, clips.firstPerson, clips.hands);
     }
 
     // The ways a body goes, by which an anim tree picks what plays on each part of it. A run is one of eight, clockwise from
@@ -264,7 +265,7 @@ namespace MatchLedger::ChampionModel {
         // wheel of Yagorath's travel form and spin Ruckus's barrels.
         struct JointTurn {
             int joint = -1;
-            std::array<float, 4> turn{0, 0, 0, 1}; // x, y, z, w.
+            std::array<float, 4> turn{0, 0, 0, 1}; // x, z, y, w by the game's axes of the joint.
             bool operator==(const JointTurn&) const = default;
         };
 
@@ -274,7 +275,7 @@ namespace MatchLedger::ChampionModel {
         // Joints moved along the axes of a frame's joint on top of everything above, as Grohk's crystal floats up and down.
         struct JointMove {
             int joint = -1, frame = -1;
-            std::array<float, 3> move{}; // Metres.
+            std::array<float, 3> move{}; // Metres, x, z, y by the game's axes of the frame's joint.
             bool operator==(const JointMove&) const = default;
         };
 

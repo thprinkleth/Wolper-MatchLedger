@@ -155,14 +155,23 @@ namespace MatchLedger::ChampionModel {
             return turn;
         }
 
+        // Clips::gameAxes, from the rest of the mesh that plays the clips.
+        std::vector<Axes> GameAxesOf(const Clips& clips, const std::vector<JointRows>& inverseBind, const JointAxes& rest) {
+            constexpr Axes OnlySwapped{{{1, 0, 0}, {0, 0, 1}, {0, 1, 0}}};
+            std::vector<Axes> axes(clips.parents.size(), OnlySwapped);
+            for (const auto& [name, joint] : clips.joints)
+                if (const auto found = rest.find(name); found != rest.end()) axes[static_cast<std::size_t>(joint)] = ExportedTurn(found->second, inverseBind[static_cast<std::size_t>(joint)]);
+            return axes;
+        }
+
         // The body's joints and then the weapon's, each to the joint of the clips with its name, as the game hangs a weapon or
-        // a pair of arms on the joints of the mesh that plays the clips: clipsBind and clipsRest are that mesh's.
-        void FillPalette(Clips& clips, const Body& body, const Body* weapon, const std::vector<JointRows>& clipsBind, const JointAxes& clipsRest) {
+        // a pair of arms on the joints of the mesh that plays the clips, whose rest clipsRest is.
+        void FillPalette(Clips& clips, const Body& body, const Body* weapon, const JointAxes& clipsRest) {
             const auto boundTo = [&](const Body& mesh, std::size_t joint, std::string_view name, int clipsJoint) {
                 const JointRows& own = mesh.inverseBind[joint];
-                const auto rest = mesh.restAxes.find(name), restOfClips = clipsRest.find(name);
-                if (rest == mesh.restAxes.end() || restOfClips == clipsRest.end()) return own;
-                const Axes from = ExportedTurn(rest->second, own), to = ExportedTurn(restOfClips->second, clipsBind[static_cast<std::size_t>(clipsJoint)]);
+                const auto rest = mesh.restAxes.find(name);
+                if (rest == mesh.restAxes.end() || !clipsRest.contains(name)) return own;
+                const Axes from = ExportedTurn(rest->second, own), &to = clips.gameAxes[static_cast<std::size_t>(clipsJoint)];
                 JointRows bound{};
                 for (int row = 0; row < 3; ++row)
                     for (int axis = 0; axis < 3; ++axis)
@@ -535,7 +544,8 @@ namespace MatchLedger::ChampionModel {
             jointOfNode.at(skeleton.nodes[joint]) = renumbered[joint];
         const std::size_t jointCount = clips->parents.size();
         const Body& playing = viewpoint == Viewpoint::FirstPerson && weapon ? *weapon : body;
-        FillPalette(*clips, body, weapon, ReadInverseBind(glb, renumbered, jointCount), playing.restAxes);
+        clips->gameAxes = GameAxesOf(*clips, ReadInverseBind(glb, renumbered, jointCount), playing.restAxes);
+        FillPalette(*clips, body, weapon, playing.restAxes);
         if (viewpoint == Viewpoint::FirstPerson) {
             clips->firstPerson = true;
             clips->hands = FindHands(*clips);
@@ -800,9 +810,20 @@ namespace MatchLedger::ChampionModel {
             joint.translation = _mm_add_ps(joint.translation, Turned(undo, _mm_setr_ps(by.move[0], by.move[1], by.move[2], 0)));
         }
 
+        // A move, or the axis of a turn, by the game's axes of a joint with y and z swapped, along the joint's axes in the clips.
+        __m128 AlongJoint(const Clips& clips, int joint, __m128 by) {
+            const Axes& axes = clips.gameAxes[static_cast<std::size_t>(joint)];
+            alignas(16) float along[4];
+            _mm_store_ps(along, by);
+            const float x = along[0], z = along[1], y = along[2];
+            for (int row = 0; row < 3; ++row)
+                along[row] = axes[0][row] * x + axes[1][row] * y + axes[2][row] * z;
+            return _mm_load_ps(along);
+        }
+
         void MoveJoint(const Clips& clips, const Pose::JointMove& by, Sample* local) {
             const auto turnOf = [&](int at) { return local[at].rotation; };
-            const __m128 moved = Turned(ModelTurn(clips, by.frame, turnOf), _mm_setr_ps(by.move[0], by.move[1], by.move[2], 0));
+            const __m128 moved = Turned(ModelTurn(clips, by.frame, turnOf), AlongJoint(clips, by.frame, _mm_setr_ps(by.move[0], by.move[1], by.move[2], 0)));
             const __m128 undo = _mm_mul_ps(ModelTurn(clips, clips.parents[by.joint], turnOf), _mm_setr_ps(-1, -1, -1, 1));
             local[by.joint].translation = _mm_add_ps(local[by.joint].translation, Turned(undo, moved));
         }
@@ -818,7 +839,7 @@ namespace MatchLedger::ChampionModel {
             for (int each = 0; each < pose.modelSpaceTurnCount; ++each)
                 if (const auto& turned = pose.modelSpaceTurns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) TurnInModel(clips, turned, local);
             for (int each = 0; each < pose.turnCount; ++each)
-                if (const auto& turned = pose.turns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) local[turned.joint].rotation = MultiplyRotations(local[turned.joint].rotation, _mm_loadu_ps(turned.turn.data()));
+                if (const auto& turned = pose.turns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) local[turned.joint].rotation = MultiplyRotations(local[turned.joint].rotation, AlongJoint(clips, turned.joint, _mm_loadu_ps(turned.turn.data())));
             for (int each = 0; each < pose.moveCount; ++each)
                 MoveJoint(clips, pose.moves[static_cast<std::size_t>(each)], local);
             if (pose.left) BlendFrom(*pose.left, local);
