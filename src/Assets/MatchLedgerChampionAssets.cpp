@@ -1781,9 +1781,12 @@ namespace MatchLedger::ChampionAssets {
                                 list[each].ofShots = ofShots;
                         };
 
-                        const auto addMarks = [&](std::vector<AbilityMark>& list, AbilityEffect::When when, float ahead = 0) {
-                            for (const Effects::Decal& decal : DecalRowsOf(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")))))
-                                if (decal.lifetime > 0) list.push_back({when, {Effects::InternDecal(decal), 1}, decal.lifetime, ahead});
+                        const auto addMarks = [&](std::vector<AbilityMark>& list, AbilityMark laid) {
+                            for (const Effects::Decal& decal : DecalRowsOf(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID"))))) {
+                                laid.decal = {Effects::InternDecal(decal), 1};
+                                laid.lifetime = decal.lifetime;
+                                if (laid.lifetime > 0) list.push_back(laid);
+                            }
                         };
 
                         for (const auto& support : supportForms)
@@ -1794,13 +1797,14 @@ namespace MatchLedger::ChampionAssets {
                             // Imani's board and the frost from her hands: the core's Generic3, which Frostfire Glide turns on in
                             // native code (no script does; TgPawn_Imani.OnRespawn turns it off).
                             if (!when && rowSlot == 0 && which < OwnAssemblies && forms[ability] == "tgdeviceform_imanif" && group == "generic3") when = AbilityEffect::When::While;
-                            if (which == weaponAt && rowSlot == 0 && forms[ability] == "tgdeviceform_shatterfall" && group == "generic1") addMarks(found.marks[ability], AbilityEffect::When::Fire, 500);
+                            if (which == weaponAt && rowSlot == 0 && forms[ability] == "tgdeviceform_shatterfall" && group == "generic1") addMarks(found.marks[ability], {.when = AbilityEffect::When::Fire, .ahead = 500});
+                            if (which < OwnAssemblies && forms[ability] == "tgdeviceform_vanguardult" && group == "khanultimpact") addMarks(found.marks[ability], {.crash = true});
                             if (!when || (*when == AbilityEffect::When::Fire && group != "fire")) continue;
                             // Grohk's Tempest arcs to the first and second player each of its shots hits, and to none without
                             // (TgDeviceForm_Tempest.SetTargetArcingBeamEffect).
                             const auto arc = group == "grohk_tempest1" ? std::optional<std::uint8_t>(0) : group == "grohk_tempest2" ? std::optional<std::uint8_t>(1) : std::nullopt;
                             addFired(found.bySlot[ability], *when, arc);
-                            if (*when != AbilityEffect::When::While && *when != AbilityEffect::When::Firing) addMarks(found.marks[ability], *when);
+                            if (*when != AbilityEffect::When::While && *when != AbilityEffect::When::Firing) addMarks(found.marks[ability], {.when = *when});
                             if (*when == AbilityEffect::When::While && !found.overlays[ability].Any()) found.overlays[ability] = OverlayOfEffect(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID"))));
                         }
                     }

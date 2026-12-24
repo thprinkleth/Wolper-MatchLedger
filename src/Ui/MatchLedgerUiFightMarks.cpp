@@ -92,6 +92,22 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // The way into the wall that a thrown body crashed into, nothing where none stands there.
+        std::optional<Math::Vec3> IntoWallMet(const Math::Vec3& thrownFrom, const Math::Vec3& crashedAt) {
+            constexpr std::array<double, 3> Body{35, 35, 40}; // Half its size, less at the feet, which slide over the floor.
+            constexpr float Reach = 96;                       // As far as the game looks (HandleWallKnockbackHit).
+            constexpr float SteepestFloor = 0.7f;             // On which one lands and doesn't crash.
+            const auto world = ShotFlight::WorldCollision();
+            if (!world) return std::nullopt;
+            const auto flown = Math::Normalized(crashedAt - thrownFrom);
+            for (const Math::Vec3& way : {flown, Math::Normalized({flown.x, flown.y, 0})}) {
+                const Math::Vec3 before = crashedAt - way * Reach, after = crashedAt + way * Reach;
+                const auto wall = world->SweepBox({before.x, before.y, before.z}, {after.x, after.y, after.z}, Body);
+                if (wall && wall->normal[2] < SteepestFloor) return Math::Vec3{-wall->normal[0], -wall->normal[1], -wall->normal[2]};
+            }
+            return std::nullopt;
+        }
+
         // The marks of one match, worked out for all shots fired within a stretch of the clock at a time.
         class MatchMarks {
         public:
@@ -151,8 +167,74 @@ namespace MatchLedger::Ui::Detail {
                 return everything;
             }
 
+            struct Throw {
+                float at = 0;
+                std::vector<const CombatRecord*> crash; // Whom the crash hit, the one thrown among them.
+            };
+
+            // Those of Khan's ultimate between two moments. Whoever it threw hits everyone around them with its second fire mode as
+            // they crash, unless it has ended by then. One crash can be recorded over a few ticks.
+            static std::vector<Throw> ThrowsOf(const Snapshot& s, std::uint8_t slot, unsigned equip, float from, float to) {
+                constexpr std::uint8_t Generic1 = 0x50, CrashMode = 1;
+                std::vector<Throw> throws;
+                bool flying = false;
+                for (const FlashRecord& record : Window(s.streams->OwnFlash(slot), from, to)) {
+                    if (record.player != slot || record.slot != equip) continue;
+                    const auto code = static_cast<EventCode>(record.code);
+                    if (record.code == Generic1) {
+                        throws.push_back({record.at});
+                        flying = true;
+                    }
+                    if (code == EventCode::Stop || code == EventCode::Interrupt || code == EventCode::InterruptAlternate) flying = false;
+                    if (!flying || code != EventCode::Hit || record.mode != CrashMode) continue;
+
+                    std::vector<const CombatRecord*>& crash = throws.back().crash;
+                    for (const CombatRecord& hurt : Window(s.streams->Combat().View(), record.at, record.at)) {
+                        // The amount tells it from what he did to whom he held, which can come at the same time.
+                        const bool ofCrash = hurt.source == slot && static_cast<EventCode>(hurt.code) == EventCode::Hit && hurt.amount == record.value;
+                        if (ofCrash && std::ranges::find(crash, &hurt) == crash.end()) crash.push_back(&hurt);
+                    }
+                }
+                return throws;
+            }
+
+            // The mark of whoever Khan's ultimate threw lies on the wall they crashed into, those of the others point away from
+            // the crash (TgDevice_VanguardUlt.TriggerAoE, TgDeviceForm_VanguardUlt.Hit).
+            static void AddCrashMarks(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const FightPose::Track& track, const ChampionAssets::AbilityMark& left, std::uint8_t slot, unsigned equip, double from, double to, std::vector<Mark>& marks) {
+                constexpr float LongestThrow = 1.1f;
+                for (const Throw& thrown : ThrowsOf(s, slot, equip, static_cast<float>(from) - LongestThrow, static_cast<float>(to) + LongestThrow)) {
+                    // He held whoever was nearest to him as he threw.
+                    const auto thrower = BodyAt(track, thrown.at);
+                    if (!thrower) continue;
+                    const CombatRecord* held = nullptr;
+                    Math::Vec3 heldAt;
+                    float nearest = FLT_MAX;
+                    for (const CombatRecord* hit : thrown.crash) {
+                        const auto other = tracks.find(PlayerOfSlot(s, hit->target));
+                        const auto body = other == tracks.end() ? std::nullopt : BodyAt(other->second, thrown.at);
+                        if (!body) continue;
+                        const Math::Vec3 at = PointOf(EffectVector(body->at));
+                        const float away = Math::Distance(at, PointOf(EffectVector(thrower->at)));
+                        if (away >= nearest) continue;
+                        held = hit;
+                        heldAt = at;
+                        nearest = away;
+                    }
+                    if (!held) continue;
+
+                    const Math::Vec3 crashedAt{held->x, held->y, held->z};
+                    for (const CombatRecord* hit : thrown.crash) {
+                        if (hit->at < from || hit->at >= to) continue;
+                        const auto into = hit == held ? IntoWallMet(heldAt, crashedAt) : Math::Normalized(Math::Vec3{hit->x, hit->y, hit->z} - crashedAt);
+                        if (!into) continue;
+                        const Math::Vec3 up = Math::Normalized(Math::Vec3{0, 0, 1} - *into * into->z, {1, 0, 0});
+                        marks.push_back({hit->at, (std::min)(left.lifetime, LongestMark), slot, Mark::SeenBy::Everyone, left.decal, {hit->x, hit->y, hit->z}, {into->x, into->y, into->z}, {up.x, up.y, up.z}});
+                    }
+                }
+            }
+
             // What a player's abilities left on the ground between two moments. False while something it needs is being read.
-            static bool AddAbilityMarks(const Snapshot& s, const FightPose::Track& track, const Player& player, std::uint8_t slot, double from, double to, std::vector<Mark>& marks) {
+            static bool AddAbilityMarks(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const FightPose::Track& track, const Player& player, std::uint8_t slot, double from, double to, std::vector<Mark>& marks) {
                 const ChampionAssets::Look look = LookOf(player);
                 ChampionAssets::RequestAbilityEffects(look);
                 const auto effects = ChampionAssets::ReadAbilityEffects(look);
@@ -170,9 +252,13 @@ namespace MatchLedger::Ui::Detail {
                 const auto until = static_cast<float>(to + lead);
                 for (std::size_t ability = 0; ability < effects->marks.size(); ++ability) {
                     const auto use = effects->marks[ability].empty() ? std::nullopt : FightPose::LatestUse(doings, ability, until);
-                    if (!use) continue;
-                    const float fired = FightPose::FirstFireOf(doings.abilities[ability], *use, until);
+                    const float fired = use ? FightPose::FirstFireOf(doings.abilities[ability], *use, until) : FLT_MAX;
                     for (const ChampionAssets::AbilityMark& left : effects->marks[ability]) {
+                        if (left.crash) {
+                            AddCrashMarks(s, tracks, track, left, slot, ChampionMoves::AbilityEquipSlotOf[ability], from, to, marks);
+                            continue;
+                        }
+                        if (!use) continue;
                         const auto span = SpanOf(left.when, {use->start, use->end, use->start, fired, fired, fired < FLT_MAX ? fired : -1}, 0, until);
                         const double at = span ? span->since - lead : to;
                         const auto body = at >= from && at < to ? BodyAt(track, static_cast<float>(at)) : std::nullopt;
@@ -198,7 +284,7 @@ namespace MatchLedger::Ui::Detail {
                     const Player* player = PlayerById(s, ids[slot]);
                     if (!player) continue;
                     const auto shooter = static_cast<std::uint8_t>(slot);
-                    if (const auto track = tracks.find(player->id); track != tracks.end()) known &= AddAbilityMarks(s, track->second, *player, shooter, from, to, marks);
+                    if (const auto track = tracks.find(player->id); track != tracks.end()) known &= AddAbilityMarks(s, tracks, track->second, *player, shooter, from, to, marks);
                     const MapHits hits = MapHitsOf(s, everything, tracks, *player, from, to);
                     known &= hits.known;
                     for (const MapHit& hit : hits.hits) {

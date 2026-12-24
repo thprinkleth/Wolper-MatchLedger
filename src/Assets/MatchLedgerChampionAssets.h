@@ -893,6 +893,8 @@ namespace MatchLedger::ChampionAssets {
         // Laid this many units ahead of them instead, its width along the way they face: the crack that Terminus's Shatterfall
         // breaks open (TgDeviceForm_Shatterfall.Generic1).
         float ahead = 0;
+        // Laid instead by each hit of the crash of whoever Khan's ultimate threw (TgDeviceForm_VanguardUlt.Hit).
+        bool crash = false;
     };
 
     // A row of the first-person held model that an ability turns on, seen through the owner's own eyes alone: its slot's
