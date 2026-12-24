@@ -81,6 +81,8 @@ namespace MatchLedger::MapLook {
             }
         };
 
+        using NamedObjects = std::unordered_map<std::string, ObjectRef>;
+
         Blend BlendOfName(const std::string& name) {
             if (name == "blend_translucent") return Blend::Translucent;
             if (name == "blend_additive") return Blend::Additive;
@@ -233,9 +235,9 @@ namespace MatchLedger::MapLook {
                 for (std::size_t i = 0; i < exports.size(); ++i) {
                     const std::string className = level.package.ClassName(exports[i]);
                     if (className == "material" || className.starts_with("materialinstance")) {
-                        materialsByName_.try_emplace(exports[i].name, ObjectRef{&level, i});
+                        AddNamed(materials_, {&level, i});
                     } else if (className == "texture2d" || className == "lightmaptexture2d" || className == "texturecube") {
-                        texturesByName_.try_emplace(exports[i].name, ObjectRef{&level, i});
+                        AddNamed(textures_, {&level, i});
                     } else if (className == "shadercache") {
                         caches_.push_back({&level, i});
                     } else if (className == "worldinfo") {
@@ -786,11 +788,11 @@ namespace MatchLedger::MapLook {
                     const Objects::MeshSection& section = mesh.sections[s];
                     if (section.triangles == 0) continue;
                     std::string listed;
-                    if (section.slot >= 0 && static_cast<std::size_t>(section.slot) < materials.size() && materials[static_cast<std::size_t>(section.slot)].is_string()) listed = Text::LastName(Text::Lower(materials[static_cast<std::size_t>(section.slot)].get<std::string>()));
+                    if (section.slot >= 0 && static_cast<std::size_t>(section.slot) < materials.size() && materials[static_cast<std::size_t>(section.slot)].is_string()) listed = Text::Lower(materials[static_cast<std::size_t>(section.slot)].get<std::string>());
                     // The game draws nothing in these, and their package isn't the map's, so they would come out plain grey (Dawnforge's stair ramps).
-                    if (Text::ContainsAny(listed, {"invisible"})) continue;
-                    ObjectRef materialRef = MaterialByName(listed);
-                    if (!materialRef && s < loaded->sectionMaterials.size()) materialRef = MaterialByName(Text::LastName(Text::Lower(loaded->sectionMaterials[s])));
+                    if (Text::ContainsAny(Text::LastName(listed), {"invisible"})) continue;
+                    ObjectRef materialRef = FindNamed(materials_, listed);
+                    if (!materialRef && s < loaded->sectionMaterials.size()) materialRef = FindNamed(materials_, Text::Lower(loaded->sectionMaterials[s]));
                     if (!materialRef) materialRef = ResolveMaterialIndex(*placed.meshLevel, section.material);
                     const ResolvedMaterial* resolved = Resolve(materialRef);
                     if (resolved && Text::ContainsAny(resolved->path, {"lightcard", "invisible"})) continue;
@@ -826,24 +828,39 @@ namespace MatchLedger::MapLook {
                 }
             }
 
-            ObjectRef MaterialByName(const std::string& name) {
-                const auto found = materialsByName_.find(name);
-                return found != materialsByName_.end() ? found->second : ObjectRef{};
+            // A map can have two materials of one name in different groups (Brightmarsh's wood), so the last name only stands in where no whole path fits.
+            static void AddNamed(NamedObjects& named, const ObjectRef& object) {
+                const auto& package = object.level->package;
+                const auto& entry = package.exports[object.index];
+                named.try_emplace(package.ObjectPath(entry), object);
+                named.try_emplace(entry.name, object);
+            }
+
+            static ObjectRef FindNamed(const NamedObjects& named, const std::string& path) {
+                auto found = named.find(path);
+                if (found == named.end()) found = named.find(Text::LastName(path));
+                return found != named.end() ? found->second : ObjectRef{};
+            }
+
+            static ObjectRef FindImport(const NamedObjects& named, const LevelPackage& level, std::int32_t index) {
+                const auto& imports = level.package.imports;
+                std::string path;
+                for (std::size_t depth = 0; index < 0 && static_cast<std::size_t>(-static_cast<std::int64_t>(index)) <= imports.size() && depth < imports.size(); ++depth) {
+                    const auto& entry = imports[static_cast<std::size_t>(-static_cast<std::int64_t>(index)) - 1];
+                    path = path.empty() ? entry.name : entry.name + '.' + path;
+                    index = entry.outerIndex;
+                }
+                return FindNamed(named, path);
             }
 
             ObjectRef ResolveMaterialIndex(LevelPackage& level, std::int32_t index) {
                 if (index > 0 && static_cast<std::size_t>(index) <= level.package.exports.size()) return {&level, static_cast<std::size_t>(index) - 1};
-                if (index < 0 && static_cast<std::size_t>(-static_cast<std::int64_t>(index)) <= level.package.imports.size()) return MaterialByName(level.package.imports[static_cast<std::size_t>(-static_cast<std::int64_t>(index)) - 1].name);
-                return {};
+                return FindImport(materials_, level, index);
             }
 
             ObjectRef TextureAt(LevelPackage& level, std::int32_t index) {
                 if (index > 0 && static_cast<std::size_t>(index) <= level.package.exports.size()) return {&level, static_cast<std::size_t>(index) - 1};
-                if (index < 0 && static_cast<std::size_t>(-static_cast<std::int64_t>(index)) <= level.package.imports.size()) {
-                    const auto found = texturesByName_.find(level.package.imports[static_cast<std::size_t>(-static_cast<std::int64_t>(index)) - 1].name);
-                    if (found != texturesByName_.end()) return found->second;
-                }
-                return {};
+                return FindImport(textures_, level, index);
             }
 
             const ResolvedMaterial* Resolve(const ObjectRef& start) {
@@ -1260,7 +1277,8 @@ namespace MatchLedger::MapLook {
             std::shared_ptr<Scene> scene_;
             std::vector<std::unique_ptr<LevelPackage>> levels_;
             std::unordered_map<std::string, LevelPackage*> packageAt_;
-            std::unordered_map<std::string, ObjectRef> materialsByName_, texturesByName_;
+            NamedObjects materials_;
+            NamedObjects textures_;
             std::set<std::string> leftOut_; // Levels, by their names.
             std::vector<ObjectRef> caches_, worldInfos_, fogs_;
             std::map<ObjectRef, std::pair<Runs, std::uint8_t>> gated_; // The emitters spawn gates switch, with the gate's type.
