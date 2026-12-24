@@ -490,7 +490,7 @@ namespace MatchLedger::ChampionAssets {
                     }
                     looks = &sized->second;
                 }
-                for (const int skin : {causer.skin, causer.weaponSkin})
+                for (const int skin : {causer.weaponSkin, causer.skin})
                     if (const auto swapped = looks->bySkin.find(skin); skin > 0 && swapped != looks->bySkin.end()) return swapped->second;
                 return looks->plain;
             }

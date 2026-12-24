@@ -1475,6 +1475,49 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
+    ChampionAssets::Look CauserLook(const Snapshot& s, const Player& bearer, const EffectRecord& entry) {
+        // The players by their numbers, worked out again as a recording grows by a quarter.
+        static std::weak_ptr<const Streams> foundIn;
+        static std::size_t read = 0;
+        static std::array<int, 16> players{};
+        const auto numberOf = [](const EffectRecord& each) { return static_cast<std::uint32_t>(each.extra) >> 28; };
+        const auto number = numberOf(entry);
+        if (number == 0) return LookOf(bearer);
+        const bool known = foundIn.lock() == s.streams;
+        std::size_t entries = 0;
+        if (!known || !players[number])
+            for (const auto& [id, player] : s.players)
+                if (const PlayerStreams* own = s.StreamsOf(id)) entries += own->effects.View().size();
+        if (!known || (!players[number] && entries > read + read / 4)) {
+            foundIn = s.streams;
+            read = entries;
+            // A recording names them only as causes. What three players or more are each under from a cause of their own, as the
+            // passives every champion has, comes from themselves: the more of them, the surer.
+            std::map<int, std::map<int, std::uint32_t>> holders; // By group, each with the number that caused it, 0 for several.
+            for (const auto& [id, player] : s.players) {
+                const PlayerStreams* own = s.StreamsOf(id);
+                if (!own) continue;
+                for (const EffectRecord& each : own->effects.View()) {
+                    const auto named = holders[each.group].try_emplace(id, numberOf(each)).first;
+                    if (named->second != numberOf(each)) named->second = 0;
+                }
+            }
+            std::array<std::map<int, std::size_t>, 16> votes;
+            for (const auto& [group, causes] : holders) {
+                std::set<std::uint32_t> numbers;
+                if (causes.size() < 3 || !std::ranges::all_of(causes, [&numbers](const auto& cause) { return cause.second && numbers.insert(cause.second).second; })) continue;
+                for (const auto& [id, cause] : causes)
+                    votes[cause][id] += causes.size();
+            }
+            for (std::size_t each = 0; each < votes.size(); ++each) {
+                const auto surest = std::ranges::max_element(votes[each], {}, [](const auto& vote) { return vote.second; });
+                players[each] = surest == votes[each].end() ? 0 : surest->first;
+            }
+        }
+        const auto causer = s.players.find(players[number]);
+        return LookOf(causer == s.players.end() ? bearer : causer->second);
+    }
+
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock) {
         std::vector<StatusSpan> spans;
         const auto later = [](float at, const ListIndexRecord& list) { return at < list.at; };
@@ -3059,7 +3102,7 @@ namespace MatchLedger::Ui::Detail {
             AddFiredStatuses(*own, clock, spans);
             for (const StatusSpan& span : spans) {
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, look);
+                const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, CauserLook(s, player, span.entry));
                 if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.overlay, clock - span.start);
                 if (status.systems.empty()) continue;
                 const float since = clock - span.start;

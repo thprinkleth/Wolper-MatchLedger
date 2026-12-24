@@ -644,6 +644,9 @@ namespace MatchLedger::Ui::Detail {
     void PlaceMarks(const Snapshot& s, const Fight& fight, double clock, int watching, int viewersTeam, bool atOnce, bool mayLoad, std::vector<Effects::Placement>& out);
     // The round shadow under a body that is where its track has it at a moment.
     void PlaceDropShadow(const FightView::Actor& actor, const FightPose::Track& track, double moment, bool mayLoad, std::vector<Effects::Placement>& out);
+    // What whoever caused an effect wears, whose skins can swap how it shows (UTgEffectForm::GetSkinOverrideForFX): the
+    // bearer's own for one that names nobody known, as most come from themselves.
+    ChampionAssets::Look CauserLook(const Snapshot& s, const Player& bearer, const EffectRecord& entry);
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
     // From when to when the statuses around the clock show their player from behind, each so much later.
     void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans);
