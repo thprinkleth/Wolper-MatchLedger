@@ -1277,6 +1277,7 @@ namespace MatchLedger::FightView {
                 context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
                 DrawHands(camera, *hands, aspect, lights);
                 UnbindLitInputs();
+                context_->RSSetState(raster_.Get());
                 DrawEffects(camera, effects, width, height, EffectPass::Hands);
             }
             StageProbe::Mark(context_.Get(), "resolve");
