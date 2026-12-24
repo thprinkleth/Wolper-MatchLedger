@@ -321,7 +321,7 @@ namespace MatchLedger::Ui::Detail {
         void PlaceStatuses(const Snapshot& s, const Player& player, const PlayerStreams& own, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier& carrier) {
             const auto clock = static_cast<float>(picture.clock);
             std::vector<StatusShown> shown;
-            auto spans = StatusesOn(s, player, own, clock);
+            auto [spans, changes] = StatusesOn(s, player, own, clock);
             const std::size_t listed = spans.size();
             AddFiredStatuses(own, clock, spans);
             AddHitStatuses(s, player, clock, spans);
@@ -336,7 +336,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const Effects::Placed& placed : look.onScreen)
                     AddToLens(placed, clock - span.start, span.lasted, 1, seed ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u, picture, mayLoad, &carrier);
                 for (std::size_t system = 0; body && system < look.systems.size(); ++system)
-                    if (look.systems[system].OnPawn()) PlaceStatus(look.systems[system], span, {EffectVector(body->at), Facing(body->yaw, 0)}, nullptr, seed ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(system), Effects::Relation::Owner, picture, mayLoad, carrier);
+                    if (look.systems[system].OnPawn()) PlaceStatus(look.systems[system], span, each < listed ? changes : std::span<const float>(), {EffectVector(body->at), Facing(body->yaw, 0)}, nullptr, seed ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(system), Effects::Relation::Owner, picture, mayLoad, carrier);
                 if (each < listed) AddGroupStatuses(look, span.start, span.start + span.lasted, shown);
             }
 

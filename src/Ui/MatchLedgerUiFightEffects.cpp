@@ -1750,13 +1750,13 @@ namespace MatchLedger::Ui::Detail {
         return spans;
     }
 
-    std::vector<StatusSpan> StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock) {
+    StatusList StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock) {
+        constexpr float Rounding = 0.002f;
         const auto index = own.effectIndex.View();
         const int slot = SlotOfPlayer(s, player.id);
         // What is first listed at a moment came since the read before, with the last hit, heal or shot of whoever caused it.
         const auto cameAt = [&](const EffectRecord& status, float listed) {
             constexpr std::uint8_t WeaponSlot = 1;
-            constexpr float Rounding = 0.002f;
             const ListIndexRecord* before = LastAt(index, listed - Rounding);
             const float after = (std::max)(listed - StatusesReadApart, before ? before->at : 0);
             // Someone else may have renewed it since.
@@ -1776,17 +1776,26 @@ namespace MatchLedger::Ui::Detail {
             return shot != shots.rend() ? shot->at : listed;
         };
 
-        auto spans = StatusesAround(index, own.effects.View(), clock + StatusesReadApart);
-        for (StatusSpan& span : spans) {
-            const float gone = span.start + span.lasted, length = span.entry.length, renewed = span.entry.endsAt - length;
+        StatusList on{StatusesAround(index, own.effects.View(), clock + StatusesReadApart), {}};
+        for (const ListIndexRecord& list : Window(index, clock - EffectsPlayOutWithin, clock + StatusesReadApart))
+            on.changes.push_back(list.at);
+        const auto changedAt = [&on](float listed, float really) {
+            std::erase_if(on.changes, [listed](float change) { return std::abs(change - listed) < Rounding; });
+            on.changes.push_back(really);
+        };
+        for (StatusSpan& span : on.spans) {
+            const float listed = span.start, gone = span.start + span.lasted, length = span.entry.length, renewed = span.entry.endsAt - length;
             span.start = cameAt(span.entry, span.start);
+            changedAt(listed, span.start);
             if (span.lasted == UntilItGoes) continue;
             // One that ran out was gone before the list was read again.
             const float ranOut = length > 0 ? cameAt(span.entry, renewed) + length : gone;
             span.lasted = (ranOut <= gone && gone - ranOut <= 2 * StatusesReadApart ? ranOut : gone) - span.start;
+            changedAt(gone, span.start + span.lasted);
         }
-        std::erase_if(spans, [clock](const StatusSpan& span) { return span.start > clock; });
-        return spans;
+        std::erase_if(on.spans, [clock](const StatusSpan& span) { return span.start > clock; });
+        std::ranges::sort(on.changes);
+        return on;
     }
 
     namespace {
@@ -1857,10 +1866,32 @@ namespace MatchLedger::Ui::Detail {
         }
     }
 
-    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, const StatusSpan& span, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier) {
-        const float since = static_cast<float>(picture.clock) - span.start;
+    namespace {
+        // The last time by the clock that a status' effect started, which starts with each change that finds it run out.
+        float LastStart(const Effects::System& system, const StatusSpan& span, std::span<const float> changes, float clock) {
+            const auto from = std::ranges::upper_bound(changes, span.start), to = std::ranges::lower_bound(from, changes.end(), (std::min)(std::nextafter(clock, FLT_MAX), span.start + span.lasted));
+            if (from == to || !Effects::RunsOut(system)) return span.start;
+            const auto over = [&system](float start, float change) { return Effects::Over(system, change - start, Effects::PlaysOut); };
+            // Whatever started before, it is over at a change that follows the one before by longer than it plays.
+            auto change = to - 1;
+            while (change != from && !over(*(change - 1), *change))
+                --change;
+            float start = change != from || over(span.start, *change) ? *change : span.start;
+            for (; change != to; ++change)
+                if (over(start, *change)) start = *change;
+            return start;
+        }
+    } // namespace
+
+    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, StatusSpan span, std::span<const float> changes, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier) {
         const auto loaded = Effects::Read(shown.placed.system);
         if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&shown.placed, 1));
+        if (const float again = loaded.system ? LastStart(*loaded.system, span, changes, static_cast<float>(picture.clock)) : span.start; again > span.start) {
+            seed ^= static_cast<std::uint32_t>((again - span.start) * 1000) * 2246822519u;
+            if (span.lasted < UntilItGoes) span.lasted -= again - span.start;
+            span.start = again;
+        }
+        const float since = static_cast<float>(picture.clock) - span.start;
         if (span.lasted < UntilItGoes && (!loaded.system || Effects::Over(*loaded.system, since, span.lasted))) return;
         AddEffects(std::span(&shown.placed, 1), stand, since, span.lasted, 1, seed, relation, picture.effects, &carrier, socket);
     }
@@ -3519,14 +3550,7 @@ namespace MatchLedger::Ui::Detail {
             // at the champion's own size once that is read.
             const PlayerStreams* own = s.StreamsOf(id);
             if (!own || !effects) continue;
-            // Through their own eyes nobody saw their statuses from outside, so none of those plays out over their body.
-            std::vector<StatusSpan> spans;
-            if (!died || id != picture.watching) {
-                spans = StatusesOn(s, player, *own, clock);
-                AddFiredStatuses(*own, clock, spans);
-                AddHitStatuses(s, player, clock, spans);
-            }
-            for (const StatusSpan& span : spans) {
+            const auto show = [&](const StatusSpan& span, std::span<const float> changes) {
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
                 const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));
                 if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.overlay, clock - span.start);
@@ -3536,8 +3560,19 @@ namespace MatchLedger::Ui::Detail {
                     // On the joint the champion's assemblies put its origin on, turning with it, as the game attaches it.
                     const auto origin = effects->origins.find(system.origin);
                     const auto placed = origin != effects->origins.end() ? onSocket(origin->second) : std::nullopt;
-                    PlaceStatus(system, span, placed ? *placed : guessedAt(system.socket), placed ? &origin->second : nullptr, seed, relation, picture, mayLoad, carrier);
+                    PlaceStatus(system, span, changes, placed ? *placed : guessedAt(system.socket), placed ? &origin->second : nullptr, seed, relation, picture, mayLoad, carrier);
                 }
+            };
+            // Through their own eyes nobody saw their statuses from outside, so none of those plays out over their body.
+            if (!died || id != picture.watching) {
+                const StatusList on = StatusesOn(s, player, *own, clock);
+                for (const StatusSpan& span : on.spans)
+                    show(span, on.changes);
+                std::vector<StatusSpan> once;
+                AddFiredStatuses(*own, clock, once);
+                AddHitStatuses(s, player, clock, once);
+                for (const StatusSpan& span : once)
+                    show(span, {});
             }
 
             // What their killer's weapon skin lays over them, over anything else.

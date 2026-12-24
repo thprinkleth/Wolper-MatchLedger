@@ -496,6 +496,11 @@ namespace MatchLedger::Ui::Detail {
         const Player* causer = nullptr; // Whose skin it shows in, null for the wearer's own.
     };
 
+    struct StatusList {
+        std::vector<StatusSpan> spans;
+        std::vector<float> changes; // When any of them came, went or was renewed, in order.
+    };
+
     inline FightPicture fightPicture;
     inline bool fightPictureShows = false;
     inline float fightBarShown = 0;
@@ -708,7 +713,7 @@ namespace MatchLedger::Ui::Detail {
     // As their list was read. The timer is the one it was last given.
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
     // From when they came to when they went, as far as what caused them and how long they last tell it.
-    std::vector<StatusSpan> StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock);
+    StatusList StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock);
     // From when to when the statuses around the clock show their player from behind, each so much later.
     void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans);
     // Whether shots a device fired during a use of it, by what shows them (ShotsAt), show its rows of a role themselves
@@ -719,7 +724,9 @@ namespace MatchLedger::Ui::Detail {
     void AddFiredStatuses(const PlayerStreams& own, float clock, std::vector<StatusSpan>& spans);
     // The same of what opponents' hits put on them (ChampionAssets::ShotStyle::hitGroups).
     void AddHitStatuses(const Snapshot& s, const Player& player, float clock, std::vector<StatusSpan>& spans);
-    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, const StatusSpan& span, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier);
+    // With each change of a player's statuses the game starts what those still there show on the body anew, wherever it has
+    // run out (UTgSpecialFx::Activate).
+    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, StatusSpan span, std::span<const float> changes, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier);
     class Outlines;
     // The dead are DeadBodies.
     void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
