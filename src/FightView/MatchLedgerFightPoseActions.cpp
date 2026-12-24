@@ -1549,9 +1549,12 @@ namespace MatchLedger::FightPose {
         // The device fires until a record says it doesn't, a Stop or Interrupt or a respawn, however short its refire time:
         // Viktor's sprint refires in 0.15 s and runs for 5. A recording that ends while it fires leaves it going.
         Use use{record(at).at, FLT_MAX};
+        // The recorder closes what a death left running a moment after the respawn, also a use that began by then.
+        constexpr float ClosedLate = 0.05f;
+        const auto closedByRespawn = [&](std::ptrdiff_t stop) { return record(stop).code == 0 && record(stop).at - use.start <= ClosedLate; };
         std::ptrdiff_t next = at + 1;
         for (; next < count && next - at <= LongestWalk; ++next) {
-            if (resumes(next)) continue;
+            if (resumes(next) || closedByRespawn(next)) continue;
             if (!active(next) || (isStart(next) && !refires(next))) {
                 use.end = record(next).at;
                 break;
