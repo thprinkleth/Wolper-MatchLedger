@@ -232,7 +232,7 @@ namespace MatchLedger::Ui {
                     EyeOverlays(picture, {0, 0}, display);
                     YouMarker(s, picture.bars, display, screen);
                     FightNumbers(picture.numbers, {0, 0}, display, screen, {});
-                    if (picture.watching && !picture.watchedDead) FightCrosshair({display.x * 0.5f, display.y * 0.5f});
+                    if (picture.watching && !picture.watchedDead && !picture.binoculars) FightCrosshair({display.x * 0.5f, display.y * 0.5f});
                 });
             }
 
@@ -351,7 +351,7 @@ namespace MatchLedger::Ui {
                     KillRewardsOver(s, picture, area.Min, size, 0, recapCard && recapCard->WasActive ? recapCard->Pos.y - ImGui::GetFontSize() * 0.5f : FLT_MAX);
                     DeathScreenOver(s, picture, area.Min, size);
                     ImmersiveRim(area);
-                    if (picture.watching && !picture.watchedDead) FightCrosshair({area.Min.x + size.x * 0.5f, area.Min.y + size.y * 0.5f});
+                    if (picture.watching && !picture.watchedDead && !picture.binoculars) FightCrosshair({area.Min.x + size.x * 0.5f, area.Min.y + size.y * 0.5f});
                     // The view covers the game's own top bar, and with it the teams, the objective and the respawn timers. Whose
                     // eyes these are is the ringed icon there; the death recap names the killer.
                     teamsFoot = (std::max)(TopOver(s, picture, area, false), KillFeedOver(s, picture, area));

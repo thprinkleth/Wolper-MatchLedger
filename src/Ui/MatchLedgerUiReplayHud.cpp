@@ -831,7 +831,7 @@ namespace MatchLedger::Ui::Detail {
                     SceneLayer(stage, layer);
                 }
             }
-            constexpr ImU32 MeterBlue = IM_COL32(0x00, 0x6c, 0xab, 0xff), StatusTeal = IM_COL32(0x00, 0xcf, 0xa1, 0xff), StatusLocked = IM_COL32(0x00, 0xff, 0xc6, 0xff);
+            constexpr ImU32 MeterBlue = IM_COL32(0x00, 0x6c, 0xab, 0xff), StatusTeal = IM_COL32(0x00, 0xcf, 0xa1, 177), StatusLocked = IM_COL32(0x00, 0xff, 0xc6, 0xff);
             char text[48];
             std::snprintf(text, sizeof(text), "RANGE: %.1fM", view.range);
             SceneText(stage, 719.45f, 835.95f, 255.3f, 14, HudAlign::Left, text, MeterBlue, HudFace::Regular);
@@ -839,7 +839,7 @@ namespace MatchLedger::Ui::Detail {
             SceneText(stage, 912, 1008, 254.7f, 14, HudAlign::Center, text, MeterBlue, HudFace::Regular);
             std::snprintf(text, sizeof(text), "TARGETS: %d", view.target ? 1 : 0);
             SceneText(stage, 1088.95f, 1200.45f, 254.7f, 14, HudAlign::Right, text, MeterBlue, HudFace::Regular);
-            if (view.refire <= 0) SceneText(stage, 809, 1111.95f, 717.7f, 26, HudAlign::Center, locked ? "STAY ON TARGET" : "NO TARGET", locked ? StatusLocked : StatusTeal, HudFace::SemiBold);
+            SceneText(stage, 809, 1111.95f, 717.7f, 26, HudAlign::Center, locked ? "STAY ON TARGET" : "NO TARGET", locked ? StatusLocked : StatusTeal, HudFace::SemiBold);
         }
 
         void SevenOverlay(const SevenView& view, ImVec2 at, ImVec2 size) {
@@ -1859,12 +1859,15 @@ namespace MatchLedger::Ui::Detail {
         auto* draw = ImGui::GetWindowDrawList();
         draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
         const ImVec2 middle(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
-        HudPart(shown, 0, {}, [&] {
-            for (const auto& bearing : hud.bearings)
-                HitBearingOver(bearing, middle, k);
-            if (hud.hit) HitMarkerOver(*hud.hit, middle, k);
-            CrosshairRings(hud, middle, k, static_cast<bool>(picture.scope));
-        });
+        // Binoculars hide what stands about the crosshair.
+        const bool reticle = !picture.binoculars;
+        if (reticle)
+            HudPart(shown, 0, {}, [&] {
+                for (const auto& bearing : hud.bearings)
+                    HitBearingOver(bearing, middle, k);
+                if (hud.hit) HitMarkerOver(*hud.hit, middle, k);
+                CrosshairRings(hud, middle, k, static_cast<bool>(picture.scope));
+            });
         if (!hud.statusSigns.empty()) HudPart(shown, 1, {}, [&] { StatusSigns(stage, hud.statusSigns); });
         if (!hud.healFeed.portraits.empty()) HudPart(shown, 1, {}, [&] { HealFeedOver(s, hud.healFeed, stage, picture.clock); });
         // The panel and the items come back as the death screen goes, the ability bar at once.
@@ -1874,7 +1877,7 @@ namespace MatchLedger::Ui::Detail {
             ImGui::PopStyleVar();
         };
         HudPart(shown, 1, {-60 * k, 0}, [&] { returning([&] { HealthPanelOver(s, *player, hud, shaken, picture.clock); }); });
-        if (hud.state && hud.ammoRecorded) HudPart(shown, 2, {40 * k, 0}, [&] { RoundsOver(hud, *player, stage, middle); });
+        if (reticle && hud.state && hud.ammoRecorded) HudPart(shown, 2, {40 * k, 0}, [&] { RoundsOver(hud, *player, stage, middle); });
         const float rounding = Metrics::ControlRounding * k;
         HudPart(shown, 2, {0, 70 * k}, [&] {
             const float alpha = ImGui::GetStyle().Alpha;
@@ -2093,7 +2096,7 @@ namespace MatchLedger::Ui::Detail {
         KillRewardsOver(s, fightPicture, at, size, hudFoot);
         DeathScreenOver(s, fightPicture, at, size, hudFoot);
         const ImVec2 middle(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
-        if (fightPicture.watching && !fightPicture.watchedDead) HudPart(hud, 0, {}, [&] { FightCrosshair(middle); }, middle, CrosshairGrown);
+        if (fightPicture.watching && !fightPicture.watchedDead && !fightPicture.binoculars) HudPart(hud, 0, {}, [&] { FightCrosshair(middle); }, middle, CrosshairGrown);
     }
 
     float EasedLoaded(float loaded) {

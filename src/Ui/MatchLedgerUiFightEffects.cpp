@@ -359,25 +359,27 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        constexpr double BodyRadius = 45, BodyHalfHeight = 100;
-
-        std::optional<Position> OpponentOnRay(const std::map<int, FightPose::Track>& opponents, const Position& eye, const Position& along, float clock) {
-            std::optional<Position> nearest;
-            double nearestAhead = DBL_MAX;
+        // TgDevice_BarrageFire.GetTargetingAim: whoever stands closest to the line of sight, in a cone that begins behind the eye.
+        std::optional<Position> OpponentAimedAt(const std::map<int, FightPose::Track>& opponents, const Position& eye, const Position& along, float clock) {
+            constexpr double Behind = 12 * 16, Cone = 0.9961947; // The cosine of 5 degrees.
+            const Position from{eye.x - along.x * Behind, eye.y - along.y * Behind, eye.z - along.z * Behind};
+            std::optional<Position> aimedAt;
+            double closest = Cone;
             for (const auto& [id, track] : opponents) {
                 const auto at = StandingAt(track, clock);
                 if (!at) continue;
-                const double ahead = (at->x - eye.x) * along.x + (at->y - eye.y) * along.y + (at->z - eye.z) * along.z;
-                const Position closest{eye.x + along.x * ahead, eye.y + along.y * ahead, eye.z + along.z * ahead};
-                if (ahead <= 0 || ahead >= nearestAhead || std::hypot(closest.x - at->x, closest.y - at->y) > BodyRadius || std::abs(closest.z - at->z) > BodyHalfHeight) continue;
-                if (const auto world = ShotFlight::WorldCollision(); world && world->Trace(eye, closest)) continue;
-                nearest = at;
-                nearestAhead = ahead;
+                const Position to{at->x - from.x, at->y - from.y, at->z - from.z};
+                const double ahead = to.x * along.x + to.y * along.y + to.z * along.z, close = ahead / std::hypot(to.x, to.y, to.z);
+                if (ahead <= Behind || close <= closest) continue;
+                if (const auto world = ShotFlight::WorldCollision(); world && world->Trace(eye, *at)) continue;
+                aimedAt = at;
+                closest = close;
             }
-            return nearest;
+            return aimedAt;
         }
 
         std::optional<Position> OpponentHolding(const std::map<int, FightPose::Track>& opponents, const Position& point, float clock) {
+            constexpr double BodyRadius = 45, BodyHalfHeight = 100;
             for (const auto& [id, track] : opponents)
                 if (const auto at = StandingAt(track, clock); at && std::hypot(point.x - at->x, point.y - at->y) <= BodyRadius && std::abs(point.z - at->z) <= BodyHalfHeight) return at;
             return std::nullopt;
@@ -390,7 +392,7 @@ namespace MatchLedger::Ui::Detail {
             view.yaw = static_cast<int>(std::lround(eyes.yaw / 360.0f * 65536.0f)) & 0xFFFF;
             const float yaw = eyes.yaw * RadiansPerDegree, pitch = eyes.pitch * RadiansPerDegree;
             const Position along{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
-            if (const auto target = OpponentOnRay(opponents, eyes.at, along, clock)) {
+            if (const auto target = OpponentAimedAt(opponents, eyes.at, along, clock)) {
                 const auto pawn = own ? StandingAt(*own, clock) : std::nullopt;
                 const Position from = pawn.value_or(eyes.at);
                 view.target = true;

@@ -2000,7 +2000,7 @@ namespace MatchLedger::Ui::Detail {
                 KillRewardsOver(s, picture, area.Min, size);
                 EyeOverlays(picture, area.Min, size);
                 const ImVec2 middle(area.Min.x + size.x * 0.5f, area.Min.y + size.y * 0.5f);
-                if (picture.watching && !picture.watchedDead) HudPart(shown, 0, {}, [&] { FightCrosshair(middle); }, middle, CrosshairGrown);
+                if (picture.watching && !picture.watchedDead && !picture.binoculars) HudPart(shown, 0, {}, [&] { FightCrosshair(middle); }, middle, CrosshairGrown);
             }
             if (const double fromCut = std::abs(potg.shown - potg.IntroSeconds()); !potg.rewind && fromCut < PotgCutDip) {
                 const auto dip = static_cast<float>(1 - fromCut / PotgCutDip);
