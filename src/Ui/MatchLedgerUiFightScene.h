@@ -431,6 +431,14 @@ namespace MatchLedger::Ui::Detail {
         int viewersTeam = -1;
     };
 
+    // When something else than the player's own doings keeps the camera out of their eyes: the pawn they possess, a status,
+    // a blow they get up from again.
+    struct HeldOut {
+        float from = 0;
+        float until = 0;
+        float distance = 1; // ChampionAssets::DeviceView::CameraWay::distance.
+    };
+
     struct FightPicture {
         FightView::Camera camera;
         double clock = 0;
@@ -457,6 +465,7 @@ namespace MatchLedger::Ui::Detail {
         double othersEarlier = 0;
         // The camera stands behind the watched player, or is on its way there or back, as the game's does for some abilities, emotes and mounts.
         bool outsideEyes = false;
+        std::vector<HeldOut> heldOut; // Around this moment, or their death, on the clock of the watched player's own doings.
         // Whether what the game's camera has in front of the eye in first person shows: from the start of the way back, and
         // with the camera so close behind them, as by a wall at their back, that their own body isn't drawn.
         bool lensShown = false;
@@ -552,14 +561,6 @@ namespace MatchLedger::Ui::Detail {
         No,
         Mount,
         Other
-    };
-
-    // When something else than the player's own doings keeps the camera out of their eyes: the pawn they possess, a status,
-    // a blow they get up from again.
-    struct HeldOut {
-        float from = 0;
-        float until = 0;
-        float distance = 1; // ChampionAssets::DeviceView::CameraWay::distance.
     };
 
     // The sixtieths of a second CameraOutAt walks back over to settle how far out the camera is.

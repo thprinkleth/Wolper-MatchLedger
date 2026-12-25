@@ -3766,6 +3766,7 @@ namespace MatchLedger::Ui::Detail {
             bool outside = false, lensShown = false, mounted = false;
             // Their own pawn, by TgPlayerCamera.CheckPenetration, while the camera module's fZoomFactorInterp is under a half.
             bool ownHidden = false;
+            std::vector<HeldOut> heldOut;
         };
 
         LivingView LivingViewAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock, bool mayLoad) {
@@ -3780,7 +3781,7 @@ namespace MatchLedger::Ui::Detail {
             // On a pawn they possess, or just off it while the camera comes back in.
             constexpr double CameraMoveSeconds = CameraMoveSteps / 60.0;
             const auto possessed = PossessedAt(player, track, clock), wasPossessed = possessed ? std::nullopt : PossessedAt(player, track, clock - CameraMoveSeconds);
-            std::vector<HeldOut> heldOut;
+            auto& heldOut = view.heldOut;
             // TgPawn_ImaniAvatar.ShouldBeFirstPersonThisTick is never true.
             if (const auto& nearPawn = possessed ? possessed : wasPossessed) {
                 const auto [from, until] = nearPawn->Times(track);
@@ -3904,7 +3905,9 @@ namespace MatchLedger::Ui::Detail {
                 const Position over{mateAt->at.x, mateAt->at.y, mateAt->at.z + halfHeight / 2 - ChampionAssets::MeshBelowCylinder};
                 picture.camera = CameraFrom(mateAt->at, over, mateAt->yaw, 0, {-BehindMate * (model ? model->scale : 1), 0, 0});
             } else {
-                picture.camera = LivingViewAt(s, tracks, player, diedAt, mayLoad).camera;
+                LivingView view = LivingViewAt(s, tracks, player, diedAt, mayLoad);
+                picture.camera = view.camera;
+                picture.heldOut = std::move(view.heldOut);
                 picture.camera.fieldOfView = FightView::GameFieldOfView;
                 const Position eye = FightView::EyeOf(picture.camera);
                 const auto& track = tracks.at(player.id);
@@ -4262,8 +4265,9 @@ namespace MatchLedger::Ui::Detail {
                     }
                 } else {
                     if (recorded && recorded->target != watching) recorded.reset();
-                    const LivingView view = LivingViewAt(s, tracks, player, clock, mayLoad);
+                    LivingView view = LivingViewAt(s, tracks, player, clock, mayLoad);
                     picture.camera = view.camera;
+                    picture.heldOut = std::move(view.heldOut);
                     picture.outsideEyes = recorded ? recorded->outsideEyes : view.outside;
                     picture.lensShown = view.lensShown;
                     viewTarget = watching;
