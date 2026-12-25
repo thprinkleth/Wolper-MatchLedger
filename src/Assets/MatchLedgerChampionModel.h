@@ -218,11 +218,16 @@ namespace MatchLedger::ChampionModel {
     };
 
     // One bone of the game's aim offset (AnimNodeAimOffset): the turn it takes in the model's space on top of what the bones
-    // above it took, and how far it moves, with the aim straight ahead, full up and full down. Turns are x, y, z, w.
+    // above it took, and how far it moves, at nine aims.
     struct AimBone {
+        struct Offset {
+            std::array<float, 4> turn{0, 0, 0, 1}; // x, y, z, w.
+            std::array<float, 3> move{};           // Metres.
+            bool operator==(const Offset&) const = default;
+        };
+
         int joint = -1;
-        std::array<float, 4> centre{0, 0, 0, 1}, up{0, 0, 0, 1}, down{0, 0, 0, 1};
-        std::array<float, 3> centreMove{}, upMove{}, downMove{}; // Metres.
+        std::array<Offset, 9> offsets; // From full left to full right, and from full up to full down within each.
         bool operator==(const AimBone&) const = default;
     };
 
@@ -234,6 +239,7 @@ namespace MatchLedger::ChampionModel {
     struct PoseAim {
         std::shared_ptr<const AimProfile> profile; // Null for none.
         float pitch = 0;                           // From -1 full down to 1 full up.
+        float side = 0;                            // From -1 full left to 1 full right.
         bool operator==(const PoseAim&) const = default;
     };
 

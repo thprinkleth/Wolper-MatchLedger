@@ -830,6 +830,9 @@ namespace MatchLedger::ChampionMoves {
         std::map<std::string, float> rates;
         RollNames roll; // Third person only.
         TurnNames turn; // Third person only.
+        // Third person only: what a node over the whole stance plays by the state its device's Generic2 sets, the first the
+        // stance itself (TgAnimNodeBlendBySevenLatch): VII hangs from the wall he latched onto, and pulls an enemy in.
+        std::vector<SlotNames> stanceStates;
         // First person only.
         std::vector<AbilityRunNames> abilityRuns;
         std::string nodeClass; // The device-slot node's class, lowercase.
@@ -1180,6 +1183,7 @@ namespace MatchLedger::ChampionMoves {
         // for none.
         std::array<Stance, AbilitySlots> postures;
         std::vector<PostureStance> treePostures;
+        std::vector<AbilityClips> stanceStates; // As TreeSlots::stanceStates.
         // By the mode a shot records, from 0. One entry holds the tree's channel for a weapon fired by holding, as Raum's.
         std::vector<AbilityClips> fireModes;
         std::vector<ScaleKeys> scales;

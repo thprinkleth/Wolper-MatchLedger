@@ -771,10 +771,21 @@ namespace MatchLedger::ChampionModel {
 
         // As the engine's aim offset node: in joint order, each of the profile's bones turns in the model's space on top of
         // what the bones above it took, keeps its place and moves by the offset's translation.
-        void ApplyAim(const Clips& clips, const AimProfile& profile, float pitch, Sample* local) {
+        void ApplyAim(const Clips& clips, const PoseAim& aim, Sample* local) {
+            constexpr std::size_t Centre = 1, Down = 2, Middle = 3, Right = 6;
+            const AimProfile& profile = *aim.profile;
             const int jointCount = static_cast<int>(clips.parents.size());
-            const float share = (std::min)(std::abs(pitch), 1.0f);
-            const __m128 weight = _mm_set1_ps(share), inverse = _mm_setr_ps(-1, -1, -1, 1), steps = _mm_set1_ps(RotationSteps);
+            const float share = (std::min)(std::abs(aim.pitch), 1.0f), aside = (std::min)(std::abs(aim.side), 1.0f);
+            const std::size_t row = aim.pitch >= 0 ? 0 : Down, column = aim.side >= 0 ? Right : 0;
+            // One column's offset at this pitch.
+            const auto offsetIn = [&](const AimBone& bone, std::size_t of) {
+                const AimBone::Offset& centre = bone.offsets[of + Centre];
+                const AimBone::Offset& toward = bone.offsets[of + row];
+                const __m128 moved = Mix(_mm_setr_ps(centre.move[0], centre.move[1], centre.move[2], 0), _mm_setr_ps(toward.move[0], toward.move[1], toward.move[2], 0), _mm_set1_ps(share));
+                return Sample{MixRotation(_mm_loadu_ps(centre.turn.data()), _mm_loadu_ps(toward.turn.data()), share), moved};
+            };
+
+            const __m128 inverse = _mm_setr_ps(-1, -1, -1, 1), steps = _mm_set1_ps(RotationSteps);
             __m128 turn[MaxJoints], place[MaxJoints];
             std::size_t next = 0;
             for (int joint = 0; joint < jointCount && next < profile.bones.size(); ++joint) {
@@ -785,12 +796,13 @@ namespace MatchLedger::ChampionModel {
                 const AimBone& bone = profile.bones[next];
                 if (bone.joint != joint) continue;
                 ++next;
-                const auto& toward = pitch >= 0 ? bone.up : bone.down;
-                const auto& move = pitch >= 0 ? bone.upMove : bone.downMove;
-                const __m128 offset = Unit(MixRotation(_mm_loadu_ps(bone.centre.data()), _mm_loadu_ps(toward.data()), share));
-                const __m128 from = _mm_setr_ps(bone.centreMove[0], bone.centreMove[1], bone.centreMove[2], 0);
-                turn[joint] = MultiplyRotations(offset, turn[joint]);
-                place[joint] = _mm_add_ps(place[joint], Mix(from, _mm_setr_ps(move[0], move[1], move[2], 0), weight));
+                Sample offset = offsetIn(bone, Middle);
+                if (aside > 0) {
+                    const Sample side = offsetIn(bone, column);
+                    offset = {MixRotation(offset.rotation, side.rotation, aside), Mix(offset.translation, side.translation, _mm_set1_ps(aside))};
+                }
+                turn[joint] = MultiplyRotations(Unit(offset.rotation), turn[joint]);
+                place[joint] = _mm_add_ps(place[joint], offset.translation);
                 if (parent < 0) {
                     local[joint] = {_mm_mul_ps(turn[joint], steps), place[joint]};
                     continue;
@@ -904,7 +916,7 @@ namespace MatchLedger::ChampionModel {
         bool LocalPose(const Clips& clips, const Pose& pose, Sample* local) {
             if (!LayeredPose(clips, pose, local)) return false;
             for (const PoseAim& aim : pose.aims)
-                if (aim.profile) ApplyAim(clips, *aim.profile, aim.pitch, local);
+                if (aim.profile) ApplyAim(clips, aim, local);
             for (int each = 0; each < pose.modelSpaceTurnCount; ++each)
                 if (const auto& turned = pose.modelSpaceTurns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) TurnInModel(clips, turned, local);
             for (int each = 0; each < pose.turnCount; ++each)

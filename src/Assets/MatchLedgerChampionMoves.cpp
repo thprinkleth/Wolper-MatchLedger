@@ -866,6 +866,8 @@ namespace MatchLedger::ChampionMoves {
         moves.deviceSlots = ReadDeviceSlots(clips, slots, moves.stance.idle);
         moves.aims = ReadAims(clips, slots);
         moves.reaches = ReadReaches(clips, slots);
+        for (const SlotNames& state : slots.stanceStates)
+            moves.stanceStates.push_back(ChainOf(clips, state, moves.stance.idle));
         moves.clipAims = ReadClipAims(clips, slots, moves.stance.idle);
         for (std::size_t ability = 0; ability < AbilitySlots; ++ability) {
             const StanceNames& legs = slots.slots[static_cast<std::size_t>(TreeSlot::Alt) + ability].legs;

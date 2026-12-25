@@ -2490,7 +2490,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         constexpr float UnitsPerMetre = 100;
         constexpr float StillTurn = 1e-6f;
         constexpr float StillMove = 0.001f;
-        constexpr std::size_t Name = 8, Ranges = 16, Offsets = 9, CentreUp = 3, MostBones = 512;
+        constexpr std::size_t Name = 8, Ranges = 16, MostBones = 512;
         struct Offset {
             float turn[4];
             float move[3];
@@ -2506,19 +2506,13 @@ namespace MatchLedger::ChampionAssets::Detail {
         for (std::size_t each = 0; each < count && count <= MostBones && !reader.Failed(); ++each) {
             ChampionMoves::AimBoneName bone{file.Package().ReadName(reader), {}};
             bool used = false;
-            const auto take = [&](const Offset& engine, std::array<float, 4>& turn, std::array<float, 3>& move) {
+            for (auto& [turn, move] : bone.offsets.offsets) {
+                const auto engine = reader.Read<Offset>();
                 const float length = std::sqrt(engine.turn[0] * engine.turn[0] + engine.turn[1] * engine.turn[1] + engine.turn[2] * engine.turn[2] + engine.turn[3] * engine.turn[3]);
                 if (length > 0.5f) turn = {-engine.turn[0] / length, -engine.turn[2] / length, -engine.turn[1] / length, engine.turn[3] / length};
                 move = {engine.move[0] / UnitsPerMetre, engine.move[2] / UnitsPerMetre, engine.move[1] / UnitsPerMetre};
                 used = used || std::abs(turn[3]) < 1 - StillTurn || std::abs(move[0]) > StillMove || std::abs(move[1]) > StillMove || std::abs(move[2]) > StillMove;
-            };
-
-            std::array<Offset, Offsets> offsets{};
-            for (Offset& offset : offsets)
-                offset = reader.Read<Offset>();
-            take(offsets[CentreUp + 1], bone.offsets.centre, bone.offsets.centreMove);
-            take(offsets[CentreUp], bone.offsets.up, bone.offsets.upMove);
-            take(offsets[CentreUp + 2], bone.offsets.down, bone.offsets.downMove);
+            }
             if (used && !bone.bone.empty()) bones.push_back(std::move(bone));
         }
         return reader.Failed() ? ChampionMoves::AimNames{} : bones;
@@ -3217,6 +3211,9 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (const int movement = holderOf(ChampionMoves::TreeSlot::F).second; movement >= 0 && file.At(movement)->className == "tganimnodetogglewithtransition")
                     for (const auto& child : reader.Children(movement))
                         if (child.name == "active" && child.index >= 0) slots.movementSwitched = reader.FirstClip(child.index).first;
+                if (const auto states = file.Inside(found->index, "tganimnodeblendbysevenlatch"); !states.empty())
+                    for (const auto& child : reader.Children(states.front()))
+                        slots.stanceStates.push_back(slots.stanceStates.empty() ? ChampionMoves::SlotNames{} : reader.Slot(child.index));
                 slots.roll = ReadRoll(file, *found);
                 slots.turn = ReadTurnInPlace(file, *found, reader);
                 slots.calm.turn = ReadCalmTurn(file, *found, reader);

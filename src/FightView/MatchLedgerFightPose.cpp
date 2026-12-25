@@ -1344,6 +1344,33 @@ namespace MatchLedger::FightPose {
                 }
                 return {};
             }
+
+            // What the body plays in place of its stance (Moves::stanceStates) and since when, null for the stance itself.
+            struct StanceState {
+                const ChampionMoves::AbilityClips* chain = nullptr;
+                float since = 0;
+            };
+
+            StanceState StanceStateAt(const Moves& moves, const Doings& doings, float clock) {
+                constexpr std::uint8_t Generic2 = 0x51;
+                // VII lets go of a wall after 5 s (TgDevice_SevenLatch.m_nTotalLatchTime).
+                constexpr float Longest = 6;
+                if (moves.stanceStates.empty()) return {};
+                for (const FlashRecord& record : std::views::reverse(Window(doings.flash, clock - Longest, clock))) {
+                    if (record.player != doings.slot || record.slot != ChampionMoves::AbilityEquipSlotOf[MovementAbility] || record.code != Generic2) continue;
+                    const std::size_t state = (record.packed >> 24) >> 1;
+                    if (state >= moves.stanceStates.size() || !moves.stanceStates[state].Any()) return {};
+                    return {&moves.stanceStates[state], record.at};
+                }
+                return {};
+            }
+
+            void AddStanceState(Pose& pose, const Clips& clips, const StanceState& state, float clock) {
+                const float into = clock - state.since;
+                const float intro = state.chain->start >= 0 ? SecondsOf(clips, state.chain->start) : 0;
+                const bool holds = state.chain->hold >= 0 && into >= intro;
+                pose.Add({holds ? state.chain->hold : state.chain->start, holds ? Looped(SecondsOf(clips, state.chain->hold), into - intro) : into, 1, state.chain->overJoint});
+            }
         } // namespace
 
         // The size the tree's controls draw joints at, read at the share of each clip played. A joint the tree holds hidden
@@ -1437,7 +1464,7 @@ namespace MatchLedger::FightPose {
             // The aim offsets the clips on the upper body play through, each for as much as they show. Where the tree's aim nodes
             // weren't read, the stance's aim clips as differences from its centre one. With them the hands the tree keeps on a
             // weapon while some of its clips show.
-            void AddAim(Pose& pose, const Clips& clips, const Moves& moves, const Stance& stance, float pitch) {
+            void AddAim(Pose& pose, const Clips& clips, const Moves& moves, const Stance& stance, float pitch, float side = 0) {
                 // Where the game's aim offsets are at their full (TgAnimNodeAimOffset.GetAim).
                 constexpr float FullPitch = 17920 * 360.0f / 65536;
                 const float aimed = std::clamp(pitch / FullPitch, -1.0f, 1.0f);
@@ -1474,6 +1501,7 @@ namespace MatchLedger::FightPose {
                     if (place == pose.aims.end()) continue;
                     place->profile = profile;
                     place->pitch += aimed * shows;
+                    place->side += side * shows;
                 }
             }
 
@@ -1878,6 +1906,20 @@ namespace MatchLedger::FightPose {
 
         // Evie's soar has its own clips above, as a posture of the whole body has.
         const bool wholePosture = posture >= 0 && moves.abilities[static_cast<std::size_t>(posture)].overJoint < 0;
+        const StanceState state = StanceStateAt(moves, doings, acting.clock);
+        if (state.chain) {
+            AddStanceState(pose, clips, state, acting.clock);
+            // A state of the whole body holds still in the world while its aim follows the look from there. The tree turns it to
+            // the wall it is on (TgSkelCon_RotateToNormal), but the game tells only its own player which way that is
+            // (TgPawn_Seven.UpdateSevenSkelNormal): everyone else sees it along the world's x.
+            const bool still = state.chain->overJoint < 0;
+            constexpr float FullSide = 90;
+            const float turnedSince = std::remainder(yaw - SpotAt(points, index, state.since - static_cast<float>(lead)).yaw, 360.0f);
+            AddAim(pose, clips, moves, stance, pitch, still ? std::clamp(turnedSince / FullSide, -1.0f, 1.0f) : 0);
+            addControls();
+            return {pose, still ? 0 : yaw};
+        }
+
         const unsigned skipped = (moves.soar.idle >= 0 ? 1u << MovementAbility : 0u) | (wholePosture ? 1u << posture : 0u);
         const float newestAbility = AddDevicePlays(pose, plays, clips, moves, stance, toggle, skipped, doings, points, acting, {clock, index}, motion);
         AddAim(pose, clips, moves, stance, pitch);
