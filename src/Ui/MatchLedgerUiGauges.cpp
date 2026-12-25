@@ -15,6 +15,8 @@ namespace MatchLedger::Ui::Detail {
         using ChampionAssets::DeviceView;
         using ManaShield = DeviceView::ManaShield;
 
+        constexpr float Whole = 0.99f; // As good as full, where the scenes take a gauge away.
+
         // Something that sets a shield's mana or how it comes back.
         struct ManaChange {
             // As they count where several share a moment: the hit that shoots a shield down is recorded with its lowering.
@@ -90,7 +92,7 @@ namespace MatchLedger::Ui::Detail {
             float restChanged = -FLT_MAX;
 
         private:
-            static constexpr float Whole = 0.99f, KhanMended = 0.5f;
+            static constexpr float KhanMended = 0.5f;
 
             // The share that comes back in a second, and until when.
             std::pair<float, float> Refill() const {
@@ -245,19 +247,26 @@ namespace MatchLedger::Ui::Detail {
 
         // UIComponent_DruidMoonJuiceBar: Bar1's mask, hudoverlays' wedge of one degree a frame clockwise from 12 o'clock
         // about the crosshair, stands at frame 192 empty and 350 full, so the crescent fills from its foot up.
-        GaugeView MoonlightGauge(float moonlight, double clock) {
+        std::optional<GaugeView> MoonlightGauge(const Snapshot& s, const Player& player, const DeviceView& heal, float acting) {
             namespace Parts = MovieArt::MoonlightParts;
             // TgDevice_DruidRMB.m_fMinMoonJuiceToFire; below it the threshold pulses white over its 48 frames at 24 a second.
             constexpr float Least = 0.25f, PulseSeconds = 2, PulseLow = 0.52f;
+            constexpr float FadeSeconds = 0.15f;
             const auto wedge = [](float share) {
                 constexpr float X = 961, Y = 539, Reach = 160, EmptyFrame = 192, FullFrame = 350;
                 return GaugeView::Wedge{X, Y, Reach, 180, EmptyFrame - 1 + (FullFrame - EmptyFrame) * share};
             };
             HudArt::RequestMovieArt(MovieArt::Art::Moonlight);
+            const float moonlight = MoonlightAt(s, player, heal, acting);
             GaugeView gauge{MovieArt::Art::Moonlight};
+            if (moonlight > Whole) {
+                const float missing = (std::max)(Whole - MoonlightAt(s, player, heal, acting - FadeSeconds), 0.0f), filledIn = missing * heal.clip / heal.ammoPerSecond;
+                gauge.alpha = 1 - Playback::EaseOut(std::clamp(1 - filledIn / FadeSeconds, 0.0f, 1.0f));
+                if (gauge.alpha <= 0) return std::nullopt;
+            }
             gauge.Show({Parts::Bar, 0, 1, wedge(moonlight)});
             if (moonlight < Least) {
-                const float phase = std::fmod(static_cast<float>(clock), PulseSeconds) / PulseSeconds;
+                const float phase = std::fmod(acting, PulseSeconds) / PulseSeconds;
                 gauge.Show({Parts::Threshold, 0, 1 - (1 - PulseLow) * (1 - std::abs(2 * phase - 1)), wedge(Least)});
             }
             return gauge;
@@ -273,7 +282,7 @@ namespace MatchLedger::Ui::Detail {
         if (mayLoad) ChampionAssets::RequestDeviceViews({&altFire, 1});
         const DeviceView device = ChampionAssets::ReadDeviceView(altFire);
         if (device.manaShield != ManaShield::None) return ShieldGauge(s, player, *streams, device, at, mayLoad);
-        if (device.moonlight && device.clip > 0) return MoonlightGauge(MoonlightAt(s, player, device, static_cast<float>(clock + ActionsLead(s, player.id))), clock);
+        if (device.moonlight && device.clip > 0) return MoonlightGauge(s, player, device, static_cast<float>(clock + ActionsLead(s, player.id)));
         return std::nullopt;
     }
 
