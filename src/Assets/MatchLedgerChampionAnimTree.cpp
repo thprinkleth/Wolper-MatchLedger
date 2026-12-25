@@ -3112,7 +3112,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
 
             // The champion's own children past the usual ones and put away (child 10), whose equip slots the node class
-            // gives (AssignDeviceSlots).
+            // gives (AssignDeviceSlots) or whose events the pawn's (AssignPawnEvents).
             if (!nodes.empty()) slots.nodeClass = file.At(nodes.front())->className;
             constexpr std::size_t FirstOwnChild = 11;
             for (const int node : nodes) {
@@ -3164,7 +3164,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     }
 
     // The equip slots the device-slot node's class gives its own children (m_ChildParams[child - 1].EquipSlot). Only
-    // those of EQP_SUPPORT_2 and EQP_SUPPORT_3 are kept: those devices flash on their own slots, while EQP_SUPPORT's
+    // those of EQP_SUPPORT_2 and EQP_SUPPORT_3 are read: those devices flash on their own slots, while EQP_SUPPORT's
     // children (Zhin's counters) take turns in the class's own code and the rest play from it (retrieves, wall climb).
     void AssignDeviceSlots(const Call& call, ChampionMoves::TreeSlots& slots) {
         if (slots.deviceSlots.empty() || slots.nodeClass.empty()) return;
@@ -3183,8 +3183,6 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             call("package.close", {{"path", defaults->package}});
         }
-
-        std::erase_if(slots.deviceSlots, [](const auto& each) { return each.equip == 0; });
     }
 
     // What a package's material instances give the game's character material, by an instance's path. An instance

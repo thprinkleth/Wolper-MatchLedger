@@ -1295,7 +1295,23 @@ namespace MatchLedger::FightPose {
             return SlotUse{shot, play, use, paces};
         }
 
+        namespace {
+            // One the pawn's own event plays, which no device's stop ends.
+            std::optional<SlotUse> PawnEventPlayed(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, float clock) {
+                constexpr float LongestShown = 3;
+                for (const FlashRecord& record : std::views::reverse(Window(doings.flash, clock - LongestShown, clock))) {
+                    if (record.player != doings.slot || record.code != slot.pawnEvent) continue;
+                    ChampionMoves::SlotPlay play = slot.play;
+                    play.untilStopped = false;
+                    const float started = slot.chain.start >= 0 ? SecondsOf(clips, slot.chain.start) : 0;
+                    return SlotUse{slot.chain, play, {record.at, record.at + started}, {}};
+                }
+                return std::nullopt;
+            }
+        } // namespace
+
         std::optional<SlotUse> DeviceSlotUsed(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock) {
+            if (slot.pawnEvent) return PawnEventPlayed(clips, slot, doings, clock);
             const auto used = SupportUseOf(doings, slot.equip, clock);
             if (!used) return std::nullopt;
             const float started = slot.play.replays ? used->latestStart : used->start;

@@ -780,6 +780,10 @@ namespace MatchLedger::FightPose {
             std::optional<float> ShownFor(const Clips& clips, const auto& moves, const Stance& stance, const FlashRecord& event) {
                 const auto secondsOf = [&](int clip) { return clip < 0 ? 0.0f : SecondsOf(clips, clip); };
                 if (Is(event, EventCode::Reload)) return event.value > 0 ? event.value : secondsOf(stance.reload);
+                if (Is(event, EventCode::PawnGeneric1) || Is(event, EventCode::PawnGeneric2)) {
+                    const auto played = std::ranges::find(moves.deviceSlots, event.code, &ChampionMoves::DeviceSlot::pawnEvent);
+                    return played == moves.deviceSlots.end() ? std::nullopt : std::optional(secondsOf(played->chain.start));
+                }
                 const bool starts = Is(event, EventCode::Start) || IsFire(event);
                 if (!starts && !Is(event, EventCode::Stop) && !Is(event, EventCode::Interrupt)) return std::nullopt;
                 if (event.slot == WeaponSlot) return starts ? secondsOf(stance.fire[0]) : 0;

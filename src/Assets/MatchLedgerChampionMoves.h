@@ -507,12 +507,15 @@ namespace MatchLedger::ChampionMoves {
 
     // One of the champion's own children of the device-slot node after the usual ones (TgAnimBlendByPaladinsCharacter's
     // CharacterSpecific slots), which plays as the device at an equip slot its node class names fires: Imani's flame cannon,
-    // Koga's claw dash, Strix's flare, Nyx's aura reactivation, Tiberius's ult slam. Equip is 0 until that is read.
+    // Koga's claw dash, Strix's flare, Nyx's aura reactivation, Tiberius's ult slam. Equip is 0 until that is read, and for
+    // one the pawn's script plays at an event of the pawn's own (TgWeaponMeshActor.PlayCharSpecificAnim), whose ring code
+    // pawnEvent is: Dredge as his portal takes him in and lets him out.
     struct DeviceSlotNames {
         int child = 0;
         std::uint8_t equip = 0;
         SlotNames names;
         SlotPlay play;
+        std::uint8_t pawnEvent = 0;
     };
 
     // A bone of an aim node's profile by name, as ChampionModel::AimBone.
@@ -989,6 +992,7 @@ namespace MatchLedger::ChampionMoves {
         SlotPlay play;
         // As DeviceSlotNames's.
         int child = -1;
+        std::uint8_t pawnEvent = 0; // The same.
     };
 
     // Alternate fire, Q, F and ultimate, in the tree's order.

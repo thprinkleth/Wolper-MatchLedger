@@ -420,6 +420,7 @@ namespace MatchLedger::FightPose::Detail {
         struct Slot {
             const ChampionMoves::SlotPlay* play = nullptr; // Null for one with nothing to show.
             std::uint8_t equip = 0;
+            std::uint8_t pawnEvent = 0; // As ChampionMoves::DeviceSlot's.
         };
 
         bool Starts(const FlashRecord& record, int child) const;

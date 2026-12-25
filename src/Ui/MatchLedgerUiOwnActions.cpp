@@ -107,10 +107,13 @@ namespace MatchLedger::Ui::Detail {
             last.fill(-FLT_MAX);
             for (FlashRecord event : flash) {
                 if (event.player != slot) continue;
-                if (const Part part = PartOf(static_cast<EventCode>(event.code)); part != Part::None) {
+                const auto code = static_cast<EventCode>(event.code);
+                if (const Part part = PartOf(code); part != Part::None) {
                     event.at = (std::max)(event.at + mover.Later(event.slot, part, event.at), last[event.slot]);
                     last[event.slot] = event.at;
                 }
+                // Only the server makes these, so their game has them no sooner than the recording.
+                if (code == EventCode::PawnGeneric1 || code == EventCode::PawnGeneric2) event.at += lead;
                 own.flash.push_back(event);
             }
             // The server says nothing of a second press while it reloads, but the player's own game starts the reload over.
@@ -149,7 +152,7 @@ namespace MatchLedger::Ui::Detail {
         const auto actions = s.streams->OwnActions().View();
         const PlayerStreams* streams = s.StreamsOf(id);
         const int slot = SlotOfPlayer(s, id);
-        if (actions.empty() || !streams || slot < 0) return nullptr;
+        if (!streams || slot < 0) return nullptr;
 
         struct Kept {
             std::weak_ptr<const Streams> streams;

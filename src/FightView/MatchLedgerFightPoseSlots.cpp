@@ -31,8 +31,8 @@ namespace MatchLedger::FightPose::Detail {
     }
 
     SlotNode::SlotNode(const ChampionMoves::TreePlays& tree, const ChampionMoves::AbilityChains& chains, const ChampionMoves::AbilityClips& support, std::span<const ChampionMoves::DeviceSlot> deviceSlots, bool shoots, bool reloads, const Doings& doings) : tree_(tree), doings_(doings) {
-        const auto hold = [this](int child, const SlotPlay& play, std::uint8_t equip) {
-            if (child > 0 && child < Children && !play.splitOnly) slots_[child] = {&play, equip};
+        const auto hold = [this](int child, const SlotPlay& play, std::uint8_t equip, std::uint8_t pawnEvent = 0) {
+            if (child > 0 && child < Children && !play.splitOnly) slots_[child] = {&play, equip, pawnEvent};
         };
         if (shoots) hold(static_cast<int>(TreeSlot::Fire), tree.fire, WeaponSlot);
         if (reloads) hold(static_cast<int>(TreeSlot::Reload), tree.reload, WeaponSlot);
@@ -41,7 +41,7 @@ namespace MatchLedger::FightPose::Detail {
         if (support.Any()) hold(static_cast<int>(TreeSlot::Support), tree.support, ChampionMoves::SupportEquipSlot);
         if (const auto [play, draws] = DrawFor(tree, doings); !draws.clips.empty()) hold(Draw, play, NoEquip);
         for (const auto& slot : deviceSlots)
-            if (slot.chain.Any()) hold(slot.child, slot.play, slot.equip);
+            if (slot.chain.Any()) hold(slot.child, slot.play, slot.equip, slot.pawnEvent);
     }
 
     SlotNode SlotNode::On(unsigned nodes) const {
@@ -58,8 +58,9 @@ namespace MatchLedger::FightPose::Detail {
     }
 
     bool SlotNode::Starts(const FlashRecord& record, int child) const {
-        const auto& [play, equip] = slots_[child];
+        const auto& [play, equip, pawnEvent] = slots_[child];
         if (!play || record.player != doings_.slot) return false;
+        if (pawnEvent) return record.code == pawnEvent;
         if (child == static_cast<int>(TreeSlot::Reload)) return Is(record, EventCode::Reload);
         if (EquipPlayed(tree_, doings_, record) != equip) return false;
         if (play->startsOnFire) return IsFire(record) && !(doings_.ownGame && LetGoByStart(record, doings_.flash));

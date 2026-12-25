@@ -372,6 +372,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::string FormClassOf(const Call& call, const Json& device);
     // Tells the spinners that stand still which of the bot's devices spin them.
     void SpinWithDevices(const Call& call, const Json& bot, const Json& held, std::vector<ChampionMoves::SpinnerNames>& spinners);
+    // Tells the slots that the bot's pawn plays at its own events which those are.
+    void AssignPawnEvents(const Call& call, const Json& bot, std::vector<ChampionMoves::DeviceSlotNames>& slots);
     float ChargeSecondsOf(const Json& device);
     Json ObjectAt(const Call& call, const std::string& package, int index);
     std::optional<Json> Property(const Json& object, std::string_view name);

@@ -975,6 +975,7 @@ namespace MatchLedger::ChampionAssets {
                     const Json held = HeldDevice(call, bot, ThirdPersonModel);
                     chargeSeconds = ChargeSecondsOf(held.is_object() ? held : HeldDevice(call, bot, FirstPersonModel));
                     SpinWithDevices(call, bot, held, facts.slots.spinners);
+                    AssignPawnEvents(call, bot, facts.slots.deviceSlots);
                     const Json support = SupportDeviceOf(call, bot);
                     supportChargeSeconds = ChargeSecondsOf(support);
                     supportIsBooster = Lower(FormClassOf(call, support)) == "tgdeviceform_booster";
@@ -2494,6 +2495,7 @@ namespace MatchLedger::ChampionAssets {
                 }
                 files.tree = TreeOf(call, IntOf(assembly, "ANIM_TREE_RES_ID"), sets.front(), true, look);
                 SpinWithDevices(call, bot, device, files.tree.slots.spinners);
+                AssignPawnEvents(call, bot, files.tree.slots.deviceSlots);
                 files.chargeSeconds = ChargeSecondsOf(device);
                 files.supportChargeSeconds = ChargeSecondsOf(SupportDeviceOf(call, bot));
                 files.abilityGunEquip = AbilityGunEquipOf(call, bot);

@@ -380,7 +380,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<DeviceSlot> ReadDeviceSlots(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
             std::vector<DeviceSlot> found;
             for (const auto& each : slots.deviceSlots)
-                if (const auto chain = ChainOf(clips, each.names, idle); each.equip && chain.Any()) found.push_back({each.equip, chain, each.play, each.child});
+                if (const auto chain = ChainOf(clips, each.names, idle); (each.equip || each.pawnEvent) && chain.Any()) found.push_back({each.equip, chain, each.play, each.child, each.pawnEvent});
             return found;
         }
 
