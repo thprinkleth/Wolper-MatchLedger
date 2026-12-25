@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <system_error>
 #include <type_traits>
@@ -466,6 +467,18 @@ namespace MatchLedger::StreamFile {
             return how.empty();
         }
 
+        // False for one that is damaged, or compressed in a way this build doesn't know.
+        bool KnownHeader(const ChunkHeader& header) {
+            const bool knownCompression = !header.flags || header.flags == FlagXpress || header.flags == FlagLzma;
+            return header.magic == ChunkMagic && Checksum(BytesBefore(header, header.headerChecksum)) == header.headerChecksum && header.rawBytes <= MaximumChunkBytes && knownCompression;
+        }
+
+        void ReadSummary(std::span<const std::byte> payload, std::string& json, std::int64_t& writtenAt) {
+            if (payload.size() < sizeof(writtenAt)) return;
+            std::memcpy(&writtenAt, payload.data(), sizeof(writtenAt));
+            json.assign(reinterpret_cast<const char*>(payload.data()) + sizeof(writtenAt), payload.size() - sizeof(writtenAt));
+        }
+
         // The part of a chunk after its header, with compression undone. Null at a torn or damaged chunk, or at one
         // that would unpack past `unpackable`, what is left of the bytes the file's chunks may unpack to in all.
         std::optional<Chunk> ChunkAt(std::span<const std::byte> file, std::size_t offset, std::size_t& unpackable, std::vector<std::byte>& unpacked) {
@@ -474,11 +487,10 @@ namespace MatchLedger::StreamFile {
             Chunk chunk{};
             std::memcpy(&chunk.header, file.data() + offset, sizeof(ChunkHeader));
             const auto& header = chunk.header;
-            if (header.magic != ChunkMagic || Checksum(BytesBefore(header, header.headerChecksum)) != header.headerChecksum) return std::nullopt;
+            if (!KnownHeader(header)) return std::nullopt;
 
             const auto start = offset + sizeof(ChunkHeader);
-            const bool knownCompression = !header.flags || header.flags == FlagXpress || header.flags == FlagLzma;
-            if (header.storedBytes > file.size() - start || header.rawBytes > MaximumChunkBytes || !knownCompression) return std::nullopt;
+            if (header.storedBytes > file.size() - start) return std::nullopt;
 
             const auto stored = file.subspan(start, header.storedBytes);
             if (Checksum(stored) != header.payloadChecksum) return std::nullopt;
@@ -589,6 +601,22 @@ namespace MatchLedger::StreamFile {
             return false;
         }
         if (tap_) tap_(bytes);
+        return true;
+    }
+
+    bool Writer::Reopen(const fs::path& path, const Outline& outline) {
+        Close();
+
+        bool busy = false;
+        FileUtil::FileHandle file = FileUtil::OpenForChanging(path, busy);
+        if (!file || !FileUtil::CutTo(file.Get(), outline.readableBytes)) return false;
+
+        file_ = std::make_unique<FileUtil::FileHandle>(std::move(file));
+        path_ = path;
+        compress_ = outline.header.form == Form::Compact;
+        written_.clear();
+        sequence_ = outline.chunks;
+        clock_ = outline.clock;
         return true;
     }
 
@@ -846,8 +874,7 @@ namespace MatchLedger::StreamFile {
             } else if (kind == ChunkKind::Key) {
                 contents.roster = roster;
             } else if (kind == ChunkKind::Summary) {
-                std::memcpy(&contents.summaryWrittenAt, payload.data(), sizeof(contents.summaryWrittenAt));
-                contents.summary.assign(reinterpret_cast<const char*>(payload.data()) + sizeof(contents.summaryWrittenAt), payload.size() - sizeof(contents.summaryWrittenAt));
+                ReadSummary(payload, contents.summary, contents.summaryWrittenAt);
             } else if (kind == ChunkKind::End) {
                 contents.ended = true;
                 std::memcpy(&contents.endedAt, payload.data(), sizeof(contents.endedAt));
@@ -871,6 +898,55 @@ namespace MatchLedger::StreamFile {
             contents = {};
             return false;
         }
+    }
+
+    bool ReadOutline(const fs::path& path, Outline& outline) {
+        outline = {};
+        FileUtil::FileHandle file = FileUtil::OpenForReading(path);
+        std::uint64_t size = 0;
+        if (!file || !FileUtil::SizeOf(file.Get(), size)) return false;
+
+        const auto read = [&file](void* into, std::size_t bytes) {
+            std::size_t got = 0;
+            return FileUtil::ReadSome(file.Get(), into, bytes, got) && got == bytes;
+        };
+        if (!read(&outline.header, sizeof(FileHeader)) || !ValidHeader(outline.header) || outline.header.version > Version) return false;
+        outline.readableBytes = sizeof(FileHeader);
+
+        struct Found {
+            std::uint64_t at = 0;
+            std::size_t bytes = 0;
+        };
+        std::vector<Found> summaries;
+        while (size - outline.readableBytes >= sizeof(ChunkHeader)) {
+            ChunkHeader header{};
+            if (!FileUtil::SeekTo(file.Get(), outline.readableBytes) || !read(&header, sizeof(header))) break;
+            if (!KnownHeader(header) || header.sequence != outline.chunks) break;
+
+            const std::uint64_t chunkBytes = sizeof(ChunkHeader) + Aligned(header.storedBytes);
+            if (chunkBytes > size - outline.readableBytes) break;
+
+            if (header.kind == ChunkKind::Summary) summaries.push_back({outline.readableBytes, static_cast<std::size_t>(chunkBytes)});
+            if (header.kind == ChunkKind::Data) outline.recordBytes += chunkBytes;
+            if (header.kind == ChunkKind::End) outline.ended = true;
+            if (std::isfinite(header.clock)) outline.clock = std::clamp(header.clock, outline.clock, MostMatchSeconds);
+            outline.readableBytes += chunkBytes;
+            ++outline.chunks;
+        }
+
+        std::vector<std::byte> bytes;
+        std::vector<std::byte> unpacked;
+        while (!summaries.empty() && outline.summary.empty()) {
+            const Found found = summaries.back();
+            summaries.pop_back();
+            bytes.resize(found.bytes);
+            if (!FileUtil::SeekTo(file.Get(), found.at) || !read(bytes.data(), bytes.size())) continue;
+
+            std::size_t unpackable = MaximumChunkBytes;
+            const auto chunk = ChunkAt(bytes, 0, unpackable, unpacked);
+            if (chunk) ReadSummary(chunk->payload, outline.summary, outline.summaryWrittenAt);
+        }
+        return true;
     }
 
     std::unique_ptr<Streams> ToStreams(const Contents& contents) {
@@ -947,36 +1023,73 @@ namespace MatchLedger::StreamFile {
         return header.form == Form::Compact ? FileState::Compact : FileState::Live;
     }
 
-    FileState Compact(const fs::path& path) {
-        const auto state = Peek(path);
-        if (state != FileState::Live) return state;
-
-        Contents contents;
-        if (!Read(path, contents) || !contents.valid) return FileState::Live;
-
+    bool WriteCompactFile(const fs::path& path, const Contents& contents) {
         const auto temporary = FileUtil::TemporaryPath(path);
         std::error_code error;
         {
             Writer writer;
-            if (!writer.Create(temporary, contents.header.session, contents.header.startedAt, contents.header.flashDecoder, Form::Compact)) return FileState::Live;
+            if (!writer.Create(temporary, contents.header.session, contents.header.startedAt, contents.header.flashDecoder, Form::Compact)) return false;
             writer.WriteCompact(contents);
             const bool whole = writer.IsOpen() && writer.Flush();
             writer.Close();
             if (!whole) {
                 fs::remove(temporary, error);
-                return FileState::Live;
+                return false;
             }
         }
 
         // Read back before the only copy goes: a fault here costs a bigger file, never the match.
         Contents written;
         const bool same = Read(temporary, written) && written.valid && SameRecords(contents, written) && written.summary == contents.summary && written.roster == contents.roster && written.ended == contents.ended;
-        // Deleted in the meantime, and must not come back.
-        if (!same || !fs::exists(path, error) || !FileUtil::ReplaceFile(temporary, path)) {
-            fs::remove(temporary, error);
-            return Peek(path);
+        if (same && FileUtil::ReplaceFile(temporary, path)) return true;
+        fs::remove(temporary, error);
+        return false;
+    }
+
+    namespace {
+        // Held from reading a finished file to replacing it: the archive's worker and the settings both do.
+        std::mutex changing;
+
+        // One deleted since it was read must not come back.
+        bool Rewrite(const fs::path& path, const Contents& contents) {
+            std::error_code error;
+            return fs::exists(path, error) && WriteCompactFile(path, contents);
         }
-        return FileState::Compact;
+    } // namespace
+
+    FileState Compact(const fs::path& path) {
+        std::scoped_lock lock(changing);
+        const auto state = Peek(path);
+        if (state != FileState::Live) return state;
+
+        Contents contents;
+        if (!Read(path, contents) || !contents.valid) return FileState::Live;
+        return Rewrite(path, contents) ? FileState::Compact : Peek(path);
+    }
+
+    FileState PutSummary(const fs::path& path, std::string_view json, std::int64_t writtenAt) {
+        std::scoped_lock lock(changing);
+        const auto state = Peek(path);
+        if (state != FileState::Live && state != FileState::Compact) return state;
+
+        Outline outline;
+        if (!ReadOutline(path, outline)) return FileState::Unreadable;
+        if (outline.summary == json) return state;
+
+        Writer writer;
+        if (!writer.Reopen(path, outline)) return FileState::Busy;
+        return writer.Summary(json, writtenAt) && writer.Flush() ? state : FileState::Busy;
+    }
+
+    bool DropRecords(const fs::path& path) {
+        std::scoped_lock lock(changing);
+        const auto state = Peek(path);
+        if (state != FileState::Live && state != FileState::Compact) return false;
+
+        Contents contents;
+        if (!Read(path, contents) || !contents.valid || contents.summary.empty()) return false;
+        contents.pieces.clear();
+        return Rewrite(path, contents);
     }
 
     Follower::Follower() : streams_(NewLiveStreams()) {}

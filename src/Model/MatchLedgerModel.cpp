@@ -266,7 +266,7 @@ namespace MatchLedger {
         return playerStates_.back();
     }
 
-    void Model::Begin(std::uint64_t session, std::string map, bool replay, int gameSeconds, std::string streamsFile, bool keepStreams) {
+    void Model::Begin(std::uint64_t session, std::string map, bool replay, int gameSeconds, std::string saveFile, Keeping keeping) {
         data_ = {};
         playerStateCount_ = 0;
         nextTimelinePoint_ = 0.0;
@@ -291,7 +291,7 @@ namespace MatchLedger {
         recorded_ = {};
         changedStates_ = 0;
         respawnedSlots_ = 0;
-        keepStreams_ = keepStreams;
+        keeping_ = keeping;
         nextObjectiveRead_ = 0.0;
         nextDeployablesRead_ = 0.0;
         objective_ = {};
@@ -305,11 +305,17 @@ namespace MatchLedger {
         pieceCount_ = 0;
 
         streams_ = std::make_shared<Streams>();
-        streams_->Reserve([keepStreams](StreamKind kind, std::size_t) { return keepStreams || kind == StreamKind::Tracks || kind == StreamKind::Shots ? StreamCapacity(kind) : 0; }, false);
-        if (keepStreams) streams_->PlaceOwnFlash(StreamCapacity(StreamKind::Flash));
-        data_.streams = streams_;
+        // Following a match for its stats still numbers its players by their streams, which then hold nothing.
+        const auto room = [keeping](StreamKind kind, std::size_t) -> std::size_t {
+            const bool watched = keeping == Keeping::Watching && (kind == StreamKind::Tracks || kind == StreamKind::Shots);
+            return keeping == Keeping::Recording || watched ? StreamCapacity(kind) : 0;
+        };
+        streams_->Reserve(room, false);
+        if (keeping == Keeping::Recording) streams_->PlaceOwnFlash(StreamCapacity(StreamKind::Flash));
+        if (keeping != Keeping::Stats) data_.streams = streams_;
         data_.wholeMatch = true;
-        data_.streamsFile = std::move(streamsFile);
+        if (keeping == Keeping::Recording) data_.streamsFile = saveFile;
+        data_.saveFile = std::move(saveFile);
         data_.session = session;
         data_.map = std::move(map);
         data_.active = true;
@@ -856,9 +862,9 @@ namespace MatchLedger {
             const auto* state = FindTrackState(heal.healer);
             const std::span<const int> equipped = state ? std::span<const int>(state->cursor.previous.devices) : std::span<const int>();
             HealSources::Heal resolving{heal.healer, heal.recipient, heal.at, heal.requested, heal.healerBot};
-            // The recipient's effects as last read; only kept while streams are.
+            // The recipient's effects as last read, which a watched replay's are not.
             std::array<int, EffectSlots> groups{};
-            if (const int slot = streams_->SlotOf(heal.recipient); keepStreams_ && slot >= 0) {
+            if (const int slot = streams_->SlotOf(heal.recipient); KeepsStats() && slot >= 0) {
                 const auto& list = recorded_[static_cast<std::size_t>(slot)].effects;
                 for (std::size_t i = 0; i < EffectSlots; ++i)
                     groups[i] = list[i].group;

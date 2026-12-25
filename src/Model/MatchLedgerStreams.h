@@ -531,12 +531,17 @@ namespace MatchLedger {
         std::int32_t devices[5];
     };
 
-    // Without the readings at the end that name no talent, card or item: a player's replicated loadout reads empty
-    // once it goes away, as the match ends or they leave. The first reading always stays.
-    inline std::span<const LoadoutRecord> HeldLoadouts(std::span<const LoadoutRecord> records) {
+    // No talent, card or item: a player's replicated loadout reads empty once it goes away, as the match ends or they
+    // leave.
+    inline bool ReadsEmpty(const LoadoutRecord& record) {
         const auto none = [](std::span<const std::int32_t> devices) { return std::none_of(devices.begin(), devices.end(), [](std::int32_t device) { return device > 0; }); };
+        return record.talent <= 0 && none(record.cards) && none(record.items);
+    }
+
+    // Without the empty readings at the end. The first reading always stays.
+    inline std::span<const LoadoutRecord> HeldLoadouts(std::span<const LoadoutRecord> records) {
         std::size_t end = records.size();
-        while (end > 1 && records[end - 1].talent <= 0 && none(records[end - 1].cards) && none(records[end - 1].items))
+        while (end > 1 && ReadsEmpty(records[end - 1]))
             --end;
         return records.first(end);
     }

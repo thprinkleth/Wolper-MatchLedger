@@ -198,7 +198,7 @@ namespace MatchLedger {
     }
 
     void Model::RecordEvent(int id, const Event& e, bool targetKnown) {
-        if (!keepStreams_) return;
+        if (!KeepsStreams()) return;
 
         auto& streams = *streams_;
         const auto player = StreamPlayer(streams.SlotOf(id));
@@ -255,35 +255,35 @@ namespace MatchLedger {
 
     bool Model::PawnReadDue(int id) {
         const int slot = streams_->SlotOf(id);
-        return keepStreams_ && slot >= 0 && DueOnGrid(recorded_[slot].nextPawnRead, data_.seconds, TrackInterval, (slot % 2) * TrackInterval / 2.0);
+        return KeepsStreams() && slot >= 0 && DueOnGrid(recorded_[slot].nextPawnRead, data_.seconds, TrackInterval, (slot % 2) * TrackInterval / 2.0);
     }
 
     bool Model::InfoReadDue(int id) {
         const int slot = streams_->SlotOf(id);
-        return keepStreams_ && slot >= 0 && DueOnGrid(recorded_[slot].nextInfoRead, data_.seconds, InfoReadInterval, slot * InfoReadInterval / StreamPlayers);
+        return KeepsStreams() && slot >= 0 && DueOnGrid(recorded_[slot].nextInfoRead, data_.seconds, InfoReadInterval, slot * InfoReadInterval / StreamPlayers);
     }
 
     bool Model::EffectsReadDue(int id) {
         const int slot = streams_->SlotOf(id);
-        return keepStreams_ && slot >= 0 && DueOnGrid(recorded_[slot].nextEffectsRead, data_.seconds, EffectsReadInterval, slot * EffectsReadInterval / 10.0);
+        return KeepsStats() && slot >= 0 && DueOnGrid(recorded_[slot].nextEffectsRead, data_.seconds, EffectsReadInterval, slot * EffectsReadInterval / 10.0);
     }
 
     bool Model::StatusReadDue(int id) {
         const int slot = streams_->SlotOf(id);
-        return keepStreams_ && slot >= 0 && DueOnGrid(recorded_[slot].nextStatusRead, data_.seconds, StatusReadInterval, slot * StatusReadInterval / 10.0);
+        return KeepsStreams() && slot >= 0 && DueOnGrid(recorded_[slot].nextStatusRead, data_.seconds, StatusReadInterval, slot * StatusReadInterval / 10.0);
     }
 
     bool Model::SlowInfoReadDue(int id) {
         const int slot = streams_->SlotOf(id);
-        return keepStreams_ && slot >= 0 && DueOnGrid(recorded_[slot].nextSlowRead, data_.seconds, SlowInfoInterval, slot * SlowInfoInterval / 10.0);
+        return KeepsStats() && slot >= 0 && DueOnGrid(recorded_[slot].nextSlowRead, data_.seconds, SlowInfoInterval, slot * SlowInfoInterval / 10.0);
     }
 
     bool Model::ObjectiveReadDue() {
-        return keepStreams_ && DueOnGrid(nextObjectiveRead_, data_.seconds, ObjectiveReadInterval, 0.0);
+        return KeepsStreams() && DueOnGrid(nextObjectiveRead_, data_.seconds, ObjectiveReadInterval, 0.0);
     }
 
     bool Model::DeployablesReadDue() {
-        return keepStreams_ && DueOnGrid(nextDeployablesRead_, data_.seconds, DeployablesReadInterval, 0.125);
+        return KeepsStreams() && DueOnGrid(nextDeployablesRead_, data_.seconds, DeployablesReadInterval, 0.125);
     }
 
     std::uint8_t Model::StreamSlot(int id) {
@@ -362,6 +362,9 @@ namespace MatchLedger {
         if (!SameExceptTime(loadout, recorded.loadout)) {
             recorded.loadout = loadout;
             streams.Of(slot).loadout.Push(loadout);
+            // A recorded match's save takes the items from the recording.
+            const auto owner = data_.players.find(id);
+            if (!KeepsStreams() && owner != data_.players.end() && !ReadsEmpty(loadout)) owner->second.shop = ShopSlots::Of(loadout);
         }
 
         auto& scores = recorded.scoresRead;
@@ -619,7 +622,7 @@ namespace MatchLedger {
     }
 
     void Model::FileRecords() {
-        if (!keepStreams_) return;
+        if (!KeepsStreams()) return;
 
         auto& streams = *streams_;
         FileInTimeOrder(newFlash_, [&streams](const FlashRecord& record) { streams.PushFlash(record); });

@@ -6,7 +6,6 @@
 #include <filesystem>
 #include <span>
 #include <system_error>
-#include <vector>
 
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Product/MatchLedgerRuntime.h"
@@ -20,33 +19,26 @@ namespace MatchLedger::Ui::Detail {
     namespace {
         namespace fs = std::filesystem;
 
-        // Every recording but that of a match still being played.
-        std::vector<fs::path> Recordings() {
-            auto files = Storage::ListStreamFiles(Storage::Directory());
-            const auto live = Runtime::Read();
-            if (live && live->active && !live->streamsFile.empty()) std::erase_if(files, [&live](const fs::path& file) { return file.filename() == live->streamsFile; });
-            return files;
-        }
-
         SavedData::Amount MeasureRecordings() {
-            const auto files = Recordings();
-            return {files.size(), SavedData::SizeOf(files)};
+            const auto kept = Storage::Measure(Storage::Directory());
+            return {kept.recordings, kept.recordingBytes};
         }
 
         std::size_t RemoveRecordings() {
-            const std::size_t left = SavedData::Delete(Recordings());
+            const std::size_t left = Storage::RemoveRecordings(Storage::Directory());
             Archive::Refresh();
             return left;
         }
 
         SavedData::Amount MeasureMatches() {
-            const auto files = Storage::List(Storage::Directory());
-            return {files.size(), SavedData::SizeOf(files)};
+            const auto kept = Storage::Measure(Storage::Directory());
+            return {kept.matches, kept.statsBytes};
         }
 
         std::size_t RemoveMatches() {
-            const std::size_t left = SavedData::Delete(Storage::List(Storage::Directory()));
-            return left + RemoveRecordings();
+            const std::size_t left = Storage::RemoveMatches(Storage::Directory());
+            Archive::Refresh();
+            return left;
         }
 
         SavedData::Amount MeasureLoads() {

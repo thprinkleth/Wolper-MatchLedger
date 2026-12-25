@@ -21,9 +21,9 @@
 <div id="drop">Drop the match to open it</div>
 <script src="game-folder-page.js"></script>
 <script>
-  // Match Ledger's page: the game folder first, then the viewer. A match comes from ?stats=&recording= links (the
-  // report site's files) or is dropped on the page: its save and recording, or the replay.zip the report site hands
-  // out. The viewer saves it in the page's storage and opens it, and History keeps it as the game's does. With
+  // Match Ledger's page: the game folder first, then the viewer. A match comes from a ?recording= link or is dropped
+  // on the page as its .wls file. Its stats may also come apart from it, as older builds and the report site keep them:
+  // from ?stats=, as a .json, or in the site's replay.zip. The viewer saves it in the page's storage and opens it, and History keeps it as the game's does. With
   // ?live=, the match is followed while it is streamed instead (Match Ledger Live).
   const status = document.getElementById('status');
   const drop = document.getElementById('drop');
@@ -74,7 +74,7 @@
       'Reload the page to go on.'),
   };
 
-  // The replays the page was told come next (`?next=`, a JSON list of {stats, recording, watch}) are loaded one after
+  // The replays the page was told come next (`?next=`, a JSON list of {recording, stats, watch}) are loaded one after
   // another in a frame nobody sees, once this one has nothing left to load and while the page has the game folder:
   // what they read and convert is kept, so each opens as a replay seen before does. A load takes a few gigabytes of
   // memory and most of a few cores for half a minute, so not on a computer with under eight processors or 8 GB.
@@ -89,9 +89,9 @@
     } catch {
     }
     for (const match of Array.isArray(next) ? next.slice(0, MostKeptAhead) : []) {
-      if (!match || !match.stats || !match.recording) continue;
+      if (!match || !match.recording) continue;
       const page = new URL(location.pathname, location.href);
-      page.search = new URLSearchParams({warm: '1', stats: match.stats, recording: match.recording, watch: match.watch || ''}).toString();
+      page.search = new URLSearchParams({warm: '1', stats: match.stats || '', recording: match.recording, watch: match.watch || ''}).toString();
       const frame = document.createElement('iframe');
       // In the page and drawn, as the browser runs no frames for one that isn't, but behind everything.
       frame.style.cssText = 'position:fixed;right:0;bottom:0;width:64px;height:36px;border:0;opacity:0;pointer-events:none;z-index:-1';
@@ -119,6 +119,9 @@
       if (state !== 'loaded') break;
     }
   }
+
+  // What stands for the stats of a match whose recording holds them.
+  const InRecording = new Uint8Array(0);
 
   // The match being saved, kept until the viewer says how that went, to send again once room is made.
   let importing = null;
@@ -161,16 +164,17 @@
       else entries.set(file.name, bytes);
     }
     const save = byKind(entries, '.json'), recording = byKind(entries, '.wls');
-    if (save && recording) bringIn(save, recording);
-    else say('Drop a match’s save and recording together, or its replay.zip.');
+    if (recording) bringIn(save || InRecording, recording);
+    else say('Drop a match’s .wls file, or its replay.zip.');
   }
 
   async function bringInLinks() {
     const stats = query.get('stats'), recording = query.get('recording');
-    if (!stats || !recording) return;
+    if (!recording) return;
     say('Downloading the match');
     try {
       const [save, frames] = await Promise.all([stats, recording].map(async (url) => {
+        if (!url) return InRecording;
         const response = await fetch(url, {credentials: 'same-origin'});
         if (!response.ok) throw new Error(response.status);
         return new Uint8Array(await response.arrayBuffer());

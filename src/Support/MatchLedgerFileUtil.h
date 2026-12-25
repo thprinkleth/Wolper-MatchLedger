@@ -94,6 +94,24 @@ namespace MatchLedger::FileUtil {
         return FileHandle(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, newOnly ? CREATE_NEW : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     }
 
+    // An existing file to add to, under the same terms. busy as in OpenUnlessWritten.
+    inline FileHandle OpenForChanging(const std::filesystem::path& path, bool& busy) {
+        FileHandle file(CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        busy = !file && GetLastError() == ERROR_SHARING_VIOLATION;
+        return file;
+    }
+
+    inline bool SeekTo(NativeFile file, std::uint64_t at) {
+        LARGE_INTEGER to{};
+        to.QuadPart = static_cast<LONGLONG>(at);
+        return SetFilePointerEx(file, to, nullptr, FILE_BEGIN);
+    }
+
+    // Leaves the file ending, and the next write starting, at `size`.
+    inline bool CutTo(NativeFile file, std::uint64_t size) {
+        return SeekTo(file, size) && SetEndOfFile(file);
+    }
+
     inline bool SizeOf(NativeFile file, std::uint64_t& size) {
         LARGE_INTEGER value{};
         if (!GetFileSizeEx(file, &value) || value.QuadPart < 0) return false;
@@ -157,6 +175,19 @@ namespace MatchLedger::FileUtil {
 
     inline FileHandle CreateForWriting(const std::filesystem::path& path, bool newOnly) {
         return FileHandle(open(path.c_str(), O_WRONLY | O_CREAT | (newOnly ? O_EXCL : O_TRUNC), 0644));
+    }
+
+    inline FileHandle OpenForChanging(const std::filesystem::path& path, bool& busy) {
+        busy = false;
+        return FileHandle(open(path.c_str(), O_WRONLY));
+    }
+
+    inline bool SeekTo(NativeFile file, std::uint64_t at) {
+        return lseek(file, static_cast<off_t>(at), SEEK_SET) >= 0;
+    }
+
+    inline bool CutTo(NativeFile file, std::uint64_t size) {
+        return ftruncate(file, static_cast<off_t>(size)) == 0 && SeekTo(file, size);
     }
 
     inline bool SizeOf(NativeFile file, std::uint64_t& size) {

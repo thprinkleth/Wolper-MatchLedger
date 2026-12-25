@@ -29,7 +29,7 @@ Each can be turned off in **Settings**:
 - Through a player's eyes the ammo count is exact for every player, and weapon lights and gauges follow it as in the game (Viktor's light turns red when low).
 - When the player you watch dies, the replay shows what the game showed them: a white flash, their killer from behind in grey, then a teammate until they respawn.
 - Champions and the weapon in your hands are lit as in the game: on most maps the light that falls on champions reaches them in shaded streets too.
-- Matches are saved in `%APPDATA%\Wolper\match-ledger\matches` (about 2 MB each). **Saved data** at the end of **Settings** shows what the recordings, the stats and the loaded game files take on disk, and deletes all of one of them. Without their recordings, matches keep their stats.
+- Matches are saved in `%APPDATA%\Wolper\match-ledger\matches`, each as one `.wls` file with its stats and its replay (about 2 MB). Turn off **Record matches** in **Settings** to save only the stats, from the next match on. **Saved data** at the end of **Settings** shows what the recordings, the stats and the loaded game files take on disk, and deletes all of one of them. Without their recordings, matches keep their stats.
 - Players who joined the match as a party have a bar in the same colour beside them on the scoreboard. Matches saved by earlier versions don't know their parties.
 - Shotgun blasts (Barik, Buck, Furia, Omen) replay pellet for pellet in matches recorded with this version. In older matches the pellets spread the same way but don't land exactly where they did.
 - You can report people once marked as **Cheater** or **Suspicious**. If you do, the match and stats are uploaded to Wolper for review. 

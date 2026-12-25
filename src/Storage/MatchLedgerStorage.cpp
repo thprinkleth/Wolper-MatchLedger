@@ -19,6 +19,8 @@
 #include <ctime>
 #include <limits>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string_view>
 #include <system_error>
 #include <tuple>
@@ -1381,8 +1383,8 @@ namespace MatchLedger::Storage {
             return stamp;
         }
 
-        std::wstring FileName(const Snapshot& s) {
-            return Stamp(s.finishedAt ? s.finishedAt : std::time(nullptr)) + L"_" + std::to_wstring(s.session) + L".json";
+        bool HoldsStream(const fs::path& path) {
+            return path.extension() == L".wls";
         }
 
         bool ReadBeforeRecording(const fs::path& path, std::string& text) {
@@ -1432,6 +1434,107 @@ namespace MatchLedger::Storage {
             }
             return result;
         }
+        // Empty where the text names none. By text, as parsing every save to list them would take seconds.
+        std::string StreamFileIn(std::string_view json) {
+            for (const std::string_view key : {"\"streams\": \"", "\"streams\":\""}) {
+                const auto at = json.find(key);
+                if (at == std::string_view::npos) continue;
+                const auto from = at + key.size();
+                return std::string(json.substr(from, json.find('"', from) - from));
+            }
+            return {};
+        }
+
+        // The stream file an older build's JSON names, which never changes once written.
+        std::string NamedStreamFile(const fs::path& path) {
+            static std::mutex mutex;
+            static std::map<fs::path, std::string> known;
+            {
+                std::scoped_lock lock(mutex);
+                if (const auto found = known.find(path); found != known.end()) return found->second;
+            }
+
+            std::array<char, 2048> start{};
+            std::size_t got = 0;
+            {
+                FileUtil::FileHandle file = FileUtil::OpenForReading(path);
+                if (!file || !FileUtil::ReadSome(file.Get(), start.data(), start.size(), got)) return {};
+            }
+            std::string name = StreamFileIn({start.data(), got});
+            // The browser viewer sorted a save's keys, which puts it near the end.
+            if (std::string text; name.empty() && ReadBeforeRecording(path, text)) name = StreamFileIn(text);
+
+            std::scoped_lock lock(mutex);
+            return known.emplace(path, std::move(name)).first->second;
+        }
+
+        // By name, as a folder can be reached by more than one path.
+        std::set<fs::path> NamedStreamFiles(const std::vector<fs::path>& saves) {
+            std::set<fs::path> named;
+            for (const auto& save : saves) {
+                if (const std::string name = NamedStreamFile(save); !name.empty()) named.insert(fs::path(name));
+            }
+            return named;
+        }
+
+        std::vector<fs::path> ListJsonSaves(const fs::path& directory) {
+            return ListMatchingFiles(directory, [](const fs::directory_entry& entry, std::error_code& error) { return entry.is_regular_file(error) && entry.path().extension() == L".json"; });
+        }
+
+        std::vector<fs::path> ListSaves(const fs::path& directory) {
+            return ListMatchingFiles(directory, [](const fs::directory_entry& entry, std::error_code& error) { return entry.is_regular_file(error) && HoldsStream(entry.path()); });
+        }
+
+        void TakeStreams(Snapshot& snapshot, const StreamFile::Contents& file) {
+            auto streams = StreamFile::ToStreams(file);
+            MarkRepeatedShots(*streams);
+            MarkLateRepeats(*streams);
+            CountDamageByAbility(snapshot, *streams);
+            CountHealingBySource(snapshot, *streams);
+            RestoreAnimationState(*streams);
+            snapshot.streams = std::move(streams);
+        }
+
+        // The stats in a stream file, which are only as far as they had got where the match was never finished.
+        bool FromStreamFile(const fs::path& path, std::string json, std::int64_t writtenAt, float clock, bool recorded, Snapshot& snapshot) {
+            if (json.empty() || !FromSummary(std::move(json), snapshot)) return false;
+            if (!snapshot.finishedAt) {
+                snapshot.finishedAt = writtenAt;
+                snapshot.seconds = (std::max)(snapshot.seconds, static_cast<double>(clock));
+            }
+            snapshot.saveFile = path.filename().string();
+            snapshot.streamsFile = recorded ? snapshot.saveFile : std::string{};
+            return true;
+        }
+
+        bool LoadStreamFile(const fs::path& path, Snapshot& snapshot, Contents contents) {
+            if (contents == Contents::Summary) {
+                StreamFile::Outline outline;
+                return StreamFile::ReadOutline(path, outline) && FromStreamFile(path, std::move(outline.summary), outline.summaryWrittenAt, outline.clock, outline.recordBytes > 0, snapshot);
+            }
+            StreamFile::Contents file;
+            if (!StreamFile::Read(path, file) || !file.valid) return false;
+            if (!FromStreamFile(path, file.summary, file.summaryWrittenAt, file.clock, !file.pieces.empty(), snapshot)) return false;
+            if (!file.pieces.empty()) TakeStreams(snapshot, file);
+            return true;
+        }
+
+        Saved SaveStatsAlone(const Snapshot& snapshot, const fs::path& directory) {
+            std::error_code error;
+            fs::create_directories(directory, error);
+
+            Snapshot stats = snapshot;
+            stats.streamsFile.clear();
+            StreamFile::Contents file;
+            file.header.session = snapshot.session;
+            file.header.startedAt = snapshot.finishedAt - static_cast<std::int64_t>(snapshot.seconds);
+            file.roster = RosterJson(stats);
+            file.summary = ToJson(stats);
+            file.summaryWrittenAt = static_cast<std::int64_t>(std::time(nullptr));
+            file.ended = true;
+            file.endedAt = snapshot.finishedAt;
+            return StreamFile::WriteCompactFile(directory / snapshot.saveFile, file) ? Saved::Done : Saved::Failed;
+        }
     } // namespace
 
     fs::path Directory() {
@@ -1459,7 +1562,7 @@ namespace MatchLedger::Storage {
         return !s.replay && !s.practice && !s.players.empty();
     }
 
-    std::string StreamsFileName(std::uint64_t session, std::int64_t startedAt) {
+    std::string SaveFileName(std::uint64_t session, std::int64_t startedAt) {
         return fs::path(Stamp(startedAt) + L"_" + std::to_wstring(session) + L".wls").string();
     }
 
@@ -1554,20 +1657,26 @@ namespace MatchLedger::Storage {
         return b.Finish();
     }
 
-    bool Save(const Snapshot& snapshot, const fs::path& directory, fs::path* written) {
+    Saved Save(const Snapshot& snapshot, const fs::path& directory, bool lastTry) {
         try {
-            if (directory.empty()) return false;
-            const auto path = directory / FileName(snapshot);
-            if (!FileUtil::WriteAtomically(path, ToJson(snapshot))) return false;
-            if (written) *written = path;
-            return true;
+            if (directory.empty() || snapshot.saveFile.empty()) return Saved::Failed;
+            if (snapshot.streamsFile.empty()) return SaveStatsAlone(snapshot, directory);
+
+            // The recorder put the stats in as the match ended, so this only adds a result or a finding that came later.
+            const auto state = StreamFile::PutSummary(directory / snapshot.streamsFile, ToJson(snapshot), static_cast<std::int64_t>(std::time(nullptr)));
+            if (state == StreamFile::FileState::Live || state == StreamFile::FileState::Compact) return Saved::Done;
+            if (state == StreamFile::FileState::Busy) return Saved::Later;
+            if (state == StreamFile::FileState::Missing && !lastTry) return Saved::Later;
+            return SaveStatsAlone(snapshot, directory);
         } catch (...) {
-            return false;
+            return Saved::Failed;
         }
     }
 
     bool Load(const fs::path& path, Snapshot& snapshot, Contents contents) {
         try {
+            if (HoldsStream(path)) return LoadStreamFile(path, snapshot, contents);
+
             std::string text;
             const bool read = contents == Contents::Summary ? ReadBeforeRecording(path, text) : FileUtil::ReadWholeText(path, text, MaximumFileSize);
             if (!read || !FromJson(std::move(text), snapshot, contents)) return false;
@@ -1575,15 +1684,7 @@ namespace MatchLedger::Storage {
             if (contents == Contents::Everything && !snapshot.streamsFile.empty()) {
                 StreamFile::Contents file;
                 // Missing or cut short, the match still opens with whatever movement can be read.
-                if (StreamFile::Read(path.parent_path() / snapshot.streamsFile, file) && file.valid) {
-                    auto streams = StreamFile::ToStreams(file);
-                    MarkRepeatedShots(*streams);
-                    MarkLateRepeats(*streams);
-                    CountDamageByAbility(snapshot, *streams);
-                    CountHealingBySource(snapshot, *streams);
-                    RestoreAnimationState(*streams);
-                    snapshot.streams = std::move(streams);
-                }
+                if (StreamFile::Read(path.parent_path() / snapshot.streamsFile, file) && file.valid) TakeStreams(snapshot, file);
             }
             return true;
         } catch (...) {
@@ -1599,52 +1700,96 @@ namespace MatchLedger::Storage {
         return true;
     }
 
-    Recovery RecoverMatch(const fs::path& streamsFile) {
-        try {
-            StreamFile::Contents file;
-            if (!StreamFile::Read(streamsFile, file)) return Recovery::Failed;
-            if (file.summary.empty()) return Recovery::NothingToShow;
-            // The summary is a save's JSON, so it is held to what a save file may be.
-            if (file.summary.size() > MaximumFileSize) return Recovery::Failed;
-
-            Snapshot s;
-            if (!FromJson(file.summary, s, Contents::Summary)) return Recovery::Failed;
-
-            // A running match's snapshot has no finish time yet.
-            if (!s.finishedAt) s.finishedAt = file.summaryWrittenAt;
-            s.seconds = (std::max)(s.seconds, static_cast<double>(file.clock));
-            s.streamsFile = streamsFile.filename().string();
-            // The recorder writes from a match's start, so a crash can leave one that was left at once.
-            if (!WorthSaving(s)) return Recovery::NothingToShow;
-
-            const auto directory = streamsFile.parent_path();
-            std::error_code error;
-            return fs::exists(directory / FileName(s), error) || Save(s, directory) ? Recovery::Recovered : Recovery::Failed;
-        } catch (...) {
-            return Recovery::Failed;
-        }
-    }
-
     bool FromSummary(std::string json, Snapshot& snapshot) {
         return json.size() <= MaximumFileSize && FromJson(std::move(json), snapshot, Contents::Summary);
     }
 
     std::vector<fs::path> List(const fs::path& directory) {
-        auto result = ListMatchingFiles(directory, [](const fs::directory_entry& entry, std::error_code& error) { return entry.is_regular_file(error) && entry.path().extension() == L".json"; });
         try {
-            // File names start with the local finish time, so name order is time order.
+            auto result = ListJsonSaves(directory);
+            const auto named = NamedStreamFiles(result);
+            for (auto& path : ListSaves(directory)) {
+                if (!named.contains(path.filename())) result.push_back(std::move(path));
+            }
+            // File names start with a local time, of the match's start or in a JSON's of its end, so name order is time order.
             std::sort(result.begin(), result.end(), [](const fs::path& a, const fs::path& b) { return a.filename().native() > b.filename().native(); });
+            return result;
         } catch (...) {
-            result.clear();
+            return {};
         }
-        return result;
     }
 
     std::vector<fs::path> ListStreamFiles(const fs::path& directory) {
         return ListMatchingFiles(directory, [](const fs::directory_entry& entry, std::error_code&) {
             const auto path = entry.path();
             const auto name = path.filename().wstring();
-            return path.extension() == L".wls" || name.ends_with(L".wls.tmp") || name.find(L".wls.tmp.") != std::wstring::npos;
+            return HoldsStream(path) || name.ends_with(L".wls.tmp") || name.find(L".wls.tmp.") != std::wstring::npos;
         });
+    }
+
+    Kept Measure(const fs::path& directory) {
+        Kept kept;
+        std::error_code error;
+        const auto sizeOf = [&error](const fs::path& path) -> std::uint64_t {
+            const auto size = fs::file_size(path, error);
+            return error ? 0 : size;
+        };
+
+        const auto saves = ListJsonSaves(directory);
+        const auto named = NamedStreamFiles(saves);
+        for (const auto& path : saves) {
+            ++kept.matches;
+            kept.statsBytes += sizeOf(path);
+        }
+        for (const auto& path : ListStreamFiles(directory)) {
+            const std::uint64_t size = sizeOf(path);
+            StreamFile::Outline outline;
+            const bool alone = HoldsStream(path) && !named.contains(path.filename());
+            if (!alone || !StreamFile::ReadOutline(path, outline) || outline.summary.empty()) {
+                ++kept.recordings;
+                kept.recordingBytes += size;
+                continue;
+            }
+            if (StreamFile::Peek(path) == StreamFile::FileState::Busy) continue;
+
+            ++kept.matches;
+            kept.recordings += outline.recordBytes > 0;
+            kept.recordingBytes += outline.recordBytes;
+            kept.statsBytes += size - (std::min)(size, outline.recordBytes);
+        }
+        return kept;
+    }
+
+    std::size_t RemoveRecordings(const fs::path& directory) {
+        const auto named = NamedStreamFiles(ListJsonSaves(directory));
+        std::size_t left = 0;
+        for (const auto& path : ListStreamFiles(directory)) {
+            if (StreamFile::Peek(path) == StreamFile::FileState::Busy) continue;
+
+            StreamFile::Outline outline;
+            const bool alone = HoldsStream(path) && !named.contains(path.filename());
+            if (alone && StreamFile::ReadOutline(path, outline) && !outline.summary.empty()) {
+                if (outline.recordBytes && !StreamFile::DropRecords(path)) ++left;
+                continue;
+            }
+            std::error_code error;
+            fs::remove(path, error);
+            if (error) ++left;
+        }
+        return left;
+    }
+
+    std::size_t RemoveMatches(const fs::path& directory) {
+        std::size_t left = 0;
+        auto files = ListJsonSaves(directory);
+        for (auto& path : ListStreamFiles(directory)) {
+            if (StreamFile::Peek(path) != StreamFile::FileState::Busy) files.push_back(std::move(path));
+        }
+        for (const auto& path : files) {
+            std::error_code error;
+            fs::remove(path, error);
+            if (error) ++left;
+        }
+        return left;
     }
 } // namespace MatchLedger::Storage

@@ -17,7 +17,7 @@ namespace MatchLedger::Runtime {
 #endif
     std::shared_ptr<const Snapshot> Read();
 
-    // Any thread. While off, nothing is read from the game or recorded.
+    // Any thread. Counts from the next match on. While off, matches are followed for their stats alone.
     void SetRecording(bool recording);
     bool Recording();
 

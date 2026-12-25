@@ -900,7 +900,7 @@ namespace MatchLedger::GameReads {
     void ExtraReads::Record(Model& model, const ATgRepInfo_Game* game, PollRoster roster, const APlayerController* controller, const ATgRepInfo_Player* localInfo, float startTime, const PawnPlayerTable& pawnPlayers, std::size_t eventsRead) {
         constexpr std::size_t NoHeavyReadsAbove = 16;
         constexpr std::size_t NoReadsAbove = 64;
-        if (!model.KeepsStreams() || eventsRead > NoReadsAbove) return;
+        if (!model.KeepsStats() || eventsRead > NoReadsAbove) return;
 
         if (roster.teams[0] && roster.teams[1] && roster.teamIndexes[1] < roster.teamIndexes[0]) {
             std::swap(roster.teams[0], roster.teams[1]);
@@ -908,7 +908,7 @@ namespace MatchLedger::GameReads {
         }
 
         const Poll poll{model, roster, pawnPlayers};
-        RecordProjectiles(poll, controller);
+        if (model.KeepsStreams()) RecordProjectiles(poll, controller);
 
         for (const auto& entry : roster.entries) {
             if (!entry.pawn) continue;

@@ -4,8 +4,9 @@ Match Ledger collects statistics automatically during a Paladins match and keeps
 the last match visible until the next starts: a scoreboard with every player's
 talent, cards and items, damage and healing by ability and by player pair,
 kills, a replay with killcams and the play of the game, and a saved match
-history. Every finished match is saved under
-`%APPDATA%\Wolper\match-ledger\matches` and can be reopened from History.
+history. Every finished match is saved as one `.wls` file under
+`%APPDATA%\Wolper\match-ledger\matches` and can be reopened from History. With
+Record matches off, that file holds the stats without a replay.
 
 The game's damage-taken score is an average per life; Match Ledger reconstructs
 an approximate total as `score * (deaths + 1)` and keeps observed hit-event

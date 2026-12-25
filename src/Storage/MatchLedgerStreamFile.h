@@ -19,8 +19,9 @@ namespace MatchLedger::FileUtil {
     class FileHandle;
 }
 
-// A recording on disk: a header, then self-describing chunks, each checked on its own. A match appends
-// them as it goes, uncompressed, and they are also what a live viewer would be sent, so a file cut off
+// A match on disk: a header, then self-describing chunks, each checked on its own. The newest summary chunk
+// holds its stats and the data chunks its recording, which a match played without one doesn't have. A match
+// appends them as it goes, uncompressed, and they are also what a live viewer would be sent, so a file cut off
 // anywhere reads up to its last whole chunk. Finished, the records are written once more, merged into
 // one compressed data chunk, and the result replaces the file by rename. One reader takes both.
 namespace MatchLedger::StreamFile {
@@ -34,7 +35,7 @@ namespace MatchLedger::StreamFile {
         Data = 1,
         // Every stream's newest record and the roster, where a viewer can join with no history.
         Key = 2,
-        // The save file's JSON so far, with the wall clock. A match that never ended is rebuilt from this.
+        // The match's stats so far as JSON, with the wall clock. The newest one counts.
         Summary = 3,
         // The writer closed the file itself.
         End = 4
@@ -106,6 +107,18 @@ namespace MatchLedger::StreamFile {
         std::vector<std::vector<std::byte>> unpacked;
     };
 
+    // What a file says about its match without its records being read.
+    struct Outline {
+        FileHeader header{};
+        std::string summary; // The newest readable one.
+        std::int64_t summaryWrittenAt = 0;
+        float clock = 0;
+        bool ended = false;
+        std::uint64_t recordBytes = 0;   // What the data chunks take up, 0 without a recording.
+        std::uint64_t readableBytes = 0; // Where the last whole chunk ends.
+        std::uint32_t chunks = 0;
+    };
+
     enum class FileState {
         Missing,
         // A writer has it open: its match is still going, or still being finished.
@@ -128,6 +141,9 @@ namespace MatchLedger::StreamFile {
         Writer& operator=(const Writer&) = delete;
 
         bool Create(const std::filesystem::path& path, std::uint64_t session, std::int64_t startedAt, std::uint32_t flashDecoder, Form form = Form::Live);
+
+        // Goes on after the last whole chunk of a finished file, for another Summary.
+        bool Reopen(const std::filesystem::path& path, const Outline& outline);
 
         // Set before Create, and kept until set again: hands over the file header and each chunk once written, exactly
         // as written. For the live stream, which sends the file's own bytes.
@@ -157,7 +173,7 @@ namespace MatchLedger::StreamFile {
     private:
         struct Part;
 
-        friend FileState Compact(const std::filesystem::path& path);
+        friend bool WriteCompactFile(const std::filesystem::path& path, const Contents& contents);
 
         std::byte* PreparePayload(std::size_t rawBytes);
         bool CommitPayload(ChunkKind kind, std::size_t rawBytes);
@@ -182,7 +198,10 @@ namespace MatchLedger::StreamFile {
     // Any file, whichever form, while or after it is written. False only if the file can't be opened or is out of all proportion.
     bool Read(const std::filesystem::path& path, Contents& contents);
 
-    // The same over bytes already in memory, which it takes over.
+    // Passes over the data chunks without checking them. False for a file that is no recording this build reads.
+    bool ReadOutline(const std::filesystem::path& path, Outline& outline);
+
+    // The same as Read over bytes already in memory, which it takes over.
     void Parse(std::vector<std::uint8_t> bytes, Contents& contents);
 
     // The records that were readable, ready to search.
@@ -261,7 +280,18 @@ namespace MatchLedger::StreamFile {
         bool broken_ = false;
     };
 
-    // Replaces a finished Live file with its Compact form through a temporary file: a crash at any
-    // point leaves a whole file. Returns the state the file is in afterwards. Busy and Missing can be tried again.
+    // Writes a whole Compact file in place of whatever is there, through a temporary file: a crash at any point leaves
+    // a whole file. Reads it back first, and leaves the old one where anything differs.
+    bool WriteCompactFile(const std::filesystem::path& path, const Contents& contents);
+
+    // Replaces a finished Live file with its Compact form. Returns the state the file is in afterwards. Busy and
+    // Missing can be tried again.
     FileState Compact(const std::filesystem::path& path);
+
+    // Gives a finished file newer stats, by a chunk at its end. Only a file that is then Live or Compact has them;
+    // Busy, also after a failed write, and Missing can be tried again.
+    FileState PutSummary(const std::filesystem::path& path, std::string_view json, std::int64_t writtenAt);
+
+    // Rewrites a finished file without its records, so that only the stats are left.
+    bool DropRecords(const std::filesystem::path& path);
 } // namespace MatchLedger::StreamFile

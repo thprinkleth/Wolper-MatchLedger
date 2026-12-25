@@ -400,6 +400,8 @@ namespace MatchLedger {
         std::vector<WalkedCell> walked; // Local team only while active.
         std::shared_ptr<const Streams> streams;
         bool wholeMatch = false;
+        // The file in the matches folder that holds this match, and the same again where its recording is in there too.
+        std::string saveFile;
         std::string streamsFile;
         // Followed from someone's live stream and not over yet: seconds grows as it arrives, already as far behind
         // the match as its streamer chose.
@@ -549,10 +551,16 @@ namespace MatchLedger {
     constexpr std::size_t MaximumPetsInFrame = 16;
     constexpr std::size_t MaximumPiecesInFrame = MaximumDeployablesInFrame + MaximumPetsInFrame;
 
+    // What a match is followed for.
+    enum class Keeping {
+        Recording, // All of it.
+        Stats,     // What its totals are made of. The snapshot has no streams.
+        Watching   // A replay of the game's own, never saved: tracks and shots alone.
+    };
+
     class Model {
     public:
-        // Without keepStreams, only tracks and shots are allocated (replays where no stream file is written).
-        void Begin(std::uint64_t session, std::string map, bool replay, int gameSeconds, std::string streamsFile = {}, bool keepStreams = true);
+        void Begin(std::uint64_t session, std::string map, bool replay, int gameSeconds, std::string saveFile = {}, Keeping keeping = Keeping::Recording);
         void Finish(std::int64_t finishedAt = 0, bool completed = false);
         bool SetOutcome(int winningTeam, std::span<const std::pair<int, int>> teamScores = {});
         void SetPractice(bool practice, const Calibration& calibration);
@@ -600,7 +608,12 @@ namespace MatchLedger {
         std::uint8_t StreamSlot(int player);
 
         bool KeepsStreams() const {
-            return keepStreams_;
+            return keeping_ == Keeping::Recording;
+        }
+
+        // Whether the reads are due that the totals need beyond the events: effects and items.
+        bool KeepsStats() const {
+            return keeping_ != Keeping::Watching;
         }
 
         void BreakObservation(int player);
@@ -770,7 +783,7 @@ namespace MatchLedger {
         std::array<Recorded, StreamPlayers> recorded_{};
         std::uint32_t changedStates_ = 0;
         std::uint32_t respawnedSlots_ = 0;
-        bool keepStreams_ = true;
+        Keeping keeping_ = Keeping::Recording;
         double nextObjectiveRead_ = 0;
         double nextDeployablesRead_ = 0;
         ObjectiveRecord objective_{};

@@ -468,7 +468,7 @@ namespace MatchLedger::Ui {
 
             void RecordingSection(bool* recording) {
                 UiWidgets::BeginSection("Recording");
-                if (UiWidgets::SwitchRow("Record matches", recording)) Runtime::SetRecording(*recording);
+                if (UiWidgets::SwitchRow("Record matches", recording, "Off saves only a match's stats, without its replay. Counts from the next match.")) Runtime::SetRecording(*recording);
                 UiWidgets::EndSection();
             }
 

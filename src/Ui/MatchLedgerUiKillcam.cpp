@@ -75,7 +75,7 @@ namespace MatchLedger::Ui {
 
         namespace {
             bool KillcamAllowed(const Snapshot& s) {
-                return showKillcam.load(std::memory_order_relaxed) && s.active && !s.replay && !s.practice && s.winningTeam < 0 && FightView::Supported() && LocalPlayer(s);
+                return showKillcam.load(std::memory_order_relaxed) && s.active && s.streams && !s.replay && !s.practice && s.winningTeam < 0 && FightView::Supported() && LocalPlayer(s);
             }
 
         } // namespace
@@ -95,7 +95,7 @@ namespace MatchLedger::Ui {
 
             bool PlaysKeptReady(const Snapshot& s) {
                 const bool plays = showPotg.load(std::memory_order_relaxed) || showPotr.load(std::memory_order_relaxed);
-                return plays && s.active && !s.replay && !s.practice && FightView::Supported() && LocalPlayer(s) && (LoadTimeCome(s) || s.betweenRounds);
+                return plays && s.active && s.streams && !s.replay && !s.practice && FightView::Supported() && LocalPlayer(s) && (LoadTimeCome(s) || s.betweenRounds);
             }
 
         } // namespace

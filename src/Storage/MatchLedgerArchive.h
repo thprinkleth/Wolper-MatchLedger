@@ -149,8 +149,8 @@ namespace MatchLedger::Archive {
     // Any thread. Asks for a new summary; the first call starts the worker.
     void Refresh();
 
-    // Any thread. Writes a match's file on the worker, in the order asked, then refreshes: a long
-    // match's text takes tens of milliseconds, which the game thread must not spend.
+    // Any thread. Brings a match's file up to date on the worker once its recorder is done with it, then refreshes:
+    // a long match's text takes tens of milliseconds, which the game thread must not spend.
     void Save(std::shared_ptr<const Snapshot> snapshot);
 
     // Any thread. Never null.

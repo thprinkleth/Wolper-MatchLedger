@@ -1517,6 +1517,7 @@ namespace MatchLedger::Ui {
                 constexpr double LateEnough = 5;
                 const bool recordingEnded = fight->whole && moved && fightClock > lastPointAt && FightWindow(*fight).second - lastPointAt > LateEnough;
                 const char* note = !moved && !s.streams && !s.streamsFile.empty()      ? "This match's movement file couldn't be read, so players' movement doesn't show."
+                                   : !s.streams                                        ? "This match has no recording, so players' movement doesn't show."
                                    : !moved                                            ? "Players' movement shows for matches recorded by this version."
                                    : !show3D                                           ? "This match was recorded before the 3D view, so it can't be shown."
                                    : FightStillRunning(s, *fight) && LocalTeam(s) >= 0 ? "Opponents' movement shows once this fight is over."

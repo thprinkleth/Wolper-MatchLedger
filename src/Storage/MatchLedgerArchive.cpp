@@ -47,8 +47,8 @@ namespace MatchLedger::Archive {
         // How many threads aside help read the rest, each only with this many matches to read.
         constexpr std::size_t MostHelpers = 7;
         constexpr std::size_t MatchesPerHelper = 16;
-        constexpr auto CompactRetry = std::chrono::seconds(1);
-        constexpr int MaximumCompactTries = 30;
+        constexpr auto Retry = std::chrono::seconds(1);
+        constexpr int MaximumTries = 30;
 
         struct MetInMatch {
             int id = 0;
@@ -357,6 +357,9 @@ namespace MatchLedger::Archive {
                 if (cached != cache_.end() && cached->second.written == written && (!cached->second.digest || !keepsSnapshot || cached->second.snapshot)) {
                     entry = cached->second;
                 } else {
+                    // One still being recorded is saved once it is over.
+                    if (path.extension() == L".wls" && StreamFile::Peek(path) == StreamFile::FileState::Busy) return std::nullopt;
+
                     // It takes seconds for a hundred matches while anything else uses the disk, so only in a match.
                     std::optional<BackgroundMode> background;
                     if (!keepsSnapshot && GameFiles::MatchIsPlayed()) background.emplace();
@@ -433,6 +436,11 @@ namespace MatchLedger::Archive {
             }
 
         private:
+            struct Saving {
+                std::shared_ptr<const Snapshot> snapshot;
+                int tries = 0;
+            };
+
             struct Compaction {
                 fs::path path;
                 int tries = 0;
@@ -447,8 +455,9 @@ namespace MatchLedger::Archive {
                     {
                         std::unique_lock lock(mutex_);
                         const auto woken = [this] { return dirty_ || wakeUp_; };
-                        if (!toCompact_.empty()) wake_.wait_for(lock, CompactRetry, woken);
-                        if (!woken() && toCompact_.empty() && recovered_) {
+                        const bool waiting = !toCompact_.empty() || !saving_.empty();
+                        if (waiting) wake_.wait_for(lock, Retry, woken);
+                        if (!woken() && !waiting && recovered_) {
                             running_ = false;
                             return;
                         }
@@ -466,17 +475,42 @@ namespace MatchLedger::Archive {
                         opened_.store(std::move(opened), std::memory_order_release);
                     }
 
-                    for (const auto& snapshot : toSave) {
-                        Storage::Save(*snapshot, Storage::Directory());
-                        // A later save of the same match finds this done, and it costs one header.
-                        if (!snapshot->streamsFile.empty()) QueueCompaction(Storage::Directory() / snapshot->streamsFile);
+                    for (auto& snapshot : toSave) {
+                        // The newest of a match has all that the ones before it had.
+                        std::erase_if(saving_, [&snapshot](const Saving& older) { return older.snapshot->saveFile == snapshot->saveFile; });
+                        saving_.push_back({std::move(snapshot)});
                     }
+                    if (SaveWaiting()) refresh = true;
 
                     if (refresh) RefreshSummary();
                     // Opens every recording, so only once the saved matches are there to see.
-                    if (!std::exchange(recovered_, true) && RecoverLeftovers()) RefreshSummary();
+                    if (!std::exchange(recovered_, true) && RemoveLeftovers()) RefreshSummary();
                     CompactQueued();
                 }
+            }
+
+            // True once a match was saved.
+            bool SaveWaiting() {
+                bool any = false;
+                std::erase_if(saving_, [&](Saving& waiting) {
+                    const auto& match = *waiting.snapshot;
+                    const auto path = Storage::Directory() / fs::path(match.saveFile);
+                    std::error_code error;
+                    // Deleted since it was first saved, and must not come back with a late result.
+                    if (saved_.contains(match.saveFile) && !fs::exists(path, error)) return true;
+
+                    const bool lastTry = ++waiting.tries >= MaximumTries;
+                    const auto result = Storage::Save(match, Storage::Directory(), lastTry);
+                    if (result == Storage::Saved::Later) return lastTry;
+                    if (result == Storage::Saved::Failed) return true;
+
+                    any = true;
+                    saved_.insert(match.saveFile);
+                    // A later save of the same match finds this done, and it costs one header.
+                    if (!match.streamsFile.empty()) QueueCompaction(path);
+                    return true;
+                });
+                return any;
             }
 
             void QueueCompaction(const fs::path& path) {
@@ -484,10 +518,11 @@ namespace MatchLedger::Archive {
             }
 
             // Whatever a crash left: the temporary file of a compaction, and any file still in its
-            // live form that nothing is writing. A file that can't show anything has nothing to keep.
-            // True if that gave the history another match.
-            bool RecoverLeftovers() {
-                bool recovered = false;
+            // live form that nothing is writing, which History shows as it is. One that can't show anything has nothing
+            // to keep. True if any went that way.
+            bool RemoveLeftovers() {
+                bool removed = false;
+                const auto matches = Storage::List(Storage::Directory());
                 for (const auto& path : Storage::ListStreamFiles(Storage::Directory())) {
                     std::error_code error;
                     if (path.extension() != L".wls") {
@@ -496,17 +531,23 @@ namespace MatchLedger::Archive {
                     }
 
                     const auto state = StreamFile::Peek(path);
-                    if (state == StreamFile::FileState::Unreadable) {
-                        fs::remove(path, error);
+                    // The recording of an older build's save isn't a match of its own.
+                    const bool alone = std::find(matches.begin(), matches.end(), path) != matches.end();
+                    if (state == StreamFile::FileState::Unreadable || (state == StreamFile::FileState::Live && alone && NothingToShow(path))) {
+                        removed |= fs::remove(path, error);
                     } else if (state == StreamFile::FileState::Live) {
-                        const auto recovery = Storage::RecoverMatch(path);
-                        if (recovery == Storage::Recovery::NothingToShow) fs::remove(path, error);
-                        if (recovery != Storage::Recovery::Recovered) continue;
-                        recovered = true;
                         QueueCompaction(path);
                     }
                 }
-                return recovered;
+                return removed;
+            }
+
+            // The recorder writes from a match's start, so a crash can leave one cut off before it was worth keeping.
+            static bool NothingToShow(const fs::path& path) {
+                StreamFile::Outline outline;
+                if (!StreamFile::ReadOutline(path, outline)) return false;
+                Snapshot match;
+                return outline.summary.empty() || (!outline.ended && Storage::Load(path, match, Storage::Contents::Summary) && !Storage::WorthSaving(match));
             }
 
             void CompactQueued() {
@@ -517,7 +558,7 @@ namespace MatchLedger::Archive {
                     const auto state = StreamFile::Compact(queued.path);
                     // The recorder may still be closing the file, or still about to make it. Nothing is
                     // lost by giving up: a file left in its live form is picked up at the next start.
-                    if (state == StreamFile::FileState::Busy || state == StreamFile::FileState::Missing) return ++queued.tries >= MaximumCompactTries;
+                    if (state == StreamFile::FileState::Busy || state == StreamFile::FileState::Missing) return ++queued.tries >= MaximumTries;
                     return true;
                 });
             }
@@ -579,6 +620,8 @@ namespace MatchLedger::Archive {
 
             // Worker only. Recovery runs once for the process, on whichever thread comes first.
             std::map<fs::path, CachedMatch> cache_;
+            std::vector<Saving> saving_;
+            std::set<std::string> saved_;
             std::vector<Compaction> toCompact_;
             bool recovered_ = false;
         };

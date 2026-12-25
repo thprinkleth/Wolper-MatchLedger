@@ -810,8 +810,9 @@ namespace MatchLedger::Runtime {
             Finish();
             const std::uint64_t session = ++nextSession;
             const auto startedAt = static_cast<std::int64_t>(std::time(nullptr));
-            model.Begin(session, ReadMapName(world), replay, game->ElapsedTime, replay ? std::string{} : Storage::StreamsFileName(session, startedAt), !replay);
-            if (!replay) Recorder::Begin(model.View().streams, session, startedAt, model.View().streamsFile, published);
+            const auto keeping = replay ? Keeping::Watching : recording.load(std::memory_order_relaxed) ? Keeping::Recording : Keeping::Stats;
+            model.Begin(session, ReadMapName(world), replay, game->ElapsedTime, replay ? std::string{} : Storage::SaveFileName(session, startedAt), keeping);
+            if (keeping == Keeping::Recording) Recorder::Begin(model.View().streams, session, startedAt, model.View().streamsFile, published);
 
             Archive::Refresh();
             Combat::Begin(model.View());
@@ -1023,7 +1024,7 @@ namespace MatchLedger::Runtime {
         template<class ArrivalFn>
         std::size_t ProcessPlayerRing(ATgPawn* pawn, Player& player, const Sample& sample, const ReadRange& range, std::uint64_t baselinesBefore, std::uint64_t droppedBefore, bool local, double time, double sinceLastPoll, double polled, std::span<const TargetObservation> currentTargets, ArrivalFn&& arrival) {
             auto& shooter = GetShooter(sample.player);
-            RecordRecoil(pawn, sample.player, shooter, time);
+            if (model.KeepsStreams()) RecordRecoil(pawn, sample.player, shooter, time);
 
             const auto view = ObserveView(pawn, local, time);
             const bool aimContinuous = player.team >= 0 && SameView(view, shooter.previous) && baselinesBefore == player.baselines && droppedBefore == player.dropped && !(range.changedDevices & 2);
@@ -1120,7 +1121,7 @@ namespace MatchLedger::Runtime {
                             const double firedAt = arrived ? *arrived : model.View().seconds - polled * (1.0 - (firesRead - 0.5) / primaryFires);
                             model.AddPrimaryVolley(sample.player, (std::max)(0.0, firedAt), projectiles, instant);
                             model.AddShot(sample.player, (std::max)(0.0, firedAt), ShotEnd(ring, nativeRay, metadata.maximumRange), event.device, static_cast<int>(mode), 1, instant && !nativeRay);
-                            if (sequence == newestMulti) RecordPellets(pawn, sample.player, (std::max)(0.0, firedAt), ring.location, event.packed, equip);
+                            if (sequence == newestMulti && model.KeepsStreams()) RecordPellets(pawn, sample.player, (std::max)(0.0, firedAt), ring.location, event.packed, equip);
                         }
 
                         if (!aimContinuous || event.device <= 0) {
@@ -1175,7 +1176,7 @@ namespace MatchLedger::Runtime {
                     }
                 } else if (!event.repeat && (IsAbilityEquipSlot(equip) || SupportEquip(equip)) && event.device > 0 && (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti)) {
                     model.AddShot(sample.player, event.at, ShotEnd(ring, code == EventCode::FireMulti, ring.multiRange), event.device, static_cast<int>((event.packed >> 8) & 0xffu), equip);
-                    if (sequence == newestMulti) RecordPellets(pawn, sample.player, event.at, ring.location, event.packed, equip);
+                    if (sequence == newestMulti && model.KeepsStreams()) RecordPellets(pawn, sample.player, event.at, ring.location, event.packed, equip);
                 }
 
                 model.Consume(sample.player, event);
@@ -1451,11 +1452,7 @@ namespace MatchLedger::Runtime {
 
     void Tick() {
         if (GetCurrentThreadId() != ownerThread.load(std::memory_order_relaxed) || inTick) return;
-        if (recording.load(std::memory_order_relaxed)) {
-            Watch();
-        } else {
-            watchedCount = 0;
-        }
+        Watch();
 
         const ULONGLONG now = GetTickCount64();
         if (lastPoll && now - lastPoll < 50) return;
@@ -1479,19 +1476,9 @@ namespace MatchLedger::Runtime {
 
         Quality::PollLiveVideoSettings(now);
         PollHealFeedMode(now);
-        if (recording.load(std::memory_order_relaxed)) {
-            // In the menu already, as only the lobby before a match names the parties.
-            LobbyUpdates::EnsureInstalled();
-            Poll();
-            return;
-        }
-
-        Finish();
-        needSession = true;
-        if (Combat::Apply(model) && !model.View().active) {
-            Publish();
-            Save();
-        }
+        // In the menu already, as only the lobby before a match names the parties.
+        LobbyUpdates::EnsureInstalled();
+        Poll();
     }
 
     void SetRecording(const bool value) {

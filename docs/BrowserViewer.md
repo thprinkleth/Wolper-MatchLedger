@@ -41,8 +41,10 @@ The match opens through the eyes of the player the link names (`?watch=<player i
 
 A match reaches the page in one of two ways:
 
-- **A link**: `?stats=<url of stats.json>&recording=<url of recording.wls>`. The site's page builds it.
-- **Dropped files**: a match's save (`.json`) and recording (`.wls`) together, or a `replay.zip` holding both.
+- **A link**: `?recording=<url of a .wls>`. The site's page builds it, with `&stats=<url of stats.json>` as its reports
+  keep a match's stats apart from the recording.
+- **A dropped file**: a match's `.wls`, or a `replay.zip`. A match saved by Match Ledger 5.6.0 or older is a save
+  (`.json`) and a recording (`.wls`), dropped together.
 - **A live stream**: `?live=<a stream's API address>`, as Match Ledger Live's match page builds it
   (`/api/live/v1/streams/{id}`). The page long-polls its `/file` and queues the bytes; the viewer builds the match
   from them on a worker (`LiveMatch`, see [LiveStreaming.md](LiveStreaming.md)) and opens it at the newest moment,
@@ -86,9 +88,10 @@ makes of the game's Wwise, through a mixer of its own on the browser's audio thr
 
 The viewer is static files. `.\build-web.ps1` builds them (needs emsdk and a Rust nightly; see
 [Building](#building-and-changing-it)) and stages them in `output\web\matchledger`, with `.br` copies beside them. A
-site serves that folder and links its page to a match's two files:
+site serves that folder and links its page to a match's file, and to its stats where they are kept apart from it:
 
 ```
+<viewer>/?recording=<url of recording.wls>&watch=<player id>
 <viewer>/?stats=<url of stats.json>&recording=<url of recording.wls>&watch=<player id>
 ```
 
@@ -123,7 +126,7 @@ The server does no work beyond serving static files. Nothing is converted, trans
 | Download | Size | How often |
 | --- | --- | --- |
 | Viewer program | 2.9 MiB brotli-compressed (11.6 MiB plain): `matchledger.wasm` 1.8 MiB, `wolper-reader.wasm` 1.1 MiB, scripts 57 KiB | Once per browser per hour (cache), and again after each new build. |
-| `stats.json` | Median 39 KB, largest 680 KB (356 saved matches) | Once per match opened. |
+| `stats.json`, where a link names one | Median 39 KB, largest 680 KB (356 saved matches) | Once per match opened. |
 | `recording.wls` | Version 2: average 1.6 MB, largest 3.8 MB (19 matches). Version 1: average 2.2 MB, largest 8.1 MB (100 matches) | Once per match opened. |
 
 Opening twenty matches in an hour downloads the viewer once and about 35 MB of match files. The game's files (31 GB
@@ -222,8 +225,8 @@ How the kept files work (`GameFolder.js`, `game-folder-page.js`):
 
 What happens between opening the link and the picture, in order:
 
-1. The page checks WebGPU and isolation, finds the game folder, downloads `stats.json` and `recording.wls`, and
-   starts the viewer.
+1. The page checks WebGPU and isolation, finds the game folder, downloads the match's files, and starts the
+   viewer.
 2. The viewer mounts the game folder and its storage, loads its settings and starts the reader. The reader stamps
    its version with the folder's listing (names, sizes, times); the viewer's answer cache is kept under that stamp.
 3. The match is saved in the browser's storage and opened, as History opens one in game.
@@ -275,7 +278,7 @@ A replay opens in 3 to 4 s once its answers are kept, and in 14 to 30 s before. 
 page can load the ones likely opened next, only to have them kept. The page does it only when it is given a list, which
 a site should give only when the viewer asks for it:
 
-- The page takes a list in its address: `&next=` with a JSON list of `{stats, recording, watch}`, as the page around
+- The page takes a list in its address: `&next=` with a JSON list of `{recording, stats, watch}`, as the page around
   its frame builds it. Once its own replay is fully loaded it opens each in turn, at most three, in a frame nobody sees: its own
   page again with `?warm=1` and that match (`keepNext()` in `index.html`). Five seconds after one has loaded, in which
   the last blocks and answers are written, the frame is removed and the next begins. One that hasn't loaded after four
@@ -670,7 +673,7 @@ seeks and pauses, the mixer still played, and a pause was silent.
 | "Paladins has been updated" | The folder chosen holds other versions of the files the page started from. | Reload; the page starts from the folder's new listing. |
 | "The 3D view stopped" | The browser lost the GPU (driver update or reset, a switch between graphics cards). | Reload. |
 | "The match could not be downloaded." | The match's files didn't download (signed out of the site, or the match has no recording). | Reload; sign in again. |
-| "That file is not a Match Ledger match." | A dropped file isn't a Match Ledger save. | Drop the `.json` and `.wls` together, or the `replay.zip`. |
+| "That file is not a Match Ledger match." | A dropped file isn't a Match Ledger save. | Drop the match's `.wls` or the `replay.zip`. |
 | "This browser's storage for the site is full." | The match's save was refused, and dropping kept game files made no room (the storage holds little else of the viewer's, or is turned off for the site, as in some private windows). | Clear the site's data in the browser's settings, or use a normal window. |
 | "This match can't be shown in 3D." | The recording holds no heights for the players, as in very old recordings. | None: the game's Match Ledger can't show it in 3D either. |
 | Slow every time | The browser keeps clearing its storage. | Check the browser's site storage. The first open after a game update or a reader change is always a first visit. |

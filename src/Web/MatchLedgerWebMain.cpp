@@ -12,6 +12,7 @@
 #include <cfloat>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <memory>
@@ -27,6 +28,7 @@
 #include "Model/MatchLedgerModel.h"
 #include "Storage/MatchLedgerLiveMatch.h"
 #include "Storage/MatchLedgerStorage.h"
+#include "Storage/MatchLedgerStreamFile.h"
 #include "Support/MatchLedgerFileUtil.h"
 #include "Ui/MatchLedgerUi.h"
 #include "ext/imgui/imgui.h"
@@ -66,7 +68,8 @@ namespace {
     std::mutex importsLock;
     std::vector<Imported> imported;
 
-    // The page queues each match it downloaded or was dropped (index.html) as its save and recording.
+    // The page queues each match it downloaded or was dropped (index.html): the match's file, after an empty part, or
+    // the save and recording an older build kept it as.
     EM_JS(double, PageMatchSize, (int part), {
         const next = Module.matchImports && Module.matchImports[0];
         return next ? next[part].length : -1;
@@ -91,39 +94,71 @@ namespace {
 
     // As the report site names a match it hands out: the local time it arrived, then its session, so History lists
     // the newest first and two copies of one match never share a name.
-    std::string ImportName(const Json& root) {
+    std::string ImportName(double session) {
         const std::time_t now = std::time(nullptr);
         std::tm local{};
         localtime_r(&now, &local);
         char stamp[32]{};
         std::strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &local);
-        const double session = root.value("session", 0.0);
         return std::string(stamp) + "_" + std::to_string(session > 0.0 ? static_cast<std::uint64_t>(session) : 0);
     }
 
-    // Saves the match and reads its summary back, as History lists it.
+    // Reads a match just saved back, as History lists it.
+    Imported Opened(const std::filesystem::path& path) {
+        Imported result;
+        auto summary = std::make_shared<MatchLedger::Snapshot>();
+        if (!MatchLedger::Storage::Load(path, *summary, MatchLedger::Storage::Contents::Summary)) {
+            result.problem = "The match could not be opened.";
+        } else {
+            result.path = path;
+            result.summary = std::move(summary);
+        }
+        return result;
+    }
+
+    Imported Unsaved() {
+        Imported result;
+        result.problem = "The match could not be saved in this browser's storage.";
+        result.unsaved = true;
+        return result;
+    }
+
+    // A match whose stats are in the same file.
+    Imported SavedAlone(const std::string& file) {
+        MatchLedger::StreamFile::FileHeader header{};
+        if (file.size() < sizeof(header)) {
+            Imported result;
+            result.problem = "That file is not a Match Ledger match.";
+            return result;
+        }
+        std::memcpy(&header, file.data(), sizeof(header));
+
+        const auto path = MatchLedger::Storage::Directory() / (ImportName(static_cast<double>(header.session)) + ".wls");
+        if (!MatchLedger::FileUtil::WriteAtomically(path, file)) return Unsaved();
+        Imported result = Opened(path);
+        std::error_code ignored;
+        if (!result.summary) std::filesystem::remove(path, ignored);
+        return result;
+    }
+
     Imported Saved(const std::string& save, const std::string& recording) {
+        if (save.empty()) return SavedAlone(recording);
+
         Imported result;
         Json root = Json::parse(save, nullptr, false);
         if (!root.is_object() || !root.contains("streams")) {
             result.problem = "That file is not a Match Ledger match.";
         } else {
-            const std::string name = ImportName(root);
+            const std::string name = ImportName(root.value("session", 0.0));
             root["streams"] = name + ".wls";
             const auto folder = MatchLedger::Storage::Directory();
             const auto path = folder / (name + ".json");
-            auto summary = std::make_shared<MatchLedger::Snapshot>();
             if (!MatchLedger::FileUtil::WriteAtomically(folder / (name + ".wls"), recording) || !MatchLedger::FileUtil::WriteAtomically(path, root.dump())) {
-                result.problem = "The match could not be saved in this browser's storage.";
-                result.unsaved = true;
                 std::error_code ignored;
                 std::filesystem::remove(folder / (name + ".wls"), ignored);
-            } else if (!MatchLedger::Storage::Load(path, *summary, MatchLedger::Storage::Contents::Summary)) {
-                result.problem = "The match could not be opened.";
-            } else {
-                result.path = path;
-                result.summary = std::move(summary);
+                return Unsaved();
             }
+            result = Opened(path);
         }
         return result;
     }

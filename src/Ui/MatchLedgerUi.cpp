@@ -53,12 +53,12 @@ namespace MatchLedger::Ui {
 
             // The line under the headline: which match the pages show and when it was played, or what History and Your
             // record hold.
-            std::string HeaderDetail(const Snapshot* s, bool recording) {
+            std::string HeaderDetail(const Snapshot* s) {
                 if (page == Record) return RecordDetail();
                 if (!AboutMatch()) return page == History && archive->loaded ? Counted(archive->matches.size(), "saved match", "saved matches") : std::string{};
-                if (!s) return recording ? "Recording starts when a match begins" : "Recording is off";
+                if (!s) return "Starts when a match begins";
                 std::string detail = archived ? (archivedPath.empty() ? "Live stream" : "Saved match") : s->active ? "Live" : "Last match";
-                if (!recording && !archived) detail = "Recording is off  /  " + detail;
+                if (!archived && !s->streams) detail = "Stats only  /  " + detail;
                 if (!s->active && s->finishedAt > 0) detail += "  /  " + Date(s->finishedAt);
                 detail += "  /  " + Duration(s->seconds);
                 return detail;
@@ -213,7 +213,7 @@ namespace MatchLedger::Ui {
                 } else if (aboutMatch && recording) {
                     if (afterTitle + PillWidth("Recording", true, 0.80f, true) <= titleRight) DrawPill({afterTitle, pillY}, "Recording", Palette::Success, Palette::Success, 0.14f, true, 0.80f, Palette::Success, pulse);
                 }
-                TextAt({at.x, titleY + line * 1.5f}, titleRoom, HeaderDetail(s, recording), Palette::TextMuted, false, 0.85f);
+                TextAt({at.x, titleY + line * 1.5f}, titleRoom, HeaderDetail(s), Palette::TextMuted, false, 0.85f);
                 ImGui::SetCursorScreenPos({at.x, at.y + identity + frame + std::round(font * 0.4f)});
                 Hairline(ImGui::GetCursorScreenPos(), width);
                 ImGui::Dummy({width, 2});
@@ -360,8 +360,6 @@ namespace MatchLedger::Ui {
 #endif
         } else if (page == Options) {
             OptionsPage(&recording);
-        } else if (!showsMatch && !recording) {
-            UiWidgets::Notice(UiWidgets::Tone::Neutral, "Recording is off", "Turn on Record matches in Settings. Saved matches are in History.");
         } else if (!showsMatch) {
             UiWidgets::Notice(UiWidgets::Tone::Neutral, "Waiting for a match", "This page fills in when a match begins. Saved matches are in History.");
         } else {
