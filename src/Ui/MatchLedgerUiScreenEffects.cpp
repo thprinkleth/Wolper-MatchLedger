@@ -92,7 +92,7 @@ namespace MatchLedger::Ui::Detail {
                 Effects::Placed placed{};
             };
             // By what their pawn itself says it is.
-            const std::array<OfCondition, 11> byCondition{{
+            const std::array<OfCondition, 12> byCondition{{
                 {ConditionFrozen, frozen},
                 {ConditionDazed, dazed},
                 {ConditionOnFire, Named("FX_Gen_Stat_OnFire_CAM")},
@@ -104,6 +104,7 @@ namespace MatchLedger::Ui::Detail {
                 {ConditionCrippled, Named("FX_Gen_Stat_Crippled_CAM")},
                 {ConditionMarked, Named("FX_Gen_Stat_Mark_of_Death_CAM_A")},
                 {ConditionSlowed, Named("FX_Gen_Stat_Slowed_CAM")},
+                {ConditionInSmoke, {Effects::Intern("FX_Env_Atmosphere.Particles.FX_Hidden_1P_CAM"), 1}},
             }};
         };
 
