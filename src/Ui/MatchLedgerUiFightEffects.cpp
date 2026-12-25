@@ -2525,20 +2525,49 @@ namespace MatchLedger::Ui::Detail {
 
         // Where a frame has the deployable: its mesh, or without one its actor.
         const auto placeOf = [&](const PieceRecord& pose, float scale) { return hasMesh(&pose) ? pose.mesh : MeshPlace{pose.x, pose.y, pose.z, scale, pose.yaw, pose.pitch, 0, 0}; };
+        // How far a deployable that falls since it was made comes down from one moment to another (AActor::physFalling).
+        const auto fallOf = [](const PieceRecord& piece, float from, float to) {
+            constexpr float HalfGravity = 750;
+            return HalfGravity * (to - from) * (to + from - 2 * piece.bornAt);
+        };
+
+        // Whether a deployable goes on falling after a frame, and hasn't landed and rolls downhill: it fell all the way from the
+        // frame before, or, in its first, it comes down further to the next than from there on.
+        const auto fallsOn = [&](const PieceRecord& pose, const PieceRecord& after) {
+            constexpr float LeastDrop = 15, FallsWithin = 2, MostOfFall = 0.8f;
+            const auto drop = [](const PieceRecord& from, const PieceRecord& to) { return from.mesh.z - to.mesh.z; };
+            const auto allTheWay = [&](const PieceRecord& from, const PieceRecord& to) { return drop(from, to) > MostOfFall * fallOf(from, from.at, to.at); };
+            if (pose.at - pose.bornAt > FallsWithin || drop(pose, after) < LeastDrop) return false;
+            if (const PieceRecord* before = poseIn(frameBefore(PieceFrameAt(pieces, pose.at)), pose.id); hasMesh(before)) return allTheWay(*before, pose);
+            const PieceRecord* later = poseIn(PieceFrameAfter(pieces, PieceFrameAt(pieces, after.at)), pose.id);
+            return !hasMesh(later) || allTheWay(pose, after) || drop(pose, after) - drop(after, *later) >= LeastDrop;
+        };
+
+        // Where one that falls is, until it lies as deep as in the later frame. Before its first frame it is where that fall and
+        // its way across came from.
+        const auto fallingBetween = [&](const PieceRecord& pose, const PieceRecord& after, float at) {
+            const float moment = (std::max)(at, pose.bornAt), share = (moment - pose.at) / (after.at - pose.at);
+            MeshPlace place = pose.mesh;
+            place.x += (after.mesh.x - pose.mesh.x) * share;
+            place.y += (after.mesh.y - pose.mesh.y) * share;
+            place.z = (std::max)(after.mesh.z, pose.mesh.z - fallOf(pose, pose.at, moment));
+            return place;
+        };
+
         // Moving between a moment's frame of meshes and the next, when they are one stretch. A deployable standing still turns
         // only as it settles after being made, and its first frames may hold no mesh yet: either way it takes the first settled
         // turn at once, so it never turns into place from a default.
-        const auto place = [&](const DeployableRecord& entry, float at, float scale) {
+        const auto place = [&](const DeployableRecord& entry, float at, const ChampionAssets::PieceLook* look) {
             constexpr float StillWithin = 2;
-            const auto meshes = PieceFrameAt(pieces, at);
-            const PieceRecord* pose = poseIn(meshes, entry.id);
+            const PieceRecord* pose = poseIn(PieceFrameAt(pieces, at), entry.id);
             if (!hasMesh(pose)) {
                 const PieceRecord* meshed = pose ? meshedFrom(pose) : firstPoseAfter(entry.id, at);
-                if (hasMesh(meshed)) return meshed->mesh;
-                return MeshPlace{entry.x, entry.y, entry.z, scale, meshed ? meshed->yaw : std::int16_t{0}, meshed ? meshed->pitch : std::int16_t{0}, 0, 0};
+                if (!hasMesh(meshed)) return MeshPlace{entry.x, entry.y, entry.z, look ? look->scale : 1.0f, meshed ? meshed->yaw : std::int16_t{0}, meshed ? meshed->pitch : std::int16_t{0}, 0, 0};
+                pose = meshed;
             }
-            const PieceRecord* after = poseIn(PieceFrameAfter(pieces, meshes), entry.id);
+            const PieceRecord* after = poseIn(PieceFrameAfter(pieces, PieceFrameAt(pieces, pose->at)), entry.id);
             if (!hasMesh(after) || after->at - pose->at > LongestStep) return pose->mesh;
+            if (look && look->falls && fallsOn(*pose, *after)) return fallingBetween(*pose, *after, at);
             MeshPlace between = PlaceBetween(pose->mesh, after->mesh, std::clamp((at - pose->at) / (std::max)(0.01f, after->at - pose->at), 0.0f, 1.0f));
             if (distance(pose->mesh, after->mesh) < StillWithin) {
                 between.yaw = after->mesh.yaw;
@@ -2699,7 +2728,7 @@ namespace MatchLedger::Ui::Detail {
 
         const auto placeAt = [&](const Life& life, float at) {
             const auto there = life.carry ? carriedTo(*life.carry, at) : std::nullopt;
-            return there ? *there : place(*life.entry, at, life.look ? life.look->scale : 1.0f);
+            return there ? *there : place(*life.entry, at, life.look.get());
         };
 
         constexpr float ListedWithin = 2;

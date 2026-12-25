@@ -942,8 +942,10 @@ namespace MatchLedger::ChampionAssets::Detail {
         look.scale = FloatOf(assembly, "SCALE", 1);
         ReadDeployableEnd(assembly, look);
         std::vector<std::string> chain;
-        const auto defaults = ReadClassDefaults(call, classResource, {"m_fradiusvfxscale", "m_nbeamfxid"}, &chain);
+        const auto defaults = ReadClassDefaults(call, classResource, {"m_fradiusvfxscale", "m_nbeamfxid", "bcollideworld", "physics"}, &chain);
         const float radiusScale = NumberIn(defaults, "m_fradiusvfxscale", 1);
+        const std::string physics = NameIn(defaults, "physics");
+        look.falls = FlagIn(defaults, "bcollideworld", false) && (physics.empty() || physics == "phys_falling");
         ShownGroups groups = GroupsOfClass(look.name, chain, look.hiddenAtEnd);
         const bool shield = look.name.find("Shield") != std::string::npos;
         look.effectOnShape = shield && AddNativeGroup(call, assembly, groups);

@@ -494,6 +494,9 @@ namespace MatchLedger::ChampionAssets {
         // stands in only until they are read.
         bool bodyInEffect = false;
         bool carried = false; // A shield its owner carries, as Makoa's shell: one made at its owner's own place.
+        // Its class comes down until it meets the ground (bCollideWorld), as Ash's Siege Shield, and has no way of moving of its
+        // own (Physics), as Io's Luna, who runs along the ground.
+        bool falls = false;
         // A shield whose effect the game turns on natively (Fernando's): the effect covers its collision shape, at the shape's
         // scale and around its middle, which puts the bottom edge just over the floor. Around the actor it sank into it.
         bool effectOnShape = false;
