@@ -759,6 +759,8 @@ namespace MatchLedger::FightView::Detail {
             draw();
             context_->PSSetShader(game->pixel, nullptr, 0);
         }
+        // Without its depth first, every layer of a see-through one shows through those before it.
+        if (game && game->material->blend >= ChampionLook::Blend::Translucent) context_->OMSetDepthStencilState(depthInFront_.Get(), 0);
         draw();
 
         RestoreLitInputs();

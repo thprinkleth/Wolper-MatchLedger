@@ -169,8 +169,8 @@ Out main(In input) {
             }
         }
 
-        // Startup.upk, which every map loads and generic effects take their materials from, is obscured in a way the
-        // package reader here can't undo: its tables and the exports a system needs come from Tempest's tool.
+        // Startup.upk, which every map loads and generic effects take their materials from: its tables and the exports a
+        // system needs, as Tempest's tool reads them.
         struct StartupTable {
             GamePackage::Package package; // Tables only.
             Catalogue materials, textures;
@@ -259,8 +259,7 @@ Out main(In input) {
             std::shared_ptr<Look> Load(const std::string& packagePath, const std::vector<Wanted>& wanted) {
                 const fs::path homePath(std::u8string(packagePath.begin(), packagePath.end()));
                 Opened* home = Open(homePath);
-                // Generic effects live in Startup itself or, a few, in TgGame, which only the tool reads: theirs are Startup's
-                // materials either way.
+                // Generic effects live in Startup itself or, a few, in TgGame: theirs are Startup's materials either way.
                 if (!home) home = Startup();
                 if (!home) return nullptr;
                 home_ = home;

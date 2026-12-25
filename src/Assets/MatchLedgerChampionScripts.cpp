@@ -375,8 +375,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         return found != values.end() && found->second.is_number() ? found->second.get<float>() : EveryDevicesDefault;
     }
 
-    // TgGame.upk's tables, enough to find a class's functions and read their script. The package is obscured, so
-    // only the tool reads it.
+    // TgGame.upk's tables, enough to find a class's functions and read their script.
 
     std::optional<ScriptIndex> ReadScriptIndex(const Call& call, const std::string& package) {
         const auto opened = call("package.open", {{"path", package}});

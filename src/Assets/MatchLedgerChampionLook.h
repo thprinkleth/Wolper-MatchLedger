@@ -117,8 +117,8 @@ namespace MatchLedger::ChampionLook {
     void AddState(const Look& look, std::string_view name, std::vector<Setting>& settings);
 
     // The images these materials take from the packages the game always has loaded (the character material's default
-    // reflection is TgGame's), which only Tempest's tool reads. Each is asked of the tool once a session; Read
-    // finds them after this. On the tool's thread.
+    // reflection is TgGame's). Each is asked of Tempest's tool once a session; Read finds them after this. On the tool's
+    // thread.
     void Fetch(const GameFiles::Call& call, const std::filesystem::path& package, std::span<const std::string> materials, int materialQuality);
     // The materials by the object paths a mesh's file names them with, their images as sizing gives and their shaders at
     // the material quality (PackageObjects::ReadMaterial's), which Fetch must have been given too, lit by a sky light where

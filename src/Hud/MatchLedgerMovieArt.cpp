@@ -358,7 +358,7 @@ namespace MatchLedger::MovieArt {
             std::size_t partFrames_ = 0;
         };
 
-        // Reads the export directly when GamePackage can open the UPK, otherwise falls back to UpkTool (needed for Startup.upk).
+        // Reads the export directly when GamePackage can open the UPK, otherwise falls back to UpkTool.
         std::optional<std::size_t> MovieIndex(const GameFiles::Call& call, const std::filesystem::path& path, std::string_view movie) {
             GamePackage::Package package;
             if (package.Open(path)) return FindExport(package, movie);

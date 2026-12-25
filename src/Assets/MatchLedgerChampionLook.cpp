@@ -158,7 +158,7 @@ Out main(In input) {
             return true;
         }
 
-        // Where the game always has loaded what champions' packages import, and which only the tool can read.
+        // Where the game always has loaded what champions' packages import.
         constexpr const wchar_t* LoadedPackages[] = {L"TgGame.upk", L"Startup.upk"};
 
         // What every look reads under one lock: the texture files' index, and the images fetched from LoadedPackages.
@@ -284,6 +284,13 @@ Out main(In input) {
                     }
                 }
                 if (!read && withShaders) throw std::runtime_error("its package's shaders could not be read");
+                // Startup's effect materials have theirs in the script package, whose classes name them.
+                GamePackage::Package scripts;
+                if (!withShaders || packageName_ != "startup" || !scripts.Open(path.parent_path() / L"TgGame.upk")) return;
+                for (std::size_t i = 0; i < scripts.exports.size(); ++i) {
+                    if (scripts.ClassName(scripts.exports[i]) != "shadercache") continue;
+                    if (const auto data = scripts.ExportData(i)) Shaders::ReadCache(*data, scripts.names, maps_);
+                }
             }
 
             // The images the materials' chains import from elsewhere, by path, and whether each is a cube.
@@ -324,6 +331,7 @@ Out main(In input) {
                 };
                 std::vector<Pending> pending(materials.size());
                 std::vector<Shaders::Guid> wanted;
+                std::unordered_map<Shaders::Guid, Shaders::Bytes, Shaders::GuidHash> code;
                 for (std::size_t m = 0; m < materials.size(); ++m) {
                     const int start = MaterialByPath(materials[m]);
                     const Resolved* resolved = start >= 0 ? &Resolve(start) : nullptr;
@@ -333,10 +341,13 @@ Out main(In input) {
                     const auto& unlit = resolved->shaders->unlitSkinnedShader;
                     if (!lit && !unlit) continue;
                     pending[m] = {resolved, lit ? &*lit : &*unlit};
-                    wanted.push_back(pending[m].shader->guid);
+                    const Shaders::PixelShader& shader = *pending[m].shader;
+                    if (shader.code.empty()) {
+                        wanted.push_back(shader.guid);
+                    } else {
+                        code.emplace(shader.guid, shader.code);
+                    }
                 }
-                if (wanted.empty()) return;
-                std::unordered_map<Shaders::Guid, Shaders::Bytes, Shaders::GuidHash> code;
                 if (!CodeFor(wanted, code)) throw std::runtime_error("the game's shader code has changed");
                 std::unordered_map<Shaders::Guid, int, Shaders::GuidHash> pixelIndex;
                 std::map<std::vector<std::uint8_t>, int> vertexIndex;
