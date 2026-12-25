@@ -52,10 +52,10 @@ namespace MatchLedger::FightView::Detail {
     inline constexpr float LookFarPlane = 9000;
     // Eyes get close to walls.
     inline constexpr float EyesNearPlane = 0.1f;
-    // Hands come right up to the eye, with nothing but what plays on them in the depth buffer to share its range.
+    // Hands come right up to the eye, with nothing but what plays on them or over the view in the depth buffer to share its range.
     inline constexpr float HandsNearPlane = 0.02f, HandsFarPlane = 100;
 
-    // Which of a picture's effects are drawn at once, each against a depth buffer of its own.
+    // Which of a picture's effects are drawn at once: the world's against its depth, all others against the hands'.
     enum class EffectPass {
         World,
         Lens,
@@ -574,6 +574,8 @@ namespace MatchLedger::FightView::Detail {
         bool EffectsArrived(std::span<const Effects::Placement> effects) const;
         EffectsGpu::Renderer& EffectsRenderer();
         EffectsGpu::Targets EffectsTargets(int width, int height) const;
+        // Before the depth is cleared, for the effects over the view that read it.
+        void KeepSceneDepth(std::span<const Effects::Placement> effects, int width, int height);
         void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass);
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);

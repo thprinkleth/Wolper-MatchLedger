@@ -1289,16 +1289,18 @@ namespace MatchLedger::FightView {
             const bool focuses = camera.focus > 0 && camera.aperture > 0;
             const bool depthReused = foreground || drawsHands;
             if (focuses && depthReused) FocusBehind(camera, width, height);
-            if (foreground) DrawEffects(camera, effects, width, height, EffectPass::Lens);
+            if (foreground) KeepSceneDepth(effects, width, height);
 
             StageProbe::Mark(context_.Get(), "hands");
+            if (depthReused) context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | (drawsHands ? D3D11_CLEAR_STENCIL : 0), 1, 0);
             if (drawsHands) {
-                context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
                 DrawHands(camera, *hands, aspect, lights);
                 UnbindLitInputs();
                 context_->RSSetState(raster_.Get());
-                DrawEffects(camera, effects, width, height, EffectPass::Hands);
             }
+            // Hands and what lies over the view share the engine's foreground group, which draws what is solid first.
+            if (foreground) DrawEffects(camera, effects, width, height, EffectPass::Lens);
+            if (drawsHands) DrawEffects(camera, effects, width, height, EffectPass::Hands);
             StageProbe::Mark(context_.Get(), "resolve");
             Tone();
             gradedShown_ = false;
@@ -1892,6 +1894,17 @@ namespace MatchLedger::FightView {
             return {drawTarget_.Get(), linearTarget_.Get(), depthView_.Get(), depthReadView_.Get(), pictureView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height), floatCopyTarget_.Get(), floatCopyView_.Get(), frameDepthTarget_.Get(), frameDepthView_.Get()};
         }
 
+        void Renderer::KeepSceneDepth(std::span<const Effects::Placement> effects, int width, int height) {
+            const bool read = std::any_of(effects.begin(), effects.end(), [](const Effects::Placement& placement) {
+                if (!placement.foreground) return false;
+                const auto system = Effects::Read(placement.system).system;
+                return system && system->look && std::any_of(system->look->shadings.begin(), system->look->shadings.end(), [](const EffectLook::Shading& shading) { return shading.readsFrameDepth; });
+            });
+            if (!read) return;
+            EffectsRenderer().KeepDepth(EffectsTargets(width, height));
+            context_->RSSetState(raster_.Get());
+        }
+
         void Renderer::DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass) {
             StageProbe::Mark(context_.Get(), "effects-simulate");
             effectFrame_.Clear();
@@ -1900,15 +1913,22 @@ namespace MatchLedger::FightView {
                 effectsLoading_ = 0;
             }
 
-            EyeFrame eye = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
-            if (pass == EffectPass::Hands) {
+            const EyeFrame scene = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
+            EyeFrame eye = scene;
+            if (pass != EffectPass::World) {
                 eye.nearPlane = HandsNearPlane;
                 eye.farPlane = HandsFarPlane;
             }
 
             // The frame's eye is in the map's metres.
             const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
-            const EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height), clock_);
+            EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height), clock_);
+            if (pass == EffectPass::Lens) {
+                // Those of the depth they read, which was kept before the hands.
+                view.nearPlane = scene.nearPlane;
+                view.farPlane = scene.farPlane;
+            }
+
             // The game's test has no near plane (FSceneView::Initialize).
             const auto inPicture = [frustum = Frustum(view.worldToClip, false)](const Effects::System& system, const Effects::Placement& placement) {
                 const auto bounds = Effects::BoundsOf(system, placement);

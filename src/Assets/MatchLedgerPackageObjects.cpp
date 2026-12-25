@@ -579,6 +579,8 @@ namespace MatchLedger::PackageObjects {
                 material.twoSided = property.flag;
             } else if (property.name == "buselittranslucencydepthpass") {
                 material.depthFirst = property.flag;
+            } else if (property.name == "bdisabledepthtest") {
+                material.ignoresDepth = property.flag;
             } else if (property.name == "bhasstaticpermutationresource") {
                 hasPermutation = property.flag;
             } else if (property.name == "bhasqualityswitch") {

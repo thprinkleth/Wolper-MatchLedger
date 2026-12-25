@@ -221,7 +221,7 @@ Out main(In input) {
             std::vector<ObjectRef> uniformTextures;
             const Shaders::MaterialMap* shaders = nullptr;
             Blend blend = Blend::Opaque;
-            bool twoSided = false;
+            bool twoSided = false, ignoresDepth = false;
             bool usesSceneColor = false, usesSceneDepth = false;
             // The base material's name, lowercase, when every object up to it was read and one has a compiled resource.
             std::string base;
@@ -285,6 +285,7 @@ Out main(In input) {
                     Material& material = look_->materials[i];
                     material.blend = wanted[i].blend.empty() ? resolved->blend : BlendOfName(wanted[i].blend);
                     material.twoSided = resolved->twoSided;
+                    material.ignoresDepth = resolved->ignoresDepth;
                     material.table = std::make_shared<const Shaders::UniformTable>(*resolved->shaders->table);
                     material.values = resolved->values;
                     if (decal) SetDecalValues(material, start, TeamColorOf(named));
@@ -519,6 +520,7 @@ Out main(In input) {
                         result.textures.try_emplace(name, At(*at.opened, value, true));
                     if (!blend && !object->blendMode.empty()) blend = BlendOfName(object->blendMode);
                     if (!twoSided && object->twoSided) twoSided = object->twoSided;
+                    result.ignoresDepth = result.ignoresDepth || object->ignoresDepth;
                     anyResource = anyResource || object->hasResource;
                     if (!result.shaders && object->hasResource) {
                         // The system's own package compiles what it uses of Startup's materials too.

@@ -104,6 +104,7 @@ namespace MatchLedger::EffectLook {
         std::array<int, FactoryCount> shadings{-1, -1, -1, -1, -1, -1, -1, -1}; // In Look::shadings.
         Blend blend = Blend::Translucent;
         bool twoSided = false;
+        bool ignoresDepth = false; // Drawn over whatever is nearer.
         // Read, and no cache the game takes it from holds shaders of its base material, so the game draws nothing of it either.
         bool uncompiled = false;
         std::shared_ptr<const GameShaders::UniformTable> table;

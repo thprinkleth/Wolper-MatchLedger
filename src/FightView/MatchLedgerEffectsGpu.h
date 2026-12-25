@@ -49,7 +49,7 @@ namespace MatchLedger::EffectsGpu {
         ID3D11ShaderResourceView* frameDepth = nullptr;
         // The picture as it was before, in one sample and read decoded, for the materials that read it; null leaves it grey.
         ID3D11ShaderResourceView* sceneColor = nullptr;
-        bool overScene = false; // Drawn over the whole scene, whose depth is read and then cleared.
+        bool overScene = false; // Drawn over the whole scene, whose depth KeepDepth kept.
     };
 
     class Renderer {
@@ -63,6 +63,8 @@ namespace MatchLedger::EffectsGpu {
         // for as long as their images, meshes and shaders stay on the GPU. A system's are made the first time a draw has it,
         // and until they are whole the draw leaves it out, as one still being read. Leaves the encoded target and depth bound.
         void Draw(const Effects::Frame& frame, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets);
+        // Keeps the depth as it is for a later draw over the scene. Leaves none of the targets bound.
+        void KeepDepth(const Targets& targets);
         // Draws the decals of a picture onto the map in the linear target. One whose system isn't whole yet is left out, as
         // Draw does. Leaves the linear target and depth bound.
         void DrawDecals(std::span<const Decals::Mark> marks, const View& view, const Targets& targets);

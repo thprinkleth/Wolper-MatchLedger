@@ -901,7 +901,8 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         context_->IASetVertexBuffers(0, 1, gameVertices_.GetAddressOf(), &stride, &offset);
         context_->IASetIndexBuffer(quadIndices_.Get(), DXGI_FORMAT_R32_UINT, 0);
         context_->RSSetState(bothSides_.Get());
-        context_->OMSetDepthStencilState(testOnly_.Get(), 0);
+        const auto& lookMaterial = step.system->look->materials[static_cast<std::size_t>(step.system->materials[static_cast<std::size_t>(step.material)].look)];
+        context_->OMSetDepthStencilState(lookMaterial.ignoresDepth ? depthOff_.Get() : testOnly_.Get(), 0);
         context_->DrawIndexed(step.count * 6, 0, static_cast<INT>(step.first * 4));
         quads_ += step.count;
         ++draws_;
@@ -942,7 +943,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
                 context_->IASetVertexBuffers(0, 2, buffers, strides, offsets);
                 context_->IASetIndexBuffer(gpu->indices.Get(), DXGI_FORMAT_R32_UINT, 0);
                 context_->RSSetState(lookMaterial.twoSided ? bothSides_.Get() : frontOnly_.Get());
-                context_->OMSetDepthStencilState(solid ? testAndWrite_.Get() : testOnly_.Get(), 0);
+                context_->OMSetDepthStencilState(solid ? testAndWrite_.Get() : lookMaterial.ignoresDepth ? depthOff_.Get() : testOnly_.Get(), 0);
                 context_->DrawIndexedInstanced(section.count, perParticle ? 1 : batch.count, section.first, 0, perParticle ? i : 0);
                 ++draws_;
             }
@@ -1072,6 +1073,10 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         globals[4] = {0, 0, 0, 1};
         globals[9] = {view.seconds, view.seconds, view.seconds, view.seconds};
         context_->UpdateSubresource(globals_.Get(), 0, nullptr, globals.data(), 0, 0);
+    }
+
+    void Renderer::KeepDepth(const Targets& targets) {
+        if (Ready()) ResolveFrameDepth(targets, {0, 0, static_cast<LONG>(targets.width), static_cast<LONG>(targets.height)});
     }
 
     void Renderer::Draw(const Effects::Frame& frame, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets) {
@@ -1209,10 +1214,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         targets_ = &blended;
         boundTarget_ = -1;
         const auto resolveDepth = [&] { return depthWanted && onScreen && ResolveFrameDepth(targets, within) ? targets.frameDepth : nullptr; };
-        if (targets.overScene) {
-            depthForFrame_ = resolveDepth();
-            context_->ClearDepthStencilView(targets.depth, D3D11_CLEAR_DEPTH, 1, 0);
-        }
+        if (targets.overScene) depthForFrame_ = targets.frameDepth;
         context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
         StageProbe::Mark(context_.Get(), "effects-blend");
