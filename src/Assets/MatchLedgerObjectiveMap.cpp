@@ -11,6 +11,7 @@
 #include "Assets/MatchLedgerMaterialUtil.h"
 #include "Assets/MatchLedgerPackageObjects.h"
 #include "Product/MatchLedgerRuntime.h"
+#include "Support/MatchLedgerFileUtil.h"
 #include "Support/MatchLedgerText.h"
 #include "Support/MatchLedgerUpkQuery.h"
 
@@ -80,6 +81,36 @@ namespace MatchLedger::ObjectiveMap {
             return Text::Lower(UpkQuery::TextOf(resource, "NAME")).find("payload") != std::string::npos;
         }
 
+        // The game's texts of one section by their keys in small letters. None where its files are not at hand.
+        std::map<std::string, std::string> TextsOf(std::string_view section) {
+            std::map<std::string, std::string> texts;
+            std::vector<std::uint8_t> file;
+            if (!FileUtil::ReadWholeFile(Runtime::CookedFolder().parent_path() / L"Localization" / L"INT" / L"TgClient.int", file)) return texts;
+            const auto trimmed = [](std::wstring_view text) {
+                constexpr std::wstring_view Blank = L" \t\r\"\xFEFF";
+                const std::size_t first = text.find_first_not_of(Blank);
+                return first == std::wstring_view::npos ? std::string() : Text::Utf8FromWide(text.substr(first, text.find_last_not_of(Blank) + 1 - first));
+            };
+
+            bool within = false;
+            std::wstring line;
+            for (std::size_t at = 0; at + 1 < file.size(); at += 2) {
+                const auto letter = static_cast<wchar_t>(file[at] | file[at + 1] << 8);
+                if (letter != L'\n') {
+                    line += letter;
+                    continue;
+                }
+                if (const std::size_t equals = line.find(L'='); within && equals != std::wstring::npos) {
+                    const std::wstring_view whole = line;
+                    texts.emplace(Text::Lower(trimmed(whole.substr(0, equals))), trimmed(whole.substr(equals + 1)));
+                } else if (const std::string head = trimmed(line); head.starts_with('[')) {
+                    within = Text::SameName(head, section);
+                }
+                line.clear();
+            }
+            return texts;
+        }
+
         class Reader {
         public:
             Reader(GamePackage::Package& package, const GameFiles::Call& call) : package_(package), call_(call) {}
@@ -112,7 +143,62 @@ namespace MatchLedger::ObjectiveMap {
                 return std::nullopt;
             }
 
+            std::vector<Area> Areas() {
+                std::vector<Area> areas;
+                std::map<std::string, std::string> names;
+                for (std::size_t index = 0; index < package_.exports.size(); ++index) {
+                    if (package_.ClassName(package_.exports[index]) != "tgmapcalloutvolume") continue;
+                    if (names.empty()) names = TextsOf("[MapCallout]");
+                    if (names.empty()) break;
+                    Vector at{}, pivot{};
+                    int brush = -1;
+                    Area area;
+                    Actor(static_cast<int>(index), [&](const Property& property) {
+                        if (property.name == "location") ValueOf(property, at);
+                        if (property.name == "prepivot") ValueOf(property, pivot);
+                        if (property.name == "brushcomponent") brush = ExportOf(property);
+                        if (property.name != "m_smsg") return;
+                        GamePackage::Reader text(property.value);
+                        if (const auto name = names.find(Text::LastName(text.ReadString())); name != names.end()) area.name = name->second;
+                    });
+                    if (area.name.empty()) continue;
+                    for (int axis = 0; axis < 3; ++axis)
+                        at[axis] -= pivot[axis];
+                    Component(brush, [&](const Property& property) {
+                        if (property.name != "brushagggeom") return;
+                        GamePackage::Reader members(property.value);
+                        PackageObjects::ReadProperties(package_, members, [&](const Property& list) {
+                            if (list.name != "convexelems") return;
+                            Area::Hull hull;
+                            PackageObjects::ReadList(
+                                package_, list, [&](const Property& member) { TakeHullPart(member, at, hull); },
+                                [&] {
+                                    if (!hull.sides.empty()) area.hulls.push_back(std::move(hull));
+                                    hull = {};
+                                });
+                        });
+                    });
+                    areas.push_back(std::move(area));
+                }
+                return areas;
+            }
+
         private:
+            static void TakeHullPart(const Property& part, const Vector& at, Area::Hull& hull) {
+                GamePackage::Reader reader(part.value);
+                if (part.name == "elembox") {
+                    for (Vector* corner : {&hull.low, &hull.high})
+                        for (int axis = 0; axis < 3; ++axis)
+                            (*corner)[axis] = reader.Read<float>() + at[axis];
+                } else if (part.name == "faceplanedata") {
+                    const std::size_t count = reader.ReadSize();
+                    for (std::size_t each = 0; each < count && !reader.Failed(); ++each) {
+                        const float reach = reader.Read<float>(), x = reader.Read<float>(), y = reader.Read<float>(), z = reader.Read<float>();
+                        hull.sides.push_back({x, y, z, reach + x * at[0] + y * at[1] + z * at[2]});
+                    }
+                }
+            }
+
             // Export index of an object reference, or -1 for none or one in another package.
             int ExportOf(const Property& property) const {
                 std::int32_t reference = 0;
@@ -286,6 +372,19 @@ namespace MatchLedger::ObjectiveMap {
         return place;
     }
 
+    bool Area::Touches(const std::array<float, 3>& middle, const std::array<float, 3>& half) const {
+        return std::any_of(hulls.begin(), hulls.end(), [&](const Hull& hull) {
+            for (int axis = 0; axis < 3; ++axis)
+                if (middle[axis] - half[axis] > hull.high[axis] || middle[axis] + half[axis] < hull.low[axis]) return false;
+            return std::all_of(hull.sides.begin(), hull.sides.end(), [&](const std::array<float, 4>& side) {
+                float nearest = -side[3];
+                for (int axis = 0; axis < 3; ++axis)
+                    nearest += side[axis] * middle[axis] - std::abs(side[axis]) * half[axis];
+                return nearest <= 0;
+            });
+        });
+    }
+
     Map Read(const std::string& map) {
         Map read;
         if (map.empty() || map.find_first_of("\\/:") != std::string::npos) return read;
@@ -295,6 +394,7 @@ namespace MatchLedger::ObjectiveMap {
         Reader reader(package, call);
         read.points = reader.Points();
         read.playOfTheGame = reader.PlayOfTheGameStage();
+        read.areas = reader.Areas();
         return read;
     }
 

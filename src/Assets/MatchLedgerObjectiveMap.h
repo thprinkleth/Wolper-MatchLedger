@@ -7,7 +7,8 @@
 #include <vector>
 
 // What a map places in the world, read from its persistent package: the routes the payload follows from each capture point,
-// which bot the payload is, from the spawn table of the point's factories, and where the game's play of the game poses its champion.
+// which bot the payload is, from the spawn table of the point's factories, where the game's play of the game poses its champion, and
+// the parts of the map that have a name.
 namespace MatchLedger::ObjectiveMap {
     // A spline chain walked into short straight steps, in engine units.
     struct Route {
@@ -40,9 +41,25 @@ namespace MatchLedger::ObjectiveMap {
         float yaw = 0; // Degrees.
     };
 
+    // A part of the map that the game names over the health of whoever is in it (TgMapCalloutVolume).
+    struct Area {
+        // Convex: within it a place weighted by the first three numbers of each side comes to no more than the fourth.
+        struct Hull {
+            std::array<float, 3> low{}, high{};
+            std::vector<std::array<float, 4>> sides;
+        };
+
+        std::string name;
+        std::vector<Hull> hulls;
+
+        // Whether a box round a place reaches into it, by half its size.
+        [[nodiscard]] bool Touches(const std::array<float, 3>& middle, const std::array<float, 3>& half) const;
+    };
+
     struct Map {
         std::vector<CapturePoint> points;
         std::optional<Stage> playOfTheGame;
+        std::vector<Area> areas;
     };
 
     // Reads the map once, in the background. Null until it is read.

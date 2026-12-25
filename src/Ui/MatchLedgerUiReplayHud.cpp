@@ -1119,6 +1119,7 @@ namespace MatchLedger::Ui::Detail {
             }
             if (hud.combat) CombatBarOver(stage, *hud.combat);
             SpectatorName(stage, player, blueTeam);
+            if (!hud.area.empty()) field(46, 398.6f, 890.65f, 16, HudAlign::Left, std::string(hud.area), IM_COL32(0xcc, 0xcc, 0xcc, 0xff));
             TurnSince(turnFrom, stage, stage.Left(55), 28);
             return true;
         }

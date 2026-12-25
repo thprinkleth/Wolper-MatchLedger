@@ -165,6 +165,8 @@ namespace MatchLedger::Ui::Detail {
         std::optional<CombatBar> combat;
         std::optional<PlayerStateRecord> state;
         Playback::PanelStreak streak;
+        // The part of the map they are in, empty outside of all. ObjectiveMap keeps the maps it has read, and so the text.
+        std::string_view area;
         std::optional<LoadoutRecord> loadout;
         std::optional<int> credits;
         // Alternate fire, ultimate, Q and F.

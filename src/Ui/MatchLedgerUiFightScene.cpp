@@ -2888,6 +2888,26 @@ namespace MatchLedger::Ui::Detail {
             return FightHud::CombatBar{share, 1 - std::exp(-FadeRate * (Shown - share) * Whole)};
         }
 
+        // Of the named parts of the map that a player's pawn reaches into, the one it came into last (RefreshMapCalloutText).
+        std::string_view AreaOf(const ObjectiveMap::Map& map, std::span<const TrackRecord> points, float clock, const Position& at, const ChampionAssets::Model& model) {
+            const auto touches = [half = std::array{model.radius, model.radius, model.halfHeight}](const ObjectiveMap::Area& area, const auto& place) { return area.Touches({static_cast<float>(place.x), static_cast<float>(place.y), static_cast<float>(place.z)}, half); };
+            constexpr float LongestInBoth = 60; // Seconds. In 75 matches nobody stayed in two at once for 30.
+            const auto before = Window(points, clock - LongestInBoth, clock);
+            const ObjectiveMap::Area* newest = nullptr;
+            for (const ObjectiveMap::Area& area : map.areas) {
+                if (!touches(area, at)) continue;
+                bool newer = !newest;
+                for (auto point = before.rbegin(); !newer && point != before.rend(); ++point) {
+                    const bool inNewest = touches(*newest, *point);
+                    if (inNewest && touches(area, *point)) continue;
+                    newer = inNewest;
+                    break;
+                }
+                if (newer) newest = &area;
+            }
+            return newest ? std::string_view(newest->name) : std::string_view();
+        }
+
         // The squares of the ability row and what stands beside it: the other stance's two, or VII's other fire modes.
         void TakeSquares(const PlayerStreams& streams, const FightPose::Doings& doings, const Player& watched, const ChampionAssets::Model* model, float clock, float acting, FightHud& hud) {
             constexpr std::size_t AltFire = 0, Q = 1; // As ChampionMoves::AbilityChains.
@@ -2952,13 +2972,18 @@ namespace MatchLedger::Ui::Detail {
                 hud.abilities[index] = Playback::AbilityShownAt(streams->abilities[static_cast<std::size_t>(AbilityIndex(Slots[index]))].View(), acting, acting - clock);
             hud.reload = ReloadShownAt(doings, acting, hud.magazine);
             // The rounds are away while the player rides.
-            if (const auto track = tracks.find(picture.watching); track != tracks.end() && FightPose::MountedSince(track->second, picture.clock)) hud.reload.rounds = 0;
+            const auto track = tracks.find(picture.watching);
+            if (track != tracks.end() && FightPose::MountedSince(track->second, picture.clock)) hud.reload.rounds = 0;
             if (const Player* watched = PlayerById(s, picture.watching)) {
                 const auto model = ChampionAssets::Read(LookOf(*watched)).model;
                 TakeSquares(*streams, doings, *watched, model.get(), clock, acting, hud);
                 hud.castBars = CastBarsAt(s, *streams, slot, hud, watched->profile, acting);
                 // Sha Lin's, Atlas's and Imani's weapons charge while held (as ChampionMoves::TreePlays::chargeSeconds says).
                 if (model) {
+                    const auto map = ObjectiveMap::Get(s.map);
+                    const auto body = track != tracks.end() ? BodyAt(track->second, clock) : std::nullopt;
+                    if (map && body) hud.area = AreaOf(*map, streams->tracks.View(), clock, body->at, *model);
+
                     constexpr std::uint8_t WeaponEquip = 1;
                     const auto& tree = model->moves.tree;
                     auto charge = FightPose::ChargingAt(doings, WeaponEquip, tree.chargeSeconds, acting);
@@ -3071,6 +3096,7 @@ namespace MatchLedger::Ui::Detail {
         HudArt::RequestDeathCards(deathCards);
         HudArt::RequestMovieArt(MovieArt::Art::SkillStates);
         HudFonts::Request();
+        ObjectiveMap::Request(s.map);
     }
 
     namespace {
