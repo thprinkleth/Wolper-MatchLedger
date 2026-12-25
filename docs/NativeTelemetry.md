@@ -506,7 +506,7 @@ Each player's pawn fields are read on a 0.1 s grid and their player info on a 0.
 | | Shield, maximum | `r_CurrentPropValues[TGPIDX_SHIELD, TGPIDX_SHIELD_MAX]` `+0x8AC`, `+0x8B0`. Includes the game's self-shields | |
 | | Armour | `r_CurrentPropValues[TGPIDX_SOUL_ARMOR]` `+0xA5C` | |
 | | Armour maximum | `pri->r_nMaxArmor` `+0x4BC`, which script fills from `GetMaxArmor` | |
-| state | Ammo, maximum | `r_nInHandCurrentAmmo` `+0x31A4`, `r_nInHandMaxAmmo` `+0x31A8`. They don't replicate back to their owner, so the local player's ammo is `r_PlayerDeviceAmmo[1]` `+0xE38` and its maximum stays whatever the pawn holds | 16000 records, 28 bytes each |
+| state | Ammo, maximum | `r_PlayerDeviceAmmo[1]` `+0xE38`, which every weapon keeps for everyone (before 2026-12-25 only for the local player, and the pawn's `r_nInHandCurrentAmmo` for others, which a spray leaves out), and `r_nInHandMaxAmmo` `+0x31A8`, which doesn't replicate back to its owner | 16000 records, 28 bytes each |
 | | Ult charge, needed | `r_nUltimateCharge` `+0x10D0`, `r_nRequiredUltimateCharge` `+0x10D4` | |
 | | Ult ready | flag `r_bUltimateIsReady`, and `r_fUltReadyInSecs` `+0x10CC` as a moment | |
 | | Stealth, stun, mount | `r_eIsStealthed` `+0x643`, `r_eCurrentStunType` `+0x64B`, `r_eMountState` `+0x652` | |
@@ -579,11 +579,15 @@ A class is recognised by the name of the first instance's class chain, read unde
 | own camera (kind 39) | The recording player's own camera: place in quarter units, turn beside the recorded aim, field of view in 256ths of a degree, whose pawn it goes with, whether from outside, pictures drawn in the last second (see "The player's own camera") | `TgPlayerCamera.CameraCache` `+0x468`, `ViewTarget.Target` `+0x4B8`, that pawn's `m_bBehindView` | Up to 500 times a second, written where the camera leaves the straight way between two records | 216000 |
 | own actions (kind 40) | What the recording player's own game did at once: a press or refire, a fire loop's start, a stop, a reload with its length, each with equip slot and fire mode (see "The player's own presses") | The devices in slots 1 to 4, 16 and 23: `m_CachedFireRequestId` `+0x3E0`, `m_nFireLoopInstanceId` `+0x4A4`, `m_nPendingReloadAmmoTransactionID` `+0x4F4`, `m_fEndFiringTimeStamp` `+0x9C8`, `m_fTotalReloadTime` `+0x454` | With the own camera, on change | 36000 |
 | idle moves (kind 41) | Which break of their idle each player's animation is in, counted as the children of the node that picks it, or 255 for none; the recording player's hands too | In the tree of the body's mesh, and of the hands' for the recording player, the `TgAnimNodeFidget` in use and the `TgAnimNodeRandom` under it: `ActiveChildIndex` `+0x128`. The nodes are looked for once a tree | Every poll, on change | 2000 a player |
-| charges (kind 42) | The uses the ultimate, Q, F and the alternate fire have left, 0 for one that holds a single one. Before 2026-12-24 only each start says it (the abilities' `charges`), and the replay works out when one came back | `TgRepInfo_Player.r_PlayerDeviceAmmo` `+0xE34`, by equip slot, which the server sends everyone | Every poll, on change | 8000 a player |
+| charges (kind 42) | The uses the ultimate, Q, F and the alternate fire have left, 0 for one that holds a single one. Before 2026-12-24 only each start says it (the abilities' `charges`), and the replay works out when one came back | `TgRepInfo_Player.r_PlayerDeviceAmmo` `+0xE34`, by equip slot, which the server sends everyone. Since 2026-12-25 also the rounds of slot 18, the second weapon of Strix, Imani and Koga | Every poll, on change | 12000 a player |
+| mana (kind 43) | What Imani, Saati, Fernando and Khan spend, and the most they hold; nobody else's ever changes. Older recordings have none, and the replay works Fernando's and Khan's out from what they hit and used | `r_CurrentPropValues` `+0x810` entries 22 and 21, which the server sends everyone | With the pawn's 0.1 s read, on change | 36000 a player |
+| fire spots (kind 44) | Each place the fire of Tyra's bomb burns at: the fire's deployable, place, radius, turn, index and heat, as it lights and each time it burns hotter | `TgDeploy_EffectSpots.r_EffectSpots[100]` `+0x474`, 44 bytes each | Every poll while one of at most four fires burns; looked for once per new deployable | 24000 |
 
 Limits are guesses from the design's estimated rates, for an hour. Over one, later records drop, and a list that doesn't fit drops whole.
 
-The state stream also holds the pawn's conditions, since 2026-12-24: dazed, marked, bleeding, on fire, rooted, knocked back (by others or by themselves), poisoned, slowed, frozen, immune to crowd control, crippled, silenced, disarmed, blinded, and `r_eDeathReason`. Their highest bit is set in every recording that has them.
+The state stream also holds the pawn's conditions, since 2026-12-24: dazed, marked, bleeding, on fire, rooted, knocked back (by others or by themselves), poisoned, slowed, frozen, immune to crowd control, crippled, silenced, disarmed, blinded, and `r_eDeathReason`. Their highest bit is set in every recording that has them. Since 2026-12-25 also whether they stand in smoke of their own side (`TgPawn.r_ObscuringDeployables` `+0x22B8`).
+
+The recording player's loadout name is in the stats (`loadoutName`). The game replicates nobody's, so it is read off the HUD's card row (`UIHudCards.m_mcLoadout`, with `GetText`) once per loadout, while they are alive.
 
 A mod can put a body of its own into a player's info for as long as it shows a killcam. Such a stand-in was never replicated, so its `RemoteRole` is `ROLE_None`; the recording passes it over and goes on with the player's real body.
 
@@ -654,12 +658,14 @@ Emotes are picked before a match, so a player writes one record in a match, and 
 | --- | --- | --- |
 | `TgPawn_Owl` Strix | Juice: `r_fRemoteOwlStealthJuice` `+0x3368`, for the local player `m_fOwlStealthJuice` `+0x3360` | |
 | `TgPawn_Koga` | Stamina: `r_fRemoteStamina` `+0x3374`, for the local player `m_fStamina` `+0x3360` | |
-| `TgPawn_Imani` | `r_fDragonTimePercentRemaining` `+0x3404` | |
+| `TgPawn_Imani`, and her dragon `TgPawn_ImaniAvatar` by its `r_CachedImani` `+0x3354` | `r_fDragonTimePercentRemaining` `+0x3404` while `r_eSummoningState` `+0x3360` is active, 1 in the second while her next shot is free (`r_bInClearcast`) | |
 | `TgPawn_Corrupter` Vora | `r_nCorruptionStacks` `+0x337C` | |
 | `TgPawn_Caspian` | `r_nCurrentInhandStacks` `+0x3394` | |
 | `TgPawn_Azaan` | `r_fIreBuff` `+0x3354` | |
 | `TgPawn_Furia` | `r_fHolyWrathBuff` `+0x3360` | |
 | `TgPawn_Raum` | `r_nCurrentShardStacks` `+0x3638`, spin-up `r_fSpinUpPct` `+0x3558` | |
+| `TgPawn_Vanguard` Khan | 1 while his shield is shot down (`r_bShieldWasDestroyed`) | |
+| `TgPawn_Tiberius` | His ultimate's throws left `r_nRemainingUltCharges` `+0x33B4` out of `r_nMaxUltCharges` `+0x33B8`, and the share of its time left: `r_fRemoteUltDurationPercent` `+0x33B0`, for the local player the ultimate's `FirePostHitDelay` timer | |
 | `TgPawn_Omen` | | `r_nMarkedPawnIds[5]` `+0x3354` |
 | `TgPawn_Vampire` Lillith | | `r_nMarkedPawnIds[2]` `+0x3374` |
 | `TgPawn_Lex` | | `r_TargetsPlayerInfo[5]` `+0x3388`, `r_TargetStates[5]` `+0x33B0` |

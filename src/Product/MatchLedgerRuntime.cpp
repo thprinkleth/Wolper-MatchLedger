@@ -274,6 +274,7 @@ namespace MatchLedger::Runtime {
         bool inTick = false;
         bool needSession = true;
 
+        int namedLoadout = 0;
         std::uintptr_t jumpPawn = 0;
         bool airborne = false;
         double groundZ = 0.0;
@@ -839,9 +840,31 @@ namespace MatchLedger::Runtime {
             playerIdentities = {};
             pawnPlayers.Clear();
             jumpPawn = 0;
+            namedLoadout = 0;
             extraReads.Reset();
             soundFiler.Reset();
             SoundCapture::Take();
+        }
+
+        // The game replicates nobody's loadout name, but its HUD shows the own one.
+        void NameLoadout(const UUIGameMoviePlayer* movie, const RosterPass& roster) {
+            static GameReads::ClassName cardScene{"UIHudCards"};
+            int loadout = 0;
+            auto* label = GameReads::ReadLoadoutLabel(movie, cardScene, loadout);
+            if (loadout == namedLoadout || !Registered(label)) return;
+
+            static UFunction* getText = nullptr;
+            if (!getText) getText = FindObjectFunction(label, "GetText");
+            // The game's allocator made the text, so it can't be freed here.
+            UGFxObject_GetText_Params params{};
+            if (!getText || !GameReads::ReadLabel(label, getText, params)) return;
+
+            const auto name = ReadPlayerName(params.ReturnValue);
+            if (name.empty()) return;
+            namedLoadout = loadout;
+            for (std::size_t i = 0; i < roster.count; ++i) {
+                if (roster.rosterPlayers[i]->local) roster.rosterPlayers[i]->loadoutName = name;
+            }
         }
 
         // The body a player still has while a stand-in is in its place in their info, as the poll before found it.
@@ -977,7 +1000,7 @@ namespace MatchLedger::Runtime {
                     InfoReading info;
                     if (GameReads::ReadInfo(pri, info)) model.SetInfoReading(player->id, info);
                 }
-                std::array<std::uint8_t, ChargeSlots> charges{};
+                ChargesRecord charges{};
                 if (model.KeepsStreams() && GameReads::ReadCharges(pri, charges)) model.SetCharges(player->id, charges);
             }
             return true;
@@ -1396,6 +1419,8 @@ namespace MatchLedger::Runtime {
                 auto* const hud = GameContext::isInGame.load(std::memory_order_acquire) ? static_cast<ATgClientHUD*>(GameContext::LocalHud) : nullptr;
                 const float setupLeft = hud && hud->m_pMovie ? GameReads::ReadRoundSetupTimer(hud->m_pMovie, scoreScene) : 0.0f;
                 model.SetRoundState(tg->r_bRoundEnding, tg->r_bSpawnGatesOpen || tg->r_bAttackersSpawnGatesOpen || tg->r_bDefendersSpawnGatesOpen, tg->r_bSpawnGatesOpenedAtLeastOnce, setupLeft);
+                // While they are dead the row may be of the player they watch.
+                if (namesDue && hud && hud->m_pMovie && watchedController && roster.localPawn->Health > 0) NameLoadout(hud->m_pMovie, roster);
             }
 
             roster.pollRoster.entries = std::span<const GameReads::RosterEntry>(roster.rosterEntries.data(), roster.count);

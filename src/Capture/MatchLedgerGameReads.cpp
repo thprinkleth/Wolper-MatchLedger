@@ -18,6 +18,7 @@ namespace MatchLedger::GameReads {
         ClassName capturePointClass{"TgChaosCapturePoint"};
         ClassName controllerClass{"TgPlayerController"};
         ClassName bombBagClass{"TgDeploy_BombQueenBombBag"};
+        ClassName effectSpotsClass{"TgDeploy_EffectSpots"};
 
         // Io's Luna is a character pawn of its own (TgPawn_DruidGuardian), not a TgPawn_Pet.
         ClassName petClass{"TgPawn_Pet"};
@@ -30,15 +31,18 @@ namespace MatchLedger::GameReads {
             ChampionReads reads;
         };
 
-        std::array<ChampionClass, 12> championClasses = {{
+        std::array<ChampionClass, 15> championClasses = {{
             {{"TgPawn_Owl"}, {MeterKind::Strix}},
             {{"TgPawn_Koga"}, {MeterKind::Koga}},
             {{"TgPawn_Imani"}, {MeterKind::Imani}},
+            {{"TgPawn_ImaniAvatar"}, {MeterKind::Imani, ChampionMarks::None, true}},
             {{"TgPawn_Corrupter"}, {MeterKind::Vora}},
             {{"TgPawn_Caspian"}, {MeterKind::Caspian}},
             {{"TgPawn_Azaan"}, {MeterKind::Azaan}},
             {{"TgPawn_Furia"}, {MeterKind::Furia}},
             {{"TgPawn_Raum"}, {MeterKind::Raum}},
+            {{"TgPawn_Vanguard"}, {MeterKind::Khan}},
+            {{"TgPawn_Tiberius"}, {MeterKind::Tiberius}},
             {{"TgPawn_Omen"}, {MeterKind::None, ChampionMarks::Omen}},
             {{"TgPawn_Vampire"}, {MeterKind::None, ChampionMarks::Lillith}},
             {{"TgPawn_Lex"}, {MeterKind::None, ChampionMarks::Lex}},
@@ -66,10 +70,12 @@ namespace MatchLedger::GameReads {
         static_assert(offsetof(ATgPawn, r_CurrentPropValues) == 0x810 && offsetof(ATgPawn, r_fCachedMaxHealth) == 0x11A0);
         static_assert(static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_SHIELD) == 39 && static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_SHIELD_MAX) == 40 && static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_SOUL_ARMOR) == 147);
         static_assert(std::extent_v<decltype(ATgPawn::r_CurrentPropValues)> == 153);
+        static_assert(static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_MANA_MAX) == 21 && static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_MANA) == 22);
+        static_assert(offsetof(ATgPawn, r_ObscuringDeployables) == 0x22B8 && offsetof(ATgDeployable, r_DRI) == 0x440);
         static_assert(offsetof(ATgPawn, r_eGrabState) == 0x5F6 && offsetof(ATgPawn, r_eChargeState) == 0x5F8 && offsetof(ATgPawn, r_eIsStealthed) == 0x643 && offsetof(ATgPawn, r_eCurrentStunType) == 0x64B && offsetof(ATgPawn, r_eMountState) == 0x652);
         static_assert(static_cast<int>(EGrabState::GRAB_None) == 0 && static_cast<int>(EChargeState::CHARGE_None) == 0);
         static_assert(offsetof(ATgPawn, r_nFlashEvent) == 0x19A4 && offsetof(ATgPawn, r_vFlashRefireTime) == 0x1D24 && offsetof(ATgPawn, r_pFlashTarget) == 0x1DA4 && offsetof(ATgPawn, r_nFlashFireInfo) == 0x1FA4 && offsetof(ATgPawn, r_fFireMultiMaxRange) == 0x2024);
-        static_assert(offsetof(ATgPawn_Character, r_nCriticalHit) == 0x309C && offsetof(ATgPawn_Character, r_nInHandCurrentAmmo) == 0x31A4 && offsetof(ATgPawn_Character, r_nInHandMaxAmmo) == 0x31A8);
+        static_assert(offsetof(ATgPawn_Character, r_nCriticalHit) == 0x309C && offsetof(ATgPawn_Character, r_nInHandMaxAmmo) == 0x31A8);
         static_assert(offsetof(ATgPawn_Character, r_nEquippedEmotes) == 0x31B8 && std::extent_v<decltype(ATgPawn_Character::r_nEquippedEmotes)> == EmoteSlots && sizeof(ATgPawn_Character::r_nEquippedEmotes) == sizeof(PawnReading::emotes));
         static_assert(offsetof(ATgRepInfo_Player, r_nMaxArmor) == 0x4BC && offsetof(ATgRepInfo_Player, r_fReviveSecs) == 0x4EC && offsetof(ATgRepInfo_Player, r_nSurrenderVote) == 0x4F8 && offsetof(ATgRepInfo_Player, r_bVisibleOnMap) == 0x4F9 && offsetof(ATgRepInfo_Player, r_nVisibilityMask) == 0x4FC);
         static_assert(offsetof(ATgRepInfo_Player, r_PlayerDeviceAmmo) == 0xE34 && offsetof(ATgRepInfo_Player, r_nKillstreak) == 0x102C && offsetof(ATgRepInfo_Player, r_fUltReadyInSecs) == 0x10CC && offsetof(ATgRepInfo_Player, r_nUltimateCharge) == 0x10D0 && offsetof(ATgRepInfo_Player, r_nRequiredUltimateCharge) == 0x10D4);
@@ -85,8 +91,11 @@ namespace MatchLedger::GameReads {
         static_assert(offsetof(ATgPawn_Character, r_fZoomAmt) == 0x3098);
         static_assert(static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_STEALTH_SOFT_REVEAL_DISTANCE) == 6 && static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_VISIBLE_THROUGH_STEALTH) == 29 && static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_SEE_THROUGH_STEALTH) == 32);
         static_assert(offsetof(ATgRepInfo_Player, r_MarkedTargets) == 0xFC0 && std::extent_v<decltype(ATgRepInfo_Player::r_MarkedTargets)> == 5 && sizeof(FMarkedTargetInfo) == 8);
-        static_assert(offsetof(ATgPawn_Owl, r_fRemoteOwlStealthJuice) == 0x3368 && offsetof(ATgPawn_Owl, m_fOwlStealthJuice) == 0x3360 && offsetof(ATgPawn_Koga, r_fRemoteStamina) == 0x3374 && offsetof(ATgPawn_Koga, m_fStamina) == 0x3360 && offsetof(ATgPawn_Imani, r_fDragonTimePercentRemaining) == 0x3404 && offsetof(ATgPawn_Corrupter, r_nCorruptionStacks) == 0x337C);
+        static_assert(offsetof(ATgPawn_Owl, r_fRemoteOwlStealthJuice) == 0x3368 && offsetof(ATgPawn_Owl, m_fOwlStealthJuice) == 0x3360 && offsetof(ATgPawn_Koga, r_fRemoteStamina) == 0x3374 && offsetof(ATgPawn_Koga, m_fStamina) == 0x3360 && offsetof(ATgPawn_Corrupter, r_nCorruptionStacks) == 0x337C);
+        static_assert(offsetof(ATgPawn_Imani, r_eSummoningState) == 0x3360 && offsetof(ATgPawn_Imani, r_fDragonTimePercentRemaining) == 0x3404 && offsetof(ATgPawn_ImaniAvatar, r_CachedImani) == 0x3354);
         static_assert(offsetof(ATgPawn_Caspian, r_nCurrentInhandStacks) == 0x3394 && offsetof(ATgPawn_Azaan, r_fIreBuff) == 0x3354 && offsetof(ATgPawn_Furia, r_fHolyWrathBuff) == 0x3360 && offsetof(ATgPawn_Raum, r_nCurrentShardStacks) == 0x3638 && offsetof(ATgPawn_Raum, r_fSpinUpPct) == 0x3558);
+        static_assert(offsetof(ATgPawn_Tiberius, m_CachedUlt) == 0x3364 && offsetof(ATgPawn_Tiberius, r_fRemoteUltDurationPercent) == 0x33B0 && offsetof(ATgPawn_Tiberius, r_nRemainingUltCharges) == 0x33B4 && offsetof(ATgPawn_Tiberius, r_nMaxUltCharges) == 0x33B8);
+        static_assert(offsetof(AActor, Timers) == 0xD4 && sizeof(FTimerData) == 0x20 && offsetof(FTimerData, FuncName) == 4 && offsetof(FTimerData, Rate) == 0xC && offsetof(FTimerData, Count) == 0x10);
         static_assert(offsetof(ATgPawn_Omen, r_nMarkedPawnIds) == 0x3354 && std::extent_v<decltype(ATgPawn_Omen::r_nMarkedPawnIds)> == 5 && offsetof(ATgPawn_Vampire, r_nMarkedPawnIds) == 0x3374 && std::extent_v<decltype(ATgPawn_Vampire::r_nMarkedPawnIds)> == 2);
         static_assert(offsetof(ATgPawn_Lex, r_TargetsPlayerInfo) == 0x3388 && offsetof(ATgPawn_Lex, r_TargetStates) == 0x33B0 && std::extent_v<decltype(ATgPawn_Lex::r_TargetStates)> == 5 && std::extent_v<decltype(ATgPawn_Lex::r_TargetsPlayerInfo)> == 5);
         static_assert(offsetof(ATgPawn_Oracle, r_SoulStackTargetPawnId) == 0x33AC && offsetof(ATgPawn_Oracle, r_SoulStackTargetCount) == 0x33D4 && std::extent_v<decltype(ATgPawn_Oracle::r_SoulStackTargetPawnId)> == 10 && std::extent_v<decltype(ATgPawn_Oracle::r_SoulStackTargetCount)> == 10);
@@ -117,6 +126,7 @@ namespace MatchLedger::GameReads {
         static_assert(offsetof(UPrimitiveComponent, LocalToWorld) == 0xD0 && offsetof(AActor, CreationTime) == 0x12C && offsetof(AActor, Rotation) == 0x8C);
         static_assert(offsetof(ATgDeployable, c_Mesh) == 0x30C && offsetof(ATgDeployable, r_fTimeToDeploySecs) == 0x37C);
         static_assert(offsetof(ATgDeploy_BombQueenBombBag, m_vDeployLocations) == 0x48C && offsetof(ATgDeploy_BombQueenBombBag, m_vSpawnFocusOffset) == 0x4A0 && offsetof(ATgDeploy_BombQueenBombBag, m_fBombInitVelocity) == 0x4C0);
+        static_assert(offsetof(ATgDeploy_EffectSpots, r_EffectSpots) == 0x474 && sizeof(FEffectSpotInfo) == 0x2C && offsetof(FEffectSpotInfo, vLocation) == 4 && offsetof(FEffectSpotInfo, fRadius) == 0x1C && offsetof(FEffectSpotInfo, nIntensityLevel) == 0x28);
         static_assert(offsetof(AActor, WorldInfo) == 0x120 && offsetof(AWorldInfo, PawnList) == 0x5B4 && offsetof(APawn, NextPawn) == 0x2AC && offsetof(APawn, Mesh) == 0x48C && offsetof(APawn, HealthMax) == 0x3C8);
         static_assert(offsetof(ATgPawn, r_Owner) == 0x257C && offsetof(ATgPawn, r_nProfileId) == 0x2820 && offsetof(ATgPawn, r_nSkinId) == 0x2828 && offsetof(ATgPawn, r_CloneParentPRI) == 0x29C0 && offsetof(ATgPawn, r_nPawnId) == 0x7D8);
         static_assert(offsetof(ATgPlayerController, r_nFlashProjectile) == 0xAF8 && offsetof(ATgPlayerController, r_FlashProjectileEx) == 0xB78 && offsetof(ATgPlayerController, r_nFirstValidProjIdx) == 0x1378 && offsetof(ATgPlayerController, r_nFlashSimProjIdx) == 0x137C);
@@ -181,6 +191,25 @@ namespace MatchLedger::GameReads {
             const void* championInfos[5]{};
         };
 
+        // TgPawn_Tiberius.GetRemainingUltPercent, which goes by a timer of the ultimate where the game has the device itself.
+        float UltimateLeft(const ATgPawn_Tiberius* pawn, bool local) noexcept {
+            constexpr int MostTimers = 64;
+            __try {
+                if (!local) return pawn->r_fRemoteUltDurationPercent;
+                if (!pawn->m_CachedUlt) return 0;
+                ArrayView<FTimerData> timers{};
+                std::memcpy(&timers, &pawn->m_CachedUlt->Timers, sizeof(timers));
+                for (int i = 0; i < timers.count && i < MostTimers; ++i) {
+                    const FTimerData& timer = timers.data[i];
+                    char name[32];
+                    if (timer.Rate > 0 && ReadName(timer.FuncName.Index, name, sizeof(name)) && !std::strcmp(name, "FirePostHitDelay")) return std::clamp(1 - timer.Count / timer.Rate, 0.0f, 1.0f);
+                }
+                return 0;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return 0;
+            }
+        }
+
         bool ReadStatus(const ATgPawn_Character* pawn, const ATgRepInfo_Player* info, ChampionReads champion, bool local, RawStatus& raw) noexcept {
             __try {
                 raw.meters.zoom = pawn->r_fZoomAmt;
@@ -208,9 +237,13 @@ namespace MatchLedger::GameReads {
                     case MeterKind::Koga:
                         raw.meters.meter = local ? static_cast<const ATgPawn_Koga*>(pawn)->m_fStamina : static_cast<const ATgPawn_Koga*>(pawn)->r_fRemoteStamina;
                         break;
-                    case MeterKind::Imani:
-                        raw.meters.meter = static_cast<const ATgPawn_Imani*>(pawn)->r_fDragonTimePercentRemaining;
+                    case MeterKind::Imani: {
+                        const auto* imani = champion.avatar ? static_cast<const ATgPawn_ImaniAvatar*>(pawn)->r_CachedImani : static_cast<const ATgPawn_Imani*>(pawn);
+                        if (!imani) break;
+                        if (imani->r_eSummoningState == ESummonState::ESS_Active) raw.meters.meter = imani->r_fDragonTimePercentRemaining;
+                        raw.meters.meter2 = imani->r_bInClearcast ? 1.0f : 0.0f;
                         break;
+                    }
                     case MeterKind::Vora:
                         raw.meters.meter = static_cast<float>(static_cast<const ATgPawn_Corrupter*>(pawn)->r_nCorruptionStacks);
                         break;
@@ -227,6 +260,17 @@ namespace MatchLedger::GameReads {
                         raw.meters.meter = static_cast<float>(static_cast<const ATgPawn_Raum*>(pawn)->r_nCurrentShardStacks);
                         raw.meters.meter2 = static_cast<const ATgPawn_Raum*>(pawn)->r_fSpinUpPct;
                         break;
+                    case MeterKind::Khan:
+                        raw.meters.meter = static_cast<const ATgPawn_Vanguard*>(pawn)->r_bShieldWasDestroyed ? 1.0f : 0.0f;
+                        break;
+                    case MeterKind::Tiberius: {
+                        const auto* tiberius = static_cast<const ATgPawn_Tiberius*>(pawn);
+                        raw.meters.meter = static_cast<float>(tiberius->r_nRemainingUltCharges);
+                        raw.meters.most = static_cast<std::uint8_t>(std::clamp(tiberius->r_nMaxUltCharges, 0, 255));
+                        // It keeps its last value once the ultimate is over.
+                        if (tiberius->r_nRemainingUltCharges > 0) raw.meters.meter2 = UltimateLeft(tiberius, local);
+                        break;
+                    }
                     default:
                         break;
                 }
@@ -512,6 +556,32 @@ namespace MatchLedger::GameReads {
             }
         }
 
+        // Hands over the spots that burn hotter than heats says and keeps that there, one over the game's level as 0 is out.
+        template<class Heats, class Add>
+        bool ReadFireSpots(const ATgDeploy_EffectSpots* fire, int objectIndex, Heats& heats, Add&& add) noexcept {
+            static_assert(std::tuple_size_v<Heats> == std::extent_v<decltype(ATgDeploy_EffectSpots::r_EffectSpots)>);
+            __try {
+                if (fire->ObjectInternalInteger != objectIndex || fire->bDeleteMe || fire->m_bInDestroyedState) return false;
+                for (std::size_t i = 0; i < heats.size(); ++i) {
+                    const FEffectSpotInfo& spot = fire->r_EffectSpots[i];
+                    const auto heat = static_cast<std::uint8_t>(spot.bIsActive ? std::clamp(spot.nIntensityLevel, 0, 254) + 1 : 0);
+                    if (heat == heats[i]) continue;
+                    heats[i] = heat;
+                    if (heat) add({0, 0, spot.vLocation.X, spot.vLocation.Y, spot.vLocation.Z, spot.fRadius, SignedRotationDegrees(spot.rRotation.Yaw), SignedRotationDegrees(spot.rRotation.Pitch), SignedRotationDegrees(spot.rRotation.Roll), static_cast<std::uint8_t>(i), static_cast<std::uint8_t>(heat - 1)});
+                }
+                return true;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return false;
+            }
+        }
+
+        // TgPawn.UpdateObscuringDeployableState: only smoke of their own side, not a neutral one.
+        bool InFriendlySmoke(const ATgPawn* pawn) {
+            if (pawn->m_bDisableVolumeStealth) return false;
+            const auto* info = static_cast<const ATgRepInfo_Player*>(pawn->PlayerReplicationInfo);
+            return info && info->r_TaskForce && std::ranges::any_of(pawn->r_ObscuringDeployables, [info](const ATgDeployable* smoke) { return smoke && !smoke->m_bInDestroyedState && !smoke->m_bIsNeutralObscuringDeployable && smoke->r_DRI && smoke->r_DRI->r_TaskforceInfo == info->r_TaskForce; });
+        }
+
         int ReadPawnList(const ATgRepInfo_Game* game, const APawn** pawns, int room) noexcept {
             int count = 0;
             __try {
@@ -606,29 +676,54 @@ namespace MatchLedger::GameReads {
             }
         }
 
-    } // namespace
-
-    float ReadRoundSetupTimer(const UUIGameMoviePlayer* movie, ClassName& scoreScene) noexcept {
-        constexpr int MostScenes = 512;
-        constexpr float LongestSetup = 600.0f;
-
-        __try {
+        const UObject* FindScene(const UUIGameMoviePlayer* movie, ClassName& wanted) {
+            constexpr int MostScenes = 512;
             const auto& scenes = movie->m_Scenes;
             const int entries = scenes.GetMaxIndex();
             const auto* elements = scenes.GetElements();
             const std::uint32_t* allocated = scenes.GetAllocationData();
-            if (entries < 0 || entries > MostScenes || !elements || !allocated) return 0.0f;
+            if (entries < 0 || entries > MostScenes || !elements || !allocated) return nullptr;
 
             for (int entry = 0; entry < entries; ++entry) {
                 if (!(allocated[entry >> 5] & (1u << (entry & 31)))) continue;
                 const UObject* scene = elements[entry].Pair.Value;
-                if (!scene || !OfClass(scene, scoreScene)) continue;
-                const float left = static_cast<const UUIHudScore*>(scene)->m_fSetupTimer;
-                return std::isfinite(left) && left > 0 && left <= LongestSetup ? left : 0.0f;
+                if (scene && OfClass(scene, wanted)) return scene;
             }
-            return 0.0f;
+            return nullptr;
+        }
+
+    } // namespace
+
+    float ReadRoundSetupTimer(const UUIGameMoviePlayer* movie, ClassName& scoreScene) noexcept {
+        constexpr float LongestSetup = 600.0f;
+
+        __try {
+            const auto* scene = static_cast<const UUIHudScore*>(FindScene(movie, scoreScene));
+            const float left = scene ? scene->m_fSetupTimer : 0.0f;
+            return std::isfinite(left) && left > 0 && left <= LongestSetup ? left : 0.0f;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return 0.0f;
+        }
+    }
+
+    UGFxObject* ReadLoadoutLabel(const UUIGameMoviePlayer* movie, ClassName& cardScene, int& loadout) noexcept {
+        static_assert(offsetof(UUIHudCards, m_nLoadout) == 0x1F0 && offsetof(UUIHudCards, m_mcLoadout) == 0x20C);
+        __try {
+            const auto* scene = static_cast<const UUIHudCards*>(FindScene(movie, cardScene));
+            if (!scene) return nullptr;
+            loadout = scene->m_nLoadout;
+            return scene->m_mcLoadout;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return nullptr;
+        }
+    }
+
+    bool ReadLabel(UGFxObject* label, UFunction* getText, UGFxObject_GetText_Params& params) noexcept {
+        __try {
+            label->ProcessEvent(getText, &params);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
         }
     }
 
@@ -640,7 +735,8 @@ namespace MatchLedger::GameReads {
             reading.shield = properties[static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_SHIELD)];
             reading.maxShield = properties[static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_SHIELD_MAX)];
             reading.armor = properties[static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_SOUL_ARMOR)];
-            reading.ammo = pawn->r_nInHandCurrentAmmo;
+            reading.mana = properties[static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_MANA)];
+            reading.maxMana = properties[static_cast<int>(ETG_PAWN_PROPERTIES::TGPIDX_MANA_MAX)];
             reading.maxAmmo = pawn->r_nInHandMaxAmmo;
             reading.stealth = static_cast<std::uint8_t>(pawn->r_eIsStealthed.GetValue());
             reading.stun = static_cast<std::uint8_t>(pawn->r_eCurrentStunType.GetValue());
@@ -677,6 +773,7 @@ namespace MatchLedger::GameReads {
             if (pawn->r_bSilenced) conditions |= ConditionSilenced;
             if (pawn->r_bDisarmed) conditions |= ConditionDisarmed;
             if (pawn->r_bIsFlashBang) conditions |= ConditionBlinded;
+            if (InFriendlySmoke(pawn)) conditions |= ConditionInSmoke;
             reading.conditions = conditions;
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -709,10 +806,12 @@ namespace MatchLedger::GameReads {
         }
     }
 
-    bool ReadCharges(const ATgRepInfo_Player* info, std::array<std::uint8_t, ChargeSlots>& left) noexcept {
+    bool ReadCharges(const ATgRepInfo_Player* info, ChargesRecord& charges) noexcept {
+        static_assert(static_cast<int>(ETG_EQUIP_POINT::EQP_SUPPORT02) == 18);
         __try {
             for (std::size_t index = 0; index < ChargeSlots; ++index)
-                left[index] = static_cast<std::uint8_t>(std::clamp(info->r_PlayerDeviceAmmo[AbilityEquipSlots[index]], 0, 255));
+                charges.left[index] = static_cast<std::uint8_t>(std::clamp(info->r_PlayerDeviceAmmo[AbilityEquipSlots[index]], 0, 255));
+            charges.otherRounds = static_cast<std::uint16_t>(std::clamp(info->r_PlayerDeviceAmmo[static_cast<int>(ETG_EQUIP_POINT::EQP_SUPPORT02)], 0, 65535));
             return true;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             return false;
@@ -892,6 +991,7 @@ namespace MatchLedger::GameReads {
         deployableCount_ = 0;
         pawnCount_ = 0;
         summonCount_ = 0;
+        fires_ = {};
         capturePoints_ = {};
         controller_ = {};
         lastProjectile_ = NoProjectileYet;
@@ -909,6 +1009,9 @@ namespace MatchLedger::GameReads {
 
         const Poll poll{model, roster, pawnPlayers};
         if (model.KeepsStreams()) RecordProjectiles(poll, controller);
+        for (auto& fire : fires_) {
+            if (fire.actor.object) RecordFire(poll, fire, static_cast<float>(model.View().seconds));
+        }
 
         for (const auto& entry : roster.entries) {
             if (!entry.pawn) continue;
@@ -1113,7 +1216,15 @@ namespace MatchLedger::GameReads {
             raw.record.team = TeamOfObject(poll.roster, raw.team);
 
             if (const auto* bag = static_cast<const ATgDeploy_BombQueenBombBag*>(cursor.actor.object); bag && cursor.bombs != DeployableCursor::Bombs::None) {
-                if (cursor.bombs == DeployableCursor::Bombs::Unchecked) cursor.bombs = OfClass(bag, bombBagClass) ? DeployableCursor::Bombs::Waiting : DeployableCursor::Bombs::None;
+                if (cursor.bombs == DeployableCursor::Bombs::Unchecked) {
+                    cursor.bombs = OfClass(bag, bombBagClass) ? DeployableCursor::Bombs::Waiting : DeployableCursor::Bombs::None;
+                    const auto free = std::ranges::find_if(fires_, [](const FireCursor& fire) { return !fire.actor.object; });
+                    if (piece.kind && free != fires_.end() && OfClass(bag, effectSpotsClass)) {
+                        *free = {cursor.actor, raw.record.id, {}};
+                        // What burns by now has lit up since the fire came.
+                        RecordFire(poll, *free, piece.bornAt);
+                    }
+                }
                 BombBagRecord bombs{};
                 bombs.bag = raw.record.id;
                 if (cursor.bombs == DeployableCursor::Bombs::Waiting && ReadBombBag(bag, cursor.actor.index, bombs)) {
@@ -1136,6 +1247,15 @@ namespace MatchLedger::GameReads {
         std::copy_n(kept.begin(), size, deployables_.begin());
         deployableCount_ = size;
         poll.model.SetDeployables(std::span<const DeployableRecord>(frame.data(), size));
+    }
+
+    void ExtraReads::RecordFire(const Poll& poll, FireCursor& fire, float at) {
+        const auto add = [&](FireSpotRecord record) {
+            record.at = at;
+            record.fire = fire.id;
+            poll.model.AddFireSpot(record);
+        };
+        if (!ReadFireSpots(static_cast<const ATgDeploy_EffectSpots*>(fire.actor.object), fire.actor.index, fire.heats, add)) fire = {};
     }
 
     void ExtraReads::RecordPets(const Poll& poll, const ATgRepInfo_Game* game, float startTime, std::array<PieceRecord, MaximumPiecesInFrame>& pieces, std::size_t& pieceCount) {

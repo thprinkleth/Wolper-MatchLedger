@@ -834,6 +834,10 @@ namespace MatchLedger::Storage {
             b.Str(p.name);
             b.Raw(",\"champion\":");
             b.Str(p.champion);
+            if (!p.loadoutName.empty()) {
+                b.Raw(",\"loadoutName\":");
+                b.Str(p.loadoutName);
+            }
             b.Raw(",\"local\":");
             b.Bool(p.local);
             b.Raw(",\"eyeHeight\":");
@@ -1186,6 +1190,7 @@ namespace MatchLedger::Storage {
             p.queueGroup = Integer(item, "queueGroup");
             p.name = Text(item, "name");
             p.champion = Text(item, "champion");
+            p.loadoutName = Text(item, "loadoutName");
             p.local = Flag(item, "local");
             p.eyeHeight = Amount(item, "eyeHeight");
             p.profile = Integer(item, "profile");

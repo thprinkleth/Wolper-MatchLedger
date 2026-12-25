@@ -507,6 +507,13 @@ namespace MatchLedger {
         streams_->BombBags().Push(record);
     }
 
+    void Model::AddFireSpot(FireSpotRecord record) {
+        for (float* field : {&record.at, &record.x, &record.y, &record.z, &record.radius}) {
+            *field = Finite(*field);
+        }
+        PushMonotonic(streams_->FireSpots(), record);
+    }
+
     void Model::AddSound(SoundRecord record, std::uint8_t sideFlags, std::uint32_t thirdPerson) {
         auto& sounds = streams_->Sounds();
         const auto written = sounds.View();
@@ -542,10 +549,11 @@ namespace MatchLedger {
             streams.Of(slot).emotes.Push(emotes);
         }
 
+        const ManaRecord mana{static_cast<float>(data_.seconds), Finite(r.mana), Finite(r.maxMana)};
+        auto& manas = streams.Of(slot).mana;
+        if (const auto kept = manas.View(); kept.empty() || !SameExceptTime(mana, kept.back())) manas.Push(mana);
+
         auto state = recorded.state;
-        // The local pawn's in-hand ammo does not replicate back to its owner; InfoReading carries it.
-        const auto player = data_.players.find(id);
-        if (player == data_.players.end() || !player->second.local) state.ammo = Signed16(r.ammo);
         state.maxAmmo = Signed16(r.maxAmmo);
         state.stealth = r.stealth;
         state.stun = r.stun;
@@ -565,8 +573,7 @@ namespace MatchLedger {
         auto& recorded = recorded_[slot];
         recorded.maxArmor = Unsigned16(r.maxArmor);
         auto state = recorded.state;
-        const auto player = data_.players.find(id);
-        if (player != data_.players.end() && player->second.local) state.ammo = Signed16(r.ammo);
+        state.ammo = Signed16(r.ammo);
         state.ult = Unsigned16(r.ult);
         state.ultRequired = Unsigned16(r.ultRequired);
         state.streak = static_cast<std::uint8_t>(std::clamp(r.streak, 0, 255));
@@ -727,12 +734,13 @@ namespace MatchLedger {
         if (last == kept.rend() || last->move != move) PushMonotonic(moves, IdleMoveRecord{static_cast<float>(data_.seconds), move, firstPerson});
     }
 
-    void Model::SetCharges(int player, const std::array<std::uint8_t, ChargeSlots>& left) {
+    void Model::SetCharges(int player, ChargesRecord charges) {
         const int slot = data_.active ? streams_->SlotOf(player) : -1;
         if (slot < 0) return;
-        auto& charges = streams_->Of(slot).charges;
-        const auto kept = charges.View();
-        if (kept.empty() || kept.back().left != left) PushMonotonic(charges, ChargesRecord{static_cast<float>(data_.seconds), left});
+        charges.at = static_cast<float>(data_.seconds);
+        auto& stream = streams_->Of(slot).charges;
+        const auto kept = stream.View();
+        if (kept.empty() || !SameExceptTime(charges, kept.back())) PushMonotonic(stream, charges);
     }
 
     void Model::FileNewShots() {

@@ -392,7 +392,8 @@ namespace MatchLedger {
         ConditionSilenced = 1u << 12,
         ConditionDisarmed = 1u << 13,
         ConditionBlinded = 1u << 14,
-        ConditionsKept = 1u << 31 // Older recordings have none of these.
+        ConditionInSmoke = 1u << 15, // In smoke of their own side.
+        ConditionsKept = 1u << 31    // Older recordings have none of these.
     };
 
     // Bits 24-27 of the conditions, ETG_DEATH_REASON.
@@ -550,12 +551,14 @@ namespace MatchLedger {
         None,
         Strix,   // Stealth juice.
         Koga,    // Stamina.
-        Imani,   // Dragon time left (%).
+        Imani,   // Dragon time left (%), with 1 in meter2 while her next shot is free.
         Vora,    // Corruption stacks.
         Caspian, // In-hand stacks.
         Azaan,   // Ire.
         Furia,   // Holy wrath.
-        Raum     // Shard stacks, with spin-up in meter2.
+        Raum,    // Shard stacks, with spin-up in meter2.
+        Khan,    // 1 while his shield is shot down.
+        Tiberius // Throws left in his ultimate out of most, with the share of its time left in meter2.
     };
 
     struct MeterRecord {
@@ -567,7 +570,8 @@ namespace MatchLedger {
         float meter2;
         std::uint8_t nonce;
         std::uint8_t kind;
-        std::uint8_t reserved[2];
+        std::uint8_t most;
+        std::uint8_t reserved;
     };
 
     enum MarkFlag : std::uint8_t {
@@ -686,6 +690,21 @@ namespace MatchLedger {
         float speed;
         float fuse;
         float points[BombBagBombs][3];
+    };
+
+    // A place Tyra's fire burns at (TgDeploy_EffectSpots.r_EffectSpots), as it lights and each time it burns hotter.
+    struct FireSpotRecord {
+        float at;
+        std::int32_t fire; // The deployable's ID.
+        float x;
+        float y;
+        float z;
+        float radius;
+        std::int16_t yaw; // Whole degrees.
+        std::int16_t pitch;
+        std::int16_t roll;
+        std::uint8_t spot;
+        std::uint8_t heat;
     };
 
     inline std::span<const PieceRecord> PieceFrameAt(std::span<const PieceRecord> stream, float clock) {
@@ -853,6 +872,15 @@ namespace MatchLedger {
     struct ChargesRecord {
         float at;
         std::array<std::uint8_t, ChargeSlots> left;
+        std::uint16_t otherRounds; // In the second weapon, of slot 18, as Strix's pistol. 0 in older files.
+        std::uint16_t reserved;
+    };
+
+    // What Imani, Saati, Fernando and Khan spend, and the most of it they hold.
+    struct ManaRecord {
+        float at;
+        float mana;
+        float most;
     };
 
     // Wwise audio call log. source numbers the game emitter within the match.
@@ -905,7 +933,7 @@ namespace MatchLedger {
 
     static_assert(sizeof(ListIndexRecord) == 12 && sizeof(VitalsRecord) == 16 && sizeof(PlayerStateRecord) == 32 && sizeof(AbilityRecord) == 28 && sizeof(FlashRecord) == 16 && sizeof(CombatRecord) == 32 && sizeof(EffectRecord) == 20 && sizeof(ScoresRecord) == 124 && sizeof(LoadoutRecord) == 76 && sizeof(MeterRecord) == 28 && sizeof(MarksRecord) == 52 && sizeof(SightRecord) == 12 &&
                   sizeof(DeployableRecord) == 40 && sizeof(TeamObjectiveRecord) == 24 && sizeof(CapturePointRecord) == 8 && sizeof(ObjectiveRecord) == 188 && sizeof(ProjectileRecord) == 72 && sizeof(KillRecord) == 12 && sizeof(NoteRecord) == 24 && sizeof(EmotesRecord) == 20 && sizeof(SoundRecord) == 32 && sizeof(SoundSideRecord) == 16 && sizeof(MeshPlace) == 24 && sizeof(PieceRecord) == 68 &&
-                  sizeof(IdleMoveRecord) == 8 && sizeof(ChargesRecord) == 8);
+                  sizeof(IdleMoveRecord) == 8 && sizeof(ChargesRecord) == 12 && sizeof(ManaRecord) == 12 && sizeof(FireSpotRecord) == 32);
 
     // Equip slots with dedicated ability streams: ultimate, Q, F, alt-fire, five cards, and talent.
     constexpr std::array<std::uint8_t, 10> AbilityEquipSlots = {2, 3, 4, 16, 5, 19, 20, 21, 22, 26};
@@ -951,7 +979,9 @@ namespace MatchLedger {
         OwnCamera = 39,
         OwnActions = 40,
         IdleMoves = 41,
-        Charges = 42
+        Charges = 42,
+        Mana = 43,
+        FireSpots = 44
     };
 
     static_assert(static_cast<std::size_t>(StreamKind::FirstAbility) + AbilityEquipSlots.size() <= static_cast<std::size_t>(StreamKind::DeployableIndex));
@@ -983,6 +1013,7 @@ namespace MatchLedger {
         Stream<SightRecord> sight;
         Stream<IdleMoveRecord> idleMoves;
         Stream<ChargesRecord> charges;
+        Stream<ManaRecord> mana;
     };
 
     class Streams {
@@ -1006,6 +1037,7 @@ namespace MatchLedger {
             visit(StreamKind::SoundSides, std::size_t{0}, soundSides_);
             visit(StreamKind::Pieces, std::size_t{0}, pieces_);
             visit(StreamKind::BombBags, std::size_t{0}, bombBags_);
+            visit(StreamKind::FireSpots, std::size_t{0}, fireSpots_);
             visit(StreamKind::OwnCamera, std::size_t{0}, ownCamera_);
             visit(StreamKind::OwnActions, std::size_t{0}, ownActions_);
         }
@@ -1024,6 +1056,7 @@ namespace MatchLedger {
                 case StreamKind::SoundSides:
                 case StreamKind::Pieces:
                 case StreamKind::BombBags:
+                case StreamKind::FireSpots:
                 case StreamKind::OwnCamera:
                 case StreamKind::OwnActions:
                     return false;
@@ -1278,6 +1311,14 @@ namespace MatchLedger {
             return bombBags_;
         }
 
+        Stream<FireSpotRecord>& FireSpots() {
+            return fireSpots_;
+        }
+
+        const Stream<FireSpotRecord>& FireSpots() const {
+            return fireSpots_;
+        }
+
         Stream<OwnCameraRecord>& OwnCamera() {
             return ownCamera_;
         }
@@ -1325,6 +1366,7 @@ namespace MatchLedger {
             visit(StreamKind::Sight, slot, player.sight);
             visit(StreamKind::IdleMoves, slot, player.idleMoves);
             visit(StreamKind::Charges, slot, player.charges);
+            visit(StreamKind::Mana, slot, player.mana);
         }
 
         void OpenPlayer(std::size_t slot) {
@@ -1361,6 +1403,7 @@ namespace MatchLedger {
         Stream<SoundSideRecord> soundSides_;
         Stream<PieceRecord> pieces_;
         Stream<BombBagRecord> bombBags_;
+        Stream<FireSpotRecord> fireSpots_;
         Stream<OwnCameraRecord> ownCamera_;
         Stream<OwnActionRecord> ownActions_;
         std::array<int, StreamPlayers> playerIds_{};

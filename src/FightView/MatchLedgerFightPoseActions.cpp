@@ -1671,8 +1671,9 @@ namespace MatchLedger::FightPose {
     std::optional<int> AmmoAt(const Doings& doings, double time, int clip, std::span<const ChampionAssets::DeviceView::ModeAmmo> modes) {
         constexpr float LookBack = 120, LongestReload = 20;
         if (!HasEvents(doings)) return std::nullopt;
+        const auto perShot = [&](const FlashRecord& start) { return start.mode < modes.size() && modes[start.mode].perShot >= 1 ? static_cast<int>(modes[start.mode].perShot) : 1; };
         const auto taken = [&](const FlashRecord& start) {
-            const int usual = start.mode < modes.size() && modes[start.mode].perShot >= 1 ? static_cast<int>(modes[start.mode].perShot) : 1;
+            const int usual = perShot(start);
             if (usual == 1) return usual;
             // Some shots are free, as those of Kinessa's ultimate, which the next one tells by finding as many.
             constexpr float NextShot = 5;
@@ -1689,6 +1690,15 @@ namespace MatchLedger::FightPose {
             const int found = static_cast<int>(record->packed >> 24);
             int ammo = start ? (std::max)(found - taken(*record), 0) : found;
             float since = record->at;
+            // A shot's byte ends at 255. How many more there were is the recorded count less the shots since.
+            constexpr int MostOfByte = 255;
+            if (const auto* before = start && found == MostOfByte ? LastAt(doings.states, since) : nullptr; before && before->ammo > found) {
+                int left = before->ammo;
+                for (const FlashRecord& each : Window(doings.flash, before->at, since))
+                    if (OfWeapon(each, doings) && Is(each, EventCode::Start)) left -= perShot(each);
+                ammo = (std::max)(ammo, left);
+            }
+
             if (reload && record->value > 0 && record->value < LongestReload) {
                 const auto cut = CutOf(doings, *record, clip);
                 // A weapon can fill up while it is put away, as Koga's guns with some loadouts.

@@ -188,6 +188,7 @@ namespace MatchLedger::GameReads {
     struct ChampionReads {
         MeterKind meter = MeterKind::None;
         ChampionMarks marks = ChampionMarks::None;
+        bool avatar = false; // Imani's dragon, a pawn of its own that knows hers.
     };
 
     // A player-owned summon (pet, turret, illusion) discovered during deployable walks and polled each frame after.
@@ -274,9 +275,12 @@ namespace MatchLedger::GameReads {
     };
 
     float ReadRoundSetupTimer(const UUIGameMoviePlayer* movie, ClassName& scoreScene) noexcept;
+    // The text of the HUD's card row that names the loadout, whose id it tells. Null while there is no such row.
+    UGFxObject* ReadLoadoutLabel(const UUIGameMoviePlayer* movie, ClassName& cardScene, int& loadout) noexcept;
+    bool ReadLabel(UGFxObject* label, UFunction* getText, UGFxObject_GetText_Params& params) noexcept;
     bool ReadPawn(const ATgPawn_Character* pawn, PawnReading& reading) noexcept;
     bool ReadInfo(const ATgRepInfo_Player* info, InfoReading& reading) noexcept;
-    bool ReadCharges(const ATgRepInfo_Player* info, std::array<std::uint8_t, ChargeSlots>& left) noexcept;
+    bool ReadCharges(const ATgRepInfo_Player* info, ChargesRecord& charges) noexcept;
     bool ReadVisualRecoil(const ATgPawn* pawn, VisualRecoil& kick) noexcept;
     bool ReadFast(const ATgPawn* pawn, int objectIndex, bool own, const AController* controller, FastReading& reading) noexcept;
     bool SampleRecoilCurve(UTgGameplayCurvesSet_RecoilVisual* curves, UFunction* getDistributionValue, std::int16_t (&samples)[RecoilCurveSamples]) noexcept;
@@ -334,6 +338,13 @@ namespace MatchLedger::GameReads {
             } bombs = Bombs::Unchecked;
         };
 
+        // A fire that burns, looked at every poll as it spreads.
+        struct FireCursor {
+            KnownObject actor;
+            int id = 0;
+            std::array<std::uint8_t, 100> heats{};
+        };
+
         struct PawnCursor {
             KnownObject pawn;
             PieceKind kind = PieceKind::Empty;
@@ -356,11 +367,13 @@ namespace MatchLedger::GameReads {
         void RecordDeployables(const Poll& poll, const ATgRepInfo_Game* game, float startTime, std::array<PieceRecord, MaximumPiecesInFrame>& pieces, std::size_t& pieceCount);
         void RecordPets(const Poll& poll, const ATgRepInfo_Game* game, float startTime, std::array<PieceRecord, MaximumPiecesInFrame>& pieces, std::size_t& pieceCount);
         void RecordProjectiles(const Poll& poll, const APlayerController* controller);
+        static void RecordFire(const Poll& poll, FireCursor& fire, float at);
 
         std::array<Player, MaximumPlayers> players_{};
         std::size_t playerCount_ = 0;
         std::array<DeployableCursor, MaximumDeployablesInFrame> deployables_{};
         std::size_t deployableCount_ = 0;
+        std::array<FireCursor, 4> fires_{};
         std::array<PawnCursor, 64> pawns_{};
         std::size_t pawnCount_ = 0;
         std::array<Summon, MaximumPetsInFrame> summons_{};

@@ -38,7 +38,7 @@ namespace MatchLedger {
         FireMulti = 0x14,
         InterruptAlternate = 0x18,
         KillOrAssist = 0x19,
-        SpecialEffect = 0x32, // One of the player's own, its number in the slot: 6 a jump, 7 a jump in the air, 8 a landing.
+        SpecialEffect = 0x32, // One of the player's own, its number in the slot: 6 a jump, 7 a jump in the air, 8 a landing, 9 out of a portal.
         Healed = 0x35,
         DamageReceived = 0x55,
         Reload = 0x58
@@ -306,6 +306,7 @@ namespace MatchLedger {
         int queueGroup = 0;
         std::string name;
         std::string champion;
+        std::string loadoutName; // What the recording player calls their loadout. Nobody else's is known.
         bool local = false;
         double eyeHeight = 0;
         int profile = 0;
@@ -471,12 +472,13 @@ namespace MatchLedger {
 
     struct PawnReading {
         int health = 0;
-        int ammo = 0;
         int maxAmmo = 0;
         float maxHealth = 0;
         float shield = 0;
         float maxShield = 0;
         float armor = 0;
+        float mana = 0;
+        float maxMana = 0;
         std::uint8_t stealth = 0;
         std::uint8_t stun = 0;
         std::uint8_t mount = 0;
@@ -584,7 +586,7 @@ namespace MatchLedger {
         void AddOwnAction(OwnActionRecord action);
         // As IdleMoveRecord's move, each time it is looked at.
         void SetIdleMove(int player, bool firstPerson, std::uint8_t move);
-        void SetCharges(int player, const std::array<std::uint8_t, ChargeSlots>& left);
+        void SetCharges(int player, ChargesRecord charges);
 
         bool PawnReadDue(int player);
         bool InfoReadDue(int player);
@@ -604,6 +606,7 @@ namespace MatchLedger {
         void SetPieces(std::span<const PieceRecord> frame);
         void AddProjectile(ProjectileRecord record);
         void AddBombBag(BombBagRecord record);
+        void AddFireSpot(FireSpotRecord record);
         void AddSound(SoundRecord record, std::uint8_t sideFlags = 0, std::uint32_t thirdPerson = 0);
 
         std::uint8_t StreamSlot(int player);

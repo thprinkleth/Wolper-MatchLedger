@@ -47,6 +47,7 @@ namespace MatchLedger {
         constexpr std::size_t MaximumProjectiles = 48000;
         constexpr std::size_t MaximumPieces = 50400;
         constexpr std::size_t MaximumBombBags = 520;
+        constexpr std::size_t MaximumFireSpots = 24000;
         constexpr std::size_t MaximumPlayerEmotes = 64;
         constexpr std::size_t MaximumPlayerRecoils = MaximumPlayerShots;
         constexpr std::size_t MaximumPlayerPellets = MaximumPlayerShots;
@@ -56,7 +57,8 @@ namespace MatchLedger {
         constexpr std::size_t MaximumOwnCamera = 60 * 3600;
         constexpr std::size_t MaximumOwnActions = 36000;
         constexpr std::size_t MaximumPlayerIdleMoves = 2000;
-        constexpr std::size_t MaximumPlayerCharges = 8000;
+        constexpr std::size_t MaximumPlayerCharges = 12000;
+        constexpr std::size_t MaximumPlayerMana = 36000;
         constexpr std::size_t MaximumSounds = 400000;
         constexpr std::size_t MaximumSoundSides = 100000;
         constexpr std::size_t MaximumEventsInPoll = MaximumPlayers * RingSize;
@@ -111,6 +113,8 @@ namespace MatchLedger {
                     return MaximumPieces;
                 case StreamKind::BombBags:
                     return MaximumBombBags;
+                case StreamKind::FireSpots:
+                    return MaximumFireSpots;
                 case StreamKind::Projectiles:
                     return MaximumProjectiles;
                 case StreamKind::Emotes:
@@ -129,6 +133,8 @@ namespace MatchLedger {
                     return MaximumPlayerIdleMoves;
                 case StreamKind::Charges:
                     return MaximumPlayerCharges;
+                case StreamKind::Mana:
+                    return MaximumPlayerMana;
                 case StreamKind::Sounds:
                     return MaximumSounds;
                 case StreamKind::SoundSides:
