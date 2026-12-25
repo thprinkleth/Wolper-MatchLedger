@@ -697,7 +697,7 @@ namespace MatchLedger::FightView::Detail {
 
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
         DrawSeeThroughActors(actors, lights);
-        DrawOverlays(actors, lights);
+        DrawOverlays(actors, lights, true);
         if (std::none_of(posed_.begin(), posed_.end(), [&](const PosedActor& posed) { return posed.gpu && stealthed(posed); })) return;
         BeginStealth();
         instance = 0;
@@ -713,14 +713,18 @@ namespace MatchLedger::FightView::Detail {
         EndStealth();
     }
 
-    void Renderer::DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights) {
+    void Renderer::DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights, bool writingDepth) {
+        const auto writesDepth = [this](const Overlay& overlay) {
+            const GameSection* game = overlay.look ? OverlaySection(overlay.look) : nullptr;
+            return !game || game->material->blend < ChampionLook::Blend::Translucent || game->material->depthFirst;
+        };
         const auto firstWeapon = static_cast<UINT>(modelInstances_.size());
         UINT instance = 0;
         for (std::size_t i = 0; i < posed_.size(); ++i) {
             const PosedActor& posed = posed_[i];
             if (!posed.gpu) continue;
             const UINT own = instance++;
-            if (!posed.Overlaid() || posed.riderHidden) continue;
+            if (!posed.Overlaid() || posed.riderHidden || writesDepth(posed.overlay) != writingDepth) continue;
             context_->OMSetDepthStencilState(depthWriteMarked_.Get(), StencilOf(own));
             const Float3 at = ToMap(actors[i].where);
             WriteModelLight(actorLights_[i], Glow{}, at, lights);

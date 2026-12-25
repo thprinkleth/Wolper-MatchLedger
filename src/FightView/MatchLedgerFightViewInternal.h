@@ -542,7 +542,8 @@ namespace MatchLedger::FightView::Detail {
         static UINT StencilOf(UINT instance);
         static UINT PieceStencilOf(UINT instance);
         void DrawModels(std::span<const Actor> actors, std::span<const PointLight> lights);
-        void DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights);
+        // Those that write no depth come after everything solid, which would be drawn over them.
+        void DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights, bool writingDepth);
         void DrawOverlaid(const Overlay& overlay, const MapLight::Light& light, ID3D11Buffer* instances, std::span<const std::pair<const GpuBody*, UINT>> parts);
         void DrawSheens(std::span<const Actor> actors);
         void DrawSheen(const std::shared_ptr<const ChampionLook::Look>& look, float strength, const GpuBody* gpu, UINT instance);

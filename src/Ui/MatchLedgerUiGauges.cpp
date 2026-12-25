@@ -63,7 +63,7 @@ namespace MatchLedger::Ui::Detail {
                         mode_ = change.mode;
                         break;
                     case ManaChange::Kind::Lowered:
-                        if (up_) loweredAt_ = change.at;
+                        if (up_ || loweredAt_ < 0) loweredAt_ = change.at;
                         up_ = false;
                         break;
                     case ManaChange::Kind::Read:
@@ -124,10 +124,14 @@ namespace MatchLedger::Ui::Detail {
             return streams.abilities[static_cast<std::size_t>(AbilityIndex(equip))].View();
         }
 
-        // Null while they are dead.
-        const Life* LifeAt(const Player& player, float at) {
+        // When the life they are in at a moment began, nothing while they are dead.
+        std::optional<float> LifeStart(const Snapshot& s, const Player& player, const PlayerStreams& streams, float at) {
             const auto life = std::ranges::find_if(player.lives, [at](const Life& each) { return each.start <= at && at <= each.end; });
-            return life == player.lives.end() ? nullptr : &*life;
+            if (life != player.lives.end()) return static_cast<float>(life->start);
+            // The lives of a followed match reach only as far as its last summary.
+            const auto states = streams.state.View();
+            if (!s.following || player.lives.empty() || at < player.lives.back().end || Playback::DeadAt(states, at)) return std::nullopt;
+            return (std::max)(static_cast<float>(player.lives.back().start), Playback::DeadOrAliveSince(states, at));
         }
 
         // The device a player has in one of their places at a moment, by its last use, else their loadout, else `otherwise`.
@@ -161,12 +165,13 @@ namespace MatchLedger::Ui::Detail {
 
         // What happened to a player's shield and its mana from a moment on until another, the oldest first.
         void FindManaChanges(const Snapshot& s, const Player& player, int slot, int shield, float from, float to, std::vector<ManaChange>& changes) {
-            constexpr double Near = 250; // Half of a shield's diagonal, and what it moves until it is listed again.
+            constexpr double Near = 250;     // Half of a shield's diagonal, and what it moves until it is listed again.
+            constexpr float ListLate = 0.5f; // A list can still name a shield just lowered, and counts only beside that lowering.
             using Kind = ManaChange::Kind;
             const Streams& streams = *s.streams;
             changes.clear();
             const auto entries = streams.Deployables().View();
-            for (const ListIndexRecord& list : Window(streams.DeployableIndex().View(), from, to)) {
+            for (const ListIndexRecord& list : Window(streams.DeployableIndex().View(), from + ListLate, to)) {
                 const auto listed = EntriesOf(list, entries);
                 const auto found = std::ranges::find_if(listed, [&](const DeployableRecord& entry) { return entry.type == shield && entry.owner == slot && entry.maxHealth > 0; });
                 if (found != listed.end()) changes.push_back({list.at, Kind::Read, static_cast<float>(found->health) / static_cast<float>(found->maxHealth), &*found});
@@ -186,7 +191,7 @@ namespace MatchLedger::Ui::Detail {
             }
 
             for (const FlashRecord& event : Window(streams.OwnFlash(static_cast<std::uint8_t>(slot)), from, to)) {
-                if (event.slot != AltFireEquip) continue;
+                if (event.player != slot || event.slot != AltFireEquip) continue;
                 const auto code = static_cast<EventCode>(event.code);
                 if (code == EventCode::Start) changes.push_back({event.at, Kind::Raised, 0, nullptr, event.mode});
                 if (code == EventCode::Stop || code == EventCode::Interrupt || code == EventCode::InterruptAlternate) changes.push_back({event.at, Kind::Lowered});
@@ -217,9 +222,9 @@ namespace MatchLedger::Ui::Detail {
             constexpr float LookBack = 30, NextReading = 2.5f; // Any shield is whole again after the one, and read again within the other.
             HudArt::RequestMovieArt(MovieArt::Art::ShieldBar);
             // UIHudCenter goes with the eyes at a death, and all of the mana is back with the next life.
-            const Life* life = LifeAt(player, at);
-            if (!life) return std::nullopt;
-            const float from = (std::max)(static_cast<float>(life->start), at - LookBack), perSecond = ManaPerSecond(player, streams, at, mayLoad);
+            const auto alive = LifeStart(s, player, streams, at);
+            if (!alive) return std::nullopt;
+            const float from = (std::max)(*alive, at - LookBack), perSecond = ManaPerSecond(player, streams, at, mayLoad);
             static std::vector<ManaChange> changes;
             FindManaChanges(s, player, SlotOfPlayer(s, player.id), device.deployable, from, at + NextReading, changes);
             FitHits(changes, perSecond * (device.modeMana.empty() ? 1 : device.modeMana.front().lockedShare));
@@ -286,14 +291,15 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // UIComponent_ShadowUltBar, there for as long as the button is held: the fire comes a pre-hit delay after it is let go.
-        std::optional<GaugeView> HoldGauge(const Player& player, std::span<const AbilityRecord> uses, const DeviceView& device, float at, float acting) {
+        std::optional<GaugeView> HoldGauge(const Snapshot& s, const Player& player, const PlayerStreams& streams, const DeviceView& device, float at, float acting) {
             HudArt::RequestMovieArt(MovieArt::Art::HoldBar);
+            const auto uses = UsesOf(streams, UltimateEquip);
             const auto next = std::ranges::upper_bound(uses, acting, {}, &AbilityRecord::at);
             if (next == uses.begin()) return std::nullopt;
             const AbilityRecord& use = *std::prev(next);
             // Nothing is recorded of one that a death ends.
-            const Life* life = LifeAt(player, at);
-            if (static_cast<EventCode>(use.code) != EventCode::Start || !life || use.at < life->start) return std::nullopt;
+            const auto alive = LifeStart(s, player, streams, at);
+            if (static_cast<EventCode>(use.code) != EventCode::Start || !alive || use.at < *alive) return std::nullopt;
             if (next != uses.end() && static_cast<EventCode>(next->code) == EventCode::FireNoSim && next->at - device.sightIn <= acting) return std::nullopt;
             constexpr float Left = 796.2f, Width = 318.9f; // The movie's mask over the bar.
             GaugeView gauge{MovieArt::Art::HoldBar};
@@ -337,7 +343,7 @@ namespace MatchLedger::Ui::Detail {
         if (altFire.manaShield != ManaShield::None) return ShieldGauge(s, player, *streams, altFire, at, mayLoad);
         if (altFire.moonlight && altFire.clip > 0) return MoonlightGauge(s, player, altFire, acting);
         const DeviceView ultimate = DeviceAt(*streams, UltimateEquip, LoadoutUltimate, devices.ultimate, acting, mayLoad);
-        if (ultimate.holdSeconds > 0) return HoldGauge(player, UsesOf(*streams, UltimateEquip), ultimate, at, acting);
+        if (ultimate.holdSeconds > 0) return HoldGauge(s, player, *streams, ultimate, at, acting);
         return std::nullopt;
     }
 
