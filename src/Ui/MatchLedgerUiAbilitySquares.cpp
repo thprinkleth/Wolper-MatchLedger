@@ -62,12 +62,14 @@ namespace MatchLedger::Ui::Detail {
         int ChargesAt(std::span<const AbilityRecord> stream, const DeviceView& device, float acting, float lead) {
             constexpr float Around = 60;
             const auto starts = [](const AbilityRecord& record) { return Is(record, EventCode::Start); };
-            // Cards and talents change how many it holds, or give it more than one at all.
-            int most = device.charges;
-            for (const AbilityRecord& record : Window(stream, acting - Around, acting + Around))
-                if (starts(record)) most = (std::max<int>)(most, record.charges);
             const auto after = std::upper_bound(stream.begin(), stream.end(), acting, [](float at, const AbilityRecord& record) { return at < record.at; });
             const auto last = std::find_if(std::reverse_iterator(after), stream.rend(), starts);
+            const auto next = std::find_if(after, stream.end(), starts);
+            // Cards and talents change how many it holds, or give it more than one at all. The last uses can be minutes ago.
+            int most = device.charges;
+            const float lastAt = last != stream.rend() ? last->at : acting, nextAt = next != stream.end() ? next->at : acting;
+            for (const AbilityRecord& record : Window(stream, lastAt - Around, nextAt + Around))
+                if (starts(record)) most = (std::max<int>)(most, record.charges);
             if (!most || last == stream.rend()) return most;
             const auto start = std::prev(last.base());
             // A use without wind-up can have its fire told before its start, at the same moment. A start without either was
@@ -77,7 +79,6 @@ namespace MatchLedger::Ui::Detail {
             if (spent == after) spent = std::find_if(start, after, [](const AbilityRecord& record) { return Is(record, EventCode::Stop); });
 
             const int left = (std::max)(start->charges - (spent != after ? 1 : 0), 0);
-            const auto next = std::find_if(after, stream.end(), starts);
             const int back = (next != stream.end() ? next->charges : most) - left;
             if (back <= 0 || device.chargeSeconds <= 0) return left;
             // With none left it is on cooldown until one is back.
