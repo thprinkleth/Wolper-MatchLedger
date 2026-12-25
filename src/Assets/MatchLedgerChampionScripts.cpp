@@ -787,6 +787,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 {"emitter", {0, 0, Until::Never}},
                 {"caspianult", {0, 0, Until::Never}},
                 {"druidleap", {0, 0, Until::Never}},
+                {"ninjainhand", {0, 0, Until::Never}},
                 {"ninjaf", {0, 0, Until::Never}},
                 {"rideralt", {0, 0, Until::Never}},
                 {"commanderleap", {0, 0, Until::Never}},

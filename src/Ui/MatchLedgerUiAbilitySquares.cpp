@@ -13,10 +13,11 @@ namespace MatchLedger::Ui::Detail {
         using Square = FightHud::Square;
         using DeviceView = ChampionAssets::DeviceView;
 
-        // By square, then the mount, which locks them all as it is called and ridden.
-        constexpr std::array<std::uint8_t, 6> Equips{1, 16, 2, 3, 4, 23};
-        constexpr std::array<std::uint8_t, 6> SecondEquips{18, 12, 2, 3, 4, 23}; // In the second of two stances.
-        constexpr std::size_t Weapon = 0, AltFire = 1, Ult = 2, Mount = 5;
+        // By square, then the other stance's weapon and alternate fire and the mount, which locks them all as it is called
+        // and ridden.
+        constexpr std::array<std::uint8_t, 8> Equips{1, 16, 2, 3, 4, 18, 12, 23};
+        constexpr std::array<std::uint8_t, 8> SecondEquips{18, 12, 2, 3, 4, 1, 16, 23}; // In the second of two stances.
+        constexpr std::size_t Weapon = 0, AltFire = 1, Ult = 2, OtherWeapon = 5, OtherAltFire = 6, Mount = 7;
         constexpr float MountLockPast = 0.3f; // TgDevice_Mount's outro lockout.
         // Shadow Step, Agility and Dragon Stance ask for a box (custom value 1 or 2 of their rows).
         constexpr float EnergyNeeded = EnergyView::PerBox;
@@ -94,18 +95,23 @@ namespace MatchLedger::Ui::Detail {
             Squares(const PlayerStreams& streams, const FightPose::Doings& doings, const FightHud& hud, int champion, SquaresStance stance, float acting, float lead) : streams_(streams), doings_(doings), magazine_(hud.magazine), stance_(stance), equips_(stance.second ? SecondEquips : Equips), acting_(acting), lead_(lead) {
                 constexpr float LongestUse = 30;
                 const HudArt::ChampionDevices table = HudArt::DevicesOf(champion);
-                std::array<int, 5> known{hud.weapon, hud.abilities[0].device, hud.abilities[1].device, hud.abilities[2].device, hud.abilities[3].device};
+                std::array<int, Mount> known{hud.weapon, hud.abilities[0].device, hud.abilities[1].device, hud.abilities[2].device, hud.abilities[3].device};
                 if (stance.second) {
                     known[Weapon] = table.secondWeapon;
                     known[AltFire] = table.secondAltFire;
                 }
-                const std::array<int, 5> usual{table.weapon, table.altFire, table.ultimate, table.q, table.f};
+                // What the stance in hand does locks the squares of the one that isn't.
+                if (stance.second != hud.secondStance) {
+                    known[OtherWeapon] = stance.second ? table.weapon : table.secondWeapon;
+                    known[OtherAltFire] = stance.second ? table.altFire : table.secondAltFire;
+                }
+                const std::array<int, Mount> usual{table.weapon, table.altFire, table.ultimate, table.q, table.f};
                 for (std::size_t square = 0; square < devices_.size(); ++square) {
                     devices_[square] = known[square] ? known[square] : usual[square];
                     views_[square] = ChampionAssets::ReadDeviceView(devices_[square]);
                 }
                 ChampionAssets::RequestDeviceViews(devices_);
-                views_[Weapon].inHand = true;
+                views_[Weapon].inHand = views_[OtherWeapon].inHand = true;
                 events_ = Window(doings.flash, acting - LongestUse, acting);
             }
 
@@ -191,6 +197,7 @@ namespace MatchLedger::Ui::Detail {
                     --left;
                 }
                 for (std::size_t square = Weapon + 1; square < Mount; ++square) {
+                    if (AbilityIndex(equips_[square]) < 0) continue;
                     Use& use = moment.uses[square];
                     // One that fired goes on until its stop, whatever time its start gave it.
                     use.running = (use.running && use.fired >= 0) || Playback::AbilityAt(AbilityOf(square), at).active;
@@ -233,7 +240,7 @@ namespace MatchLedger::Ui::Detail {
                 if (moment.spent && square != Weapon && square != Ult && !(square == AltFire && stance_.second)) return true;
                 if (device.setsOffShots && LastShotAt(at) <= moment.uses[square].stopped) return true;
                 for (std::size_t other = 0; other < Mount; ++other)
-                    if (other != square && LockedBy(other, square, moment.uses[other], at)) return true;
+                    if (other != square && devices_[other] && LockedBy(other, square, moment.uses[other], at)) return true;
                 return false;
             }
 
@@ -301,10 +308,10 @@ namespace MatchLedger::Ui::Detail {
             const FightPose::Doings& doings_;
             int magazine_;
             SquaresStance stance_;
-            const std::array<std::uint8_t, 6>& equips_;
+            const std::array<std::uint8_t, Equips.size()>& equips_;
             float acting_, lead_;
-            std::array<int, 5> devices_{};
-            std::array<DeviceView, 5> views_;
+            std::array<int, Mount> devices_{};
+            std::array<DeviceView, Mount> views_;
             std::span<const FlashRecord> events_;
         };
     } // namespace
