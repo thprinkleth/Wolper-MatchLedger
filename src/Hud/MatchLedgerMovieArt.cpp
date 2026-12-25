@@ -113,6 +113,7 @@ namespace MatchLedger::MovieArt {
              {{"Meter/Bar0", true, false, 1, 2}, {"Meter/Bar0/BG"}, {"Meter/Bar0/Pulse", true}, {"Meter/Bar1", true, false, 1, 2}, {"Meter/Bar1/BG"}, {"Meter/Bar1/Pulse", true}, {"Meter/Bar2", true, false, 1, 2}, {"Meter/Bar2/BG"}, {"Meter/Bar2/Pulse", true}, {"Meter/Bar0/Tip/#1", true, false, 1, SIZE_MAX, true}, {"Meter/Bar0/Tip/#1/#37"}, {"Meter/Bar0/#15/#1", true, false, 1, SIZE_MAX, true}, {"Meter/Bar0/#15/#23"}}},
             {"hud.hud", "hud.", "UIHudCenter", {}, {}, 1, {}, {{"FernandoShield/Frame", true}, {"FernandoShield/Frame/BrokenSheild"}, {"FernandoShield/DamageMeter"}, {"FernandoShield/ShieldMeter", true}}, false, {}, nullptr, false, {}, true},
             {"hud.hudoverlays", "hud.", "UIHudVatu", {"ProgressBar/VatuUlt_FillAnim"}, {}, 1, {}, {{"ProgressBar/FillBar"}}},
+            {"hud.hudoverlays", "hud.", "UIHudVora", {}, {}, 1, {}, {{"StackActivated", true}, {"VoraPips/Pip0", true, false, 1, 2}, {"VoraPips/Pip0/#5", true}, {"VoraPips/Pip1", true, false, 1, 2}, {"VoraPips/Pip1/#5", true}, {"VoraPips/Pip2", true, false, 1, 2}, {"VoraPips/Pip2/#5", true}, {"VoraPips/Pip3", true, false, 1, 2}, {"VoraPips/Pip3/#5", true}, {"VoraPips/Pip4", true, false, 1, 2}, {"VoraPips/Pip4/#5", true}}},
         }};
 
         bool Below(std::string_view path, std::string_view name) {

@@ -33,6 +33,7 @@ namespace MatchLedger::MovieArt {
         Energy,
         ShieldBar,
         HoldBar,
+        StackPips,
         Count
     };
 
@@ -169,6 +170,25 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace HoldBarParts
+
+    // UIHudVora's: the frame that burns while she has every stack, and each stack's pip, empty and full, with the full one's
+    // pop.
+    namespace StackPipsParts {
+        enum : int {
+            Activated,
+            Pip0,
+            Pop0,
+            Pip1,
+            Pop1,
+            Pip2,
+            Pop2,
+            Pip3,
+            Pop3,
+            Pip4,
+            Pop4,
+            Count
+        };
+    } // namespace StackPipsParts
 
     using SwfShapes::Outline;
 

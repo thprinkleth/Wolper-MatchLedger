@@ -310,7 +310,7 @@ namespace MatchLedger::Ui::Detail {
 
         MovieArt::Art art{};
         float alpha = 1;
-        std::array<Part, 4> parts{};
+        std::array<Part, MovieArt::StackPipsParts::Count> parts{};
         std::size_t count = 0;
 
         void Show(const Part& part) {

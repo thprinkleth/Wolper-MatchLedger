@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <cmath>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
@@ -299,6 +300,29 @@ namespace MatchLedger::Ui::Detail {
             gauge.Show({.part = MovieArt::HoldBarParts::Fill, .span = GaugeView::Span{Left, Left + Width * (std::min)((acting - use.at) / device.holdSeconds, 1.0f)}});
             return gauge;
         }
+
+        // UIScene_UIHudVora, by the corruption stacks up to a moment.
+        GaugeView StacksGauge(std::span<const MeterRecord> meters, float at) {
+            namespace Parts = MovieArt::StackPipsParts;
+            constexpr int Most = 5, PartsPerPip = Parts::Pip1 - Parts::Pip0, LastOfPop = 9, ActivatedFrames = 18;
+            constexpr float FramesPerSecond = 24, PopSeconds = LastOfPop / FramesPerSecond;
+            HudArt::RequestMovieArt(MovieArt::Art::StackPips);
+            GaugeView gauge{MovieArt::Art::StackPips};
+            const float stacks = meters.back().meter;
+            if (stacks >= Most) gauge.Show({Parts::Activated, static_cast<int>(at * FramesPerSecond) % ActivatedFrames});
+            for (int pip = 0; pip < Most; ++pip) {
+                const bool full = static_cast<float>(pip) < stacks;
+                gauge.Show({Parts::Pip0 + PartsPerPip * pip, full ? 1 : 0});
+                if (!full) continue;
+                float since = 0;
+                for (const MeterRecord& record : meters | std::views::reverse) {
+                    if (record.meter <= static_cast<float>(pip) || since >= PopSeconds) break;
+                    since = (std::min)(at - record.at, PopSeconds);
+                }
+                gauge.Show({Parts::Pop0 + PartsPerPip * pip, static_cast<int>(since * FramesPerSecond)});
+            }
+            return gauge;
+        }
     } // namespace
 
     std::optional<GaugeView> GaugeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
@@ -306,6 +330,8 @@ namespace MatchLedger::Ui::Detail {
         const PlayerStreams* streams = s.StreamsOf(player.id);
         if (!streams) return std::nullopt;
         const auto at = static_cast<float>(clock), acting = static_cast<float>(clock + ActionsLead(s, player.id));
+        const auto meters = Window(streams->meters.View(), 0, at);
+        if (!meters.empty() && static_cast<MeterKind>(meters.back().kind) == MeterKind::Vora) return StacksGauge(meters, at);
         const auto devices = HudArt::DevicesOf(player.profile);
         const DeviceView altFire = DeviceAt(*streams, AltFireEquip, LoadoutAltFire, devices.altFire, at, mayLoad);
         if (altFire.manaShield != ManaShield::None) return ShieldGauge(s, player, *streams, altFire, at, mayLoad);
