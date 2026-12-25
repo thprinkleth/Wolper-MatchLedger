@@ -6,8 +6,8 @@
 
 namespace MatchLedger::Ui::Detail {
 
-    // What a reload of the weapon does round the crosshair. The clock is acting time (ActionsLead).
-    FightHud::Reload ReloadShownAt(const FightPose::Doings& doings, float clock);
+    // What a reload of the weapon does round the crosshair. The clock is acting time (ActionsLead), the magazine a full one.
+    FightHud::Reload ReloadShownAt(const FightPose::Doings& doings, float clock, int magazine);
 
     // Whose weapon and alternate fire the first two squares are of, and whether those refuse to fire.
     struct SquaresStance {

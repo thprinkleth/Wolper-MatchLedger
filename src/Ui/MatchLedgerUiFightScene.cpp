@@ -2942,7 +2942,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr std::array<unsigned, 4> Slots{16, 2, 3, 4};
             for (std::size_t index = 0; index < Slots.size(); ++index)
                 hud.abilities[index] = Playback::AbilityShownAt(streams->abilities[static_cast<std::size_t>(AbilityIndex(Slots[index]))].View(), acting, acting - clock);
-            hud.reload = ReloadShownAt(doings, acting);
+            hud.reload = ReloadShownAt(doings, acting, hud.magazine);
             // The rounds are away while the player rides.
             if (const auto track = tracks.find(picture.watching); track != tracks.end() && FightPose::MountedSince(track->second, picture.clock)) hud.reload.rounds = 0;
             if (const Player* watched = PlayerById(s, picture.watching)) {

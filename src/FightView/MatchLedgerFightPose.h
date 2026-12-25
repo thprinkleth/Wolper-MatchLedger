@@ -161,6 +161,14 @@ namespace MatchLedger::FightPose {
 
     // A dance going on at the clock: the emote device fires from its start until it stops.
     std::optional<Dance> EmoteAt(const Doings& doings, float clock);
+    // A reload that the use of another device cut short, as most do in the game, and the next shot or reload after it.
+    struct ReloadCut {
+        float at = 0;
+        float next = 0;
+        int found = 0; // The rounds the next one found.
+    };
+    // Tells one by the next finding less than a full magazine (clip). None for a reload that went through.
+    std::optional<ReloadCut> CutOf(const Doings& doings, const FlashRecord& reload, int clip);
     // The rounds in the held weapon at a moment, as its scripts are told them: each shot's start says how many it found
     // (TgDeviceForm.StartFire's nAmmoRemaining, the top byte of its ring event), a reload fills the weapon once it is over
     // and a respawn hands it over full. Clip is a full magazine, 0 where it isn't known, and perShot what a shot of each

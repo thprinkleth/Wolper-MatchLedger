@@ -1654,6 +1654,19 @@ namespace MatchLedger::FightPose {
         return std::nullopt;
     }
 
+    std::optional<ReloadCut> CutOf(const Doings& doings, const FlashRecord& reload, int clip) {
+        constexpr float LongestWait = 30;
+        const auto during = Window(doings.flash, reload.at, reload.at + reload.value);
+        const auto other = std::ranges::find_if(during, [&](const FlashRecord& each) { return each.player == doings.slot && each.slot != reload.slot && Is(each, EventCode::Start); });
+        if (other == during.end()) return std::nullopt;
+        for (const FlashRecord& each : Window(doings.flash, reload.at, reload.at + LongestWait)) {
+            if (&each <= &reload || each.player != doings.slot || each.slot != reload.slot || !(Is(each, EventCode::Start) || Is(each, EventCode::Reload))) continue;
+            const int found = static_cast<int>(each.packed >> 24);
+            return found < clip ? std::optional(ReloadCut{other->at, each.at, found}) : std::nullopt;
+        }
+        return std::nullopt;
+    }
+
     std::optional<int> AmmoAt(const Doings& doings, double time, int clip, std::span<const float> perShot) {
         constexpr float LookBack = 120, LongestReload = 20;
         if (!HasEvents(doings)) return std::nullopt;
@@ -1675,10 +1688,15 @@ namespace MatchLedger::FightPose {
             const int found = static_cast<int>(record->packed >> 24);
             int ammo = start ? (std::max)(found - taken(*record), 0) : found;
             float since = record->at;
-            if (reload && record->value > 0 && record->value < LongestReload && clock >= record->at + record->value) {
-                if (clip <= 0) return std::nullopt;
-                ammo = clip;
-                since = record->at + record->value;
+            if (reload && record->value > 0 && record->value < LongestReload) {
+                const auto cut = CutOf(doings, *record, clip);
+                // A weapon can fill up while it is put away, as Koga's guns with some loadouts.
+                if (cut && clock >= cut->at) return found + static_cast<int>(static_cast<float>(cut->found - found) * (clock - cut->at) / (cut->next - cut->at));
+                if (!cut && clock >= record->at + record->value) {
+                    if (clip <= 0) return std::nullopt;
+                    ammo = clip;
+                    since = record->at + record->value;
+                }
             }
             const auto states = Window(doings.states, since, clock);
             if (std::any_of(states.begin(), states.end(), [](const PlayerStateRecord& state) { return (state.flags & StateDead) != 0; })) {

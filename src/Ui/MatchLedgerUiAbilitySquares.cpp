@@ -39,8 +39,8 @@ namespace MatchLedger::Ui::Detail {
             float at = 0, length = 0, until = 0;
         };
 
-        // The newest one begun by a moment. Nothing says when one is cut short but the next shot.
-        std::optional<WeaponReload> LastReload(const FightPose::Doings& doings, float clock) {
+        // The newest one begun by a moment, until it was done or a shot or another device cut it short.
+        std::optional<WeaponReload> LastReload(const FightPose::Doings& doings, float clock, int magazine) {
             constexpr float LongestReload = 5;
             const auto recent = Window(doings.flash, clock - LongestReload, clock);
             float cut = FLT_MAX;
@@ -49,6 +49,7 @@ namespace MatchLedger::Ui::Detail {
                 if (Is(*event, EventCode::Start) && event->slot == Equips[Weapon]) cut = event->at;
                 if (!Is(*event, EventCode::Reload)) continue;
                 if (event->value <= 0 || event->value >= LongestReload) return std::nullopt;
+                if (const auto other = FightPose::CutOf(doings, *event, magazine)) cut = (std::min)(cut, other->at);
                 return WeaponReload{event->at, event->value, (std::min)(cut, event->at + event->value)};
             }
             return std::nullopt;
@@ -214,7 +215,7 @@ namespace MatchLedger::Ui::Detail {
                     if (effect.extra & Active) moment.locks |= ChampionAssets::KindOfStatus(effect.group).locks;
                 moment.spent = EnergyOf(streams_, at - lead_).value_or(EnergyNeeded) < EnergyNeeded;
                 if (stance_.second) return moment; // The rounds are the first weapon's.
-                const auto reload = LastReload(doings_, at);
+                const auto reload = LastReload(doings_, at, magazine_);
                 moment.empty = (reload && at < reload->until) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].ammoPerShot) == 0);
                 return moment;
             }
@@ -316,9 +317,9 @@ namespace MatchLedger::Ui::Detail {
         };
     } // namespace
 
-    FightHud::Reload ReloadShownAt(const FightPose::Doings& doings, float clock) {
+    FightHud::Reload ReloadShownAt(const FightPose::Doings& doings, float clock, int magazine) {
         constexpr float RingFade = 0.25f, RoundsFade = 0.05f;
-        const auto reload = LastReload(doings, clock);
+        const auto reload = LastReload(doings, clock, magazine);
         if (!reload) return {};
         const bool over = clock >= reload->until;
         const float since = clock - (over ? reload->until : reload->at), ring = (std::min)(since / RingFade, 1.0f), rounds = (std::min)(since / RoundsFade, 1.0f);
