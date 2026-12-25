@@ -1667,11 +1667,11 @@ namespace MatchLedger::FightPose {
         return std::nullopt;
     }
 
-    std::optional<int> AmmoAt(const Doings& doings, double time, int clip, std::span<const float> perShot) {
+    std::optional<int> AmmoAt(const Doings& doings, double time, int clip, std::span<const ChampionAssets::DeviceView::ModeAmmo> modes) {
         constexpr float LookBack = 120, LongestReload = 20;
         if (!HasEvents(doings)) return std::nullopt;
         const auto taken = [&](const FlashRecord& start) {
-            const int usual = start.mode < perShot.size() && perShot[start.mode] >= 1 ? static_cast<int>(perShot[start.mode]) : 1;
+            const int usual = start.mode < modes.size() && modes[start.mode].perShot >= 1 ? static_cast<int>(modes[start.mode].perShot) : 1;
             if (usual == 1) return usual;
             // Some shots are free, as those of Kinessa's ultimate, which the next one tells by finding as many.
             constexpr float NextShot = 5;
@@ -1692,10 +1692,11 @@ namespace MatchLedger::FightPose {
                 const auto cut = CutOf(doings, *record, clip);
                 // A weapon can fill up while it is put away, as Koga's guns with some loadouts.
                 if (cut && clock >= cut->at) return found + static_cast<int>(static_cast<float>(cut->found - found) * (clock - cut->at) / (cut->next - cut->at));
-                if (!cut && clock >= record->at + record->value) {
+                const float full = record->at + record->value * (record->mode < modes.size() ? modes[record->mode].reloadFills : 1);
+                if (!cut && clock >= full) {
                     if (clip <= 0) return std::nullopt;
                     ammo = clip;
-                    since = record->at + record->value;
+                    since = full;
                 }
             }
             const auto states = Window(doings.states, since, clock);

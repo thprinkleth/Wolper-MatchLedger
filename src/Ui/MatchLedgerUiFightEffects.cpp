@@ -318,7 +318,7 @@ namespace MatchLedger::Ui::Detail {
         // Each heal arrow's start records the Moonlight before the arrow spends it. Cards raise the most she holds and, as
         // far as recordings show, the refill alike; a refill starts about half a second after the heal stops.
         const float most = (std::max)(view.clip, MostStartAmmoOf(*s.streams, flashPlayer));
-        const float perSecond = (std::max)(view.ammoPerSecond * most / view.clip, 1.0f), perShot = view.ammoPerShot.front();
+        const float perSecond = (std::max)(view.ammoPerSecond * most / view.clip, 1.0f), perShot = view.modeAmmo.front().perShot;
         constexpr float RefillWait = 0.5f;
         // Twice a refill from empty: a start further away than this says nothing about now.
         const float reach = 2 * (most / perSecond + RefillWait);

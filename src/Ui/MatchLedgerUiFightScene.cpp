@@ -2933,7 +2933,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const PlayerStateRecord& state : Window(states, clock - Lately, clock))
                     hud.magazine = (std::max<int>)(hud.magazine, state.ammo);
             const FightPose::Doings doings = DoingsOf(s, picture.watching);
-            if (const auto ammo = hud.state && hud.magazine > 0 ? FightPose::AmmoAt(doings, acting, hud.magazine, ChampionAssets::ReadDeviceView(hud.weapon).ammoPerShot) : std::nullopt) {
+            if (const auto ammo = hud.state && hud.magazine > 0 ? FightPose::AmmoAt(doings, acting, hud.magazine, ChampionAssets::ReadDeviceView(hud.weapon).modeAmmo) : std::nullopt) {
                 hud.state->ammo = static_cast<std::int16_t>(*ammo);
                 hud.ammoRecorded = true;
             }

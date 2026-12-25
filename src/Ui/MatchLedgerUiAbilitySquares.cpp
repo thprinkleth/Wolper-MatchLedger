@@ -228,7 +228,7 @@ namespace MatchLedger::Ui::Detail {
                 moment.spent = EnergyOf(streams_, at - lead_).value_or(EnergyNeeded) < EnergyNeeded;
                 if (stance_.second) return moment; // The rounds are the first weapon's.
                 const auto reload = LastReload(doings_, at, magazine_);
-                moment.empty = (reload && at < reload->until) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].ammoPerShot) == 0);
+                moment.empty = (reload && at < reload->until) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].modeAmmo) == 0);
                 return moment;
             }
 

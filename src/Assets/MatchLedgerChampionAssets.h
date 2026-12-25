@@ -711,12 +711,18 @@ namespace MatchLedger::ChampionAssets {
         // their look alone (Fired per shot, lifetime 0), as Koga's Skewer flames over his screen and around him. By fire mode.
         std::vector<std::vector<int>> firedGroups;
         // Its ammo is Io's Moonlight (TgDevice_DruidRMB), which her HUD's UIHudIo shows as a crescent by the crosshair; and
-        // its first mode's ammo before cards change it: what a clip holds (property 426), what a shot of each mode spends
-        // (1853) and what comes back a second (1854).
+        // its first mode's ammo before cards change it: what a clip holds (property 426) and what comes back a second (1854).
         bool moonlight = false;
         float clip = 0;
-        std::vector<float> ammoPerShot;
         float ammoPerSecond = 0;
+
+        struct ModeAmmo {
+            float perShot = 0; // What a shot spends (1853).
+            // The share of a reload after which the clip is full (435). The rest of it (425) only holds the next shot back.
+            float reloadFills = 1;
+        };
+
+        std::vector<ModeAmmo> modeAmmo;
 
         // Its kind (DATA_SET_DEVICES.SLOT_USED_VALUE_ID), and whether it is held in the hand, as every weapon and a few
         // alternate fires are.

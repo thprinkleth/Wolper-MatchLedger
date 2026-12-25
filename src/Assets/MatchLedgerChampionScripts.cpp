@@ -951,7 +951,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
 
         view.timerBarFills = flag("m_devicetimerbarcountsup");
-        constexpr int SetupTime = 2, Cooldown = 4, PreHitDelay = 1016, PostHitDelay = 1017, PersistTime = 150, RefireTime = 53, CustomValue1 = 1049, Range = 5, ClipSize = 426, AmmoPerShot = 1853, AmmoPerSecond = 1854;
+        constexpr int SetupTime = 2, Cooldown = 4, PreHitDelay = 1016, PostHitDelay = 1017, PersistTime = 150, RefireTime = 53, CustomValue1 = 1049, Range = 5, ClipSize = 426, AmmoPerShot = 1853, AmmoPerSecond = 1854, PreReloadTime = 435, PostReloadTime = 425;
         // In feet. Terminus's axe is 18; the next shortest weapon reaches 41, and flames such as Fernando's (50) keep to their cone.
         constexpr float LongestReach = 30;
         Json modes = device.value("DATA_SET_DEVICE_MODES", Json::array());
@@ -962,14 +962,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         for (const auto& mode : modes) {
             DeviceView::ModeTimes times;
             float held = 0, cooldown = 0;
-            float& perShot = view.ammoPerShot.emplace_back();
+            float preReload = 0, postReload = 0;
+            DeviceView::ModeAmmo& ammo = view.modeAmmo.emplace_back();
             for (const auto& property : mode.value("DATA_SET_DEVICE_MODE_PROPERTIES", Json::array())) {
                 const int id = IntOf(property, "PROP_ID");
-                if (float* value = id == ClipSize ? &held : id == Cooldown ? &cooldown : id == AmmoPerShot ? &perShot : nullptr) *value = FloatOf(property, "BASE_VALUE", 0);
+                if (float* value = id == ClipSize ? &held : id == Cooldown ? &cooldown : id == AmmoPerShot ? &ammo.perShot : id == PreReloadTime ? &preReload : id == PostReloadTime ? &postReload : nullptr) *value = FloatOf(property, "BASE_VALUE", 0);
                 if (id == SetupTime && view.setupTime <= 0) view.setupTime = (std::max)(FloatOf(property, "BASE_VALUE", 0), 0.0f);
                 if (id == CustomValue1) lastCustomValue1 = FloatOf(property, "BASE_VALUE", 0);
                 if (float* time = id == PreHitDelay ? &times.preHit : id == PersistTime ? &times.persist : id == RefireTime ? &times.refire : nullptr) *time = FloatOf(property, "BASE_VALUE", 0);
             }
+            if (preReload + postReload > 0) ammo.reloadFills = preReload / (preReload + postReload);
             if (&mode == &modes.front()) {
                 view.sightIn = (std::max)(times.preHit, 0.0f);
                 curvesResource = IntOf(mode, "GAMEPLAY_CURVE_RES_ID");
