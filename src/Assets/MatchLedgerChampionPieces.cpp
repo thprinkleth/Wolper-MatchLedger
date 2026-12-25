@@ -89,7 +89,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", wornAssembly ? wornAssembly : IntOf(projectile, "ASM_ID"));
         if (!assembly.is_object()) return std::nullopt;
         ProjectileFiles files;
-        files.scale = FloatOf(projectile, "DRAW_SCALE", 1);
+        files.scale = ProjectileScale(projectile, ReadClassDefaults(call, IntOf(projectile, "CLASS_RES_ID"), {"m_fscalemultiplier"}));
         std::optional<Found> mesh;
         const Json own = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(assembly, "MESH_RES_ID"));
         const std::string ownName = own.is_object() ? TextOf(own, "NAME") : std::string();

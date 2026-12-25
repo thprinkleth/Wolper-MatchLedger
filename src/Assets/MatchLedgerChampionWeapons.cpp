@@ -65,6 +65,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                                         "m_trackingsettings",
                                         "m_nshadowfxid",
                                         "m_fmaxdecalheight",
+                                        "m_fscalemultiplier",
                                         "speed",
                                         "bcollideworld"},
                                        &chain);
@@ -558,6 +559,10 @@ namespace MatchLedger::ChampionAssets::Detail {
         return read == 3 ? std::optional(vector) : std::nullopt;
     }
 
+    float ProjectileScale(const Json& projectile, const ClassValues& projectileClass) {
+        return FloatOf(projectile, "DRAW_SCALE", 1) * NumberIn(projectileClass, "m_fscalemultiplier", 1);
+    }
+
     // What a device's own class says of where its shots start: TgDevice.m_vProjectileSpawnOffset, the second hand's
     // for a class that fires each in turn (TgDevice_DualWield.FireAmmunition), and whether its weapon actor draws a
     // tracer from every socket at once (m_nNumTracersPerShot, Koga's two guns) and keeps its loop's beam on whoever was hit.
@@ -745,7 +750,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!ownWeaponEffects) ownWeaponEffects = shownBy(ownModel);
                 const int assembly = flies && projectile.is_object() ? wornProjectile(projectile) : 0;
                 if (assembly && !projectileEffects.contains(assembly)) {
-                    projectileEffects[assembly] = EffectsOfAssembly(call, assembly, FloatOf(projectile, "DRAW_SCALE", 1), groupNames, swaps);
+                    projectileEffects[assembly] = EffectsOfAssembly(call, assembly, ProjectileScale(projectile, ProjectileClass(call, IntOf(projectile, "CLASS_RES_ID"), classes)), groupNames, swaps);
                     // No skin's swaps: the prop is an actor of its own.
                     if (classRows.stuckAssembly) projectileEffects[assembly].roles.merge(EffectsOfAssembly(call, classRows.stuckAssembly, 1, groupNames).roles);
                 }

@@ -408,6 +408,9 @@ namespace MatchLedger::ChampionAssets::Detail {
     bool FlagIn(const ClassValues& values, const char* name, bool otherwise);
     std::string NameIn(const ClassValues& values, const char* name);
     std::optional<std::array<float, 3>> VectorIn(const ClassValues& values, const char* name);
+    // What sizes a projectile's model and what hangs on it: its row's scale, times its class's own where that sets one
+    // (ATgProj_TigronChakram::SpawnClientEffects).
+    float ProjectileScale(const Json& projectile, const ClassValues& projectileClass);
     AssemblyEffects EffectsOfAssembly(const Call& call, int assembly, float scale, std::map<int, std::string>& names, const std::map<int, int>& swaps = {}, int slotValue = WeaponSlotValue, std::string_view scriptTracer = {});
     // With a projectile, every mode that throws one throws that instead, as the device's GetProjectileIDOverride asks.
     std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf = {}, int projectileOverride = 0);
