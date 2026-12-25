@@ -1627,7 +1627,7 @@ namespace MatchLedger::ChampionAssets {
                 AbilityEffects found;
                 const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                 if (!bot.is_object()) return found;
-                const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"c_ffxscalesize", "c_fnexttakehitdisplaydelay", "m_bshouldapplyccimmuneoverlay"});
+                const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"c_ffxscalesize", "c_fnexttakehitdisplaydelay", "m_bshouldapplyccimmuneoverlay", "c_ftempestrampuprate", "c_ftempsetrampdownrate"});
                 if (const auto size = defaults.find("c_ffxscalesize"); size != defaults.end() && size->second.is_number() && size->second.get<float>() > 0) found.effectSize = size->second.get<float>();
                 found.takeHitDelay = NumberIn(defaults, "c_fnexttakehitdisplaydelay", found.takeHitDelay);
                 found.showsControlImmunity = FlagIn(defaults, "m_bshouldapplyccimmuneoverlay", true);
@@ -1654,6 +1654,10 @@ namespace MatchLedger::ChampionAssets {
                 };
                 std::vector<int> assemblies = {IntOf(bot, "CORE_ASM_ID"), IntOf(bot, "BODY_ASM_ID")};
                 const auto swaps = SkinEffectSwaps(call, look);
+                if (const float up = NumberIn(defaults, "c_ftempestrampuprate", 0), down = NumberIn(defaults, "c_ftempsetrampdownrate", 0); up > 0 && down > 0) {
+                    constexpr int TempestFx = 6870; // TGPAWN_GROHK_TEMPEST_OVERLY_FX_ID
+                    found.ultimateSheen = {OverlayOfEffect(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, TempestFx))).everyone, 1 / up, 1 / down};
+                }
                 std::size_t weaponAt = SIZE_MAX; // In assemblies.
                 SetupGroups weaponSetUp;
                 // The third-person clips are exported against the worn body, whose joints the sockets are put in terms of.

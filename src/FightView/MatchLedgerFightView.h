@@ -124,6 +124,7 @@ namespace MatchLedger::FightView {
     struct Sheen {
         std::shared_ptr<const ChampionLook::Look> body, weapon; // Null for none.
         float strength = 1;                                     // 0 to 1.
+        std::string_view share = "fade";                        // The scalar of theirs the strength goes into.
         bool operator==(const Sheen&) const = default;
     };
 

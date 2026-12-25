@@ -1228,6 +1228,24 @@ namespace MatchLedger::Ui::Detail {
 
         constexpr float EffectSettled = 5;
 
+        // How strongly the ultimate's own sheen shows. The game takes it off at the device's Stop alone: where its client missed
+        // that, it stays through deaths and respawns until the next.
+        float UltimateSheenStrength(const ChampionAssets::UltimateSheen& sheen, std::span<const AbilityRecord> ultimate, float clock) {
+            float start = FLT_MAX, stop = FLT_MAX;
+            auto next = std::upper_bound(ultimate.begin(), ultimate.end(), clock, [](float at, const AbilityRecord& record) { return at < record.at; });
+            while (next != ultimate.begin()) {
+                --next;
+                const auto code = static_cast<EventCode>(next->code);
+                if (code == EventCode::Start) start = next->at;
+                if (code != EventCode::Stop) continue;
+                if (start != FLT_MAX) break;
+                stop = next->at;
+            }
+            if (start == FLT_MAX) return 0;
+            const float reached = (std::min)(((std::min)(clock, stop) - start) / sheen.rise, 1.0f);
+            return (std::max)(reached - (std::max)(clock - stop, 0.0f) / sheen.fall, 0.0f);
+        }
+
     } // namespace
 
     std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare) {
@@ -3888,7 +3906,10 @@ namespace MatchLedger::Ui::Detail {
                     const bool resists = effects->showsControlImmunity && std::ranges::any_of(on.spans, [clock](const StatusSpan& span) { return clock < span.start + span.lasted && ChampionAssets::KindOfStatus(span.entry.group).resistsControl; });
                     const VitalsRecord* vitals = Playback::HealthAt(own->vitals.View(), clock);
                     const float left = resists ? 1 : vitals && vitals->maxShield ? (std::min)(static_cast<float>(vitals->shield) / vitals->maxShield, 1.0f) : 0;
-                    if (left > 0) {
+                    if (const float strength = effects->ultimateSheen.material.empty() ? 0 : UltimateSheenStrength(effects->ultimateSheen, doings.abilities.back(), acting); strength > 0) {
+                        const auto look = ChampionAssets::ReadOverlay(effects->ultimateSheen.material).look;
+                        drawn->sheen = {look, look, strength, "alpha"};
+                    } else if (left > 0) {
                         // The game makes a body before it knows whose it is, so an opponent's keeps the colours of a friend.
                         // Ruckus's alone gets its materials anew later (TgPawn_Ruckus.InstanceBodyMaterials).
                         const auto& sheen = resists ? ControlImmunitySheen : ShieldSheen;

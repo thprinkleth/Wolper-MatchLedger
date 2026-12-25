@@ -558,7 +558,7 @@ namespace MatchLedger::FightView::Detail {
         void DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights, bool writingDepth);
         void DrawOverlaid(const Overlay& overlay, const MapLight::Light& light, ID3D11Buffer* instances, std::span<const std::pair<const GpuBody*, UINT>> parts);
         void DrawSheens(std::span<const Actor> actors);
-        void DrawSheen(const std::shared_ptr<const ChampionLook::Look>& look, float strength, const GpuBody* gpu, UINT instance);
+        void DrawSheen(const std::shared_ptr<const ChampionLook::Look>& look, const ChampionLook::Setting& share, const GpuBody* gpu, UINT instance);
         const GameSection* OverlaySection(const std::shared_ptr<const ChampionLook::Look>& look);
         // The picture so far into behind_.
         void CopyPicture();

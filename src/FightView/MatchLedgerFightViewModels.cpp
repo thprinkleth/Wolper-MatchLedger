@@ -829,8 +829,9 @@ namespace MatchLedger::FightView::Detail {
             const bool pastWhite = EffectsRenderer().CopyIntoFloat(targets, within);
             context_->OMSetRenderTargets(1, pastWhite ? &targets.floatCopy : &targets.linear, targets.depth);
             context_->OMSetDepthStencilState(depthInFront_.Get(), 0);
-            DrawSheen(sheen.body, sheen.strength, posed.gpu, own);
-            DrawSheen(sheen.weapon, sheen.strength, posed.weaponGpu, firstWeapon + posed.weaponInstance);
+            const ChampionLook::Setting share{sheen.share, {sheen.strength, sheen.strength, sheen.strength, sheen.strength}};
+            DrawSheen(sheen.body, share, posed.gpu, own);
+            DrawSheen(sheen.weapon, share, posed.weaponGpu, firstWeapon + posed.weaponInstance);
             if (pastWhite) EffectsRenderer().CopyBack(targets, within);
             RestoreLitInputs();
             context_->RSSetState(raster_.Get());
@@ -839,12 +840,11 @@ namespace MatchLedger::FightView::Detail {
         }
     }
 
-    void Renderer::DrawSheen(const std::shared_ptr<const ChampionLook::Look>& look, float strength, const GpuBody* gpu, UINT instance) {
+    void Renderer::DrawSheen(const std::shared_ptr<const ChampionLook::Look>& look, const ChampionLook::Setting& share, const GpuBody* gpu, UINT instance) {
         const GameSection* laid = look && gpu ? OverlaySection(look) : nullptr;
         if (!laid) return;
         context_->OMSetBlendState(GameBlend(laid->material->blend), nullptr, 0xffffffff);
         context_->RSSetState(laid->material->twoSided ? raster_.Get() : handsRaster_.Get());
-        const ChampionLook::Setting share[] = {{"fade", {strength, strength, strength, strength}}};
         // It takes the relief and the holes of what it lies on.
         const std::string reliefAndHoles[] = {"normal", "opacitymsk"};
         BindModel(*gpu, instances_.Get());
@@ -853,7 +853,7 @@ namespace MatchLedger::FightView::Detail {
             if (section.onDemand) continue;
             GameSection worn = *laid;
             if (at < gpu->game.size() && gpu->game[at]) TakeOverImages(worn, *gpu->game[at], reliefAndHoles);
-            BindGameSection(worn, 0, {}, share);
+            BindGameSection(worn, 0, {}, {&share, 1});
             context_->DrawIndexedInstanced(section.indexCount, 1, section.firstIndex, 0, instance);
             modelDraws_ += 1;
             modelTriangles_ += section.indexCount / 3;

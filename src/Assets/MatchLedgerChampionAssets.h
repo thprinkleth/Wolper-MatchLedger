@@ -997,6 +997,13 @@ namespace MatchLedger::ChampionAssets {
         std::vector<Effects::Placed> begins, ends;
     };
 
+    // A see-through material the champion's ultimate lays over them in place of a shield's: Grohk's Tempest
+    // (ATgPawn_Grohk::TickOverlays).
+    struct UltimateSheen {
+        std::string material;     // By object path, lowercase; empty for none.
+        float rise = 0, fall = 0; // Seconds from nothing to its most and back.
+    };
+
     struct AbilityEffects {
         // By ability as ChampionMoves::AbilityChains: alternate fire, Q, F and ultimate.
         std::array<std::vector<AbilityEffect>, ChampionMoves::AbilitySlots> bySlot;
@@ -1047,6 +1054,7 @@ namespace MatchLedger::ChampionAssets {
         Effects::Placed shielded;
         // Whether they shimmer while no crowd control takes hold of them (TgPawn.m_bShouldApplyCCImmuneOverlay).
         bool showsControlImmunity = true;
+        UltimateSheen ultimateSheen;
         // On them as their mount arrives, besides what that has on itself (TgPawn.m_MountSummonFX3P).
         Effects::Placed mounted;
         // Where the champion's own assemblies put each origin an effect group names (FXORIGIN_Back, lowercase), on the

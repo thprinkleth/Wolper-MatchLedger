@@ -3289,6 +3289,7 @@ namespace MatchLedger::Ui::Detail {
             ChampionAssets::RequestAbilityEffects(look);
             const auto effects = ChampionAssets::ReadAbilityEffects(look);
             if (!effects) continue;
+            ChampionAssets::RequestOverlay(effects->ultimateSheen.material);
             for (const int type : effects->deployables)
                 add(placed, WornDeployable(type, player));
             for (const auto& list : effects->bySlot)
