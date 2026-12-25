@@ -1331,6 +1331,7 @@ namespace MatchLedger::Storage {
                 s.gameSeconds = Integer(root, "gameSeconds");
                 s.lateStart = Flag(root, "lateStart");
                 s.replay = Flag(root, "replay");
+                s.byServer = Flag(root, "server");
                 s.completed = Flag(root, "completed");
                 s.winningTeam = (std::max)(-1, Integer(root, "winningTeam", -1));
                 s.wholeMatch = Flag(root, "wholeMatch");
@@ -1588,6 +1589,7 @@ namespace MatchLedger::Storage {
         b.Bool(s.lateStart);
         b.Raw(",\n \"replay\":");
         b.Bool(s.replay);
+        if (s.byServer) b.Raw(",\n \"server\":true");
         b.Raw(",\n \"completed\":");
         b.Bool(s.completed);
         b.Raw(",\n \"winningTeam\":");

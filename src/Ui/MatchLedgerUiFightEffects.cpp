@@ -1162,10 +1162,11 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // The rewards of the last moments, in time order. The kills and assists are recorded; the rest and every amount are told by
-        // the changes of the player's scores, which come about every two seconds and after what they count.
+        // the changes of the player's scores, which come about every two seconds and after what they count, a match server's at once.
         std::vector<Playback::RewardNote> RewardsOf(const Snapshot& s, const Player& eyes, std::span<const Playback::KillNote> notes, float clock) {
             using Playback::Reward;
-            constexpr float ScoresLate = 0.8f, PaidWithin = 5, Sooner = 0.1f;
+            const float scoresLate = s.byServer ? 0 : 0.8f;
+            constexpr float PaidWithin = 5, Sooner = 0.1f;
             constexpr int PerStep = 20, ForThePoint = 300, ForHolding = 2;
             std::vector<Playback::RewardNote> rewards;
             const float from = clock - Playback::RewardLife;
@@ -1196,7 +1197,7 @@ namespace MatchLedger::Ui::Detail {
                 if (&now - scores.data() < 2) continue;
                 const ScoresRecord& before = *(&now - 1);
                 ScorePay pay = PayBetween(before, now, forDamage, forHealing);
-                const float at = now.at - ScoresLate;
+                const float at = now.at - scoresLate;
                 if (pay.damage) rewards.push_back({at, Reward::DamageDealer, 0, pay.damage});
                 if (pay.healing) rewards.push_back({at, Reward::Healer, 0, pay.healing});
                 if (pay.earned <= 0) continue;
@@ -1215,7 +1216,7 @@ namespace MatchLedger::Ui::Detail {
                 if (pay.earned - pay.AtLeast() >= owed) pay.earned -= owed;
                 const int fought = pay.kills + pay.assists;
                 std::vector<std::pair<float, Reward>> holding;
-                for (float each = at; each > before.at - ScoresLate; each -= 1)
+                for (float each = at; each > before.at - scoresLate; each -= 1)
                     if (const auto what = held(each)) holding.emplace_back(each, *what);
                 if (!fought) holding.resize((std::min)(holding.size(), static_cast<std::size_t>(pay.earned % PerStep / ForHolding)));
                 for (const auto& [when, what] : holding)
@@ -1886,8 +1887,9 @@ namespace MatchLedger::Ui::Detail {
         constexpr float Rounding = 0.002f;
         const auto index = own.effectIndex.View();
         const int slot = SlotOfPlayer(s, player.id);
-        // What is first listed at a moment came since the read before.
+        // What is first listed at a moment came since the read before. A match server lists it as it comes.
         const auto cameAt = [&](const EffectRecord& status, float listed) {
+            if (s.byServer) return listed;
             const ListIndexRecord* before = LastAt(index, listed - Rounding);
             const float after = (std::max)(listed - StatusesReadApart, before ? before->at : 0);
             // Someone else may have renewed it since.
@@ -2850,7 +2852,8 @@ namespace MatchLedger::Ui::Detail {
             life.deployed = !deployCentis && look && !look->blast.empty() ? gone : life.born + deployCentis / 100.0f;
 
             const bool timeUp = entry.endsAt > 0 && entry.endsAt <= gone + EndsBeforeFrame;
-            life.ends = timeUp ? entry.endsAt : (std::max)(stood ? last->at : life.born, gone - EndsBeforeFrame);
+            // A match server has a frame of every change, so there it ends with that one.
+            life.ends = timeUp ? entry.endsAt : (std::max)(stood ? last->at : life.born, s.byServer ? gone : gone - EndsBeforeFrame);
             // Fernando's own game puts his shield away as he lets go of it. One that is taken away waits for the server's word, as
             // any other one does.
             if (carry && look && look->effectOnShape)

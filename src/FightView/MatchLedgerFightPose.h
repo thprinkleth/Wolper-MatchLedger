@@ -43,12 +43,14 @@ namespace MatchLedger::FightPose {
         std::span<const TrackRecord> points;
         std::span<const float> travelled;
         // What FightAim works their aim out from, beyond the points: their aim where the recording kept it, their shots,
-        // their weapon's accuracy, how high their eyes are, and whether they made the recording.
+        // their weapon's accuracy, how high their eyes are, whether they made the recording, and whether their aim in it is
+        // exact: whoever made it has theirs so, and a match server everyone's.
         std::span<const AimRecord> aims;
         std::span<const ShotRecord> shots;
         std::span<const MeterRecord> meters;
         float eyeHeight = 0;
         bool own = false;
+        bool exactAims = false;
         // A weapon of theirs whose shots say nothing of where they looked (ChampionAssets::DeviceView::swings), 0 for none.
         int swingingDevice = 0;
         // Alternate fire, Q, F and ultimate uses, which say where a teleport made a step.

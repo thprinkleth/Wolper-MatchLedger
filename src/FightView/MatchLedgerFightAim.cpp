@@ -96,16 +96,17 @@ namespace MatchLedger::FightAim {
         // The aim a recording kept, which is written when it changes: it turns to the next over the time until that one
         // arrived, or after a longer gap, where the player stood still, holds and then turns over the gap's last turn step.
         // Packets arrive at uneven ticks, so turning over the shortest gap nearby held and then jumped, a judder on every turn.
-        Aim KeptAim(std::span<const AimRecord> aims, double time, bool own) {
+        Aim KeptAim(const Track& track, double time) {
             constexpr double PerUnit = 360.0 / AimUnitsPerTurn;
-            const double centre = own ? 0 : HalfStep;
+            const auto& aims = track.aims;
+            const double centre = track.exactAims ? 0 : HalfStep;
             const auto degrees = [centre](const AimRecord& aim) { return Aim{static_cast<float>(aim.yaw * PerUnit + centre), static_cast<float>(aim.pitch * PerUnit + centre)}; };
             const auto next = std::upper_bound(aims.begin(), aims.end(), time, [](double at, const AimRecord& aim) { return at < aim.at; });
             if (next == aims.begin()) return degrees(*next);
             const AimRecord& from = next[-1];
             if (next == aims.end()) return degrees(from);
             const AimRecord& to = *next;
-            const double step = (std::min)(static_cast<double>(to.at - from.at), own ? LongestOwnTurnStep : LongestTurnStep);
+            const double step = (std::min)(static_cast<double>(to.at - from.at), track.own ? LongestOwnTurnStep : LongestTurnStep);
             const double mix = std::clamp(1 - (to.at - time) / (std::max)(step, 0.001), 0.0, 1.0);
             const Aim held = degrees(from);
             return Aim{static_cast<float>(held.yaw + static_cast<std::int16_t>(to.yaw - from.yaw) * PerUnit * mix), static_cast<float>(held.pitch + (to.pitch - from.pitch) * PerUnit * mix)};
@@ -113,13 +114,13 @@ namespace MatchLedger::FightAim {
 
         // Another player's kept aim steps 1.4 degrees at a time, which plays back as a judder. A short weighted average
         // either side of the moment evens it out; being an average it never goes past what was kept, nor lags behind it.
-        Aim SmoothedKeptAim(std::span<const AimRecord> aims, double time) {
+        Aim SmoothedKeptAim(const Track& track, double time) {
             constexpr double Spacing = 0.02;
             constexpr std::array<double, 5> Weights{1, 2, 3, 2, 1};
-            const Aim middle = KeptAim(aims, time, false);
+            const Aim middle = KeptAim(track, time);
             double yaw = 0, pitch = 0;
             for (std::size_t index = 0; index < Weights.size(); ++index) {
-                const Aim aim = KeptAim(aims, time + (static_cast<double>(index) - 2) * Spacing, false);
+                const Aim aim = KeptAim(track, time + (static_cast<double>(index) - 2) * Spacing);
                 yaw += Weights[index] * std::remainder(static_cast<double>(aim.yaw) - middle.yaw, 360.0);
                 pitch += Weights[index] * aim.pitch;
             }
@@ -128,12 +129,12 @@ namespace MatchLedger::FightAim {
 
         // A player's aim as recorded, at the moment it was true rather than the moment it arrived.
         std::optional<Aim> Recorded(const Track& track, double time) {
-            if (track.own) {
-                if (!track.aims.empty() && track.aims.front().at <= time) return KeptAim(track.aims, time, true);
+            if (track.exactAims) {
+                if (!track.aims.empty() && track.aims.front().at <= time) return KeptAim(track, time);
                 return PointsAim(track.points, time);
             }
             const double received = time - KeptAhead;
-            if (!track.aims.empty() && track.aims.front().at <= received) return SmoothedKeptAim(track.aims, received);
+            if (!track.aims.empty() && track.aims.front().at <= received) return SmoothedKeptAim(track, received);
             const auto aim = PointsAim(track.points, time + PointsLate);
             if (!aim) return aim;
             const auto smoothed = PointsAim(track.points, time + SmoothedLate);
@@ -291,9 +292,9 @@ namespace MatchLedger::FightAim {
     }
 
     std::optional<Aim> KeptAt(const FightPose::Track& track, double time) {
-        const double received = track.own ? time : time - KeptAhead;
-        if (!track.aims.empty() && track.aims.front().at <= received) return KeptAim(track.aims, received, track.own);
-        return PointsAim(track.points, track.own ? time : time + SmoothedLate);
+        const double received = track.exactAims ? time : time - KeptAhead;
+        if (!track.aims.empty() && track.aims.front().at <= received) return KeptAim(track, received);
+        return PointsAim(track.points, track.exactAims ? time : time + SmoothedLate);
     }
 
     std::optional<Aim> FacingAt(const FightPose::Track& track, double time) {
@@ -325,9 +326,9 @@ namespace MatchLedger::FightAim {
         if (track.fall) time = (std::min)(time, track.fall->killedAt);
         const auto recorded = Recorded(track, time);
         if (!recorded) return std::nullopt;
-        // The recording player's own aim is their controller's, exact and many times a second, while their shots go
-        // where the kicked and shaken view pointed. Nothing is left for a shot to correct.
-        if (track.own && !track.aims.empty() && track.aims.front().at <= time) return recorded;
+        // An exact aim is their controller's, many times a second, while their shots go where the kicked and shaken view
+        // pointed. Nothing is left for a shot to correct.
+        if (track.exactAims && !track.aims.empty() && track.aims.front().at <= time) return recorded;
         const auto& shots = track.shots;
         const auto later = std::upper_bound(shots.begin(), shots.end(), time, [](double at, const ShotRecord& shot) { return at < shot.at; });
         std::optional<ShotSample> before, after;

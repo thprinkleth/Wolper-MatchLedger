@@ -228,6 +228,7 @@ namespace MatchLedger::Ui::Detail {
         const auto first = static_cast<std::size_t>(points.data() - all.data());
         const auto who = s.players.find(id);
         FightPose::Track track{points, player.travelled.View().subspan(first, points.size()), player.aims.View(), player.shots.View(), player.meters.View(), who != s.players.end() ? static_cast<float>(EyeHeight(who->second)) : 0.0f, who != s.players.end() && who->second.local};
+        track.exactAims = track.own || s.byServer;
         for (std::size_t ability = 0; ability < ChampionMoves::AbilitySlots; ++ability)
             track.uses[ability] = player.abilities[static_cast<std::size_t>(AbilityIndex(ChampionMoves::AbilityEquipSlotOf[ability]))].View();
         track.swingingDevice = SwingingWeapon(track.shots);

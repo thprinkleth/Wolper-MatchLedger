@@ -387,6 +387,7 @@ namespace MatchLedger {
         std::uint32_t matchId = 0;
         bool active = false;
         bool replay = false;
+        bool byServer = false; // Recorded by the match server: everyone's aim is exact, and all is in it from the tick it happened.
         bool lateStart = false;
         std::int64_t finishedAt = 0; // UTC Unix seconds.
         bool completed = false;      // True only when the game ended the match.
