@@ -488,6 +488,10 @@ namespace MatchLedger::Effects {
             Curve at;           // In the emitter's axes.
             Curve added;        // Added to that in the world's axes (ParticleModuleBeamModifier).
             bool stays = false; // Where it was as the beam began, wherever the emitter goes since.
+            // Which way one drawn as a curve goes there, in the emitter's axes: along their x where it is zero, as far as the
+            // strength pulls it.
+            Curve tangent;
+            Curve strength;
         } beamSource, beamTarget;
 
         // Where a beam reaches: beamAhead units along the emitter's x axis, its own beamTarget, or where the game says for

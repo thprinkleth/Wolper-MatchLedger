@@ -1331,13 +1331,21 @@ namespace MatchLedger::Effects {
                 return instance.scene.now.ToWorld(jumped.Vector(noise.range, static_cast<float>(point) / static_cast<float>(drawn + 1), {})) * push;
             };
 
+            // UParticleModuleTypeDataBeam2::Update.
+            const auto tangentOf = [&instance](const Emitter::BeamEnd& end) {
+                const Basis& axes = instance.scene.now;
+                const Vec3 own = VectorAt(end.tangent, 0, {});
+                return (Length(own) > 0 ? axes.ToWorld(own) : axes.x) * FloatAt(end.strength, 0, 0);
+            };
+            const bool curved = emitter.beamPieces > 0;
+            const Vec3 leaves = curved ? tangentOf(emitter.beamSource) : Vec3{}, reaches = curved ? tangentOf(emitter.beamTarget) : Vec3{};
             const int pieces = noise.points > 0 ? pushed + 1 : (std::max)(emitter.beamPieces, 1);
             const float grown = emitter.beamSpeed > 0 ? (std::min)(age * emitter.beamSpeed / length, 1.0f) : 1;
             float along = 0;
             for (int i = 0; i <= pieces && (i == 0 || along < grown); ++i) {
                 along = (std::min)(static_cast<float>(i) / static_cast<float>(pieces), grown);
-                // A curve whose ends both lead straight on is a line with its points gathered at the ends.
-                Vec3 at = source + way * (emitter.beamPieces > 0 ? along * along * (3 - 2 * along) : along);
+                const float left = 1 - along;
+                Vec3 at = curved ? source + way * (along * along * (3 - 2 * along)) + leaves * (along * left * left) - reaches * (along * along * left) : source + way * along;
                 if (i > 0 && i <= pushed) at = at + pushAt(i - 1);
                 const float u = noise.points > 0 ? static_cast<float>(i) / static_cast<float>(noise.points) : emitter.tileDistance > 0 ? along * length / emitter.tileDistance : along;
                 const float halfWidth = particle.size.x * instance.scene.scale.x * (emitter.tapers ? FloatAt(emitter.taper, along, 1) * FloatAt(emitter.taperScale, along, 1) : 1);

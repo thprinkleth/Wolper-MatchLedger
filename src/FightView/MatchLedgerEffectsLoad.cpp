@@ -773,9 +773,14 @@ namespace MatchLedger::Effects::Detail {
                 } else if (kind == "particlemodulebeamsource") {
                     emitter.beamSource.at = CurveIn(p, "source");
                     emitter.beamSource.stays = Flag(Field(p, "blocksource"), false);
+                    // The other methods go along the emitter's axis, whatever the tangent says.
+                    if (Has(TextValue(Field(p, "sourcetangentmethod")), "userset")) emitter.beamSource.tangent = CurveIn(p, "sourcetangent");
+                    emitter.beamSource.strength = CurveIn(p, "sourcestrength");
                 } else if (kind == "particlemodulebeamtarget") {
                     emitter.beamTarget.at = CurveIn(p, "target");
                     emitter.beamTarget.stays = Flag(Field(p, "blocktarget"), false);
+                    if (Has(TextValue(Field(p, "targettangentmethod")), "userset")) emitter.beamTarget.tangent = CurveIn(p, "targettangent");
+                    emitter.beamTarget.strength = CurveIn(p, "targetstrength");
                     // A point in the world only makes sense as one the game sets for each effect, by the parameter that feeds it
                     // or the actor it names.
                     emitter.reaches = Flag(Field(p, "btargetabsolute"), false) ? Emitter::Reaches::Given : Emitter::Reaches::Own;
