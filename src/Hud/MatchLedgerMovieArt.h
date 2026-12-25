@@ -81,6 +81,8 @@ namespace MatchLedger::MovieArt {
             OuterArrow3,
             Reticule,
             Refire,
+            DurationMeter,
+            DurationMeterCap,
             Count
         };
     } // namespace BinocularsParts

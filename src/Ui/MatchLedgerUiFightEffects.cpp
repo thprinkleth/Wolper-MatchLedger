@@ -473,7 +473,8 @@ namespace MatchLedger::Ui::Detail {
         if (const auto* last = LastAt(ult, clock)) device = last->device;
         if (device <= 0) return;
         if (mayLoad) ChampionAssets::RequestDeviceViews({&device, 1});
-        const auto overlay = ChampionAssets::ReadDeviceView(device).overlay;
+        const auto view = ChampionAssets::ReadDeviceView(device);
+        const auto overlay = view.overlay;
         if (overlay != MovieArt::Art::Binoculars && overlay != MovieArt::Art::SevenUlt) return;
         HudArt::RequestMovieArt(*overlay);
         // Opponents a running live fight hides stay out, as they do from the picture.
@@ -483,7 +484,10 @@ namespace MatchLedger::Ui::Detail {
         const auto own = tracks.find(player.id);
         const FightPose::Track* ownTrack = own != tracks.end() ? &own->second : nullptr;
         const auto fired = FiredAt(ult, clock);
-        if (overlay == MovieArt::Art::Binoculars && fired) picture.binoculars = BinocularsAt(s, player, ownTrack, opponents, eyes, *fired, clock);
+        if (overlay == MovieArt::Art::Binoculars && fired) {
+            picture.binoculars = BinocularsAt(s, player, ownTrack, opponents, eyes, *fired, clock);
+            if (view.sightOut > 0) picture.binoculars->timeLeft = std::clamp(1 - (clock - *fired) / view.sightOut, 0.0f, 1.0f);
+        }
         if (overlay == MovieArt::Art::SevenUlt) picture.seven = SevenAt(*streams, ownTrack, opponents, device, fired, clock);
     }
 

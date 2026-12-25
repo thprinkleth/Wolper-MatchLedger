@@ -97,7 +97,7 @@ namespace MatchLedger::MovieArt {
              {},
              1,
              {},
-             {{"HeadingMeter/Notches"}, {"HeadingMeter"}, {"BarrageFrame0", true}, {"BarrageFrame1", true}, {"BarrageFrame2", true}, {"Reticule/InnerArrow0", true}, {"Reticule/OuterArrow0", true}, {"Reticule/InnerArrow1", true}, {"Reticule/OuterArrow1", true}, {"Reticule/InnerArrow2", true}, {"Reticule/OuterArrow2", true}, {"Reticule/InnerArrow3", true}, {"Reticule/OuterArrow3", true}, {"Reticule", true}, {"Refire"}}},
+             {{"HeadingMeter/Notches"}, {"HeadingMeter"}, {"BarrageFrame0", true}, {"BarrageFrame1", true}, {"BarrageFrame2", true}, {"Reticule/InnerArrow0", true}, {"Reticule/OuterArrow0", true}, {"Reticule/InnerArrow1", true}, {"Reticule/OuterArrow1", true}, {"Reticule/InnerArrow2", true}, {"Reticule/OuterArrow2", true}, {"Reticule/InnerArrow3", true}, {"Reticule/OuterArrow3", true}, {"Reticule", true}, {"Refire"}, {"DurationMeter"}, {"DurationMeterCap"}}},
             {"hud.hudoverlays", "hud.", "UIHudSeven", {}, {}, 1, {}, {{"Background0"}, {"CircleTarget", true, true}, {"Background1"}, {"SevenFireMode/Fire2", true}, {"SevenFireMode/Fire1", true}, {"SevenFireMode/Fire0", true}}, true},
             {"endofmatch.endofmatch", "endofmatch.", "UIHudResult", {"POTGPlayerPortrait/Champion/Highlight", "POTGPlayerPortrait/Champion/Icon"}, {}, 1.5f, {}, {{"POTGBackground"}, {"POTGPlayerPortrait"}}, false, "Result/PlayOfTheGameContainer/PlayOfTheGame", nullptr, true},
             {"sharedassets.sharedassets", "sharedassets.", "ChampionFrame", {}, {}, 1, {}, {}, false, {}, L"Startup.upk", false, "sharedassets_i7b"},

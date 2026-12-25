@@ -666,7 +666,7 @@ namespace MatchLedger::ChampionAssets {
         // the fire mode it has there (TgDevice_SniperMode.RefreshZoomState).
         float scopeChargeSeconds = 0;
         // Its first mode's pre-hit delay in seconds, over which a sight's (TgDevice_ToggleADS) view narrows, and its post-hit
-        // delay, over which it widens again from all the way in.
+        // delay, over which it widens again from all the way in. Viktor's binoculars stay up for the second.
         float sightIn = 0;
         float sightOut = 0;
         // Degrees a sight adds to the first-person weapon's own lens by how far it has zoomed in, 0 to 1 (its curves'

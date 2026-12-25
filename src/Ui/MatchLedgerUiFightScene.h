@@ -254,6 +254,7 @@ namespace MatchLedger::Ui::Detail {
         bool target = false;
         float range = 0;
         int shellsUsed = 0;
+        float timeLeft = 1; // Of the time the binoculars can stay up, 0 to 1.
         // How much of the wait after a shell is still to go, 0 to 1 (fRefireTimerPercent).
         float refire = 0;
         // How far the reticule's arrows have moved from where the last change of lock left them toward where the lock

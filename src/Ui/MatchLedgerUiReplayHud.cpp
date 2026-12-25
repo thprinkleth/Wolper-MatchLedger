@@ -783,6 +783,7 @@ namespace MatchLedger::Ui::Detail {
             const float closed = locked ? view.arrowsMoved : 1 - view.arrowsMoved;
             // The scene puts the notches at yaw * 0.015 - 1000 in HeadingMeter; the movie places them at -350.
             const float notches = static_cast<float>(view.yaw) * 0.015f - 1000 + 350;
+            constexpr float DurationLeft = 701, DurationWidth = 517;
             for (const auto& layer : layers) {
                 const int part = layer.part;
                 if (part == Parts::Notches) {
@@ -807,6 +808,10 @@ namespace MatchLedger::Ui::Detail {
                         wedge.push_back(stage.At(MaskX + std::cos(angle) * Reach, MaskY + std::sin(angle) * Reach));
                     }
                     HudPictureWithin(layer.picture, wedge, stage.At(layer.left, layer.top), stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height), 1);
+                } else if (part == Parts::DurationMeter) {
+                    SpanLayer(stage, layer, DurationLeft, DurationLeft + DurationWidth * view.timeLeft);
+                } else if (part == Parts::DurationMeterCap) {
+                    SceneLayer(stage, layer, DurationWidth * (view.timeLeft - 1));
                 } else {
                     SceneLayer(stage, layer);
                 }
