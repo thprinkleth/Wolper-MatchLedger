@@ -1806,7 +1806,7 @@ namespace MatchLedger::FightPose {
         if (weapon && weapon->look) ChampionLook::AddState(*weapon->look, stance, settings.weapon);
     }
 
-    void AddClipSettings(std::span<const ChampionAssets::ClipSetting> keyed, const ChampionModel::Pose& pose, std::vector<ChampionLook::Setting>& own, std::vector<ChampionLook::Setting>& other) {
+    void AddClipSettings(std::span<const ChampionAssets::ClipSetting> keyed, const ChampionModel::Pose& pose, std::vector<ChampionLook::Setting>& own, std::vector<ChampionLook::Setting>& other, std::vector<ChampionLook::Setting>* laidOver) {
         if (keyed.empty()) return;
         for (const auto& layer : std::span(pose.layers).first(static_cast<std::size_t>(pose.count))) {
             if (layer.weight <= 0) continue;
@@ -1814,6 +1814,7 @@ namespace MatchLedger::FightPose {
                 // Before its first key a clip leaves the parameter as it is.
                 if (each.clip != layer.clip || layer.time < each.keys.front().first) continue;
                 ChampionLook::Setting setting = Scalar(each.name, ChampionMoves::KeyedAt(each.keys, layer.time));
+                if (laidOver && each.laidOver) laidOver->push_back(setting);
                 setting.sections = each.own;
                 if (each.own) own.push_back(setting);
                 setting.sections = each.other;

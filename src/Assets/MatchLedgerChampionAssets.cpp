@@ -786,7 +786,10 @@ namespace MatchLedger::ChampionAssets {
                 bool resting = false; // A body with no clips to read, which stands at rest.
                 // A deployable's assembly, whose materials can be named for first person (Mal'Damba's serpent wears its weapon's).
                 bool assembly = false;
-                std::string arrival;                            // An assembly's, as ReadArrival gives it.
+                // An assembly's, as ReadArrival, ReadFacedPlace and ReadClipSettings give them.
+                std::string arrival;
+                std::optional<FacedPlace> faced;
+                std::vector<std::pair<std::string, ClipSettingNames>> clipSettings;
                 std::pair<std::string, std::string> lobbyClips; // A lobby look's, as ReadLobbyClips gives them.
                 // A lobby look's: the packages of the body and the weapon worn in a match, where a mod changed them.
                 std::string matchBody;
@@ -917,6 +920,9 @@ namespace MatchLedger::ChampionAssets {
                     }
                     model.moves = ChampionMoves::Find(*model.clips, {});
                     if (!files.arrival.empty()) model.moves.tree.introduction = model.clips->Find(files.arrival);
+                    const int faced = files.faced ? model.clips->FindJoint(files.faced->joint) : -1;
+                    if (faced >= 0 && model.clips->parents[static_cast<std::size_t>(faced)] < 0) model.faces = files.faced->place;
+                    model.clipSettings = FindClipSettings(*model.clips, files.clipSettings, model.body.get(), nullptr);
                     if (!files.lobbyClips.first.empty()) {
                         model.lobbyIntro = model.clips->Find(files.lobbyClips.first);
                         model.lobbyRest = model.clips->Find(files.lobbyClips.second);
@@ -2268,6 +2274,13 @@ namespace MatchLedger::ChampionAssets {
                 files.assembly = true;
                 files.resting = !set;
                 files.arrival = ReadArrival(call, assembly);
+                try {
+                    PackageFiles packages;
+                    if (const auto tree = FindResource(call, IntOf(assembly, "ANIM_TREE_RES_ID"), "AnimTree")) files.faced = ReadFacedPlace(packages, *tree);
+                    if (set) files.clipSettings = ReadClipSettings(packages, *set);
+                } catch (const std::exception&) {
+                    // It then faces as its actor does and keeps its materials' own settings.
+                }
                 if (!Has(bodies_, *mesh, generation, BodyKept(*mesh, limits))) files.body = ReadMesh(call, *mesh, limits.lod, limits.textures.largest);
                 if (set && !Has(clips_, std::pair(*mesh, std::optional<Found>{}), generation, ClipsKept(*mesh, std::nullopt, limits))) files.clips = ReadClips(call, *set, *mesh);
                 call("package.close", {{"path", mesh->package}});

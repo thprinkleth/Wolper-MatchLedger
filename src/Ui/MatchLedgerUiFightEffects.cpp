@@ -2944,12 +2944,22 @@ namespace MatchLedger::Ui::Detail {
             FightView::Actor actor{{at.x, at.y, at.z + loaded.model->Feet()}, static_cast<float>(at.yaw) + MeshToModel, 0, color, model, played, outline, false};
             actor.meshPitch = at.pitch;
             actor.meshRoll = at.roll;
+            // Dredge's ultimate looks at whoever watches in place of its tree's own target (TgDeploy_DredgeUlt.GetLookAtTarget).
+            if (const auto& faces = loaded.model->faces; faces && look.name != "TgDeploy_DredgeUlt") {
+                constexpr double DegreesPerRadian = 180 / std::numbers::pi;
+                const double x = (*faces)[0] - at.x, y = (*faces)[1] - at.y, z = (*faces)[2] - at.z;
+                actor.yaw = static_cast<float>(std::atan2(y, x) * DegreesPerRadian) + MeshToModel;
+                actor.meshPitch = static_cast<float>(std::atan2(z, std::hypot(x, y)) * DegreesPerRadian);
+                actor.meshRoll = 0;
+            }
+
             if (const std::string& material = look.overlay.For(relationOf(team, life.entry->owner)); !material.empty()) {
                 if (mayLoad) ChampionAssets::RequestOverlay(material);
                 const auto overlay = ChampionAssets::ReadOverlay(material);
                 const bool drawable = overlay.look && !overlay.look->materials.empty() && overlay.look->materials[0].pixelShader >= 0;
                 actor.overlay = {drawable ? overlay.look : nullptr, overlay.known ? overlay.glow : std::array<float, 3>{}, static_cast<float>(clock), clock - life.born};
             }
+            FightPose::AddClipSettings(loaded.model->clipSettings, played, actor.settings.body, actor.settings.weapon, &actor.overlay.settings);
             // Its effect material, not the mesh's own solid one, is all the game shows of it.
             const bool inItsOwn = !look.overlay.Any();
             if (inItsOwn || actor.overlay.Any()) picture.actors.push_back(std::move(actor));

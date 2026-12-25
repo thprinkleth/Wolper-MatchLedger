@@ -1542,6 +1542,15 @@ namespace MatchLedger::ChampionAssets::Detail {
         return 1;
     }
 
+    std::optional<FacedPlace> ReadFacedPlace(PackageFiles& files, const Found& tree) {
+        std::optional<FacedPlace> faced;
+        ForEachControl(FileOf(files, tree.package), tree, {}, [&faced](const std::string& joint, const PackageFile::Object& control) {
+            const auto* place = Field(control.properties, "desiredtargetlocation");
+            if (!faced && place && control.className == "tgskelcon_lookat") faced = {joint, VectorIn(place)};
+        });
+        return faced;
+    }
+
     // A projectile turns by its tree's spinner, as Maeve's daggers, or its looping clip, Grover's axe by projectile_vertical.
     // Only the clip's name says which way, and one loop is taken as one whole turn.
     ProjectileTurn ReadProjectileTurn(const Call& call, const Json& assembly) {
@@ -2108,7 +2117,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (each.clip < 0) continue;
             if (setting.ownMesh) each.own = sectionsOf(setting, own);
             if (setting.otherMeshes) each.other = sectionsOf(setting, other);
-            if (each.own || each.other) found.push_back(std::move(each));
+            each.laidOver = setting.slot >= 0;
+            if (each.own || each.other || each.laidOver) found.push_back(std::move(each));
         }
         return found;
     }

@@ -110,13 +110,15 @@ namespace MatchLedger::ChampionAssets {
         // The sections it is for, bits by their place in Body::sections: of the mesh the clip plays on, which is the held one in
         // first person, and of the other.
         std::uint32_t own = 0, other = 0;
+        // It is for a slot of the mesh, so also for a material the game puts there in place of the mesh's own (OverlayMaterials).
+        bool laidOver = false;
     };
 
     template<typename Archive, typename Self>
         requires std::same_as<std::remove_const_t<Self>, ClipSetting>
     void BlobFields(Archive& archive, Self& setting) {
         std::string name(setting.name);
-        archive(setting.clip, name, setting.keys, setting.own, setting.other);
+        archive(setting.clip, name, setting.keys, setting.own, setting.other, setting.laidOver);
         if constexpr (!std::is_const_v<Self>) setting.name = ChampionLook::SettingName(name);
     }
 
@@ -162,6 +164,8 @@ namespace MatchLedger::ChampionAssets {
         // What the third-person clips start on those sockets and set on the materials, read with the tree.
         std::vector<ClipEffect> clipEffects;
         std::vector<ClipSetting> clipSettings;
+        // The place in the world its tree turns the whole mesh towards wherever it stands, as Mal'Damba's serpent.
+        std::optional<std::array<float, 3>> faces;
         // A lobby look's champion-select intro (its tree's "matchlobbyintro") and the clip it then rests in, -1 for none.
         int lobbyIntro = -1, lobbyRest = -1;
         // What champion select shows on a lobby look: its preview assemblies' AlwaysOn rows, as Zhin's burning blade, and

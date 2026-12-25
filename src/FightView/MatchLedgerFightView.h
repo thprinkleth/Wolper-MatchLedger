@@ -112,6 +112,7 @@ namespace MatchLedger::FightView {
         std::array<float, 3> glow{}; // Linear light. All 0 draws no overlay.
         float clock = 0;             // Seconds, which move the view's own glow.
         float age = 0;               // Seconds since it was laid on, which move a time-varying material (ChampionLook::Material::aging).
+        std::vector<ChampionLook::Setting> settings;
         bool Any() const {
             return look || glow != std::array<float, 3>{};
         }

@@ -203,8 +203,9 @@ namespace MatchLedger::FightPose {
     // Adds the colours of the stance a champion with two is in to their meshes, either of which may be null: Imani's arms
     // and body glow orange in her fire stance (TgDeviceForm_ImaniSwap.SetMaterialState).
     void AddStanceSettings(const ChampionMoves::AbilityChains& chains, const Doings& doings, double time, const ChampionModel::Body* body, const ChampionModel::Body* weapon, ChampionLook::MeshSettings& settings);
-    // Adds what the clips of a pose set, over what is there, for the mesh they play on and the one that goes along with it.
-    void AddClipSettings(std::span<const ChampionAssets::ClipSetting> keyed, const ChampionModel::Pose& pose, std::vector<ChampionLook::Setting>& own, std::vector<ChampionLook::Setting>& other);
+    // Adds what the clips of a pose set, over what is there, for the mesh they play on and the one that goes along with it, and
+    // for a material laid over the first.
+    void AddClipSettings(std::span<const ChampionAssets::ClipSetting> keyed, const ChampionModel::Pose& pose, std::vector<ChampionLook::Setting>& own, std::vector<ChampionLook::Setting>& other, std::vector<ChampionLook::Setting>* laidOver = nullptr);
 
     struct Stand {
         ChampionModel::Pose pose; // No layers draws a capsule.

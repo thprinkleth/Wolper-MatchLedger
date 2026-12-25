@@ -744,6 +744,7 @@ namespace MatchLedger::FightView::Detail {
             agingScratch_.clear();
             for (const auto& parameter : game->material->aging)
                 agingScratch_.push_back({parameter.name, MaterialCurves::ValueAt(parameter, overlay.age)});
+            agingScratch_.insert(agingScratch_.end(), overlay.settings.begin(), overlay.settings.end());
             BindGameSection(*game, 0, light, agingScratch_);
         } else {
             context_->PSSetShader(overlayPs_.Get(), nullptr, 0);

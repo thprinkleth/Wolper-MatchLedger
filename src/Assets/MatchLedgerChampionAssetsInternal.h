@@ -453,6 +453,14 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     DirectionClips DirectionClipsOf(const PackageFile& file, const PackageFile::Object& node);
     float ReadTreeScale(const Call& call, int treeResource);
+
+    // A joint a tree turns towards a place of its own in the world (TgSkelCon_LookAt.DesiredTargetLocation).
+    struct FacedPlace {
+        std::string joint;
+        std::array<float, 3> place{};
+    };
+
+    std::optional<FacedPlace> ReadFacedPlace(PackageFiles& files, const Found& tree);
     ProjectileTurn ReadProjectileTurn(const Call& call, const Json& assembly);
     std::pair<std::string, std::string> ReadIntroAndLoop(const Call& call, const Json& assembly);
     std::string ReadArrival(const Call& call, const Json& assembly);
