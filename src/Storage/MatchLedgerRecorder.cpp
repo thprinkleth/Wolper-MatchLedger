@@ -30,7 +30,6 @@ namespace MatchLedger::Recorder {
 
         constexpr auto ChunkInterval = std::chrono::seconds(1);
         constexpr auto KeyInterval = std::chrono::seconds(10);
-        constexpr auto StreamedSummaryInterval = std::chrono::seconds(30);
 
         struct Job {
             std::shared_ptr<const Streams> recording;
@@ -153,12 +152,9 @@ namespace MatchLedger::Recorder {
                     nextKey_ = now + KeyInterval;
                 }
 
-                // Every chunk is uploaded, and the stats are the largest, so a stream gets them less often.
-                const bool summaryDue = last || !LiveUpload::Streaming() || now >= nextStreamedSummary_;
-                if (summaryDue && snapshot != summarized_) {
+                if (snapshot != summarized_) {
                     writer_.Summary(Storage::ToJson(*snapshot), static_cast<std::int64_t>(std::time(nullptr)));
                     summarized_ = snapshot;
-                    nextStreamedSummary_ = now + StreamedSummaryInterval;
                 }
 
                 if (last) {
@@ -176,7 +172,6 @@ namespace MatchLedger::Recorder {
             StreamFile::Writer writer_;
             bool failed_ = false;
             Clock::time_point nextKey_{};
-            Clock::time_point nextStreamedSummary_{};
             // The snapshot of the newest Summary chunk. Held, so that no later one can have its address.
             std::shared_ptr<const Snapshot> summarized_;
         };

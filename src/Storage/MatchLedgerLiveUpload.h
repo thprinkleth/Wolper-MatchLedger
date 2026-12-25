@@ -88,9 +88,6 @@ namespace MatchLedger::LiveUpload {
     // streams or can't.
     StreamFile::Writer::Tap BeginAsked(const Snapshot& snapshot, std::int64_t startedAt);
 
-    // Recorder worker: whether the open match streams, or failed to and is kept for Retry.
-    bool Streaming();
-
     // Recorder worker, now and then: the match's ID once the game has given it.
     void NoteMatchId(std::uint32_t matchId);
 

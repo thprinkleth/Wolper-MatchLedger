@@ -167,11 +167,6 @@ namespace MatchLedger::LiveUpload {
                 return nullptr;
             }
 
-            bool Streaming() {
-                std::scoped_lock lock(mutex_);
-                return failed_ || (upload_ && !upload_->stopped && !upload_->finished);
-            }
-
             void NoteMatchId(std::uint32_t matchId) {
                 {
                     std::scoped_lock lock(mutex_);
@@ -520,10 +515,6 @@ namespace MatchLedger::LiveUpload {
 
     StreamFile::Writer::Tap BeginAsked(const Snapshot& snapshot, std::int64_t startedAt) {
         return Service::Instance().BeginAsked(snapshot, startedAt);
-    }
-
-    bool Streaming() {
-        return Service::Instance().Streaming();
     }
 
     void NoteMatchId(std::uint32_t matchId) {

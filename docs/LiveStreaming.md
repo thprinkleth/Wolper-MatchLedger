@@ -75,14 +75,14 @@ file reader does, and appends each data chunk's records to streams made with `Ne
 match committed as it fills, as a match being recorded has. So every reader keeps the same `Streams` while it grows,
 as the in-game live replay does. Records come before the indexes that point at them.
 
-`LiveMatch::Match` takes the newest Summary chunk (written at the start and every 30 s) as the match's save and
+`LiveMatch::Match` takes the newest Summary chunk (written with each newer snapshot, every 2.5 s) as the match's save and
 gives a new `Snapshot` with each second that arrives: the same streams, `seconds` at the newest record, and
 `following` set until the End chunk. With `following`, the whole-match window runs 3 s behind the newest record
 (`FollowedLeadSeconds`), opens there playing, and greys out what hasn't arrived. The stream is already behind the
 match by its delay.
 
-The kill list and fights come from the summary, so they can lag up to 30 s; what the 3D view and its HUD show comes
-from the streams, a second at a time.
+The kill list and fights come from the summary, up to about 3.5 s behind the newest record, so about as late as the
+window; what the 3D view and its HUD show comes from the streams, a second at a time.
 
 ## What a followed match is held to
 
