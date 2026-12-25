@@ -313,12 +313,15 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (std::ranges::find(MarkGroups, name) != MarkGroups.end() && !found.marks.contains(name)) found.marks[name] = {DecalRowsOf(call, special), slotted};
             AssemblyEffects::Row read;
             const bool loops = role != Roles.end() && role->second == Effects::Role::Loop;
+            // A projectile's scale sizes what hangs on it. What it leaves where it hits or ends is placed on its own
+            // (UTgSpecialFx::SpawnEmitter).
+            const bool hangs = role != Roles.end() && (role->second == Effects::Role::Flight || role->second == Effects::Role::Bounce || role->second == Effects::Role::Fuse || role->second == Effects::Role::Charged);
             for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
                 const Json resource = RowOf(call, "DATA_SET_RESOURCES", "RES_ID", IntOf(system, "PSC_TEMPLATE_RES_ID"));
                 const std::string systemName = resource.is_object() ? TextOf(resource, "NAME") : std::string();
                 if (systemName.empty() || Lower(systemName) == "none") continue;
                 const bool camera = Lower(nameOf(IntOf(system, "FX_DISPLAY_GROUP_RES_ID"))).find("camera") != std::string::npos || Lower(systemName).find("_cam") != std::string::npos;
-                (loops && camera ? read.screen : read.systems).push_back({Effects::Intern(systemName), FloatOf(system, "SCALE", 1) * scale});
+                (loops && camera ? read.screen : read.systems).push_back({Effects::Intern(systemName), FloatOf(system, "SCALE", 1) * (hangs ? scale : 1)});
             }
             if (read.systems.empty() && read.screen.empty()) continue;
             read.socket = nameOf(IntOf(effect, "SOCKET_RES_ID"));
