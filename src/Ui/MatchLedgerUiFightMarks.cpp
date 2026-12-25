@@ -422,6 +422,15 @@ namespace MatchLedger::Ui::Detail {
         return over;
     }
 
+    std::vector<Effects::Placed> FireOf(std::span<const Effects::Placed> spots, float radius, int heat) {
+        const auto burns = [heat](int at) { return heat == at ? 1.0f : 0.0f; };
+        const std::array<Effects::Parameter, 5> parameters{{{"damageradius", radius}, {"damageradiusuu", radius}, {"a_spawn", burns(3)}, {"b_spawn", burns(2)}, {"c_spawn", burns(1)}}};
+        std::vector<Effects::Placed> fire(spots.begin(), spots.end());
+        for (auto& placed : fire)
+            placed.system = Effects::WithParameters(placed.system, parameters);
+        return fire;
+    }
+
     void PlaceMarks(const Snapshot& s, const Fight& fight, double clock, int watching, int viewersTeam, bool atOnce, bool mayLoad, std::vector<Effects::Placement>& out) {
         const Quality::Settings settings = Quality::Effective();
         if (!settings.dynamicDecals || settings.maxActiveDecals <= 0 || !s.streams || !ShotFlight::WorldCollision()) return;

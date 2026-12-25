@@ -3289,6 +3289,12 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& [away, player] : players)
                     if (const int slot = slotOf(player->id); slot >= 0) Effects::Request(OverItsArea(systems, *look, s.streams->Of(slot)), InTurn);
             }
+            if (look->spots.empty()) continue;
+            const auto fires = s.streams->FireSpots().View();
+            const auto spread = std::ranges::find_if(fires, [](const FireSpotRecord& spot) { return spot.heat > 0; });
+            if (spread == fires.end()) continue;
+            for (int heat = 1; heat <= MostFireHeat; ++heat)
+                Effects::Request(FireOf(look->spots, spread->radius, heat), InTurn);
         }
         constexpr auto Ahead = GameFiles::Priority::Idle;
         if (models)

@@ -16,6 +16,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -3135,6 +3136,21 @@ namespace MatchLedger::Ui::Detail {
             }
 
             if (!look.hurt.empty()) hang(look.hurt, size, hurtSince(life), life.ends, meshShows, 0x243185beu);
+
+            if (!look.spots.empty() && meshShows) {
+                const auto burning = Window(streams.FireSpots().View(), life.born - ListedWithin, clock);
+                std::array<std::vector<Effects::Placed>, MostFireHeat> fire;
+                std::array<float, 256> until; // When each spot burns hotter, or the fire is out.
+                until.fill(life.ends);
+                for (const FireSpotRecord& spot : burning | std::views::reverse) {
+                    if (spot.fire != entry.id || spot.heat < 1 || spot.heat > MostFireHeat) continue;
+                    const float ends = std::exchange(until[spot.spot], spot.at);
+                    if (clock - ends >= EffectsPlayOutWithin) continue;
+                    auto& systems = fire[static_cast<std::size_t>(spot.heat - 1)];
+                    if (systems.empty()) systems = FireOf(look.spots, spot.radius, spot.heat);
+                    AddEffects(systems, Turned({spot.x, spot.y, spot.z}, spot.yaw, spot.pitch, spot.roll), clock - spot.at, ends == FLT_MAX ? UntilItGoes : ends - spot.at, 1, seed ^ spot.spot * 2654435761u, relation, picture.effects);
+                }
+            }
 
             const auto leave = [&](const std::vector<Effects::Placed>& group, float from, std::uint32_t salt) {
                 if (group.empty() || clock < from) return;

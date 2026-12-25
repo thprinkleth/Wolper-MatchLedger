@@ -734,6 +734,9 @@ namespace MatchLedger::Ui::Detail {
     bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float told, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr, const ChampionAssets::MeshSocket* socket = nullptr);
     // A deployable's effects over the area that the talent and cards its owner took give it.
     std::vector<Effects::Placed> OverItsArea(std::span<const Effects::Placed> systems, const ChampionAssets::PieceLook& look, const PlayerStreams& owner);
+    constexpr int MostFireHeat = 3;
+    // What burns where Tyra's fire spreads to, by its heat from 1 on (TgDeploy_Molotov.UpdateParticleParams).
+    std::vector<Effects::Placed> FireOf(std::span<const Effects::Placed> spots, float radius, int heat);
     // Where a shot stopped on the map.
     struct MapHit {
         double at = 0; // By the clock that is showing.

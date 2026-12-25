@@ -516,6 +516,8 @@ namespace MatchLedger::ChampionAssets {
         bool secondInstead = false;
         // While the other one of a pair its owner set down stands (`paired`) or doesn't (`alone`), as Dredge's portals.
         std::vector<Effects::Placed> paired, alone;
+        // At each place Tyra's fire spreads to from where her bomb broke (FireSpotRecord).
+        std::vector<Effects::Placed> spots;
         // While it has less than half its health (LowHealth), as Vivian's drones.
         std::vector<Effects::Placed> hurt;
         // As it fires (Fire), `shots` times, one each refire, and where something hits it (TakeHit). It fires firstFire after it
