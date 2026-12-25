@@ -30,7 +30,7 @@ namespace MatchLedger::Recorder {
 
         constexpr auto ChunkInterval = std::chrono::seconds(1);
         constexpr auto KeyInterval = std::chrono::seconds(10);
-        constexpr auto SummaryInterval = std::chrono::seconds(30);
+        constexpr auto StreamedSummaryInterval = std::chrono::seconds(30);
 
         struct Job {
             std::shared_ptr<const Streams> recording;
@@ -89,6 +89,7 @@ namespace MatchLedger::Recorder {
 
                     const bool written = writer_.IsOpen();
                     writer_.Close();
+                    summarized_ = nullptr;
                     LiveUpload::Finish();
                     // The match was recorded from its start but never became one to keep (left at once), so its file
                     // goes. Its stream has ended as any other.
@@ -107,7 +108,7 @@ namespace MatchLedger::Recorder {
             // as soon as the players are known, so a live stream starts with the match, not 30 s into it.
             bool Open(const Job& job, const Snapshot& snapshot) {
                 if (failed_) return false;
-                if (snapshot.session != job.session || !Storage::WorthRecording(snapshot)) return false;
+                if (!Storage::WorthRecording(snapshot)) return false;
 
                 const auto directory = Storage::Directory();
                 std::error_code error;
@@ -133,36 +134,31 @@ namespace MatchLedger::Recorder {
 
             void Advance(const Job& job, const std::shared_ptr<const Snapshot>& last) {
                 const auto now = Clock::now();
-                std::shared_ptr<const Snapshot> snapshot = last;
+                const auto snapshot = last ? last : LoadNewest(*job.source);
+                if (!snapshot || snapshot->session != job.session) return;
 
                 if (!writer_.IsOpen()) {
-                    if (!snapshot) snapshot = LoadNewest(*job.source);
-                    if (!snapshot || !Open(job, *snapshot)) return;
+                    if (!Open(job, *snapshot)) return;
                     nextKey_ = now;
-                    nextSummary_ = now;
                 } else if (LiveUpload::StartAsked()) {
-                    if (!snapshot) snapshot = LoadNewest(*job.source);
-                    if (snapshot && snapshot->session == job.session) StartAskedStream(job, *snapshot);
+                    StartAskedStream(job, *snapshot);
                 }
 
                 const auto& streams = *job.recording;
                 writer_.Data(streams);
 
-                const bool keyDue = last || now >= nextKey_;
-                const bool summaryDue = last || now >= nextSummary_;
-                if (keyDue || summaryDue) {
-                    if (!snapshot) snapshot = LoadNewest(*job.source);
-                    if (snapshot && snapshot->session == job.session) {
-                        LiveUpload::NoteMatchId(snapshot->matchId);
-                        if (keyDue) {
-                            writer_.Key(streams, Storage::RosterJson(*snapshot));
-                            nextKey_ = now + KeyInterval;
-                        }
-                        if (summaryDue) {
-                            writer_.Summary(Storage::ToJson(*snapshot), static_cast<std::int64_t>(std::time(nullptr)));
-                            nextSummary_ = now + SummaryInterval;
-                        }
-                    }
+                if (last || now >= nextKey_) {
+                    LiveUpload::NoteMatchId(snapshot->matchId);
+                    writer_.Key(streams, Storage::RosterJson(*snapshot));
+                    nextKey_ = now + KeyInterval;
+                }
+
+                // Every chunk is uploaded, and the stats are the largest, so a stream gets them less often.
+                const bool summaryDue = last || !LiveUpload::Streaming() || now >= nextStreamedSummary_;
+                if (summaryDue && snapshot != summarized_) {
+                    writer_.Summary(Storage::ToJson(*snapshot), static_cast<std::int64_t>(std::time(nullptr)));
+                    summarized_ = snapshot;
+                    nextStreamedSummary_ = now + StreamedSummaryInterval;
                 }
 
                 if (last) {
@@ -180,7 +176,9 @@ namespace MatchLedger::Recorder {
             StreamFile::Writer writer_;
             bool failed_ = false;
             Clock::time_point nextKey_{};
-            Clock::time_point nextSummary_{};
+            Clock::time_point nextStreamedSummary_{};
+            // The snapshot of the newest Summary chunk. Held, so that no later one can have its address.
+            std::shared_ptr<const Snapshot> summarized_;
         };
     } // namespace
 
