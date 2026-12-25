@@ -568,6 +568,13 @@ namespace MatchLedger::Ui::Detail {
             return {at.x + (size.x - 1920 * k) * 0.5f, at.y, k};
         }
 
+        // hud.hud's: all of its stage stays in a picture taller than 16:9, and its root sets UIHud down a pixel off.
+        SceneStage FitWhole(ImVec2 at, ImVec2 size) {
+            constexpr float Right = 1.1f, Up = 1;
+            const float k = HudScale(size);
+            return {at.x + (size.x - 1920 * k) * 0.5f + Right * k, at.y + (size.y - 1080 * k) * 0.5f - Up * k, k};
+        }
+
         // HudWhite, HudMuted, HealthWhite, ShieldGold live in MatchLedgerUiReplayHud.h.
 
         void HudPicture(const HudArt::Picture& picture, ImVec2 from, ImVec2 to, float alpha = 1, bool mirrored = false, std::optional<ImRect> clip = std::nullopt) {
@@ -831,39 +838,28 @@ namespace MatchLedger::Ui::Detail {
             SceneText(stage, X - 141.9f * Scale, X + 143.1f * Scale, Y + 6.5f * Scale, 14 * Scale, HudAlign::Center, Names[static_cast<std::size_t>(std::clamp(view.fireMode, 0, Modes - 1))], IM_COL32_WHITE, HudFace::Regular);
         }
 
-        // UIComponent_DruidMoonJuiceBar: Bar1's mask, hudoverlays' wedge of one degree a frame clockwise from 12 o'clock
-        // about the crosshair, stands at frame 192 empty and 350 full, so the crescent fills from its foot up.
-        void MoonlightOverlay(float moonlight, double clock, ImVec2 at, ImVec2 size) {
-            namespace Parts = MovieArt::MoonlightParts;
-            const auto layers = HudArt::MovieLayers(MovieArt::Art::Moonlight);
-            if (layers.empty()) return;
-            const SceneStage stage = FitTall(at, size);
-            constexpr float CentreX = 961, CentreY = 539, Reach = 160, EmptyFrame = 192, FullFrame = 350, Degree = 0.017453293f;
-            // TgDevice_DruidRMB.m_fMinMoonJuiceToFire; below it the threshold pulses white over its 48 frames at 24 a second.
-            constexpr float Least = 0.25f, PulseSeconds = 2, PulseLow = 0.52f;
-            const auto wedge = [&](float share) {
-                // The crescent lies left of the crosshair, so the wedge's first half turn holds none of it.
-                constexpr float From = 180 * Degree;
-                const float to = (EmptyFrame - 1 + (FullFrame - EmptyFrame) * std::clamp(share, 0.0f, 1.0f)) * Degree;
-                std::vector<ImVec2> points{stage.At(CentreX, CentreY)};
-                const int steps = (std::max)(2, static_cast<int>(std::ceil((to - From) / (4 * Degree))));
-                for (int step = 0; step <= steps; ++step) {
-                    const float angle = From + (to - From) * static_cast<float>(step) / static_cast<float>(steps);
-                    points.push_back(stage.At(CentreX + std::sin(angle) * Reach, CentreY - std::cos(angle) * Reach));
-                }
-                return points;
-            };
-            const auto from = [&](const HudArt::MovieLayer& layer) { return stage.At(layer.left, layer.top); };
-            const auto to = [&](const HudArt::MovieLayer& layer) { return stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height); };
-            for (const auto& layer : layers) {
-                if (layer.part == Parts::Bar) {
-                    HudPictureWithin(layer.picture, wedge(moonlight), from(layer), to(layer), 1);
-                } else if (layer.part == Parts::Threshold) {
-                    if (moonlight >= Least) continue;
-                    const float phase = std::fmod(static_cast<float>(clock), PulseSeconds) / PulseSeconds;
-                    HudPictureWithin(layer.picture, wedge(Least), from(layer), to(layer), 1 - (1 - PulseLow) * (1 - std::abs(2 * phase - 1)));
-                } else {
-                    SceneLayer(stage, layer);
+        void WedgeLayer(const SceneStage& stage, const HudArt::MovieLayer& layer, const GaugeView::Wedge& wedge, float alpha) {
+            constexpr float Degree = IM_PI / 180, StepDegrees = 4;
+            std::array<ImVec2, 2 + static_cast<std::size_t>(360 / StepDegrees)> points;
+            points[0] = stage.At(wedge.x, wedge.y);
+            const int steps = std::clamp(static_cast<int>(std::ceil((wedge.to - wedge.from) / StepDegrees)), 1, static_cast<int>(points.size()) - 2);
+            for (int step = 0; step <= steps; ++step) {
+                const float angle = std::lerp(wedge.from, wedge.to, static_cast<float>(step) / static_cast<float>(steps)) * Degree;
+                points[static_cast<std::size_t>(step) + 1] = stage.At(wedge.x + std::sin(angle) * wedge.reach, wedge.y - std::cos(angle) * wedge.reach);
+            }
+            HudPictureWithin(layer.picture, std::span(points).first(static_cast<std::size_t>(steps) + 2), stage.At(layer.left, layer.top), stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height), alpha);
+        }
+
+        void GaugeOverlay(const GaugeView& gauge, ImVec2 at, ImVec2 size) {
+            const SceneStage stage = gauge.art == MovieArt::Art::ShieldBar ? FitWhole(at, size) : FitTall(at, size);
+            for (const auto& layer : HudArt::MovieLayers(gauge.art)) {
+                if (layer.part < 0) SceneLayer(stage, layer, 0, 0, gauge.alpha);
+                for (const GaugeView::Part& shown : std::span(gauge.parts).first(gauge.count)) {
+                    if (shown.part != layer.part || shown.frame != layer.frame) continue;
+                    if (shown.wedge)
+                        WedgeLayer(stage, layer, *shown.wedge, shown.alpha * gauge.alpha);
+                    else
+                        SceneLayer(stage, layer, 0, 0, shown.alpha * gauge.alpha);
                 }
             }
         }
@@ -1018,7 +1014,7 @@ namespace MatchLedger::Ui::Detail {
                 ScopeOverlay(*picture.scope, at, size);
             if (picture.binoculars) BinocularsOverlay(*picture.binoculars, at, size);
             if (picture.seven) SevenOverlay(*picture.seven, at, size);
-            if (picture.moonlight) MoonlightOverlay(*picture.moonlight, picture.clock, at, size);
+            if (picture.gauge) GaugeOverlay(*picture.gauge, at, size);
             if (picture.energy) EnergyOverlay(*picture.energy, picture.clock, at, size);
         });
         ImGui::GetWindowDrawList()->PopClipRect();

@@ -518,6 +518,9 @@ namespace MatchLedger::HudArt {
             const auto fields = [&](int device) { return RowFields(call, "DATA_SET_DEVICES", "DEVICE_ID", device); };
             const bool stances = devices.secondWeapon && devices.secondAltFire && UpkQuery::TextOf(fields(devices.secondWeapon), "IN_HAND_DEVICE_FLAG") == "y" && UpkQuery::IntOf(fields(devices.secondAltFire), "ICON_ID");
             if (!stances) devices.secondWeapon = devices.secondAltFire = 0;
+
+            constexpr float RegainedPerSecond = 0.2f; // Of the regeneration (TgPawn.RegainManaPool).
+            if (const float most = UpkQuery::FloatOf(row, "BASE_MANA"); most > 0) devices.manaPerSecond = RegainedPerSecond * UpkQuery::FloatOf(row, "BASE_MANA_REGEN") / most;
             return devices;
         }
 

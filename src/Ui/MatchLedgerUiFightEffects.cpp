@@ -297,24 +297,8 @@ namespace MatchLedger::Ui::Detail {
         return view;
     }
 
-    std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
-        constexpr std::size_t LoadoutAltFire = 4;
-        const PlayerStreams* streams = s.StreamsOf(player.id);
-        if (!streams) return std::nullopt;
-        const auto at = static_cast<float>(clock);
-        int device = HudArt::DevicesOf(player.profile).altFire;
-        if (const auto* loadout = LastAt(streams->loadout.View(), at); loadout && loadout->devices[LoadoutAltFire] > 0) device = loadout->devices[LoadoutAltFire];
-        if (const auto* alt = LastAt(streams->abilities[static_cast<std::size_t>(AbilityIndex(AltFireEquip))].View(), at)) device = alt->device;
-        if (device <= 0) return std::nullopt;
-        if (mayLoad) ChampionAssets::RequestDeviceViews({&device, 1});
-        const auto view = ChampionAssets::ReadDeviceView(device);
-        if (!view.moonlight || view.clip <= 0) return std::nullopt;
-        HudArt::RequestMovieArt(MovieArt::Art::Moonlight);
-
-        const auto ids = s.streams->PlayerIds();
-        const auto slot = std::find(ids.begin(), ids.end(), player.id);
-        if (slot == ids.end()) return std::nullopt;
-        const auto flashPlayer = static_cast<std::uint8_t>(slot - ids.begin());
+    float MoonlightAt(const Snapshot& s, const Player& player, const ChampionAssets::DeviceView& view, float at) {
+        const auto flashPlayer = static_cast<std::uint8_t>(SlotOfPlayer(s, player.id));
         // Each heal arrow's start records the Moonlight before the arrow spends it. Cards raise the most she holds and, as
         // far as recordings show, the refill alike; a refill starts about half a second after the heal stops.
         const float most = (std::max)(view.clip, MostStartAmmoOf(*s.streams, flashPlayer));

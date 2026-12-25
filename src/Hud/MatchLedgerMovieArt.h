@@ -31,6 +31,7 @@ namespace MatchLedger::MovieArt {
         Moonlight,
         SkillStates,
         Energy,
+        ShieldBar,
         Count
     };
 
@@ -144,6 +145,19 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace EnergyParts
+
+    // UIHudCenter's FernandoShield, which its VanguardShield is alike in all but when each part shows: the frame, whole and
+    // broken, the broken shield beside it, the white behind the bar where the shield was just hit, and the bar, whole and
+    // broken.
+    namespace ShieldBarParts {
+        enum : int {
+            Frame,
+            BrokenSign,
+            Damage,
+            Shield,
+            Count
+        };
+    } // namespace ShieldBarParts
 
     using SwfShapes::Outline;
 

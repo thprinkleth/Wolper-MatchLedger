@@ -423,6 +423,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::optional<Found> FindDressedMesh(const Call& call, const Json& assembly);
     bool DressedInEffect(const Call& call, const Json& assembly);
     Json MaterialsOf(const Found& mesh);
+    float ModeValue(const Json& mode, int propertyId);
     OverlayMaterials MaterialVersions(const Call& call, int group, const std::string& own);
     OverlayMaterials Lowered(OverlayMaterials materials);
     std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special);

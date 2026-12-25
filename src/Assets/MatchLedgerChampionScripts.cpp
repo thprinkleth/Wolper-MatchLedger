@@ -921,13 +921,14 @@ namespace MatchLedger::ChampionAssets::Detail {
         constexpr std::array<int, 2> HitGroups{264, 10681};
         // The properties named Knockback, Knock Up, Knock Straight Up, Knockback + High Gravity and Knock Straight.
         constexpr std::array<int, 7> Throws{60, 1019, 1435, 1507, 1761, 1961, 2036};
+        constexpr int MostMana = 1001, ManaRefill = 1003;
         OpenTables(call);
         DeviceView view;
         view.known = true;
         const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
         if (!device.is_object()) return view;
         std::vector<std::string> chain;
-        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay"}, &chain);
+        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay", "m_faegisshielddestroyedlockouttime"}, &chain);
         const auto flag = [&values](const char* name) {
             const auto found = values.find(name);
             return found != values.end() && found->second.is_boolean() && found->second.get<bool>();
@@ -973,6 +974,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (preReload + postReload > 0) ammo.reloadFills = preReload / (preReload + postReload);
             if (&mode == &modes.front()) {
                 view.sightIn = (std::max)(times.preHit, 0.0f);
+                view.deployable = IntOf(mode, "DEPLOYABLE_ID");
                 curvesResource = IntOf(mode, "GAMEPLAY_CURVE_RES_ID");
                 cameraAnim = IntOf(mode, "CAMERA_ANIM_RES_ID");
                 for (const auto& property : mode.value("DATA_SET_DEVICE_MODE_PROPERTIES", Json::array())) {
@@ -1018,6 +1020,14 @@ namespace MatchLedger::ChampionAssets::Detail {
             const auto value = found.find(name);
             return value != found.end() && value->second.is_number() ? value->second.get<float>() : otherwise;
         };
+        if (inChain("tgdevice_vanguardshield")) view.manaShield = DeviceView::ManaShield::Khan;
+        if (inChain("tgdevice_shieldfernando")) {
+            constexpr int CustomValue4 = 1595, CustomValue5 = 1596;
+            view.manaShield = DeviceView::ManaShield::Fernando;
+            view.brokenSeconds = number(values, "m_faegisshielddestroyedlockouttime", 0);
+            for (const auto& mode : modes)
+                view.modeMana.push_back({ModeValue(mode, CustomValue5), ModeValue(mode, CustomValue4)});
+        }
         auto& firing = view.whileFiring;
         if (inChain("tgdevice_combatslide") || inChain("tgdevice_princessf")) {
             const float adjustment = number(values, "m_neyeheightadjustmentwhilesliding", 0);
@@ -1068,6 +1078,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                         view.throws |= std::ranges::find(Throws, property) != Throws.end();
                     else if (property == ForceThirdPerson && FloatOf(effect, "BASE_VALUE", 0) > 0)
                         (type == BuildupGroup ? view.thirdPersonWhileAiming : type == FiringGroup ? view.thirdPersonByEffect : view.thirdPerson) = true;
+                    else if (property == ManaRefill || property == MostMana)
+                        (property == ManaRefill ? view.manaRefill : view.mostMana) += FloatOf(effect, "BASE_VALUE", 0);
                 }
             }
         }

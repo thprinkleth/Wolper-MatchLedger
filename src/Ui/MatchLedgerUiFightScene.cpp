@@ -4212,10 +4212,12 @@ namespace MatchLedger::Ui::Detail {
                     picture.scope = scope.overlay;
                     picture.sniper = scope.sniper;
                     TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
-                    picture.moonlight = MoonlightAt(s, player, acting, mayLoad);
                 }
-                // It stays up on the death screen, until the camera goes to a teammate.
-                if (picture.spectating.empty()) picture.energy = EnergyAt(s, player, clock);
+                // They stay up on the death screen, until the camera goes to a teammate.
+                if (picture.spectating.empty()) {
+                    picture.energy = EnergyAt(s, player, clock);
+                    picture.gauge = GaugeAt(s, player, clock, mayLoad);
+                }
                 if (recorded) {
                     recorded->camera.desaturation = picture.camera.desaturation;
                     picture.camera = recorded->camera;

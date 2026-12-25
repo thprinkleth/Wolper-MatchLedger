@@ -726,6 +726,30 @@ namespace MatchLedger::ChampionAssets {
 
         std::vector<ModeAmmo> modeAmmo;
 
+        int deployable = 0; // What its first mode sets down.
+        // A shield whose health is its user's mana, which UIHudCenter shows beside the crosshair (TgDevice_ShieldFernando and
+        // TgDevice_VanguardShield).
+        enum class ManaShield : std::uint8_t {
+            None,
+            Fernando,
+            Khan
+        };
+
+        ManaShield manaShield = ManaShield::None;
+        // While Fernando's is up and for `lockFor` seconds after, only `lockedShare` of the mana comes back that does
+        // otherwise (custom values 5 and 4 of each fire mode), and none for `brokenSeconds` after it was shot down.
+        struct ModeMana {
+            float lockedShare = 1;
+            float lockFor = 0;
+        };
+
+        std::vector<ModeMana> modeMana;
+        float brokenSeconds = 0;
+        // What each level of a card or talent adds to its user's mana, in percent: to what comes back (property 1003) and to
+        // the most they can hold (1001).
+        float manaRefill = 0;
+        float mostMana = 0;
+
         // Its kind (DATA_SET_DEVICES.SLOT_USED_VALUE_ID), and whether it is held in the hand, as every weapon and a few
         // alternate fires are.
         static constexpr int Movement = 11070, WeaponKind = -1;

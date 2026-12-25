@@ -285,6 +285,32 @@ namespace MatchLedger::Ui::Detail {
         std::array<int, Boxes> pulses{}; // How far each box's white pulse is since it last got full, 0 for none.
     };
 
+    // A champion's own gauge round the crosshair: the parts of its movie that show, and how.
+    struct GaugeView {
+        // What a mask leaves of a part, in degrees clockwise from 12 o'clock about a point of the stage.
+        struct Wedge {
+            float x = 0, y = 0;
+            float reach = 0;
+            float from = 0, to = 0;
+        };
+
+        struct Part {
+            int part = 0;
+            int frame = 0;
+            float alpha = 1;
+            std::optional<Wedge> wedge;
+        };
+
+        MovieArt::Art art{};
+        float alpha = 1;
+        std::array<Part, 4> parts{};
+        std::size_t count = 0;
+
+        void Show(const Part& part) {
+            parts[count++] = part;
+        }
+    };
+
     // UIHudSniper's marks behind Kinessa's scope, by the seconds since each last began, negative for one that hasn't.
     struct SniperMarks {
         static constexpr float ClosingSeconds = 0.05f; // The movie fades in and out over them.
@@ -406,8 +432,7 @@ namespace MatchLedger::Ui::Detail {
         // The scenes an ultimate puts over its user's own eyes.
         std::optional<BinocularsView> binoculars;
         std::optional<SevenView> seven;
-        // Io's Moonlight by her crosshair, 0 to 1.
-        std::optional<float> moonlight;
+        std::optional<GaugeView> gauge;
         std::optional<EnergyView> energy;
         // Every living player whose health is recorded, farthest first, and which of them to ask the map about.
         std::vector<FightBar> bars;
@@ -621,8 +646,10 @@ namespace MatchLedger::Ui::Detail {
     void TakeFightPicture(const Snapshot& s, const Fight& fight);
     ScopeView ScopeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
     int ClipAt(const Snapshot& s, const Player& player, double clock);
-    // Io's Moonlight, 0 to 1 of the most she holds; nothing for a champion without it.
-    std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
+    // Io's Moonlight, 0 to 1 of the most she holds, by her heal's view.
+    float MoonlightAt(const Snapshot& s, const Player& player, const ChampionAssets::DeviceView& view, float at);
+    // Nothing for a champion without one, nor while it is hidden. Koga's is EnergyAt's.
+    std::optional<GaugeView> GaugeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
     // Koga's energy; nothing for another champion.
     std::optional<float> EnergyOf(const PlayerStreams& streams, float at);
     // When it last rose to an amount after `from` and up to `at`.

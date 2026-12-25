@@ -142,6 +142,8 @@ namespace MatchLedger::HudArt {
         // claws and Skewer. Both or neither.
         int secondWeapon = 0;
         int secondAltFire = 0;
+        // The share of the most mana they can hold that comes back in a second, before cards and talents.
+        float manaPerSecond = 0;
     };
 
     // Any thread. Queues reads for HUD pieces, champion device mappings, and device/item icons.

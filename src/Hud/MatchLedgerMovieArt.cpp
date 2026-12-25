@@ -111,6 +111,7 @@ namespace MatchLedger::MovieArt {
              1,
              {},
              {{"Meter/Bar0", true, false, 1, 2}, {"Meter/Bar0/BG"}, {"Meter/Bar0/Pulse", true}, {"Meter/Bar1", true, false, 1, 2}, {"Meter/Bar1/BG"}, {"Meter/Bar1/Pulse", true}, {"Meter/Bar2", true, false, 1, 2}, {"Meter/Bar2/BG"}, {"Meter/Bar2/Pulse", true}, {"Meter/Bar0/Tip/#1", true, false, 1, SIZE_MAX, true}, {"Meter/Bar0/Tip/#1/#37"}, {"Meter/Bar0/#15/#1", true, false, 1, SIZE_MAX, true}, {"Meter/Bar0/#15/#23"}}},
+            {"hud.hud", "hud.", "UIHudCenter", {}, {}, 1, {}, {{"FernandoShield/Frame", true}, {"FernandoShield/Frame/BrokenSheild"}, {"FernandoShield/DamageMeter"}, {"FernandoShield/ShieldMeter", true}}, false, {}, nullptr, false, {}, true},
         }};
 
         bool Below(std::string_view path, std::string_view name) {
