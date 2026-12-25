@@ -4364,6 +4364,7 @@ namespace MatchLedger::Ui::Detail {
                         actor.yaw = pawn->yaw;
                         actor.pitch = pawn->pitch;
                         actor.pose = pawn->pose;
+                        if (pawn->model) FightPose::AddClipSettings(pawn->model->clipSettings, actor.pose, actor.settings.body, actor.settings.weapon);
                         actor.outline = outlines.OfPlayer(player, actor.where, walker.inSight, shownAt);
                         actor.ring = id != viewTarget;
                         if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);

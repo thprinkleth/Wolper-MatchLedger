@@ -1838,9 +1838,10 @@ namespace MatchLedger::FightPose {
         for (const auto& layer : std::span(pose.layers).first(static_cast<std::size_t>(pose.count))) {
             if (layer.weight <= 0) continue;
             for (const auto& each : keyed) {
-                // Before its first key a clip leaves the parameter as it is.
                 if (each.clip != layer.clip || layer.time < each.keys.front().first) continue;
                 ChampionLook::Setting setting = Scalar(each.name, ChampionMoves::KeyedAt(each.keys, layer.time));
+                if (!each.instead.empty())
+                    if (auto look = ChampionAssets::ReadOverlay(each.instead).look) setting.instead = std::make_shared<ChampionLook::Replacement>(std::move(look), each.takesOver);
                 if (laidOver && each.laidOver) laidOver->push_back(setting);
                 setting.sections = each.own;
                 if (each.own) own.push_back(setting);

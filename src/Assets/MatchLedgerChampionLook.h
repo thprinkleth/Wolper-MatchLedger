@@ -84,12 +84,22 @@ namespace MatchLedger::ChampionLook {
         std::vector<PackageObjects::MaterialState> states; // Its chain's, the nearest of each name.
     };
 
+    struct Look;
+
+    // The one material some sections wear in place of their own for a while.
+    struct Replacement {
+        std::shared_ptr<const Look> look;
+        std::vector<std::string> takesOver; // The images of their own it takes over, by their parameters.
+        bool operator==(const Replacement&) const = default;
+    };
+
     // A parameter as a draw sets it, by the game's name, which case doesn't matter in. A scalar's value is in all four.
     struct Setting {
         static constexpr std::uint32_t Everywhere = ~0u;
         std::string_view name;
         std::array<float, 4> value{};
-        std::uint32_t sections = Everywhere; // Of the mesh, bits by their place in it.
+        std::uint32_t sections = Everywhere;        // Of the mesh, bits by their place in it.
+        std::shared_ptr<const Replacement> instead; // What those sections wear meanwhile, null for their own.
         bool operator==(const Setting&) const = default;
     };
 

@@ -3398,7 +3398,10 @@ namespace MatchLedger::Ui::Detail {
                 actor.outline = outlines.OfPet(pet.id, team, moment.where, look.get(), dying >= 0 ? clock - diedAt : -1);
                 if (model) actor.pose = moment.PoseAt(*model->clips, clock);
                 if (!actor.pose.count) actor.pose = IdlePose(petLook, clock - pet.bornAt, moment.runs);
-                if (model) PlacePetClipEffects(*model, moment, actor.pose, mayLoad, seed, relation, carrier, picture.effects);
+                if (model) {
+                    PlacePetClipEffects(*model, moment, actor.pose, mayLoad, seed, relation, carrier, picture.effects);
+                    FightPose::AddClipSettings(model->clipSettings, actor.pose, actor.settings.body, actor.settings.weapon);
+                }
                 if (ChampionAssets::Read(petLook).status == ChampionAssets::Status::Loading) notLoaded.push_back(petLook);
                 if (!moment.wispSince || clock >= moment.arrives) {
                     if (dropShadows && model && dying < 0) PlaceDropShadow(moment.where, moment.where.z - model->Feet(), mayLoad, picture.effects);

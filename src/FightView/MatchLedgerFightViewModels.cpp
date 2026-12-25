@@ -306,6 +306,11 @@ namespace MatchLedger::FightView::Detail {
             posed.riderHidden = actor.riderHidden;
             posed.stealth = actor.stealth;
             posed.overlay = actor.overlay;
+            const std::uint32_t faded = FadedSections(actor.settings.body);
+            std::uint32_t solid = 0;
+            for (std::size_t at = 0; faded && at < (std::min)(body->sections.size(), std::size_t{32}); ++at)
+                if (!body->sections[at].onDemand && !body->sections[at].seeThrough) solid |= 1u << at;
+            posed.faded = faded && !(solid & ~faded);
             rows += static_cast<std::uint32_t>(posed.palette.size()) * 3;
             modelInstances_.push_back(InstanceOf(actor, *model, posed.firstRow, ridden ? ridden->riderScale : 0));
             posed.mountGpu = ridden ? &mount->second : nullptr;
@@ -425,7 +430,7 @@ namespace MatchLedger::FightView::Detail {
         for (const PosedActor& posed : posed_) {
             if (!posed.gpu) continue;
             const UINT own = instance++;
-            if (!posed.outline || seeThrough(posed)) continue;
+            if (!posed.outline || posed.faded || seeThrough(posed)) continue;
             outlined_.push_back({*posed.outline, own, &posed, nullptr});
             if (*posed.outline == Outline{}) continue;
             around(modelInstances_[own].root, ReachOf(posed));
@@ -599,10 +604,10 @@ namespace MatchLedger::FightView::Detail {
         bool gameBound = false;
         for (std::size_t at = 0; at < mesh.sections.size(); ++at) {
             const auto& section = mesh.sections[at];
-            const bool hasGame = at < gpu.game.size() && gpu.game[at];
+            const GameSection* const worn = WornSection(gpu, at, settings);
             // Without the game's shading, a see-through section shows as a solid one if it has an image.
-            if (section.onDemand || (section.seeThrough && (hasGame || section.image < 0))) continue;
-            const GameSection* game = gameLight && hasGame ? &*gpu.game[at] : nullptr;
+            if (section.onDemand || (worn ? SeeThrough(*worn) : section.seeThrough && section.image < 0)) continue;
+            const GameSection* const game = gameLight ? worn : nullptr;
             const bool cutout = section.image >= 0 && mesh.images[section.image].cutout;
             if (solidRaster) context_->RSSetState(cutout ? raster_.Get() : solidRaster);
             if (game) {
@@ -624,6 +629,36 @@ namespace MatchLedger::FightView::Detail {
             modelTriangles_ += section.indexCount / 3;
         }
         if (gameBound) RestoreLitInputs();
+    }
+
+    const Renderer::GameSection* Renderer::WornSection(const GpuBody& gpu, std::size_t at, std::span<const ChampionLook::Setting> settings) {
+        const GameSection* const own = at < gpu.game.size() && gpu.game[at] ? &*gpu.game[at] : nullptr;
+        const auto put = std::ranges::find_if(settings, [at](const ChampionLook::Setting& setting) { return setting.instead && at < 32 && (setting.sections >> at & 1); });
+        const GameSection* const instead = put != settings.end() ? OverlaySection(put->instead->look) : nullptr;
+        if (!instead) return own;
+        wornScratch_ = *instead;
+        if (own) TakeOverImages(wornScratch_, *own, put->instead->takesOver);
+        return &wornScratch_;
+    }
+
+    void Renderer::TakeOverImages(GameSection& laid, const GameSection& own, std::span<const std::string> parameters) {
+        for (const auto& from : own.material->textures) {
+            if (std::ranges::find(parameters, from.parameter) == parameters.end()) continue;
+            for (const auto& to : laid.material->textures) {
+                if (to.parameter != from.parameter) continue;
+                laid.views[to.slot] = own.views[from.slot];
+                laid.samplers[to.sampler] = own.samplers[from.sampler];
+            }
+        }
+    }
+
+    std::uint32_t Renderer::FadedSections(std::span<const ChampionLook::Setting> settings) {
+        std::uint32_t faded = 0;
+        for (const ChampionLook::Setting& setting : settings) {
+            const GameSection* const instead = setting.instead ? OverlaySection(setting.instead->look) : nullptr;
+            if (instead && SeeThrough(*instead)) faded |= setting.sections;
+        }
+        return faded;
     }
 
     void Renderer::BindGameSection(const GameSection& game, std::size_t section, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings) {
@@ -810,19 +845,14 @@ namespace MatchLedger::FightView::Detail {
         context_->OMSetBlendState(GameBlend(laid->material->blend), nullptr, 0xffffffff);
         context_->RSSetState(laid->material->twoSided ? raster_.Get() : handsRaster_.Get());
         const ChampionLook::Setting share[] = {{"fade", {strength, strength, strength, strength}}};
+        // It takes the relief and the holes of what it lies on.
+        const std::string reliefAndHoles[] = {"normal", "opacitymsk"};
         BindModel(*gpu, instances_.Get());
         for (std::size_t at = 0; at < gpu->body->sections.size(); ++at) {
             const auto& section = gpu->body->sections[at];
             if (section.onDemand) continue;
-            // It takes the relief and the holes of what it lies on.
             GameSection worn = *laid;
-            if (at < gpu->game.size() && gpu->game[at])
-                for (const auto& own : gpu->game[at]->material->textures)
-                    for (const auto& slot : laid->material->textures) {
-                        if (slot.parameter != own.parameter || (slot.parameter != "normal" && slot.parameter != "opacitymsk")) continue;
-                        worn.views[slot.slot] = gpu->game[at]->views[own.slot];
-                        worn.samplers[slot.sampler] = gpu->game[at]->samplers[own.sampler];
-                    }
+            if (at < gpu->game.size() && gpu->game[at]) TakeOverImages(worn, *gpu->game[at], reliefAndHoles);
             BindGameSection(worn, 0, {}, share);
             context_->DrawIndexedInstanced(section.indexCount, 1, section.firstIndex, 0, instance);
             modelDraws_ += 1;
@@ -836,7 +866,7 @@ namespace MatchLedger::FightView::Detail {
     }
 
     void Renderer::DrawSeeThroughActors(std::span<const Actor> actors, std::span<const PointLight> lights) {
-        const auto shows = [](const GpuBody* gpu) { return gpu && gpu->body->solidIndices < gpu->body->steadyIndices; };
+        const auto shows = [this](const GpuBody* gpu, std::span<const ChampionLook::Setting> settings) { return gpu && (gpu->body->solidIndices < gpu->body->steadyIndices || FadedSections(settings)); };
         const auto firstWeapon = static_cast<UINT>(modelInstances_.size());
         UINT instance = 0;
         for (std::size_t i = 0; i < posed_.size(); ++i) {
@@ -844,8 +874,8 @@ namespace MatchLedger::FightView::Detail {
             if (!posed.gpu) continue;
             const UINT own = instance++;
             if (posed.stealth.look != StealthLook::None) continue;
-            const bool ownShow = !posed.Overlaid() && !posed.riderHidden && (shows(posed.gpu) || shows(posed.weaponGpu));
-            if (!ownShow && !shows(posed.mountGpu)) continue;
+            const bool ownShow = !posed.Overlaid() && !posed.riderHidden && (shows(posed.gpu, actors[i].settings.body) || shows(posed.weaponGpu, actors[i].settings.weapon));
+            if (!ownShow && !shows(posed.mountGpu, {})) continue;
             const Float3 at = ToMap(actors[i].where);
             WriteModelLight(actorLights_[i], Glow{}, at, lights);
             const MapLight::Light light = WithPointLights(actorLights_[i], at, lights);
@@ -859,21 +889,25 @@ namespace MatchLedger::FightView::Detail {
 
     void Renderer::DrawSeeThrough(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings, bool onDemand) {
         const auto& mesh = *gpu.body;
-        if (mesh.solidIndices == (onDemand ? mesh.indices.size() : mesh.steadyIndices)) return;
-        const auto drawable = [&](std::size_t at) {
-            const ChampionModel::Section& section = mesh.sections[at];
-            return (section.onDemand ? onDemand : section.seeThrough) && at < gpu.game.size() && gpu.game[at];
+        if (mesh.solidIndices == (onDemand ? mesh.indices.size() : mesh.steadyIndices) && !FadedSections(settings)) return;
+        const auto shownOf = [&](std::size_t at) {
+            const bool demanded = mesh.sections[at].onDemand;
+            const GameSection* const worn = demanded && !onDemand ? nullptr : WornSection(gpu, at, settings);
+            return worn && (demanded || SeeThrough(*worn)) ? worn : nullptr;
         };
         bool readsPicture = false;
-        for (std::size_t at = 0; at < mesh.sections.size(); ++at)
-            readsPicture = readsPicture || (drawable(at) && gpu.game[at]->material->readsSceneColor);
+        for (std::size_t at = 0; at < mesh.sections.size(); ++at) {
+            const GameSection* const shown = shownOf(at);
+            readsPicture = readsPicture || (shown && shown->material->readsSceneColor);
+        }
         if (readsPicture) CopyPicture();
         context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
         BindModel(gpu, instances);
         for (std::size_t at = 0; at < mesh.sections.size(); ++at) {
             const auto& section = mesh.sections[at];
-            if (!drawable(at)) continue;
-            const GameSection& game = *gpu.game[at];
+            const GameSection* const shown = shownOf(at);
+            if (!shown) continue;
+            const GameSection& game = *shown;
             const auto draw = [&] {
                 context_->DrawIndexedInstanced(section.indexCount, 1, section.firstIndex, 0, instance);
                 modelDraws_ += 1;
@@ -956,7 +990,7 @@ namespace MatchLedger::FightView::Detail {
             if (!posed.gpu) continue;
             const UINT own = instance++;
             // The stealth material and the effect materials laid over a model are see-through and cast nothing.
-            if (posed.stealth.look != StealthLook::None || posed.Overlaid()) continue;
+            if (posed.stealth.look != StealthLook::None || posed.Overlaid() || posed.faded) continue;
             const MapLight::Light& light = actorLights_[i];
             if (casters_.size() >= ShadowTilesAcross * ShadowTilesAcross || (std::min)({light.shadow[0], light.shadow[1], light.shadow[2]}) >= 1) continue;
             const ModelInstance& placed = modelInstances_[own];

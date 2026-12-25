@@ -2072,30 +2072,60 @@ namespace MatchLedger::ChampionAssets::Detail {
         return groups;
     }
 
-    std::vector<std::pair<std::string, ClipSettingNames>> ReadClipSettings(PackageFiles& files, const Found& set) {
-        std::vector<std::pair<std::string, ClipSettingNames>> settings;
-        PackageFile& file = FileOf(files, set.package);
-        ForEachMetadata(file, set, "animmetadata_micscalarparameter", [&](int, int, const std::string& clip, const PackageFile::Object& object) {
+    namespace {
+        std::vector<ClipSettingNames> SettingsOf(const PackageFile& file, const PackageFile::Object& object) {
             const auto& properties = object.properties;
-            const auto material = [&file](const Members& members, const char* name) { return Lower(Text::LastName(file.PathIn(Field(members, name)))); };
             ClipSettingNames setting;
             setting.parameter = Lower(file.NameIn(Field(properties, "micparametername")));
             file.ForEachStruct(Field(properties, "keyframes"), [&setting](const Members& key) { setting.keys.emplace_back(NumberIn(Field(key, "time"), 0), NumberIn(Field(key, "targetvalue"), 0)); });
+            if (setting.keys.empty()) return {};
             std::ranges::stable_sort(setting.keys, {}, &std::pair<float, float>::first);
+            // Up to its first key the value runs there from 0, but for one that leaves the parameter as it is until then
+            // (UTgAnimMetaData_Keyframed::TickMetaData).
+            if (setting.keys.front().first > 0 && Lower(file.NameIn(Field(properties, "onbecomerelevantbehavior"))) != "orb_maintain") setting.keys.insert(setting.keys.begin(), {0.0f, 0.0f});
             if (object.className == "tganimmetadata_micscalarparameter") {
                 setting.slot = IntegerIn(Field(properties, "materialindex"), 0);
-            } else {
-                if (!material(properties, "materialtoreplace").empty()) return;
-                if (const std::string named = material(properties, "materialtofind"); !named.empty()) setting.materials.push_back(named);
-                file.ForEachStruct(Field(properties, "alternatemateriallist"), [&](const Members& other) {
-                    if (const std::string named = material(other, "materialtofind"); !named.empty()) setting.materials.push_back(named);
-                });
-                if (setting.materials.empty() && !FlagIn(Field(properties, "bforceallmaterials"), false)) return;
-                setting.ownMesh = FlagIn(Field(properties, "bsearchself"), true);
-                setting.otherMeshes = FlagIn(Field(properties, "bsearchsiblings"), false) || FlagIn(Field(properties, "bsearchchildren"), false);
+                return {setting};
             }
-            if (!setting.keys.empty()) settings.emplace_back(clip, std::move(setting));
-        });
+
+            setting.ownMesh = FlagIn(Field(properties, "bsearchself"), true);
+            setting.otherMeshes = FlagIn(Field(properties, "bsearchsiblings"), false) || FlagIn(Field(properties, "bsearchchildren"), false);
+            const auto* takesOver = Field(properties, "texturestoharvest");
+            const auto images = takesOver ? file.NamesIn(takesOver) : std::vector<std::string>{"normal", "diffuse", "specular"};
+            const auto forMaterial = [&](const std::string& material, const Members& members) {
+                ClipSettingNames each = setting;
+                each.material = material;
+                each.instead = Lower(file.PathIn(Field(members, "materialtoreplace")));
+                if (!each.instead.empty())
+                    for (const auto& image : images)
+                        each.takesOver.push_back(Lower(image));
+                return each;
+            };
+            if (FlagIn(Field(properties, "bforceallmaterials"), false)) return {forMaterial({}, properties)};
+            std::vector<ClipSettingNames> found;
+            const auto add = [&](const Members& members) {
+                if (const std::string named = Lower(Text::LastName(file.PathIn(Field(members, "materialtofind")))); !named.empty()) found.push_back(forMaterial(named, members));
+            };
+            add(properties);
+            file.ForEachStruct(Field(properties, "alternatemateriallist"), add);
+            return found;
+        }
+    } // namespace
+
+    std::vector<std::pair<std::string, ClipSettingNames>> ReadClipSettings(PackageFiles& files, const Found& set) {
+        std::vector<std::pair<std::string, ClipSettingNames>> settings;
+        PackageFile& file = FileOf(files, set.package);
+        for (const int sequence : file.Inside(set.index, "animsequence")) {
+            const auto* clip = file.At(sequence);
+            if (!clip) continue;
+            const std::string name = file.NameIn(Field(clip->properties, "sequencename"));
+            for (const int reference : NumbersIn<int>(Field(clip->properties, "metadata"))) {
+                const auto* object = file.At(reference - 1);
+                if (!object || object->className.find("animmetadata_micscalarparameter") == std::string::npos) continue;
+                for (auto& setting : SettingsOf(file, *object))
+                    settings.emplace_back(name, std::move(setting));
+            }
+        }
         return settings;
     }
 
@@ -2105,8 +2135,9 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (!mesh || !mesh->look) return sections;
             const auto& materials = mesh->look->materials;
             for (std::size_t at = 0; at < (std::min)(materials.size(), std::size_t{32}); ++at) {
-                const bool meant = setting.slot >= 0 ? mesh->sections[at].slot == setting.slot : setting.materials.empty() || std::ranges::find(setting.materials, materials[at].name) != setting.materials.end();
-                if (meant && std::ranges::any_of(materials[at].parameters, [&](const std::string& name) { return Text::SameName(name, setting.parameter); })) sections |= 1u << at;
+                const bool meant = setting.slot >= 0 ? mesh->sections[at].slot == setting.slot : setting.material.empty() || materials[at].name == setting.material;
+                // What a material put in its place has is known only once that one is read.
+                if (meant && (!setting.instead.empty() || std::ranges::any_of(materials[at].parameters, [&](const std::string& name) { return Text::SameName(name, setting.parameter); }))) sections |= 1u << at;
             }
             return sections;
         };
@@ -2118,6 +2149,15 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (setting.ownMesh) each.own = sectionsOf(setting, own);
             if (setting.otherMeshes) each.other = sectionsOf(setting, other);
             each.laidOver = setting.slot >= 0;
+            each.instead = setting.instead;
+            each.takesOver = setting.takesOver;
+            // Where another material already took a section's place, the clip's later ones find it no more.
+            if (!each.laidOver)
+                for (const ClipSetting& earlier : found) {
+                    if (earlier.clip != each.clip || earlier.instead.empty()) continue;
+                    each.own &= ~earlier.own;
+                    each.other &= ~earlier.other;
+                }
             if (each.own || each.other || each.laidOver) found.push_back(std::move(each));
         }
         return found;

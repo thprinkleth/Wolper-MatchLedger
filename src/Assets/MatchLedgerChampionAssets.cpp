@@ -536,6 +536,11 @@ namespace MatchLedger::ChampionAssets {
 
             void RequestOverlay(const std::string& material) {
                 std::scoped_lock lock(mutex_);
+                AskOverlay(material);
+            }
+
+            // With mutex_ held.
+            void AskOverlay(const std::string& material) {
                 if (material.empty() || !overlays_.try_emplace(material).second) return;
                 GameFiles::Run(
                     [this, material, generation = generation_, sizing = limits_.overlays, quality = limits_.materialQuality, skyLight = limits_.skyLight](const Call& call) {
@@ -552,6 +557,14 @@ namespace MatchLedger::ChampionAssets {
                     },
                     GameFiles::Priority::Normal, ReadingEffects);
             }
+
+            // Those the clips of what is ready put in place of its own, some for less than a second, so ahead of the first such
+            // clip. With mutex_ held.
+            void AskInstead(const std::vector<ClipSetting>& settings) {
+                for (const ClipSetting& setting : settings)
+                    AskOverlay(setting.instead);
+            }
+
             OverlayLook ReadOverlay(const std::string& material) {
                 std::scoped_lock lock(mutex_);
                 const auto look = overlays_.find(material);
@@ -856,6 +869,7 @@ namespace MatchLedger::ChampionAssets {
                     std::scoped_lock lock(mutex_);
                     if (generation != generation_) return true;
                     wornBodies_[look] = {known->mesh, known->tree};
+                    AskInstead(model.clipSettings);
                     entries_[look] = {Status::Ready, std::shared_ptr<const Model>(known, &model), {}};
                 }
                 LoadHeldWeapon(call, known->heldDevice, look, generation);
@@ -945,6 +959,7 @@ namespace MatchLedger::ChampionAssets {
                 if (generation != generation_) return;
                 const bool ready = loaded.model != nullptr;
                 if (ready && mesh) wornBodies_[look] = {*mesh, tree.tree};
+                if (ready) AskInstead(loaded.model->clipSettings);
                 if (ready && !tree.set) KeepModel(keep, *loaded.model);
                 entries_[look] = std::move(loaded);
                 // Behind every model already waiting, as abilities can show a moment after the champion does.
@@ -1009,6 +1024,7 @@ namespace MatchLedger::ChampionAssets {
                         HoldLastKeyUntilPassed(scale.keys);
                 model->clipEffects = Placeable(std::move(clipEffects), *model->clips, model->sockets);
                 model->clipSettings = FindClipSettings(*model->clips, clipSettings, model->body.get(), model->weapon.get());
+                AskInstead(model->clipSettings);
                 KeepModel(keep, *model);
                 entry->second.model = std::move(model);
             }
@@ -1581,7 +1597,9 @@ namespace MatchLedger::ChampionAssets {
 
             void PublishHands(const Look& look, unsigned generation, LoadedHands loaded) {
                 std::scoped_lock lock(mutex_);
-                if (generation == generation_) hands_[look] = std::move(loaded);
+                if (generation != generation_) return;
+                if (loaded.hands) AskInstead(loaded.hands->clipSettings);
+                hands_[look] = std::move(loaded);
             }
 
             static Socket SocketNamed(const std::string& name) {

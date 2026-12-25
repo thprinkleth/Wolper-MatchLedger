@@ -112,13 +112,18 @@ namespace MatchLedger::ChampionAssets {
         std::uint32_t own = 0, other = 0;
         // It is for a slot of the mesh, so also for a material the game puts there in place of the mesh's own (OverlayMaterials).
         bool laidOver = false;
+        // The material the sections wear in place of their own meanwhile, by object path, lowercase, empty for none, and the
+        // images of their own it takes over (TgAnimMetaData_MICScalarParameterExtended's MaterialToReplace and
+        // TexturesToHarvest), as Io's fox fades out.
+        std::string instead;
+        std::vector<std::string> takesOver;
     };
 
     template<typename Archive, typename Self>
         requires std::same_as<std::remove_const_t<Self>, ClipSetting>
     void BlobFields(Archive& archive, Self& setting) {
         std::string name(setting.name);
-        archive(setting.clip, name, setting.keys, setting.own, setting.other, setting.laidOver);
+        archive(setting.clip, name, setting.keys, setting.own, setting.other, setting.laidOver, setting.instead, setting.takesOver);
         if constexpr (!std::is_const_v<Self>) setting.name = ChampionLook::SettingName(name);
     }
 

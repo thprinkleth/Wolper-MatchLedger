@@ -435,6 +435,7 @@ namespace MatchLedger::FightView::Detail {
             bool riderHidden = false;
             Stealth stealth;
             Overlay overlay;
+            bool faded = false; // A clip has its whole body in see-through materials (FadedSections).
             bool Overlaid() const {
                 return overlay.Any() && stealth.look == StealthLook::None;
             }
@@ -537,6 +538,17 @@ namespace MatchLedger::FightView::Detail {
         void DrawSeeThroughActors(std::span<const Actor> actors, std::span<const PointLight> lights);
         // How a game material's look blends over the picture.
         ID3D11BlendState* GameBlend(ChampionLook::Blend blend) const;
+        // The material a section of a body is drawn with: its own, or what a setting puts in its place, which stays until the
+        // next call. Null for one with no game shader.
+        const GameSection* WornSection(const GpuBody& gpu, std::size_t at, std::span<const ChampionLook::Setting> settings);
+        static bool SeeThrough(const GameSection& section) {
+            return section.material->blend >= ChampionLook::Blend::Translucent;
+        }
+
+        // Gives a material the images another one has under these parameters.
+        static void TakeOverImages(GameSection& laid, const GameSection& own, std::span<const std::string> parameters);
+        // The sections settings put a see-through material on, bits by their place in the mesh.
+        std::uint32_t FadedSections(std::span<const ChampionLook::Setting> settings);
         void BindGameSection(const GameSection& game, std::size_t section, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);
         void RestoreLitInputs();
         static UINT StencilOf(UINT instance);
@@ -708,6 +720,7 @@ namespace MatchLedger::FightView::Detail {
         ComPtr<ID3D11Buffer> gameGlobals_;                       // Null where the GPU can't run those shaders.
         std::vector<std::array<float, 4>> gameScratch_;
         std::vector<ChampionLook::Setting> agingScratch_;
+        GameSection wornScratch_; // WornSection's.
         // By the look's cube, which the bodies holding it keep alive until ReleaseModels.
         std::map<const void*, ComPtr<ID3D11ShaderResourceView>> sharedCubes_;
         ComPtr<ID3D11Buffer> modelConstants_, casterConstants_;
