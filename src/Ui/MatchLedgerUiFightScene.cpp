@@ -3676,8 +3676,9 @@ namespace MatchLedger::Ui::Detail {
             if (const auto seen = ChampionAssets::ReadHands({player.profile, player.skin, player.weaponSkin, player.champion}).hands; seen && tracks.contains(player.id)) {
                 const auto& track = tracks.at(player.id);
                 const double acting = clock + ActionsLead(s, player.id);
-                const RecoilTurn kick = FightPose::KickAt(*seen, track, HandDoingsOf(s, player.id, acting), acting);
-                const FightPose::PostureView posture = FightPose::PostureViewAt(*seen, track, clock);
+                const FightPose::Doings doings = HandDoingsOf(s, player.id, acting);
+                const RecoilTurn kick = FightPose::KickAt(*seen, track, doings, acting);
+                const FightPose::PostureView posture = FightPose::PostureViewAt(*seen, track, doings, clock);
                 eyes.pitch += kick.pitch + posture.pitch;
                 eyes.yaw += kick.yaw + posture.yaw;
                 const double yaw = eyes.yaw * std::numbers::pi / 180, pitch = eyes.pitch * std::numbers::pi / 180;
@@ -3720,7 +3721,7 @@ namespace MatchLedger::Ui::Detail {
                 const double lead = acting - clock;
                 heldOut.push_back({static_cast<float>(feigned->killedAt + lead), static_cast<float>(feigned->endsAt + lead), Distance});
             }
-            if (const PlayerStreams* streams = s.StreamsOf(player.id)) AddForcedThirdPerson(*streams, static_cast<float>(clock), static_cast<float>(acting - clock), mayLoad, heldOut);
+            if (const PlayerStreams* streams = s.StreamsOf(player.id)) AddForcedThirdPerson(s, doings.slot, *streams, static_cast<float>(clock), static_cast<float>(acting - clock), mayLoad, heldOut);
             const CameraOut out = CameraOutAt(&track, doings, acting, mayLoad, heldOut);
             view.outside = out.zoom > 0;
             view.lensShown = out.now == Outside::No;
@@ -4317,7 +4318,11 @@ namespace MatchLedger::Ui::Detail {
             // The mount under a hidden player and the effects on them stay (TgPawn.GetMeshVisibilityStateThisTick is only of
             // their own mesh), so the body is posed for those to hang on.
             const bool hidden = hiddenByCamera(id, walker.at, LookOf(player), shownAt);
-            if (id == picture.watching && hidden) picture.lensShown = true;
+            if (id == picture.watching && hidden) {
+                // On the way back into the eyes the game hides what hangs on their mesh as well (SetMeshVisibility).
+                picture.ownSocketsHidden = picture.lensShown;
+                picture.lensShown = true;
+            }
             // Anyone may be looked through next, and a device read late would show its first use from the eyes.
             if (mayLoad)
                 for (const auto& stream : DoingsOf(s, id).abilities) {

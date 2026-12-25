@@ -430,6 +430,8 @@ namespace MatchLedger::Ui::Detail {
         // Whether what the game's camera has in front of the eye in first person shows: from the start of the way back, and
         // with the camera so close behind them, as by a wall at their back, that their own body isn't drawn.
         bool lensShown = false;
+        // The effects on the watched player's joints don't show, those on their pawn itself do.
+        bool ownSocketsHidden = false;
         std::string spectating; // The teammate a dead player watches.
         std::optional<FightView::Hands> hands;
         float ownShieldLeft = 1; // The share of its health left to Vivian's own shield, which her weapon draws.
@@ -723,6 +725,7 @@ namespace MatchLedger::Ui::Detail {
         float reaches = 0;                       // Seconds back that `way` was worked out for.
         // The way of a body that has no track, as a pet's.
         std::function<std::shared_ptr<const Effects::Way>(float reach)> wayOver;
+        bool socketsHidden = false; // Nothing on its mesh's sockets is drawn.
     };
 
     // Socket is the one of the carrier's that `stand` is of, if it is one.
@@ -781,8 +784,8 @@ namespace MatchLedger::Ui::Detail {
     std::vector<StatusSpan> StatusesAround(std::span<const ListIndexRecord> index, std::span<const EffectRecord> entries, float clock);
     // From when they came to when they went, as far as what caused them and how long they last tell it.
     StatusList StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock);
-    // From when to when the statuses around the clock show their player from behind, each so much later.
-    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans);
+    // From when to when the statuses around the clock show the player in a stream slot from behind, each so much later.
+    void AddForcedThirdPerson(const Snapshot& s, int slot, const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans);
     // Whether shots a device fired during a use of it, by what shows them (ShotsAt), show its rows of a role themselves
     // (AbilityEffect::ofShots).
     bool ShotsShow(const FightPose::Doings& doings, const ChampionAssets::Look& look, bool own, std::uint8_t equip, float start, float end, Effects::Role role);

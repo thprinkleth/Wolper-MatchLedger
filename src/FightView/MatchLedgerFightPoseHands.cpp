@@ -22,26 +22,26 @@ namespace MatchLedger::FightPose {
             return swapped && moves.swapped.idle >= 0 ? moves.swapped : moves.stance;
         }
 
-        // Every helpless posture has the one clip in the first-person tree.
-        bool Helpless(const TrackRecord& point) {
-            const std::uint32_t posture = (point.flags >> TrackPostureShift) & TrackPostureMask;
-            return posture == TrackPostureStunned || posture == TrackPostureScared || posture == TrackPosturePulled || posture == TrackPostureFearLift || posture == TrackPostureStasis;
+        // The point whose posture they are in after one: the next can show already what changed before it.
+        int PostureIndexAt(std::span<const TrackRecord> points, int index, float clock, const Doings& doings) {
+            return index + 1 < static_cast<int>(points.size()) && BeganAt(doings, points[index + 1]) <= clock ? index + 1 : index;
         }
 
-        float HelplessStart(std::span<const TrackRecord> points, int index) {
+        // Every helpless posture has the one clip in the first-person tree.
+        float HelplessStart(std::span<const TrackRecord> points, int index, const Doings& doings) {
             int first = index;
             while (first > 0 && Helpless(points[first - 1]) && points[first].at - points[first - 1].at <= LongestTrackGap)
                 --first;
-            return points[first].at;
+            return BeganAt(doings, points[first]);
         }
 
         // When the posture a point is in began. One helpless posture can follow another, as a pull follows a lift.
-        float PostureStart(std::span<const TrackRecord> points, int index) {
+        float PostureStart(std::span<const TrackRecord> points, int index, const Doings& doings) {
             const auto postureOf = [](const TrackRecord& point) { return (point.flags >> TrackPostureShift) & TrackPostureMask; };
             int first = index;
             while (first > 0 && postureOf(points[first - 1]) == postureOf(points[index]) && points[first].at - points[first - 1].at <= LongestTrackGap)
                 --first;
-            return points[first].at;
+            return BeganAt(doings, points[first]);
         }
 
         struct Helplessness {
@@ -50,15 +50,18 @@ namespace MatchLedger::FightPose {
         };
 
         // The posture node blends to the stun as it begins and back as it ends, from as far as it had come.
-        Helplessness HelplessAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::PostureBlend& blend) {
+        Helplessness HelplessAt(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::PostureBlend& blend, const Doings& doings) {
+            // Of a mesh that wasn't drawn for this long the nodes blend no more but switch at once (bRecentlyRendered).
+            constexpr float RecentlyDrawn = 1;
             if (Helpless(points[index])) {
-                const float began = HelplessStart(points, index);
+                const float began = HelplessStart(points, index, doings);
                 return {Blended(blend.in, clock - began), began};
             }
             for (int back = index; back > 0 && clock - points[back].at < blend.out; --back) {
                 if (!Helpless(points[back - 1]) || points[back].at - points[back - 1].at > LongestTrackGap) continue;
-                const float began = HelplessStart(points, back - 1);
-                return {Blended(blend.in, points[back].at - began) * (1 - Blended(blend.out, clock - points[back].at)), began};
+                const float began = HelplessStart(points, back - 1, doings), over = BeganAt(doings, points[back]);
+                if (const float at = over + doings.lead; at < doings.drawn && at > doings.hidden + RecentlyDrawn) return {};
+                return {Blended(blend.in, over - began) * (1 - Blended(blend.out, clock - over)), began};
             }
             return {};
         }
@@ -212,6 +215,11 @@ namespace MatchLedger::FightPose {
         }
     } // namespace
 
+    bool Helpless(const TrackRecord& point) {
+        const std::uint32_t posture = (point.flags >> TrackPostureShift) & TrackPostureMask;
+        return posture == TrackPostureStunned || posture == TrackPostureScared || posture == TrackPosturePulled || posture == TrackPostureFearLift || posture == TrackPostureStasis;
+    }
+
     Pose ChooseHands(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time, double lead) {
         const auto points = track.Steps();
         if (points.empty()) return {};
@@ -236,7 +244,9 @@ namespace MatchLedger::FightPose {
         if (stance.idle < 0) return {};
         Pose pose;
         pose.swappedWeapon = &stance == &moves.swapped;
-        const Helplessness helpless = stance.stunned >= 0 ? HelplessAt(points, index, clock, moves.helplessBlend) : Helplessness{};
+        const int postureIndex = PostureIndexAt(points, index, clock, doings);
+        const bool isHelpless = Helpless(points[postureIndex]);
+        const Helplessness helpless = stance.stunned >= 0 ? HelplessAt(points, postureIndex, clock, moves.helplessBlend, doings) : Helplessness{};
         // The stun child, and over it the tree's clip into the stun (stun_start), which only the default posture leads to, or
         // its clip back.
         const auto addStun = [&] {
@@ -244,7 +254,7 @@ namespace MatchLedger::FightPose {
                 pose.Add({stance.stunned, clock - helpless.began, helpless.share});
             else
                 AddLooped(pose, clips, stance.stunned, clock, helpless.share);
-            if (!Helpless(*now) || PostureStart(points, index) <= helpless.began) AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
+            if (!isHelpless || PostureStart(points, postureIndex, doings) <= helpless.began) AddPostureChange(pose, clips, moves.treePostures, points, postureIndex, clock, doings);
         };
 
         if (helpless.share >= 1) {
@@ -257,7 +267,7 @@ namespace MatchLedger::FightPose {
         const Motion motion = MotionAt(points, index, clock, aim ? aim->yaw : static_cast<float>(now->yaw));
         // A posture the tree plays a stance of its own in holds its own clips, as Makoa's ultimate holds the anchor. A stun's
         // comes in over what the hands were doing, below.
-        const auto* posture = Helpless(*now) ? nullptr : TreePosture(moves.treePostures, *now);
+        const auto* posture = isHelpless ? nullptr : TreePosture(moves.treePostures, points[postureIndex]);
         const bool postured = posture && posture->stance.idle >= 0;
         // The climb takes the idle's place, under the shots and abilities, with no run or jump over it.
         const bool climbing = Climbing(*now) && stance.climb >= 0;
@@ -272,7 +282,7 @@ namespace MatchLedger::FightPose {
         }
         if (!climbing && postured && posture->idleAlternate >= 0) AddSecondStance(pose, clips, *posture, moves.tree, doings, doingsClock);
         // The posture node is the tree's outermost: a stun blending in or out goes over everything else, at the end.
-        const bool stunShows = helpless.share >= FaintestLayer || (Helpless(*now) && stance.stunned >= 0);
+        const bool stunShows = helpless.share >= FaintestLayer || (isHelpless && stance.stunned >= 0);
         const SlotNode node = SlotNodeOf(moves, stance, doings);
         SlotNode::Plays plays;
         using ChampionMoves::TreeSlot;
@@ -304,7 +314,7 @@ namespace MatchLedger::FightPose {
             if (postured) play.AddTo(pose);
             play.weight = 0;
         }
-        if (!stunShows) AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
+        if (!stunShows) AddPostureChange(pose, clips, moves.treePostures, points, postureIndex, clock, doings);
         if (const int change = toggle.on ? toggled.intro : toggle.snapped ? -1 : toggled.outro; change >= 0 && toggle.since < SecondsOf(clips, change)) {
             pose.Add({change, toggle.since});
             // Switched on again before the clip out was over, the node blends over from it.
@@ -628,12 +638,13 @@ namespace MatchLedger::FightPose {
         return turn;
     }
 
-    PostureView PostureViewAt(const ChampionAssets::Hands& hands, const Track& track, double time) {
+    PostureView PostureViewAt(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time) {
         PostureView view;
         const auto& points = track.points;
         const TrackRecord* now = hands.postureCameras.empty() ? nullptr : PointAt(track, time);
         if (!now) return view;
         const auto clock = static_cast<float>(time);
+        const int current = PostureIndexAt(points, static_cast<int>(now - points.data()), clock, doings);
         const auto cameraOf = [&hands](const TrackRecord& point) -> const ChampionAssets::PostureCamera* {
             const int posture = static_cast<int>((point.flags >> TrackPostureShift) & TrackPostureMask);
             const auto found = std::find_if(hands.postureCameras.begin(), hands.postureCameras.end(), [posture](const auto& each) { return each.posture == posture; });
@@ -645,7 +656,7 @@ namespace MatchLedger::FightPose {
         // The newest stretch of points in a posture with a camera. Once the posture is over its camera only blends out, so
         // only one that ended this recently still moves the view.
         constexpr float LongestBlendOut = 1;
-        int last = static_cast<int>(now - points.data());
+        int last = current;
         const ChampionAssets::PostureCamera* camera = cameraOf(points[last]);
         while (!camera && joined(last) && clock - points[last].at < LongestBlendOut)
             camera = cameraOf(points[--last]);
@@ -654,12 +665,12 @@ namespace MatchLedger::FightPose {
         while (joined(first) && cameraOf(points[first - 1]) == camera)
             --first;
 
-        const float since = clock - points[first].at, length = lengthOf(*camera);
+        const float since = clock - BeganAt(doings, points[first]), length = lengthOf(*camera);
         if (since >= length) return view;
         float weight = camera->blendIn > 0 ? (std::min)(1.0f, since / camera->blendIn) : 1;
         if (camera->blendOut > 0) weight *= (std::min)(1.0f, (length - since) / camera->blendOut);
-        if (&points[last] != now) {
-            const float after = clock - points[last + 1].at;
+        if (last != current) {
+            const float after = clock - BeganAt(doings, points[last + 1]);
             weight *= camera->blendOut > 0 ? (std::max)(0.0f, 1 - after / camera->blendOut) : 0;
         }
         if (weight <= 0) return view;

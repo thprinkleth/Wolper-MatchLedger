@@ -119,6 +119,12 @@ namespace MatchLedger::FightPose::Detail {
         return ((point.flags >> TrackPolymorphShift) & TrackPolymorphMask) != 0;
     }
 
+    // When a posture that a point is the first of began.
+    inline float BeganAt(const Doings& doings, const TrackRecord& point) {
+        const auto change = std::ranges::find(doings.helplessChanges, point.at, &PostureChange::shown);
+        return change != doings.helplessChanges.end() ? change->at : point.at;
+    }
+
     inline float SecondsOf(const Clips& clips, int clip) {
         return clips.all[clip].seconds;
     }
@@ -439,7 +445,7 @@ namespace MatchLedger::FightPose::Detail {
     const ChampionMoves::PostureStance* TreePosture(std::span<const ChampionMoves::PostureStance> postures, const TrackRecord& point);
     // When what such a posture's stance plays comes out from under the tree's clip into it. Lowest where nothing covers it.
     float PostureShownFrom(const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index);
-    void AddPostureChange(Pose& pose, const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index, float clock, const Stance* stance = nullptr);
+    void AddPostureChange(Pose& pose, const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index, float clock, const Doings& doings, const Stance* stance = nullptr);
     Motion MotionAt(std::span<const TrackRecord> points, int index, float clock, float yaw);
     float TravelledAt(const Track& track, int index, float clock);
     float RunShare(float speed);

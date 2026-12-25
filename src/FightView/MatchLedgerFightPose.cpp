@@ -69,7 +69,7 @@ namespace MatchLedger::FightPose {
         // The tree's clip into such a posture as it begins, and back to the default one as it ends. With the stance, a
         // posture that held the whole body in one of its clips blends back out of it as the node blends between its
         // children, over the time of the child it blends to.
-        void AddPostureChange(Pose& pose, const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index, float clock, const Stance* stance) {
+        void AddPostureChange(Pose& pose, const Clips& clips, std::span<const ChampionMoves::PostureStance> postures, std::span<const TrackRecord> points, int index, float clock, const Doings& doings, const Stance* stance) {
             const int now = RecordedPosture(points[index]);
             for (const auto& posture : postures) {
                 const bool into = posture.posture == now;
@@ -81,7 +81,7 @@ namespace MatchLedger::FightPose {
                 while (at > 0 && clock - points[at].at < length && RecordedPosture(points[at - 1]) == now)
                     --at;
                 const bool changed = at > 0 && points[at].at - points[at - 1].at <= LongestTrackGap && (into || RecordedPosture(points[at - 1]) == posture.posture);
-                const float since = clock - points[at].at;
+                const float since = clock - BeganAt(doings, points[at]);
                 if (!changed || since >= length) continue;
                 if (held >= 0)
                     AddLooped(pose, clips, held, clock - points[PostureFirst(points, at - 1)].at, 1 - Blended(length, since));
@@ -1745,7 +1745,7 @@ namespace MatchLedger::FightPose {
         const float heldShare = held >= 0 ? Blended(heldInTree && heldInTree->intro < 0 ? heldInTree->blend : 0, heldSince) : 0;
         if (heldShare >= 1) {
             AddLooped(pose, clips, held, heldSince);
-            AddPostureChange(pose, clips, moves.treePostures, points, index, clock);
+            AddPostureChange(pose, clips, moves.treePostures, points, index, clock, doings);
             addControls();
             return {pose, yaw};
         }
@@ -1847,7 +1847,7 @@ namespace MatchLedger::FightPose {
                 // The slots' own nodes see where a player in the air goes.
                 pose.going = GoingOf(airborne > 0 ? RunningAt(points, index, clock, moving.gait, true) : running, airborne, turned.clip >= 0 ? turned.weight : 0);
             }
-            if (held < 0) AddPostureChange(pose, clips, moves.treePostures, points, index, clock, &stance);
+            if (held < 0) AddPostureChange(pose, clips, moves.treePostures, points, index, clock, doings, &stance);
             AddToggleChange(plays, clips, moves.tree.toggled, toggle);
         }
         if (flight.on) {

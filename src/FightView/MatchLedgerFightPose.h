@@ -68,6 +68,18 @@ namespace MatchLedger::FightPose {
         }
     };
 
+    // Whether a player is stunned, feared, pulled or held in stasis at a point.
+    bool Helpless(const TrackRecord& point);
+
+    // When a posture really changed, and the point that shows it first.
+    struct PostureChange {
+        float shown = -FLT_MAX;
+        float at = 0;
+    };
+
+    // The latest ones into and out of being helpless, the newest first.
+    using HelplessChanges = std::array<PostureChange, 4>;
+
     // What a player did with their abilities and emotes. Empty in recordings from before the ability
     // streams, where the abilities' flags on the points stand in.
     struct Doings {
@@ -106,6 +118,10 @@ namespace MatchLedger::FightPose {
         // what the hands need.
         float drawn = FLT_MAX;
         bool newlyMade = false; // The weapon then is a new one, as after a mount or a death.
+        // Since when the camera had been out by then. Only what the hands need.
+        float hidden = FLT_MAX;
+        // Only what the hands and the view through the player's eyes need.
+        HelplessChanges helplessChanges{};
         // When that camera set off for the eyes, which holds every device back for a moment. FLT_MAX for not lately and
         // from a death. Only what the ability squares need.
         float cameraBack = FLT_MAX;
@@ -306,7 +322,7 @@ namespace MatchLedger::FightPose {
         std::array<float, 3> move{};
     };
 
-    PostureView PostureViewAt(const ChampionAssets::Hands& hands, const Track& track, double time);
+    PostureView PostureViewAt(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
     // What camera shakes playing at once add to the view, in degrees (CameraModifier_CameraShake sums them), and how far
     // they move the bottom of the HUD, in pixels of a stage 1920 wide.
     struct ViewShake {

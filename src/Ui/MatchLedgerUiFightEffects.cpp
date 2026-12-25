@@ -693,11 +693,14 @@ namespace MatchLedger::Ui::Detail {
             float at = FLT_MAX;
             bool newlyMade = false;
             float cameraBack = FLT_MAX;
+            float hidden = FLT_MAX;
+            FightPose::HelplessChanges helplessChanges{};
         };
 
         Drawn LastBackInEyes(const FightPose::Doings& doings, std::span<const HeldOut> heldOut, double moment, double lead);
+        FightPose::HelplessChanges HelplessChangesAt(const Snapshot& s, int slot, const PlayerStreams& own, float clock);
 
-        // When the weapon was last raised anew. One picture asks for the same moment several times.
+        // When the weapon was last raised anew, and what held them. One picture asks for the same moment several times.
         Drawn DrawnAt(const Snapshot& s, int id, const FightPose::Doings& doings, double clock) {
             struct Kept {
                 const Streams* streams = nullptr;
@@ -710,9 +713,11 @@ namespace MatchLedger::Ui::Detail {
             if (!streams) return {};
             if (kept.streams == s.streams.get() && kept.id == id && kept.clock == clock) return kept.drawn;
             const double lead = ActionsLead(s, id);
+            const auto shown = static_cast<float>(clock - lead);
             std::vector<HeldOut> heldOut;
-            AddForcedThirdPerson(*streams, static_cast<float>(clock - lead), static_cast<float>(lead), false, heldOut);
+            AddForcedThirdPerson(s, doings.slot, *streams, shown, static_cast<float>(lead), false, heldOut);
             kept = {s.streams.get(), id, clock, LastBackInEyes(doings, heldOut, clock, lead)};
+            kept.drawn.helplessChanges = HelplessChangesAt(s, doings.slot, *streams, shown);
             return kept.drawn;
         }
     } // namespace
@@ -729,6 +734,8 @@ namespace MatchLedger::Ui::Detail {
         doings.drawn = drawn.at;
         doings.newlyMade = drawn.newlyMade;
         doings.cameraBack = drawn.cameraBack;
+        doings.hidden = drawn.hidden;
+        doings.helplessChanges = drawn.helplessChanges;
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;
@@ -848,6 +855,13 @@ namespace MatchLedger::Ui::Detail {
                 const double middle = (out + in) / 2;
                 (outside(middle) ? out : in) = middle;
             }
+            double hidden = out;
+            while (hidden > out - LongestDraw && outside(hidden))
+                hidden -= Step;
+            for (double since = (std::min)(hidden + Step, out); since - hidden > Settled;) {
+                const double middle = (hidden + since) / 2;
+                (outside(middle) ? since : hidden) = middle;
+            }
             const CameraOut left = CameraOutAt(&track, doings, out, false, heldOut);
             const float returns = left.zoom > ShownFrom ? (1 - ShownFrom / left.zoom) * left.back : 0;
             const auto cameBack = static_cast<float>(out);
@@ -859,7 +873,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr float JustBefore = 0.01f;
             const auto returning = Window(doings.flash, cameBack, raised + JustBefore);
             const auto shot = std::ranges::find_if(returning, [&](const FlashRecord& record) { return record.player == doings.slot && record.slot == WeaponEquip && record.code == static_cast<std::uint8_t>(EventCode::Start); });
-            return {shot != returning.end() ? shot->at - JustBefore : raised, left.why == Outside::Mount, cameBack};
+            return {shot != returning.end() ? shot->at - JustBefore : raised, left.why == Outside::Mount, cameBack, static_cast<float>(hidden)};
         }
 
     } // namespace
@@ -1549,6 +1563,7 @@ namespace MatchLedger::Ui::Detail {
     } // namespace
 
     bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float told, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier, const ChampionAssets::MeshSocket* socket) {
+        if (socket && carrier && carrier->socketsHidden) return false;
         const Effects::Vec3 at = stand.at;
         bool ready = !systems.empty();
         for (const Effects::Placed& placed : systems) {
@@ -1848,30 +1863,37 @@ namespace MatchLedger::Ui::Detail {
         return spans;
     }
 
-    StatusList StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock) {
-        constexpr float Rounding = 0.002f;
-        const auto index = own.effectIndex.View();
-        const int slot = SlotOfPlayer(s, player.id);
-        // What is first listed at a moment came since the read before, with the last hit, heal or shot of whoever caused it.
-        const auto cameAt = [&](const EffectRecord& status, float listed) {
+    namespace {
+        // The last hit, heal or shot between two moments of whoever caused a status on the player in a stream slot.
+        std::optional<float> CausedAt(const Snapshot& s, int slot, const PlayerStreams& own, const EffectRecord& status, float after, float by) {
             constexpr std::uint8_t WeaponSlot = 1;
-            const ListIndexRecord* before = LastAt(index, listed - Rounding);
-            const float after = (std::max)(listed - StatusesReadApart, before ? before->at : 0);
-            // Someone else may have renewed it since.
-            const auto list = ListAt(index, own.effects.View(), listed + Rounding);
-            const auto first = std::ranges::find_if(list, [&status](const EffectRecord& each) { return each.group == status.group && each.slot == status.slot; });
-            const Player* causer = CauserOf(s, first != list.end() ? *first : status);
+            const Player* causer = CauserOf(s, status);
             const int source = causer ? SlotOfPlayer(s, causer->id) : -1;
-            const auto combat = Window(s.streams->Combat().View(), after, listed);
+            const auto combat = Window(s.streams->Combat().View(), after, by);
             const auto did = std::find_if(combat.rbegin(), combat.rend(), [&](const CombatRecord& record) {
                 constexpr std::uint8_t Latent = 16; // What a status there already does.
                 return record.target == slot && (causer ? record.source == source : record.source != slot) && (HitCode(record) || record.code == static_cast<std::uint8_t>(EventCode::Healed)) && !(record.flags & Latent);
             });
             if (did != combat.rend()) return did->at;
-            if (source != slot) return listed;
-            const auto shots = Window(own.shots.View(), after, listed);
+            if (source != slot) return std::nullopt;
+            const auto shots = Window(own.shots.View(), after, by);
             const auto shot = std::find_if(shots.rbegin(), shots.rend(), [](const ShotRecord& each) { return each.slot > WeaponSlot && !(each.flags & ShotRepeat); });
-            return shot != shots.rend() ? shot->at : listed;
+            return shot != shots.rend() ? std::optional(shot->at) : std::nullopt;
+        }
+    } // namespace
+
+    StatusList StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock) {
+        constexpr float Rounding = 0.002f;
+        const auto index = own.effectIndex.View();
+        const int slot = SlotOfPlayer(s, player.id);
+        // What is first listed at a moment came since the read before.
+        const auto cameAt = [&](const EffectRecord& status, float listed) {
+            const ListIndexRecord* before = LastAt(index, listed - Rounding);
+            const float after = (std::max)(listed - StatusesReadApart, before ? before->at : 0);
+            // Someone else may have renewed it since.
+            const auto list = ListAt(index, own.effects.View(), listed + Rounding);
+            const auto first = std::ranges::find_if(list, [&status](const EffectRecord& each) { return each.group == status.group && each.slot == status.slot; });
+            return CausedAt(s, slot, own, first != list.end() ? *first : status, after, listed).value_or(listed);
         };
 
         StatusList on{StatusesAround(index, own.effects.View(), clock + StatusesReadApart), {}};
@@ -1897,21 +1919,70 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        // When a status listed or gone at a moment really came or went: what it does to the body shows in the track sooner.
-        float BodyChangedBy(std::span<const TrackRecord> points, float moment) {
-            constexpr std::uint32_t Body = (TrackPostureMask << TrackPostureShift) | (TrackPolymorphMask << TrackPolymorphShift);
-            const auto recent = Window(points, moment - StatusesReadApart, moment);
-            for (std::size_t each = recent.size(); each-- > 1;)
-                if ((recent[each].flags ^ recent[each - 1].flags) & Body) return (recent[each - 1].at + recent[each].at) / 2;
+        // What a status does to a body, as the track's points show it.
+        constexpr std::uint32_t BodyBits = (TrackPostureMask << TrackPostureShift) | (TrackPolymorphMask << TrackPolymorphShift);
+
+        // When the body changed between a point and the one before it. The points lie up to an eighth of a second apart, but a
+        // status that holds a body comes with a hit and goes as its time runs out, so both ends of a stretch and that hit
+        // tell each of them closer.
+        float BodyChangedAt(const Snapshot& s, int slot, const PlayerStreams& own, std::size_t at) {
+            // The longest one holds, in points, and how much later than its time it may go.
+            constexpr std::size_t LongestStretch = 100;
+            constexpr float Late = 0.02f;
+            const auto points = own.tracks.View();
+            const auto goesOn = [points](std::size_t from) { return ((points[from].flags ^ points[from + 1].flags) & BodyBits) == 0; };
+            const bool over = (points[at].flags & BodyBits) == 0;
+            // The last point before the stretch and its own last.
+            std::size_t before = over ? at - 1 : at, last = before;
+            while (before > 0 && at - before < LongestStretch && goesOn(before - 1))
+                --before;
+            while (last + 1 < points.size() && last < at + LongestStretch && goesOn(last))
+                ++last;
+            const float middle = (points[at - 1].at + points[at].at) / 2;
+            if (before == 0 || last + 1 == points.size()) return middle;
+            --before;
+
+            const float after = points[before].at, by = points[before + 1].at, held = points[last].at, gone = points[last + 1].at;
+            for (const StatusSpan& status : StatusesAround(own.effectIndex.View(), own.effects.View(), by + StatusesReadApart)) {
+                const float length = status.entry.length, listed = status.entry.endsAt - length;
+                const float earliest = (std::max)(after, held - length - Late), latest = (std::min)(by, gone - length);
+                if (length <= 0 || listed <= after || earliest > latest) continue;
+                const float began = CausedAt(s, slot, own, status.entry, earliest, latest).value_or((earliest + latest) / 2);
+                return over ? std::clamp(began + length, held, gone) : began;
+            }
+            return middle;
+        }
+
+        // When a status listed or gone at a moment really came or went, by what it does to the body.
+        float BodyChangedBy(const Snapshot& s, int slot, const PlayerStreams& own, float moment) {
+            const auto points = own.tracks.View();
+            const auto later = std::ranges::lower_bound(points, moment, {}, &TrackRecord::at);
+            const auto last = static_cast<std::size_t>(later - points.begin()) + (later != points.end() ? 1 : 0);
+            for (std::size_t each = last; each-- > 1 && points[each].at > moment - StatusesReadApart;)
+                if ((points[each].flags ^ points[each - 1].flags) & BodyBits) return BodyChangedAt(s, slot, own, each);
             return moment;
+        }
+
+        FightPose::HelplessChanges HelplessChangesAt(const Snapshot& s, int slot, const PlayerStreams& own, float clock) {
+            // Longer ago nothing of one shows any more.
+            constexpr float Shows = 8;
+            FightPose::HelplessChanges changes{};
+            const auto points = own.tracks.View();
+            const auto next = std::ranges::upper_bound(points, clock, {}, &TrackRecord::at);
+            auto each = static_cast<std::size_t>(next - points.begin()) + (next != points.end() ? 1 : 0);
+            for (std::size_t found = 0; found < changes.size() && each-- > 1 && points[each].at > clock - Shows;) {
+                const TrackRecord &from = points[each - 1], &to = points[each];
+                if (((from.flags ^ to.flags) & BodyBits) == 0 || !(FightPose::Helpless(from) || FightPose::Helpless(to))) continue;
+                changes[found++] = {to.at, BodyChangedAt(s, slot, own, each)};
+            }
+            return changes;
         }
     } // namespace
 
-    void AddForcedThirdPerson(const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans) {
-        const auto points = own.tracks.View();
+    void AddForcedThirdPerson(const Snapshot& s, int slot, const PlayerStreams& own, float clock, float later, bool mayLoad, std::vector<HeldOut>& spans) {
         for (const StatusSpan& status : StatusesAround(own.effectIndex.View(), own.effects.View(), clock + StatusesReadApart)) {
             if (mayLoad) ChampionAssets::RequestStatusLooks({&status.entry.group, 1});
-            if (ChampionAssets::ForcesThirdPerson(status.entry.group)) spans.push_back({BodyChangedBy(points, status.start) + later, BodyChangedBy(points, status.start + status.lasted) + later});
+            if (ChampionAssets::ForcesThirdPerson(status.entry.group)) spans.push_back({BodyChangedBy(s, slot, own, status.start) + later, BodyChangedBy(s, slot, own, status.start + status.lasted) + later});
         }
     }
 
@@ -3470,6 +3541,7 @@ namespace MatchLedger::Ui::Detail {
             const float shownAt = id == picture.watching ? clock : clock - static_cast<float>(picture.othersEarlier);
             Carrier carrier{ownTrack, shownAt};
             if (carrier.track && body) carrier.socketAt = socketAt;
+            carrier.socketsHidden = id == picture.watching && picture.ownSocketsHidden;
             const auto onSocket = [&](const ChampionAssets::MeshSocket& socket) -> std::optional<Effects::Stand> {
                 if (!body) return std::nullopt;
                 if (body->mount) return SocketOnRider(*body->mount, body->pose, body->mountPose, body->where, body->yaw, model->Feet(), socket);
