@@ -434,13 +434,15 @@ namespace MatchLedger::Ui::Detail {
     }
 
     std::optional<int> HitSideOf(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int slot, const CombatRecord& record) {
-        constexpr float Sector = std::numbers::pi_v<float> / 4, Aspect = 1.77778f;
+        constexpr float Sector = std::numbers::pi_v<float> / 4, Aspect = 1.77778f, OnThemselves = 2;
+        constexpr int FromAhead = 2;
         if (record.code != static_cast<std::uint8_t>(EventCode::DamageReceived) || record.target != slot || record.amount <= 0) return std::nullopt;
         const auto own = tracks.find(PlayerOfSlot(s, slot));
-        const TrackRecord* eye = own == tracks.end() ? nullptr : FightPose::PointAt(own->second, record.at);
-        if (!eye) return std::nullopt;
-        const float yaw = static_cast<float>(eye->yaw) * std::numbers::pi_v<float> / 180;
-        const float dx = record.x - eye->x, dy = record.y - eye->y;
+        const auto body = own == tracks.end() ? std::nullopt : AimingBodyAt(own->second, record.at);
+        if (!body) return std::nullopt;
+        const float yaw = body->yaw * std::numbers::pi_v<float> / 180;
+        const float dx = record.x - static_cast<float>(body->at.x), dy = record.y - static_cast<float>(body->at.y);
+        if (std::hypot(dx, dy) < OnThemselves) return FromAhead;
         const float ahead = dx * std::cos(yaw) + dy * std::sin(yaw), right = dy * std::cos(yaw) - dx * std::sin(yaw);
         const float turned = std::atan2(ahead * Aspect, right) / Sector;
         const int below = static_cast<int>(std::floor(turned));
