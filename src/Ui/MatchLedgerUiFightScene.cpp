@@ -2798,6 +2798,7 @@ namespace MatchLedger::Ui::Detail {
         // lasts until its cause is gone has an empty ring.
         std::vector<FightHud::StatusSign> StatusSignsAt(const PlayerStreams& own, float clock) {
             constexpr std::size_t MostSigns = 3;
+            constexpr std::array<std::array<float, MostSigns>, MostSigns> Middles{{{960}, {840, 1080}, {960, 1200, 720}}};
             std::vector<FightHud::StatusSign> signs;
             for (const EffectRecord& entry : ListAt(own.effectIndex.View(), own.effects.View(), clock)) {
                 if (!ActiveHarm(entry)) continue;
@@ -2810,17 +2811,25 @@ namespace MatchLedger::Ui::Detail {
                 else if (signs.size() < MostSigns)
                     signs.push_back({look->icon, look->name, left});
             }
+            for (std::size_t place = 0; place < signs.size(); ++place)
+                signs[place].middle = Middles[signs.size() - 1][place];
             return signs;
         }
 
+        // The places fade, not the signs: what stays moves up at once, and the last place goes with the sign it held.
         std::vector<FightHud::StatusSign> FadedStatusSigns(const PlayerStreams& own, float clock) {
             constexpr float FadeSeconds = 0.05f;
             auto signs = StatusSignsAt(own, clock);
             const ListIndexRecord* list = LastAt(own.effectIndex.View(), clock);
-            if (signs.empty() || clock - list->at >= FadeSeconds) return signs;
+            if (!list || clock - list->at >= FadeSeconds) return signs;
             const auto before = StatusSignsAt(own, clock - FadeSeconds);
-            for (FightHud::StatusSign& sign : signs)
-                if (std::ranges::find(before, sign.icon, &FightHud::StatusSign::icon) == before.end()) sign.alpha = (clock - list->at) / FadeSeconds;
+            const float faded = (clock - list->at) / FadeSeconds;
+            for (std::size_t place = before.size(); place < signs.size(); ++place)
+                signs[place].alpha = faded;
+            for (std::size_t place = signs.size(); place < before.size(); ++place) {
+                signs.push_back(before[place]);
+                signs.back().alpha = 1 - faded;
+            }
             return signs;
         }
 

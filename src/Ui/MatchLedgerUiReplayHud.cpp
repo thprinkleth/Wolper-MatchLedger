@@ -1211,15 +1211,13 @@ namespace MatchLedger::Ui::Detail {
         // part draws back to its lower left end as the time runs out.
         void StatusSigns(const HudStage& stage, std::span<const FightHud::StatusSign> signs) {
             constexpr float Row = 308, IconRadius = 50, ArcRadius = 58, NameTop = 22, Em = 28;
-            constexpr std::array<std::array<float, 3>, 3> Columns{{{960}, {840, 1080}, {960, 1200, 720}}};
             constexpr float Degree = IM_PI / 180, ArcFrom = 157.7f * Degree, ArcTo = 382.3f * Degree, NoneLeft = 154 * Degree, WholeSweep = 235 * Degree;
             constexpr ImU32 Rim = IM_COL32(0x33, 0x33, 0x33, 0xff), Track = IM_COL32(0x99, 0x99, 0x99, 0xff);
             const float k = stage.scale;
             auto* draw = ImGui::GetWindowDrawList();
-            for (std::size_t index = 0; index < signs.size(); ++index) {
-                const FightHud::StatusSign& sign = signs[index];
+            for (const FightHud::StatusSign& sign : signs) {
                 const float alpha = sign.alpha * ImGui::GetStyle().Alpha;
-                const ImVec2 middle(stage.Middle(Columns[signs.size() - 1][index]), stage.Center(Row));
+                const ImVec2 middle(stage.Middle(sign.middle), stage.Center(Row));
                 const auto arc = [&](float until, float width, ImU32 color) {
                     const ImU32 faded = UiColor::ScaleAlpha(color, alpha);
                     draw->PathArcTo(middle, ArcRadius * k, ArcFrom, until);
