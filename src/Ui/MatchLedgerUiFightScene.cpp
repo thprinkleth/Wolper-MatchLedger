@@ -2967,10 +2967,10 @@ namespace MatchLedger::Ui::Detail {
             const double exactActing = picture.clock + ActionsLead(s, picture.watching);
             const auto acting = static_cast<float>(exactActing);
             const int slot = SlotOfPlayer(s, picture.watching);
+            const Player* watched = PlayerById(s, picture.watching);
             FightHud hud;
             if (const auto* vitals = Playback::HealthAt(streams->vitals.View(), clock)) {
                 hud.vitals = *vitals;
-                const Player* watched = PlayerById(s, picture.watching);
                 hud.bar = Playback::PanelBarAt(streams->vitals.View(), clock, watched && watched->champion == "Lillith");
             }
             const auto states = streams->state.View();
@@ -2985,6 +2985,7 @@ namespace MatchLedger::Ui::Detail {
             if (const auto* state = LastAt(states, ultSince)) hud.ultFrom = state->ult;
             hud.streak = Playback::PanelStreakAt(states, clock);
             hud.weapon = WeaponAt(streams->shots.View(), acting);
+            if (!hud.weapon && watched) hud.weapon = HudArt::DevicesOf(watched->profile).weapon;
             // Shots and reloads say the rounds as they happen, where the recorded count comes about once a second, if at all.
             hud.magazine = MagazineAt(states, hud.weapon, clock);
             FightPose::Doings doings = DoingsOf(s, picture.watching);
@@ -3002,7 +3003,7 @@ namespace MatchLedger::Ui::Detail {
             // The rounds are away while the player rides.
             const auto track = tracks.find(picture.watching);
             if (track != tracks.end() && FightPose::MountedSince(track->second, picture.clock)) hud.reload.rounds = 0;
-            if (const Player* watched = PlayerById(s, picture.watching)) {
+            if (watched) {
                 const auto model = ChampionAssets::Read(LookOf(*watched)).model;
                 TakeSquares(*streams, doings, *watched, model.get(), clock, acting, hud);
                 hud.castBars = CastBarsAt(s, *streams, slot, hud, watched->profile, acting);
