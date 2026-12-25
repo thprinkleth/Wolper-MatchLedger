@@ -561,6 +561,14 @@ namespace MatchLedger::ChampionAssets {
         // (m_nInitHUDOverlayDisplayMask, m_InitHUDOverlayEnemyViewDist).
         bool outlined = false;
         float opponentsOutlineWithin = 0;
+        // What the HUD puts over it in the world: a round sign with an icon, and a bar of its health.
+        struct Sign {
+            int shows = 0; // m_nInitHUDOverlayDisplayMask
+            int icon = 0;  // EDeployableOverlayIcon
+            float scale = 1;
+            float raised = 0; // Over its actor, over a skinned deployable's mesh or over a pet's collision.
+            bool onMesh = false;
+        } sign;
         // A bomb that lies where it stuck until its owner presses the key of this slot (ShotFlight::SetOffAt), 0 for any other.
         std::uint8_t setOffBySlot = 0;
         // A pet its owner sends at an opponent, as Io her Luna (TgDevice_GuardianStunRush): the device whose hit ends the rush,

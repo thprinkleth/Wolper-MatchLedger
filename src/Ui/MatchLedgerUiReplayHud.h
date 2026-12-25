@@ -133,6 +133,7 @@ namespace MatchLedger::Ui::Detail {
     void LockedHeadsOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen);
     // K is the HUD's scale, which bounds the targeters' size.
     void TargetMarksOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen, float k);
+    void WorldSignsOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen, ImVec2 at, ImVec2 size);
     void ObjectiveMarksOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen, ImVec2 at, ImVec2 size);
     ImRect ImmersiveRectOn(ImVec2 display);
     ImRect ImmersiveRect();

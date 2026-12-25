@@ -845,16 +845,28 @@ namespace MatchLedger::ChampionAssets::Detail {
         look.deployed = sized(ModeValue(modes[0], EffectiveRadius) / RadiusInTable);
     }
 
-    void ReadOutline(const Call& call, int classResource, const char* asksForOne, PieceLook& look) {
+    // In the order of the game's EDeployableOverlayIcon.
+    int OverlayIcon(std::string_view name) {
+        constexpr std::string_view Icons[] = {"doi_blank",          "doi_turret", "doi_grumpy_bomb",  "doi_illusion", "doi_illusion_ult", "doi_time_bomb", "doi_poppy_bomb", "doi_mega_turret", "doi_oppressor_mine", "doi_sticky_bomb",  "doi_frag_grenade", "doi_dynamic",         "doi_dark_convergence", "doi_seedling",
+                                              "doi_demon_teleport", "doi_heal",   "doi_death_marker", "doi_flagball", "doi_broadside",    "doi_kraken",    "doi_shortcut",   "doi_druid_fox",   "doi_druid_fox_lit",  "doi_terminus_ult", "doi_saati_decoy",  "doi_cluster_grenade", "doi_kasumi_trap",      "doi_dynamic_kasumi_ult"};
+        const auto found = std::ranges::find(Icons, name);
+        return found == std::end(Icons) ? 0 : static_cast<int>(found - std::begin(Icons));
+    }
+
+    void ReadOutlineAndSign(const Call& call, int classResource, const char* asksForOutline, PieceLook& look) {
         // Of the overlay's nine bits, the three for opponents (4, 32 and 256).
         constexpr int ForOpponents = 0x124;
         constexpr float UsuallyWithin = 1600;
         try {
-            const ClassValues values = ReadClassDefaults(call, classResource, {asksForOne, "m_ninithudoverlaydisplaymask", "m_inithudoverlayenemyviewdist"});
-            look.outlined = FlagIn(values, asksForOne, false);
-            if (static_cast<int>(NumberIn(values, "m_ninithudoverlaydisplaymask", 0)) & ForOpponents) look.opponentsOutlineWithin = NumberIn(values, "m_inithudoverlayenemyviewdist", UsuallyWithin);
+            const ClassValues values = ReadClassDefaults(call, classResource, {asksForOutline, "m_ninithudoverlaydisplaymask", "m_inithudoverlayenemyviewdist", "m_inithudoverlayicon", "m_inithudoverlayscalefactor", "m_fhudoverlayzoffset"});
+            look.outlined = FlagIn(values, asksForOutline, false);
+            look.sign.shows = static_cast<int>(NumberIn(values, "m_ninithudoverlaydisplaymask", 0));
+            look.sign.icon = OverlayIcon(NameIn(values, "m_inithudoverlayicon"));
+            look.sign.scale = NumberIn(values, "m_inithudoverlayscalefactor", 1);
+            look.sign.raised = NumberIn(values, "m_fhudoverlayzoffset", 0);
+            if (look.sign.shows & ForOpponents) look.opponentsOutlineWithin = NumberIn(values, "m_inithudoverlayenemyviewdist", UsuallyWithin);
         } catch (const std::exception&) {
-            // No outline.
+            // Neither of them.
         }
     }
 
@@ -899,12 +911,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         look.name = className.substr(className.rfind('.') + 1);
         look.illusion = look.name.find("Illusion") != std::string::npos;
         look.setOffBySlot = look.name == "TgDeploy_BombKingStickyBomb" ? StickyBombSetOffBySlot : look.name == "TgDeploy_PoppyBomb" ? PoppyBombSetOffBySlot : std::uint8_t{0};
-        ReadOutline(call, IntOf(row, "CLASS_RES_ID"), "m_busesilhouettesoverride", look);
+        const auto wornAssembly = [&](int assembly) { return RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", WornAssembly(call, WornAssembly(call, assembly, deployable.weaponSkin), deployable.skin)); };
+        const Json assembly = wornAssembly(IntOf(row, "ASM_ID"));
+        const bool skinned = assembly.is_object() && FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh");
+        ReadOutlineAndSign(call, classResource, "m_busesilhouettesoverride", look);
+        // TgDeployable.GetHudOverlayLocation.
+        look.sign.onMesh = skinned;
+        look.sign.raised = skinned ? 0 : look.sign.raised + FloatOf(assembly, "COLLISION_HEIGHT", 0);
         if (look.illusion || ReadWall(call, row, look)) return files;
         look.carried = CarriedByOwner(call, deployable.id, classResource);
         ReadDeployableFireTimes(call, row, look);
-        const auto wornAssembly = [&](int assembly) { return RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", WornAssembly(call, WornAssembly(call, assembly, deployable.weaponSkin), deployable.skin)); };
-        const Json assembly = wornAssembly(IntOf(row, "ASM_ID"));
         if (!assembly.is_object()) return files;
         look.scale = FloatOf(assembly, "SCALE", 1);
         ReadDeployableEnd(assembly, look);
@@ -943,7 +959,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
         // A skinned mesh in an effect's material: Mal'Damba's serpent, which plays its tree's clips, or the payload's ghost.
         const bool ofEffect = DressedInEffect(call, assembly);
-        if (ofEffect && FindResource(call, IntOf(assembly, "MESH_RES_ID"), "SkeletalMesh")) {
+        if (ofEffect && skinned) {
             look.animated = IntOf(assembly, "ASM_ID");
             std::tie(look.intro, look.loop) = ReadIntroAndLoop(call, assembly);
             look.overlay = Lowered(MaterialVersions(call, IntOf(assembly, "MATERIAL_RES_GROUP_ID"), {}));
@@ -1018,7 +1034,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const std::string className = ResourceName(call, IntOf(row, "PAWN_CLASS_RES_ID"));
         look.name = className.substr(className.rfind('.') + 1);
         look.champion = SkeletonOf(call, row).is_object() && IntOf(row, "BODY_ASM_ID");
-        ReadOutline(call, IntOf(row, "PAWN_CLASS_RES_ID"), "m_busesilhouettes", look);
+        ReadOutlineAndSign(call, IntOf(row, "PAWN_CLASS_RES_ID"), "m_busesilhouettes", look);
         if (look.champion && IntOf(row, "CORE_ASM_ID")) return files;
         const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", WornAssembly(call, IntOf(row, "BODY_ASM_ID"), pet.skin));
         if (!assembly.is_object()) return files;

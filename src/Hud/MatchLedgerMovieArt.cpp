@@ -205,6 +205,7 @@ namespace MatchLedger::MovieArt {
             {"hud.hudoverlays", "hud.", "UIHudMoji", {}, {}, 1, {}, {{"Bar1/#1"}, {"Bar1/Threshold"}, {"Bar1/Bar"}, {.path = "Bar1/Bar/#2", .everyFrame = true, .plays = true}}, false, {}, nullptr, false, {}, true},
             {"hud.hudoverlays", "hud.", "UIHudYagorath", {}, {}, 1, {}, {{"Bar1/#1"}, {"Bar1/Threshold"}, {"Bar1/Bar"}, {.path = "Bar1/Bar/#2", .everyFrame = true, .plays = true}, {"UltFire/#1", true}}, false, {}, nullptr, false, {}, true},
             {"hud.hud", "hud.", "UIHudSkills", {}, {}, 1.5f, {}, {{"GenericMark_Player0", true}, {"GenericMark_Player0/VampireMark_Player_Enemy", true}, {"GenericMark_Player0/VampireMark_Player_Ally", true}}, true, "GenericMark_Player", nullptr, false, {}, true, true},
+            {"worldoverlay.worldoverlay", "worldoverlay.", "Deployable", {}, {}, 1.5f, {}, {{"Carat/Pointer", true}, {"Carat/RightArc", true}, {"Carat/TopArc", true}, {"Carat/LeftArc", true}, {"Carat/IconTinted", true, false, 1, 3}, {.path = "Carat/IconTinted/Icons", .everyFrame = true, .inFrame = 4}, {.path = "Carat/IconTinted/Icons", .everyFrame = true, .inFrame = 2}}, false, {}, nullptr, false, {}, true},
         }};
 
         bool Below(std::string_view path, std::string_view name) {

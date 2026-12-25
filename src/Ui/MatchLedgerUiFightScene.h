@@ -130,6 +130,25 @@ namespace MatchLedger::Ui::Detail {
         bool payload = false;
     };
 
+    // What the game puts over a deployable or a pet in the world: a round sign, which keeps to the picture's edge and points
+    // the way while it is out of sight, and a bar of its health.
+    struct WorldSign {
+        Position place;
+        float distance = 0; // Along the floor, from the eye.
+        Effects::Relation whose = Effects::Relation::Owner;
+        float shown = 1;
+        bool marked = false;
+        int icon = 0;
+        float scale = 1;
+        bool sameSize = false; // Far off as close by.
+        bool onlyAtEdge = false;
+        bool lit = false;
+        float age = 0;
+        float goneFor = -1; // Negative while it stands.
+        bool broughtDown = false;
+        Playback::BarShape bar; // No ticks for none.
+    };
+
     struct BarPlace {
         float scale = 1, left = 0, top = 0, width = 0, height = 0, armorTop = 0, armorHeight = 0, caratTop = 0;
         float nameTop = 0, namePixels = 0; // As HudText takes them.
@@ -458,6 +477,7 @@ namespace MatchLedger::Ui::Detail {
         std::vector<FightView::Sight> sights;
         std::vector<DeadMark> deadMarks;
         std::vector<ObjectiveMark> objectiveMarks;
+        std::vector<WorldSign> worldSigns;
         // Oldest first, so the newest lie on top.
         std::vector<FightNumber> numbers;
         // Through living eyes only.
@@ -483,7 +503,9 @@ namespace MatchLedger::Ui::Detail {
         Player,
         BodyLeft,
         Pet,
-        Deployable
+        Deployable,
+        PetSign,
+        DeployableSign
     };
 
     // How opponents' bars and everyone's outlines come in and go out.

@@ -21,11 +21,16 @@ namespace MatchLedger::Ui::Detail {
         // Of a turret, an illusion or any other pawn a player made. Look is null until read, and deadFor negative while it lives.
         std::optional<FightView::Outline> OfPet(int id, int team, const Position& at, const ChampionAssets::PieceLook* look, float deadFor = -1);
         std::optional<FightView::Outline> OfDeployable(int id, int team, const Position& at, bool canBeHurt, const ChampionAssets::PieceLook* look);
+        // How far the HUD's sign over something `within` its reach has come in: a teammate's at once, an opponent's while whoever's
+        // eyes these are can see the place.
+        float SignShown(Outlined kind, int id, int team, const Position& at, bool within);
         FightView::Outline OfPayload(int team) const;
         // Of a shot whose projectile has one (TgProj_GrumpyBomb.TickSilhouette).
         std::optional<FightView::Outline> OfShot(int shooter, int team, const Position& at) const;
         // Farther off than the weapon of whoever the camera goes with does all its damage.
         bool PastFullDamage(const Position& at) const;
+        // From the eye, whatever way it looks.
+        bool InSight(const Position& at) const;
 
     private:
         struct Pawn {
@@ -53,9 +58,8 @@ namespace MatchLedger::Ui::Detail {
 
         std::optional<FightView::Outline> OfPawn(const Pawn& pawn);
         // The share of its outline that shows by now.
-        float ShareOf(Outlined kind, int id, bool shows);
+        float ShareOf(Outlined kind, int id, bool shows, float fadeSeconds);
         bool Friendly(int team) const;
-        bool InSight(const Position& at) const;
         bool Within(const Position& at, float distance) const;
         double ToBody(const Position& at) const;
         // Someone or something lets whoever's eyes these are see the player through walls.

@@ -90,9 +90,15 @@ namespace MatchLedger::Ui::Detail {
         constexpr Strength Opponents{0.25f, 0.04f};
         // A teammate's has a thirtieth of the light, which nobody sees.
         if (Friendly(team) || !look || look->opponentsOutlineWithin <= 0 || !(canBeHurt || look->outlined)) return std::nullopt;
-        const float share = ShareOf(Outlined::Deployable, id, opponentsAlways_ || (Within(at, look->opponentsOutlineWithin) && InSight(at)));
+        const float share = ShareOf(Outlined::Deployable, id, opponentsAlways_ || (Within(at, look->opponentsOutlineWithin) && InSight(at)), FadeSeconds);
         if (share <= 0) return std::nullopt;
         return Light(Opponent, Opponents, at, share, 0);
+    }
+
+    float Outlines::SignShown(Outlined kind, int id, int team, const Position& at, bool within) {
+        constexpr float SignFadeSeconds = 0.25f;
+        if (Friendly(team)) return within ? 1.0f : 0.0f;
+        return ShareOf(kind, id, within && InSight(at), SignFadeSeconds);
     }
 
     FightView::Outline Outlines::OfPayload(int team) const {
@@ -111,18 +117,18 @@ namespace MatchLedger::Ui::Detail {
         constexpr Strength Teammates{0.125f, 0.3f};
         constexpr Strength Opponents{1, 0.3f};
         const bool friendly = Friendly(pawn.team);
-        const float share = (std::min)(ShareOf(pawn.kind, pawn.id, friendly || opponentsAlways_ || pawn.shows), pawn.most);
+        const float share = (std::min)(ShareOf(pawn.kind, pawn.id, friendly || opponentsAlways_ || pawn.shows, FadeSeconds), pawn.most);
         if (share <= 0) return std::nullopt;
         if (friendly) return Light(Teammate, Teammates, pawn.at, share, 0);
         return Light(OpponentsColor(pawn), Opponents, pawn.at, share, pawn.flash);
     }
 
-    float Outlines::ShareOf(Outlined kind, int id, bool shows) {
+    float Outlines::ShareOf(Outlined kind, int id, bool shows, float fadeSeconds) {
         const auto [entry, first] = fades_.outlines.try_emplace({kind, id});
         BarFades::OutlineFade& fade = entry->second;
         fade.picture = fades_.picture;
         if (first && (fades_.startOver || fades_.atOnce)) fade.share = shows ? 1.0f : 0.0f;
-        const float step = fades_.step / FadeSeconds;
+        const float step = fades_.step / fadeSeconds;
         fade.share = std::clamp(fade.share + (shows ? step : -step), 0.0f, 1.0f);
         return fade.share;
     }

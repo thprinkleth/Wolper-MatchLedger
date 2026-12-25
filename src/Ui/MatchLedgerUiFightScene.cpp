@@ -3116,6 +3116,7 @@ namespace MatchLedger::Ui::Detail {
         HudArt::RequestDeathCards(deathCards);
         HudArt::RequestMovieArt(MovieArt::Art::SkillStates);
         HudArt::RequestMovieArt(MovieArt::Art::PlayerMarks);
+        HudArt::RequestMovieArt(MovieArt::Art::WorldSigns);
         HudFonts::Request();
         ObjectiveMap::Request(s.map);
     }

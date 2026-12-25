@@ -40,6 +40,7 @@ namespace MatchLedger::MovieArt {
         FamiliarSpray,
         AcidJuice,
         PlayerMarks,
+        WorldSigns,
         Count
     };
 
@@ -264,6 +265,21 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace PlayerMarksParts
+
+    // UIWorldOverlay's sign over a deployable: the ring and the pointer under it, white, lit and red, the disc in its owner's,
+    // their teammates' and opponents' colour, and the icons, white to be tinted, and those of an opponent's.
+    namespace WorldSignsParts {
+        enum : int {
+            Pointer,
+            RightArc,
+            TopArc,
+            LeftArc,
+            Disc,
+            Icon,
+            OpponentsIcon,
+            Count
+        };
+    } // namespace WorldSignsParts
 
     using SwfShapes::Outline;
 

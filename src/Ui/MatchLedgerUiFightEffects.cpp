@@ -2528,6 +2528,33 @@ namespace MatchLedger::Ui::Detail {
             return team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
         };
 
+        // UIWorldOverlay's over a deployable or a pet. The mask has three bits for whom the sign shows to, by whose it is, then
+        // three for the bar.
+        const auto addSign = [&](const ChampionAssets::PieceLook& look, Outlined kind, int id, int team, int health, int maxHealth, WorldSign sign) {
+            constexpr int BarBits = 3, AnyDistance = 0x8000, SameSize = 0x10000, OnlyOutOfSight = 0x20000;
+            constexpr float Farthest = 4744, GoesWithin = 0.75f;
+            const int shows = look.sign.shows, side = static_cast<int>(sign.whose);
+            const bool barred = shows >> (side + BarBits) & 1 && maxHealth > 0 && sign.goneFor < 0;
+            sign.marked = shows >> side & 1;
+            if (!picture.watching || (!sign.marked && !barred) || sign.goneFor > GoesWithin) return;
+            const Position eye = FightView::EyeOf(picture.camera);
+            sign.distance = static_cast<float>(std::hypot(sign.place.x - eye.x, sign.place.y - eye.y));
+            const bool within = sign.whose == Effects::Relation::Enemy ? sign.distance <= look.opponentsOutlineWithin : shows & AnyDistance || sign.distance <= Farthest;
+            sign.shown = outlines.SignShown(kind, id, team, sign.place, within);
+            if (sign.shown <= 0) return;
+            sign.icon = look.sign.icon;
+            sign.scale = look.sign.scale;
+            sign.sameSize = shows & SameSize;
+            sign.onlyAtEdge = shows & OnlyOutOfSight && outlines.InSight(sign.place);
+            if (barred) {
+                VitalsRecord vitals{};
+                vitals.health = static_cast<std::uint16_t>(health);
+                vitals.maxHealth = static_cast<std::uint16_t>(maxHealth);
+                sign.bar = Playback::BarOf(vitals, 0, false);
+            }
+            picture.worldSigns.push_back(sign);
+        };
+
         std::vector<ChampionAssets::WornPiece> askedDeployables, askedPets;
         const auto ask = [](std::vector<ChampionAssets::WornPiece>& list, const ChampionAssets::WornPiece& piece) {
             if (piece.id > 0 && std::find(list.begin(), list.end(), piece) == list.end()) list.push_back(piece);
@@ -3203,6 +3230,20 @@ namespace MatchLedger::Ui::Detail {
             }
 
             const ChampionAssets::PieceLook& look = *life.look;
+            // Dredge's mine is only marked until it has deployed (TgDeploy_ProxyMine.DeployComplete).
+            if (!look.name.starts_with("TgDeploy_ProxyMine") || clock < life.deployed) {
+                constexpr std::uint8_t Active = 1;
+                WorldSign sign;
+                sign.place = look.sign.onMesh ? Position{at.x, at.y, at.z} : Position{life.actor.at.x, life.actor.at.y, life.actor.at.z};
+                sign.place.z += look.sign.raised;
+                sign.whose = relationOf(team, entry.owner);
+                sign.lit = entry.state == Active;
+                sign.age = clock - life.born;
+                sign.goneFor = stands ? -1 : clock - life.ends;
+                sign.broughtDown = life.killed;
+                addSign(look, Outlined::DeployableSign, entry.id, team, entry.health, entry.maxHealth, sign);
+            }
+
             if (look.wallMiddle) return addWall(life, team, color);
             if (stands && look.tellsHealth && static_cast<int>(entry.owner) == hidesOwnShield) picture.ownShieldLeft = HealthShare(entry);
             const bool actorShows = !hiddenFromOwner(life) && (stands || clock < life.ends + look.afterlife);
@@ -3362,6 +3403,14 @@ namespace MatchLedger::Ui::Detail {
                 };
                 if (dying < 0) wear(look->always, pet.bornAt, FLT_MAX);
                 if (moment.wispSince) wear(look->wisp, *moment.wispSince, moment.arrives);
+                WorldSign sign;
+                // On top of its collision cylinder, at whose foot its mesh is.
+                sign.place = {moment.where.x, moment.where.y, moment.where.z + (hasMesh(&pet) ? pet.z - pet.mesh.z : model ? model->halfHeight : 0) + look->sign.raised};
+                sign.whose = relation;
+                sign.age = clock - pet.bornAt;
+                sign.goneFor = dying >= 0 ? clock - diedAt : -1;
+                sign.broughtDown = true;
+                addSign(*look, Outlined::PetSign, pet.id, team, pet.health, pet.maxHealth, sign);
                 // A body with no collision height of its own (Luna's) has its feet put a capsule's half below the middle;
                 // its recorded mesh says where they really are.
                 if (model && !(model->halfHeight > 0) && hasMesh(&pet)) moment.where.z += pet.mesh.z + model->Feet() - pet.z;

@@ -145,21 +145,20 @@ namespace MatchLedger::Ui::Detail {
 
         void BarStreak(const BarPlace& place, const Playback::StreakShown& streak, float alpha);
 
-        void DrawFightBar(const FightBar& bar, const Player& p, ImU32 team, const BarPlace& place) {
+        constexpr ImU32 HealingCutTop = IM_COL32(222, 184, 0, 255);
+
+        // The world overlay's HealthBar.
+        void BarTicks(const Playback::BarShape& shape, const BarPlace& place, ImU32 color, ImU32 blood, bool healingCut, float alpha) {
             auto* draw = ImGui::GetWindowDrawList();
-            const float alpha = bar.shown * Playback::DistanceOpacity(bar.distance), quadAlpha = alpha * ImGui::GetStyle().Alpha;
-            const Playback::BarShape& shape = bar.shape;
-            if (shape.ticks == 0 || alpha <= 0) return;
             constexpr float Lean = 0.1736f;
-            const auto leaning = [&](float left, float right, float top, float height, ImU32 color) {
+            const auto leaning = [&](float left, float right, float top, float height, ImU32 part) {
                 const float shift = Lean * height;
-                draw->AddQuadFilled({left + shift, top}, {right + shift, top}, {right, top + height}, {left, top + height}, UiColor::ScaleAlpha(color, quadAlpha));
+                draw->AddQuadFilled({left + shift, top}, {right + shift, top}, {right, top + height}, {left, top + height}, UiColor::ScaleAlpha(part, alpha));
             };
 
-            constexpr ImU32 ShieldColor = IM_COL32(0xff, 0xcc, 0x33, 255), PastFullDamage = IM_COL32(0xfc, 0x82, 0x38, 255);
-            constexpr ImU32 HealingCutTop = IM_COL32(222, 184, 0, 255), HealingCutBottom = IM_COL32(145, 98, 0, 255), HealingCutEmpty = IM_COL32(53, 30, 37, 0xbf);
-            const ImU32 color = bar.healingCut ? HealingCutTop : bar.pastFullDamage ? PastFullDamage : team;
-            const ImU32 empty = bar.healingCut ? HealingCutEmpty : IM_COL32((color & 0xff) / 4, ((color >> 8) & 0xff) / 4, ((color >> 16) & 0xff) / 4, 0xbf);
+            constexpr ImU32 ShieldColor = IM_COL32(0xff, 0xcc, 0x33, 255);
+            constexpr ImU32 HealingCutBottom = IM_COL32(145, 98, 0, 255), HealingCutEmpty = IM_COL32(53, 30, 37, 0xbf);
+            const ImU32 empty = healingCut ? HealingCutEmpty : IM_COL32((color & 0xff) / 4, ((color >> 8) & 0xff) / 4, ((color >> 16) & 0xff) / 4, 0xbf);
             leaning(place.left + 1, place.left + place.width + 1, place.top + 1, place.height, IM_COL32(0, 0, 0, 0x40));
             // Sharp edges: at this size, softened ones would close the gaps between ticks.
             const auto flags = draw->Flags;
@@ -167,8 +166,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr float TickGap = 1;
             const float tick = (place.width - TickGap * static_cast<float>(shape.ticks - 1)) / static_cast<float>(shape.ticks);
             const std::array<float, 5> ends = shape.Ends();
-            // The game sets blood apart on the viewer's side only.
-            const std::array<ImU32, 5> colors{color, team == GameAllyColor ? BloodPurple : color, ShieldColor, IM_COL32_WHITE, empty};
+            const std::array<ImU32, 5> colors{color, blood, ShieldColor, IM_COL32_WHITE, empty};
             for (int index = 0; index < shape.ticks; ++index) {
                 const float first = static_cast<float>(index) / static_cast<float>(shape.ticks), last = static_cast<float>(index + 1) / static_cast<float>(shape.ticks);
                 const float tickLeft = place.left + static_cast<float>(index) * (tick + TickGap);
@@ -179,7 +177,7 @@ namespace MatchLedger::Ui::Detail {
                     const auto x = [&](float share) { return tickLeft + (share - first) * static_cast<float>(shape.ticks) * tick; };
                     const int before = draw->VtxBuffer.Size;
                     leaning(x(from), x(to), place.top, place.height, colors[part]);
-                    if (bar.healingCut && part == 0) ImGui::ShadeVertsLinearColorGradientKeepAlpha(draw, before, draw->VtxBuffer.Size, {0, place.top}, {0, place.top + place.height}, HealingCutTop, HealingCutBottom);
+                    if (healingCut && part == 0) ImGui::ShadeVertsLinearColorGradientKeepAlpha(draw, before, draw->VtxBuffer.Size, {0, place.top}, {0, place.top + place.height}, HealingCutTop, HealingCutBottom);
                     from = to;
                 }
             }
@@ -188,6 +186,16 @@ namespace MatchLedger::Ui::Detail {
                 leaning(place.left, place.left + place.width * shape.armor, place.armorTop, place.armorHeight, IM_COL32_WHITE);
             }
             draw->Flags = flags;
+        }
+
+        void DrawFightBar(const FightBar& bar, const Player& p, ImU32 team, const BarPlace& place) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = bar.shown * Playback::DistanceOpacity(bar.distance), quadAlpha = alpha * ImGui::GetStyle().Alpha;
+            if (bar.shape.ticks == 0 || alpha <= 0) return;
+            constexpr ImU32 PastFullDamage = IM_COL32(0xfc, 0x82, 0x38, 255);
+            const ImU32 color = bar.healingCut ? HealingCutTop : bar.pastFullDamage ? PastFullDamage : team;
+            // The game sets blood apart on the viewer's side only.
+            BarTicks(bar.shape, place, color, team == GameAllyColor ? BloodPurple : color, bar.healingCut, quadAlpha);
             const float middle = place.left + place.width * 0.5f, carat = 5 * place.scale;
             draw->AddTriangleFilled({middle - carat, place.caratTop}, {middle + carat, place.caratTop}, {middle, place.caratTop + carat}, UiColor::ScaleAlpha(color, quadAlpha));
             const std::string name = HudName(p);
@@ -1644,6 +1652,155 @@ namespace MatchLedger::Ui::Detail {
         SpectatorName(stage, player, blueTeam);
     }
 
+    namespace {
+        struct Spot {
+            ImVec2 at;
+            bool atEdge = false;
+        };
+
+        // Where a place is on the picture. What lies outside `inside`, which is about the picture's middle, goes to its edge on
+        // the side it is to be found, as the game has its marks.
+        std::optional<Spot> SpotWithin(const ImRect& inside, const Position& eye, const Position& place, const std::function<std::optional<ImVec2>(const Position&)>& screen) {
+            // Far out on the line from the eye, as nothing projects that is level with the eye.
+            constexpr double Stretch = 10'000;
+            const auto along = [&](double times) { return screen({eye.x + (place.x - eye.x) * times, eye.y + (place.y - eye.y) * times, eye.z + (place.z - eye.z) * times}); };
+            const auto seen = along(Stretch);
+            const auto opposite = seen ? std::nullopt : along(-Stretch);
+            if (!seen && !opposite) return std::nullopt;
+            const ImVec2 middle = inside.GetCenter();
+            const ImVec2 spot = seen ? *seen : ImVec2(2 * middle.x - opposite->x, 2 * middle.y - opposite->y);
+            if (seen && inside.Contains(spot)) return Spot{spot};
+            const float outX = spot.x - middle.x, outY = spot.y - middle.y;
+            const float reach = std::hypot(inside.GetWidth(), inside.GetHeight()) * 0.5f / (std::max)(std::hypot(outX, outY), 1.0f);
+            return Spot{{std::clamp(middle.x + outX * reach, inside.Min.x, inside.Max.x), std::clamp(middle.y + outY * reach, inside.Min.y, inside.Max.y)}, true};
+        }
+
+        // The world overlay's movie lies in the middle of a picture taller than its own 16:9, and has the places squeezed into
+        // its height.
+        ImVec2 OnWorldOverlay(ImVec2 spot, ImVec2 at, ImVec2 size) {
+            const float middle = at.y + size.y * 0.5f, share = (std::min)(size.x / size.y * 9 / 16, 1.0f);
+            return {spot.x, middle + (spot.y - middle) * share};
+        }
+
+        // The sign's size and opacity by where it is in its life, as UIWorldOverlay eases them, and how far its ring stands off.
+        struct SignPose {
+            float scale = 0.8f;
+            float alpha = 0.75f;
+            float ringOut = 31;
+            float pointerDown = 38;
+        };
+
+        SignPose PoseOf(const WorldSign& sign, bool atEdge) {
+            constexpr float Comes = 0.5f, Still = 0.8f, Alpha = 0.75f;
+            const auto between = [](float now, float from, float until) { return std::clamp((now - from) / (until - from), 0.0f, 1.0f); };
+            SignPose pose;
+            if (sign.goneFor >= 0 && sign.broughtDown) {
+                const float gone = between(sign.goneFor, 0, 0.75f);
+                pose.scale = std::lerp(Still, 2.0f, gone);
+                pose.alpha = Alpha * (1 - gone);
+            } else if (sign.goneFor >= 0) {
+                pose.scale = std::lerp(std::lerp(Still, 1.25f, between(sign.goneFor, 0, 0.125f)), 0.0f, between(sign.goneFor, 0.125f, 0.5f));
+                pose.alpha = Alpha * (1 - between(sign.goneFor, 0, 0.5f));
+            } else if (sign.age < Comes) {
+                pose.scale = std::lerp(std::lerp(0.25f, 1.25f, between(sign.age, 0, 0.165f)), Still, between(sign.age, 0.165f, Comes));
+                pose.alpha = Alpha * between(sign.age, 0, 0.375f);
+            } else {
+                const float beat = std::abs(std::sin((sign.age - Comes) * (sign.lit ? 4 : 2)));
+                pose.scale = atEdge ? 0.7f : Still;
+                pose.alpha = atEdge ? 1 : Alpha;
+                pose.ringOut = sign.lit ? 35.65f + 3.1f * beat : 29.45f + 2.325f * beat;
+                pose.pointerDown = sign.lit ? 43.7f + 3.8f * beat : 36.1f + 2.85f * beat;
+            }
+            return pose;
+        }
+
+        // How far a sign at the edge turns, clockwise, for its pointer to point off the picture. In the picture's own corners.
+        float EdgeTurn(ImVec2 spot, ImVec2 size, float nearEdge) {
+            constexpr float Quarter = IM_PI / 2;
+            const float across = spot.x / size.x, down = spot.y / size.y;
+            const float turn = spot.y <= nearEdge ? across - 0.5f : spot.x >= size.x - nearEdge ? down + 0.5f : spot.y >= size.y - nearEdge ? 2.5f - across : spot.x <= nearEdge ? 3.5f - down : 0;
+            return (turn + 2) * Quarter;
+        }
+
+        // UIWorldOverlay's Carat: a ring of three arcs and a pointer, which turn about the middle, and the icon on its disc.
+        void SignOver(const WorldSign& sign, std::span<const HudArt::MovieLayer> layers, ImVec2 middle, float k, float turn, const SignPose& pose, float alpha) {
+            namespace Parts = MovieArt::WorldSignsParts;
+            constexpr float CaratY = -56.2f, RingOut = 31, PointerDown = 38;
+            constexpr ImU32 Own = IM_COL32(0, 255, 255, 255), Teammates = IM_COL32(0, 255, 159, 255);
+            constexpr int Lit = 1, Red = 2;
+            const bool gone = sign.goneFor >= 0 && sign.broughtDown;
+            const int side = gone ? Red : static_cast<int>(sign.whose), ring = side == Red ? Red : sign.lit ? Lit : 0;
+            const float out = pose.ringOut - RingOut, down = pose.pointerDown - PointerDown;
+            for (const HudArt::MovieLayer& layer : layers) {
+                ImVec2 moved;
+                bool shown = layer.frame == ring;
+                switch (layer.part) {
+                    case Parts::Pointer:
+                        moved.y = down;
+                        break;
+                    case Parts::RightArc:
+                        moved.x = out;
+                        break;
+                    case Parts::TopArc:
+                        moved.y = -out;
+                        break;
+                    case Parts::LeftArc:
+                        moved.x = -out;
+                        break;
+                    case Parts::Disc:
+                        shown = layer.frame == side;
+                        break;
+                    case Parts::Icon:
+                        shown = side != Red && layer.frame == sign.icon;
+                        break;
+                    default:
+                        shown = side == Red && layer.frame == sign.icon;
+                        break;
+                }
+                if (!shown) continue;
+                const float angle = layer.part <= Parts::LeftArc ? turn : 0, across = std::cos(angle) * k, up = std::sin(angle) * k;
+                const auto corner = [&](float right, float below) {
+                    const ImVec2 at(layer.left + moved.x + right * layer.picture.width, layer.top - CaratY + moved.y + below * layer.picture.height);
+                    return ImVec2(middle.x + at.x * across - at.y * up, middle.y + at.x * up + at.y * across);
+                };
+                const ImU32 tint = layer.part == Parts::Icon ? sign.whose == Effects::Relation::Owner ? Own : Teammates : IM_COL32_WHITE;
+                ImGui::GetWindowDrawList()->AddImageQuad(layer.picture.texture, corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1), {0, 0}, {1, 0}, {1, 1}, {0, 1}, UiColor::ScaleAlpha(tint, alpha * ImGui::GetStyle().Alpha));
+            }
+        }
+
+    } // namespace
+
+    void WorldSignsOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen, ImVec2 at, ImVec2 size) {
+        constexpr float EdgeInset = 100, TurnsWithin = 300;
+        constexpr float SignUp = 56.2f, BarWidth = 120, BarHeight = 9, BarUp = 106;
+        if (picture.worldSigns.empty()) return;
+        const float k = HudScale(size), inset = EdgeInset * k;
+        const ImRect inside({at.x + inset, at.y + inset}, {at.x + size.x - inset, at.y + size.y - inset});
+        const Position eye = FightView::EyeOf(picture.camera);
+        const bool marked = std::ranges::any_of(picture.worldSigns, &WorldSign::marked);
+        const auto layers = marked ? HudArt::MovieLayers(MovieArt::Art::WorldSigns) : std::vector<HudArt::MovieLayer>{};
+        for (const WorldSign& sign : picture.worldSigns) {
+            const auto spot = SpotWithin(inside, eye, sign.place, screen);
+            if (!spot || (sign.onlyAtEdge && !spot->atEdge)) continue;
+            const float scale = sign.sameSize ? k : Playback::OverlayScale(sign.distance, k), alpha = sign.shown * Playback::DistanceOpacity(sign.distance);
+            const ImVec2 anchor = OnWorldOverlay(spot->at, at, size);
+            if (sign.bar.ticks && !spot->atEdge) {
+                BarPlace place;
+                place.scale = scale;
+                place.width = std::round(BarWidth * scale);
+                place.height = (std::max)(4.0f, std::round(BarHeight * scale));
+                place.left = std::round(anchor.x - place.width * 0.5f);
+                place.top = std::round(anchor.y - (sign.marked ? BarUp * scale : 0));
+                const ImU32 color = sign.whose == Effects::Relation::Enemy ? GameEnemyColor : GameAllyColor;
+                BarTicks(sign.bar, place, color, color, false, alpha * ImGui::GetStyle().Alpha);
+            }
+            if (!sign.marked) continue;
+            const SignPose pose = PoseOf(sign, spot->atEdge);
+            const float turn = spot->atEdge ? EdgeTurn({spot->at.x - at.x, spot->at.y - at.y}, size, TurnsWithin * k) : 0;
+            SignOver(sign, layers, {anchor.x, anchor.y - SignUp * scale}, scale * pose.scale * sign.scale, turn, pose, alpha * pose.alpha);
+        }
+    }
+
     // UIHudWaypoint. Its marks stay inside the picture while the objective is out of sight, on the side it is to be found,
     // and that of a point close by lies on the top bar's own. Its movie is as tall as the picture whatever the picture's
     // shape, and takes the places for a picture as wide as itself.
@@ -1664,19 +1821,12 @@ namespace MatchLedger::Ui::Detail {
             const bool nearPoint = !mark.payload && away < NearPoint && std::abs(mark.place.z - eye.z) < LevelWithPoint;
             ImVec2 spot(stage.Middle(960), stage.Top(NearPointY));
             if (!nearPoint) {
-                const Position raised{mark.place.x, mark.place.y, mark.place.z + Raised + RaisedFarthest * farShare};
-                const auto seen = screen(raised);
-                const auto opposite = seen ? std::nullopt : screen({2 * eye.x - raised.x, 2 * eye.y - raised.y, 2 * eye.z - raised.z});
-                if (!seen && !opposite) continue;
-                spot = seen ? *seen : ImVec2(2 * middle.x - opposite->x, 2 * middle.y - opposite->y);
                 const float inset = EdgeInset * stage.scale;
                 const ImRect inside({at.x + inset, at.y + inset}, {at.x + size.x - inset, at.y + size.y - inset});
-                if (!seen || !inside.Contains(spot)) {
-                    const float outX = spot.x - middle.x, outY = spot.y - middle.y;
-                    const float reach = std::hypot(inside.GetWidth(), inside.GetHeight()) * 0.5f / (std::max)(std::hypot(outX, outY), 1.0f);
-                    spot = {std::clamp(middle.x + outX * reach, inside.Min.x, inside.Max.x), std::clamp(middle.y + outY * reach, inside.Min.y, inside.Max.y)};
-                    spot.y = std::clamp(spot.y, at.y + OutOfSightTop * unit, at.y + (size.y / stage.scale - OutOfSightBottom) * unit);
-                }
+                const auto found = SpotWithin(inside, eye, {mark.place.x, mark.place.y, mark.place.z + Raised + RaisedFarthest * farShare}, screen);
+                if (!found) continue;
+                spot = found->at;
+                if (found->atEdge) spot.y = std::clamp(spot.y, at.y + OutOfSightTop * unit, at.y + (size.y / stage.scale - OutOfSightBottom) * unit);
                 spot.x = std::clamp(middle.x + (spot.x - middle.x) / wide, inside.Min.x, inside.Max.x);
             }
 
@@ -1934,6 +2084,7 @@ namespace MatchLedger::Ui::Detail {
         HudPart(hud, HudLastPart, {}, [&] {
             LockedHeadsOver(fightPicture, screen);
             TargetMarksOver(fightPicture, screen, HudScale(size));
+            WorldSignsOver(fightPicture, screen, at, size);
             ObjectiveMarksOver(fightPicture, screen, at, size);
             FightNumbers(fightPicture.numbers, at, size, screen, NumberKeepOut(fightPicture, at, size, hudFoot, hudFoot > 0));
             FightMarkers(s, events, fightPicture.walkers, fightPicture.clock, at, size, HeadHeight, tooltips, screen, tooltips || marked ? &fightMarks : nullptr, fightPicture.bars, fightPicture.watching != 0);

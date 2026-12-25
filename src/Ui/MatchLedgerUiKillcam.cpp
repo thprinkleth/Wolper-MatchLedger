@@ -342,6 +342,7 @@ namespace MatchLedger::Ui {
                     FightBars(s, picture, area.Min, size, screen);
                     LockedHeadsOver(picture, screen);
                     TargetMarksOver(picture, screen, HudScale(size));
+                    WorldSignsOver(picture, screen, area.Min, size);
                     ObjectiveMarksOver(picture, screen, area.Min, size);
                     FightNumbers(picture.numbers, area.Min, size, screen, NumberKeepOut(picture, area.Min, size, 0, true));
                     FightHudOver(s, picture, area.Min, size);
