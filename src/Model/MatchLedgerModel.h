@@ -611,7 +611,7 @@ namespace MatchLedger {
             return keeping_ == Keeping::Recording;
         }
 
-        // Whether the reads are due that the totals need beyond the events: effects and items.
+        // Whether the reads are due that the totals need beyond the events: effects, items and summons.
         bool KeepsStats() const {
             return keeping_ != Keeping::Watching;
         }

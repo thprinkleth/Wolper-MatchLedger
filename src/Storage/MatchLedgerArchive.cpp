@@ -573,12 +573,13 @@ namespace MatchLedger::Archive {
                 std::size_t withResult = 0;
                 const bool firstRead = !Read()->complete;
 
+                // A page waits on the first rows, which a busy game would hold up at the worker's own priority.
+                if (firstRead) SetPriority(NormalPriority);
+
                 const std::size_t cached = cache_.size();
                 const auto reading = std::make_shared<Reading>(Storage::List(Storage::Directory()), std::move(cache_));
                 const auto& paths = reading->Paths();
 
-                // A page waits on the first rows, which a busy game would hold up at the worker's own priority.
-                if (firstRead) SetPriority(NormalPriority);
                 for (std::size_t index = 0; index < paths.size(); ++index) {
                     if (index == FirstMatches) {
                         SetPriority(LowestPriority);

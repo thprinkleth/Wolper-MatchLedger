@@ -283,7 +283,7 @@ namespace MatchLedger {
     }
 
     bool Model::DeployablesReadDue() {
-        return KeepsStreams() && DueOnGrid(nextDeployablesRead_, data_.seconds, DeployablesReadInterval, 0.125);
+        return KeepsStats() && DueOnGrid(nextDeployablesRead_, data_.seconds, DeployablesReadInterval, 0.125);
     }
 
     std::uint8_t Model::StreamSlot(int id) {

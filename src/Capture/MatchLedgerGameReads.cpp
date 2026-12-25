@@ -939,9 +939,10 @@ namespace MatchLedger::GameReads {
             if (game) {
                 std::array<PieceRecord, MaximumPiecesInFrame> pieces{};
                 std::size_t count = 0;
-                RecordDeployables(poll, game, startTime, pieces, count);
+                if (model.KeepsStreams()) RecordDeployables(poll, game, startTime, pieces, count);
+                // What a summon does counts for its owner's stats.
                 RecordPets(poll, game, startTime, pieces, count);
-                model.SetPieces(std::span<const PieceRecord>(pieces.data(), count));
+                if (model.KeepsStreams()) model.SetPieces(std::span<const PieceRecord>(pieces.data(), count));
             }
         } else {
             // Taking turns, as at a low frame rate there are more reads due than polls left for them.

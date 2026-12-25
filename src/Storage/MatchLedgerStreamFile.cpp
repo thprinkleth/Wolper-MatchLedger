@@ -1023,7 +1023,7 @@ namespace MatchLedger::StreamFile {
         return header.form == Form::Compact ? FileState::Compact : FileState::Live;
     }
 
-    bool WriteCompactFile(const fs::path& path, const Contents& contents) {
+    bool WriteCompactFile(const fs::path& path, const Contents& contents, bool onlyIfThere) {
         const auto temporary = FileUtil::TemporaryPath(path);
         std::error_code error;
         {
@@ -1041,7 +1041,7 @@ namespace MatchLedger::StreamFile {
         // Read back before the only copy goes: a fault here costs a bigger file, never the match.
         Contents written;
         const bool same = Read(temporary, written) && written.valid && SameRecords(contents, written) && written.summary == contents.summary && written.roster == contents.roster && written.ended == contents.ended;
-        if (same && FileUtil::ReplaceFile(temporary, path)) return true;
+        if (same && (!onlyIfThere || fs::exists(path, error)) && FileUtil::ReplaceFile(temporary, path)) return true;
         fs::remove(temporary, error);
         return false;
     }
@@ -1049,12 +1049,6 @@ namespace MatchLedger::StreamFile {
     namespace {
         // Held from reading a finished file to replacing it: the archive's worker and the settings both do.
         std::mutex changing;
-
-        // One deleted since it was read must not come back.
-        bool Rewrite(const fs::path& path, const Contents& contents) {
-            std::error_code error;
-            return fs::exists(path, error) && WriteCompactFile(path, contents);
-        }
     } // namespace
 
     FileState Compact(const fs::path& path) {
@@ -1064,7 +1058,7 @@ namespace MatchLedger::StreamFile {
 
         Contents contents;
         if (!Read(path, contents) || !contents.valid) return FileState::Live;
-        return Rewrite(path, contents) ? FileState::Compact : Peek(path);
+        return WriteCompactFile(path, contents, true) ? FileState::Compact : Peek(path);
     }
 
     FileState PutSummary(const fs::path& path, std::string_view json, std::int64_t writtenAt) {
@@ -1089,7 +1083,7 @@ namespace MatchLedger::StreamFile {
         Contents contents;
         if (!Read(path, contents) || !contents.valid || contents.summary.empty()) return false;
         contents.pieces.clear();
-        return Rewrite(path, contents);
+        return WriteCompactFile(path, contents, true);
     }
 
     Follower::Follower() : streams_(NewLiveStreams()) {}

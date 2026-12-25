@@ -1533,7 +1533,7 @@ namespace MatchLedger::Storage {
             file.summaryWrittenAt = static_cast<std::int64_t>(std::time(nullptr));
             file.ended = true;
             file.endedAt = snapshot.finishedAt;
-            return StreamFile::WriteCompactFile(directory / snapshot.saveFile, file) ? Saved::Done : Saved::Failed;
+            return StreamFile::WriteCompactFile(directory / snapshot.saveFile, file, false) ? Saved::Done : Saved::Failed;
         }
     } // namespace
 
@@ -1745,12 +1745,18 @@ namespace MatchLedger::Storage {
             const std::uint64_t size = sizeOf(path);
             StreamFile::Outline outline;
             const bool alone = HoldsStream(path) && !named.contains(path.filename());
+            const auto state = StreamFile::Peek(path);
+            if (alone && state == StreamFile::FileState::Newer) {
+                ++kept.matches;
+                kept.statsBytes += size;
+                continue;
+            }
             if (!alone || !StreamFile::ReadOutline(path, outline) || outline.summary.empty()) {
                 ++kept.recordings;
                 kept.recordingBytes += size;
                 continue;
             }
-            if (StreamFile::Peek(path) == StreamFile::FileState::Busy) continue;
+            if (state == StreamFile::FileState::Busy) continue;
 
             ++kept.matches;
             kept.recordings += outline.recordBytes > 0;
@@ -1764,10 +1770,12 @@ namespace MatchLedger::Storage {
         const auto named = NamedStreamFiles(ListJsonSaves(directory));
         std::size_t left = 0;
         for (const auto& path : ListStreamFiles(directory)) {
-            if (StreamFile::Peek(path) == StreamFile::FileState::Busy) continue;
+            const auto state = StreamFile::Peek(path);
+            const bool alone = HoldsStream(path) && !named.contains(path.filename());
+            // A later build's file holds its match's stats too, and only that build can take them apart.
+            if (state == StreamFile::FileState::Busy || (alone && state == StreamFile::FileState::Newer)) continue;
 
             StreamFile::Outline outline;
-            const bool alone = HoldsStream(path) && !named.contains(path.filename());
             if (alone && StreamFile::ReadOutline(path, outline) && !outline.summary.empty()) {
                 if (outline.recordBytes && !StreamFile::DropRecords(path)) ++left;
                 continue;

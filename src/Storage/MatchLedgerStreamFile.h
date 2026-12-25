@@ -173,7 +173,7 @@ namespace MatchLedger::StreamFile {
     private:
         struct Part;
 
-        friend bool WriteCompactFile(const std::filesystem::path& path, const Contents& contents);
+        friend bool WriteCompactFile(const std::filesystem::path& path, const Contents& contents, bool onlyIfThere);
 
         std::byte* PreparePayload(std::size_t rawBytes);
         bool CommitPayload(ChunkKind kind, std::size_t rawBytes);
@@ -281,8 +281,9 @@ namespace MatchLedger::StreamFile {
     };
 
     // Writes a whole Compact file in place of whatever is there, through a temporary file: a crash at any point leaves
-    // a whole file. Reads it back first, and leaves the old one where anything differs.
-    bool WriteCompactFile(const std::filesystem::path& path, const Contents& contents);
+    // a whole file. Reads it back first, and leaves the old one where anything differs. With `onlyIfThere` one deleted
+    // in the meantime, which can take seconds, doesn't come back.
+    bool WriteCompactFile(const std::filesystem::path& path, const Contents& contents, bool onlyIfThere);
 
     // Replaces a finished Live file with its Compact form. Returns the state the file is in afterwards. Busy and
     // Missing can be tried again.
