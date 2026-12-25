@@ -125,6 +125,7 @@ wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiPotg.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiReplay.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiReplayHud.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiRewards.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiSavedData.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScoreboard.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScreenEffects.cpp"
@@ -279,6 +280,7 @@ set(WOLPER_MATCH_LEDGER_WEB_UI
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiPotg.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiReplay.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiReplayHud.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiRewards.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScoreboard.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScreenEffects.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiStats.cpp")

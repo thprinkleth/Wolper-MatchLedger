@@ -4,6 +4,7 @@
 #include "Ui/MatchLedgerUiPets.h"
 #include "Ui/MatchLedgerUiOwnActions.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
+#include "Ui/MatchLedgerUiRewards.h"
 #include "Ui/MatchLedgerUiScreenEffects.h"
 
 #include <algorithm>
@@ -1127,125 +1128,6 @@ namespace MatchLedger::Ui::Detail {
             return said;
         }
 
-        // What a change of a player's scores (by ESCORE_TYPE) was paid for. TgRepInfo_Player.UpdateScoreboard pays for each 6,000
-        // of damage and of healing, and their credits often come only with the change after.
-        struct ScorePay {
-            int kills = 0, assists = 0, earned = 0, damage = 0, healing = 0;
-            bool hurt = false;
-            int AtLeast() const {
-                constexpr int LeastForKill = 30, LeastForAssist = 15;
-                return kills * LeastForKill + assists * LeastForAssist;
-            }
-
-            int Steps() const {
-                return damage + healing;
-            }
-
-            // Whether the pay for its own steps came with it.
-            bool Whole() const {
-                return earned - AtLeast() >= Steps();
-            }
-        };
-
-        ScorePay PayBetween(const ScoresRecord& before, const ScoresRecord& now, int forDamage, int forHealing) {
-            constexpr std::size_t Kills = 1, Assists = 2, TakenThisLife = 3, Healing = 6, Deaths = 8, Earned = 11, Damage = 16, BotDamage = 17, StructureDamage = 18;
-            constexpr int PaidEach = 6000;
-            const auto rise = [&](std::size_t what) { return now.values[what] - before.values[what]; };
-            const auto dealt = [](const ScoresRecord& scores) { return scores.values[Damage] + scores.values[BotDamage] + scores.values[StructureDamage]; };
-            ScorePay pay;
-            pay.kills = (std::max)(0, rise(Kills));
-            pay.assists = (std::max)(0, rise(Assists));
-            pay.earned = rise(Earned);
-            pay.damage = (std::max)(0, dealt(now) / PaidEach - dealt(before) / PaidEach) * forDamage;
-            pay.healing = (std::max)(0, now.values[Healing] / PaidEach - before.values[Healing] / PaidEach) * forHealing;
-            pay.hurt = rise(TakenThisLife) > 0 || rise(Deaths) > 0;
-            return pay;
-        }
-
-        // The rewards of the last moments, in time order. The kills and assists are recorded; the rest and every amount are told by
-        // the changes of the player's scores, which come about every two seconds and after what they count, a match server's at once.
-        std::vector<Playback::RewardNote> RewardsOf(const Snapshot& s, const Player& eyes, std::span<const Playback::KillNote> notes, float clock) {
-            using Playback::Reward;
-            const float scoresLate = s.byServer ? 0 : 0.8f;
-            constexpr float PaidWithin = 5, Sooner = 0.1f;
-            constexpr int PerStep = 20, ForThePoint = 300, ForHolding = 2;
-            std::vector<Playback::RewardNote> rewards;
-            const float from = clock - Playback::RewardLife;
-            for (const auto& note : Window(notes, from - PaidWithin, clock + PaidWithin))
-                if (note.killer == eyes.id && PlayerById(s, note.victim)) rewards.push_back({note.at, note.assist ? Reward::Assist : Reward::Kill, note.victim});
-            const std::size_t kept = rewards.size();
-            const PlayerStreams* own = s.StreamsOf(eyes.id);
-            if (!own) return rewards;
-
-            const auto objective = s.streams->Objective().View();
-            const auto stands = [&](const Player& player, float at, std::uint32_t where) {
-                const PlayerStreams* streams = s.StreamsOf(player.id);
-                const auto* state = streams ? LastAt(streams->state.View(), at) : nullptr;
-                return state && (state->flags & where) && !(state->flags & StateDead);
-            };
-            const auto held = [&](float at) -> std::optional<Reward> {
-                const bool payload = stands(eyes, at, StateNearPayload);
-                if (!payload && !stands(eyes, at, StateNearPoint)) return std::nullopt;
-                const bool contested = std::any_of(s.players.begin(), s.players.end(), [&](const auto& each) { return each.second.team != eyes.team && stands(each.second, at, payload ? StateNearPayload : StateNearPoint); });
-                if (payload) return contested ? Reward::PayloadContesting : Reward::PushPayload;
-                return contested ? Reward::PointContesting : Reward::PointControl;
-            };
-
-            const Role role = ChampionRole(eyes.champion);
-            const int forDamage = role == Role::Damage ? 2 * PerStep : PerStep, forHealing = role == Role::Support ? 2 * PerStep : PerStep;
-            const auto scores = own->scores.View();
-            for (const ScoresRecord& now : Window(scores, from, clock + PaidWithin)) {
-                if (&now - scores.data() < 2) continue;
-                const ScoresRecord& before = *(&now - 1);
-                ScorePay pay = PayBetween(before, now, forDamage, forHealing);
-                const float at = now.at - scoresLate;
-                if (pay.damage) rewards.push_back({at, Reward::DamageDealer, 0, pay.damage});
-                if (pay.healing) rewards.push_back({at, Reward::Healer, 0, pay.healing});
-                if (pay.earned <= 0) continue;
-                if (pay.earned >= ForThePoint) {
-                    float captured = at;
-                    Playback::ObjectiveMoments(objective, now.at - PaidWithin, now.at, [&](const Playback::Moment& moment) {
-                        if (moment.kind == Playback::MomentKind::PushStart) captured = moment.at;
-                    });
-                    rewards.push_back({captured, Reward::PointCaptured, 0, ForThePoint});
-                    pay.earned -= ForThePoint;
-                }
-
-                const ScorePay earlier = PayBetween(*(&before - 1), before, forDamage, forHealing);
-                const int owed = earlier.Whole() ? 0 : earlier.Steps();
-                if (pay.Whole()) pay.earned -= pay.Steps();
-                if (pay.earned - pay.AtLeast() >= owed) pay.earned -= owed;
-                const int fought = pay.kills + pay.assists;
-                std::vector<std::pair<float, Reward>> holding;
-                for (float each = at; each > before.at - scoresLate; each -= 1)
-                    if (const auto what = held(each)) holding.emplace_back(each, *what);
-                if (!fought) holding.resize((std::min)(holding.size(), static_cast<std::size_t>(pay.earned % PerStep / ForHolding)));
-                for (const auto& [when, what] : holding)
-                    if (pay.earned - pay.AtLeast() >= ForHolding) {
-                        rewards.push_back({when, what, 0, ForHolding});
-                        pay.earned -= ForHolding;
-                    }
-
-                if (!fought) {
-                    if (pay.earned == PerStep || pay.earned == 2 * PerStep) rewards.push_back({at, pay.hurt ? Reward::Durable : Reward::StrongDefense, 0, pay.earned});
-                    continue;
-                }
-
-                constexpr int ForAssist = 15;
-                const int forAssist = pay.kills ? ForAssist : pay.earned / pay.assists;
-                const int forKill = pay.kills ? (pay.earned - pay.assists * ForAssist) / pay.kills : 0;
-                for (std::size_t index = kept; index-- > 0;) {
-                    Playback::RewardNote& note = rewards[index];
-                    if (note.at > now.at + Sooner || note.at < now.at - PaidWithin || note.amount) continue;
-                    int& left = note.what == Reward::Kill ? pay.kills : pay.assists;
-                    if (left-- > 0) note.amount = note.what == Reward::Kill ? forKill : forAssist;
-                }
-            }
-
-            std::stable_sort(rewards.begin(), rewards.end(), [](const auto& a, const auto& b) { return a.at < b.at; });
-            return rewards;
-        }
-
         struct ObjectiveAlert {
             float at = 0;
             std::string text;
@@ -1297,7 +1179,7 @@ namespace MatchLedger::Ui::Detail {
         for (const auto& row : Playback::FeedAt(feed, clock))
             notices.feed.push_back({feed[row.kill].killer, feed[row.kill].victim, row.y, row.alpha});
         if (!eyes) return notices;
-        const auto rewards = RewardsOf(s, *eyes, notes, clock);
+        const auto rewards = RewardsOf(s, *eyes, notes);
         for (const auto& shown : Playback::RewardsAt(rewards, clock)) {
             const Playback::RewardNote& note = rewards[shown.note];
             notices.rewards.push_back({note, shown.y, shown.scale, shown.alpha});
