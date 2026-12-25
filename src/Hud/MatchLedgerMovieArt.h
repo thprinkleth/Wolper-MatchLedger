@@ -34,6 +34,11 @@ namespace MatchLedger::MovieArt {
         ShieldBar,
         HoldBar,
         StackPips,
+        ManaBar,
+        ManaPips,
+        Throws,
+        FamiliarSpray,
+        AcidJuice,
         Count
     };
 
@@ -189,6 +194,64 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace StackPipsParts
+
+    // UIHudImani's two arcs, each with its trough: her mana, white while her next shot is free, and the time left in her
+    // dragon.
+    namespace ManaBarParts {
+        enum : int {
+            Trough,
+            Mana,
+            Free,
+            DragonTrough,
+            Dragon,
+            Count
+        };
+    } // namespace ManaBarParts
+
+    // UIHudSaati's eight pips, each empty and full, with the full one's pop, then the three shots of her ultimate: each one
+    // there, spent, spent just now, gone and just come.
+    namespace ManaPipsParts {
+        enum : int {
+            Pip0,
+            Pop0,
+            Pip1,
+            Shot0 = 16,
+            Spent0,
+            Fired0,
+            Gone0,
+            Come0,
+            Shot1,
+            Count = 31
+        };
+    } // namespace ManaPipsParts
+
+    // UIHudTiberius's five throws: the lights behind one that is left, of which the first has two, the ring round it with its
+    // edge, which the time left keeps, the blade, and the blade once it is thrown.
+    namespace ThrowsParts {
+        enum : int {
+            SecondLight,
+            Light0,
+            Ring0,
+            Edge0,
+            Blade0,
+            Thrown0,
+            Light1,
+            Count = 26
+        };
+    } // namespace ThrowsParts
+
+    // UIHudMoji's and UIHudYagorath's crescent: its backdrop, what pulses white under the bar, the bar, what rises in it, and
+    // the light round the crosshair in Yagorath's ultimate.
+    namespace SprayBarParts {
+        enum : int {
+            Backdrop,
+            Threshold,
+            Bar,
+            Bubbles,
+            UltFire,
+            Count
+        };
+    } // namespace SprayBarParts
 
     using SwfShapes::Outline;
 

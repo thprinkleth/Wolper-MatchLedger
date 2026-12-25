@@ -24,18 +24,20 @@ namespace MatchLedger::Ui::Detail {
             enum class Kind : std::uint8_t {
                 Struck,
                 Read,
+                Recorded,
                 Lowered,
                 Raised
             };
 
             float at = 0;
             Kind kind = Kind::Read;
-            float share = 0; // Of the most mana: what was read, or what a hit took.
+            float share = 0; // Of the most mana: what is left, or what a hit took.
             const DeployableRecord* shield = nullptr;
             std::uint8_t mode = 0;
         };
 
-        // The mana of a shield's owner and what their gauge shows of it, from one change to the next.
+        // The mana of a shield's owner and what their gauge shows of it, from one change to the next. None comes back by itself
+        // where the mana is recorded.
         class ShieldMana {
         public:
             ShieldMana(const DeviceView& device, float perSecond, float from) : device_(device), perSecond_(perSecond), at_(from) {}
@@ -70,14 +72,16 @@ namespace MatchLedger::Ui::Detail {
                         // One raised before the first change is up until it is lowered.
                         if (!up_ && loweredAt_ > 0) break;
                         up_ = true;
+                        if (perSecond_ > 0) share = change.share;
+                        break;
+                    case ManaChange::Kind::Recorded:
+                        if (change.share <= 0 && share > 0) Break(change.at);
                         share = change.share;
                         break;
                     case ManaChange::Kind::Struck:
                         if (!up_) break;
                         share = (std::max)(share - change.share, 0.0f);
-                        if (share > 0) break;
-                        broken = true;
-                        brokenAt = change.at;
+                        if (share <= 0) Break(change.at);
                         break;
                 }
                 white = (std::max)(white, share);
@@ -102,6 +106,11 @@ namespace MatchLedger::Ui::Detail {
                 const auto& mode = device_.modeMana[mode_];
                 if (up_) return {perSecond_ * mode.lockedShare, FLT_MAX};
                 return at_ < loweredAt_ + mode.lockFor ? std::pair(perSecond_ * mode.lockedShare, loweredAt_ + mode.lockFor) : std::pair(perSecond_, FLT_MAX);
+            }
+
+            void Break(float at) {
+                broken = true;
+                brokenAt = at;
             }
 
             void Settle(float at) {
@@ -134,6 +143,16 @@ namespace MatchLedger::Ui::Detail {
             return (std::max)(static_cast<float>(player.lives.back().start), Playback::DeadOrAliveSince(states, at));
         }
 
+        // Since when the readings up to a moment all say something, nothing where the last one doesn't.
+        std::optional<float> Since(std::span<const MeterRecord> meters, bool (*says)(const MeterRecord&)) {
+            std::optional<float> since;
+            for (const MeterRecord& record : meters | std::views::reverse) {
+                if (!says(record)) break;
+                since = record.at;
+            }
+            return since;
+        }
+
         // The device a player has in one of their places at a moment, by its last use, else their loadout, else `otherwise`.
         DeviceView DeviceAt(const PlayerStreams& streams, std::uint8_t equip, std::size_t inLoadout, int otherwise, float at, bool mayLoad) {
             int device = otherwise;
@@ -163,9 +182,25 @@ namespace MatchLedger::Ui::Detail {
             return plain * refill / most;
         }
 
-        // What happened to a player's shield and its mana from a moment on until another, the oldest first.
-        void FindManaChanges(const Snapshot& s, const Player& player, int slot, int shield, float from, float to, std::vector<ManaChange>& changes) {
-            constexpr double Near = 250;     // Half of a shield's diagonal, and what it moves until it is listed again.
+        // The hits on the shield whose readings changes holds. The recording doesn't say which shield one struck.
+        void FindShieldHits(const Snapshot& s, const Player& player, float from, float to, std::vector<ManaChange>& changes) {
+            constexpr double Near = 250; // Half of a shield's diagonal, and what it moves until it is listed again.
+            const std::size_t readings = changes.size();
+            for (const CombatRecord& hit : Window(s.streams->Combat().View(), from, to)) {
+                if (hit.target != NoStreamPlayer || !(hit.flags & CombatShieldHit) || !HitCode(hit) || KnownPlayer(s, PlayerOfSlot(s, hit.source)).team == player.team) continue;
+                const auto next = static_cast<std::size_t>(std::ranges::lower_bound(changes.begin(), changes.begin() + static_cast<std::ptrdiff_t>(readings), hit.at, {}, &ManaChange::at) - changes.begin());
+                for (std::size_t reading = next ? next - 1 : 0; reading < (std::min)(next + 1, readings); ++reading) {
+                    const DeployableRecord& at = *changes[reading].shield;
+                    if (std::hypot(hit.x - at.x, hit.y - at.y, hit.z - at.z) > Near) continue;
+                    changes.push_back({hit.at, ManaChange::Kind::Struck, hit.amount / static_cast<float>(at.maxHealth)});
+                    break;
+                }
+            }
+        }
+
+        // What happened to a player's shield and its mana from a moment of the life that began at `alive` on until another, the
+        // oldest first.
+        void FindManaChanges(const Snapshot& s, const Player& player, int slot, int shield, std::span<const ManaRecord> recorded, float alive, float from, float to, std::vector<ManaChange>& changes) {
             constexpr float ListLate = 0.5f; // A list can still name a shield just lowered, and counts only beside that lowering.
             using Kind = ManaChange::Kind;
             const Streams& streams = *s.streams;
@@ -177,18 +212,12 @@ namespace MatchLedger::Ui::Detail {
                 if (found != listed.end()) changes.push_back({list.at, Kind::Read, static_cast<float>(found->health) / static_cast<float>(found->maxHealth), &*found});
             }
 
-            // The recording doesn't say which shield a hit struck.
-            const std::size_t readings = changes.size();
-            for (const CombatRecord& hit : Window(streams.Combat().View(), from, to)) {
-                if (hit.target != NoStreamPlayer || !(hit.flags & CombatShieldHit) || !HitCode(hit) || KnownPlayer(s, PlayerOfSlot(s, hit.source)).team == player.team) continue;
-                const auto next = static_cast<std::size_t>(std::ranges::lower_bound(changes.begin(), changes.begin() + static_cast<std::ptrdiff_t>(readings), hit.at, {}, &ManaChange::at) - changes.begin());
-                for (std::size_t reading = next ? next - 1 : 0; reading < (std::min)(next + 1, readings); ++reading) {
-                    const DeployableRecord& at = *changes[reading].shield;
-                    if (std::hypot(hit.x - at.x, hit.y - at.y, hit.z - at.z) > Near) continue;
-                    changes.push_back({hit.at, Kind::Struck, hit.amount / static_cast<float>(at.maxHealth)});
-                    break;
-                }
-            }
+            if (recorded.empty()) FindShieldHits(s, player, from, to, changes);
+            const auto add = [&](const ManaRecord& record) {
+                if (record.most > 0) changes.push_back({(std::max)(record.at, from), Kind::Recorded, record.mana / record.most});
+            };
+            if (const auto* before = LastAt(recorded, from); before && before->at >= alive) add(*before);
+            std::ranges::for_each(Window(recorded, from, to), add);
 
             for (const FlashRecord& event : Window(streams.OwnFlash(static_cast<std::uint8_t>(slot)), from, to)) {
                 if (event.player != slot || event.slot != AltFireEquip) continue;
@@ -224,9 +253,10 @@ namespace MatchLedger::Ui::Detail {
             // UIHudCenter goes with the eyes at a death, and all of the mana is back with the next life.
             const auto alive = LifeStart(s, player, streams, at);
             if (!alive) return std::nullopt;
-            const float from = (std::max)(*alive, at - LookBack), perSecond = ManaPerSecond(player, streams, at, mayLoad);
+            const auto recorded = streams.mana.View();
+            const float from = (std::max)(*alive, at - LookBack), perSecond = recorded.empty() ? ManaPerSecond(player, streams, at, mayLoad) : 0;
             static std::vector<ManaChange> changes;
-            FindManaChanges(s, player, SlotOfPlayer(s, player.id), device.deployable, from, at + NextReading, changes);
+            FindManaChanges(s, player, SlotOfPlayer(s, player.id), device.deployable, recorded, *alive, from, at + NextReading, changes);
             FitHits(changes, perSecond * (device.modeMana.empty() ? 1 : device.modeMana.front().lockedShare));
             ShieldMana mana(device, perSecond, from);
             for (const ManaChange& change : changes) {
@@ -242,6 +272,11 @@ namespace MatchLedger::Ui::Detail {
             };
             GaugeView gauge{MovieArt::Art::ShieldBar};
             const bool khan = device.manaShield == ManaShield::Khan;
+            if (khan && !recorded.empty()) {
+                const auto shotDown = Since(Window(streams.meters.View(), from, at), [](const MeterRecord& each) { return each.meter > 0; });
+                mana.broken = shotDown.has_value();
+                mana.brokenAt = shotDown.value_or(-FLT_MAX);
+            }
             const int look = khan && mana.broken ? 1 : 0;
             if (khan) {
                 constexpr float FadeSeconds = 0.1f;
@@ -329,6 +364,177 @@ namespace MatchLedger::Ui::Detail {
             }
             return gauge;
         }
+
+        // A reading that runs down between two records.
+        float RunningAt(std::span<const MeterRecord> meters, float at, float MeterRecord::* value) {
+            const auto next = std::ranges::upper_bound(meters, at, {}, &MeterRecord::at);
+            const MeterRecord& last = *std::prev(next);
+            if (next == meters.end() || (*next).*value <= 0 || (*next).*value > last.*value) return last.*value;
+            return std::lerp(last.*value, (*next).*value, (at - last.at) / (next->at - last.at));
+        }
+
+        // UIHudImani: her mana, white while her next shot is free, and in its place the time left while she is her dragon.
+        std::optional<GaugeView> ManaGauge(const PlayerStreams& streams, std::span<const MeterRecord> meters, float at) {
+            namespace Parts = MovieArt::ManaBarParts;
+            HudArt::RequestMovieArt(MovieArt::Art::ManaBar);
+            GaugeView gauge{MovieArt::Art::ManaBar};
+            if (const auto dragonSince = Since(meters, [](const MeterRecord& each) { return each.meter > 0; })) {
+                // Its mask, turned by half, stands at frame 26 empty and 155 full.
+                constexpr float X = 960, Y = 535, Reach = 237, Empty = 205, Full = 334;
+                const float share = RunningAt(streams.meters.View(), at, &MeterRecord::meter) / LastAt(meters, *dragonSince)->meter;
+                gauge.Show({Parts::DragonTrough});
+                gauge.Show({Parts::Dragon, 0, 1, GaugeView::Wedge{X, Y, Reach, 180, Empty + (Full - Empty) * share}});
+                return gauge;
+            }
+
+            const auto* mana = LastAt(streams.mana.View(), at);
+            if (!mana) return std::nullopt;
+            // Bar1's mask, turned back by a quarter, goes to frame 220 and one on for each of her 100 mana. The free shot
+            // (TgPawn_Imani.m_fClearcastDuration) takes the bar down in as many steps.
+            constexpr float X = 960.1f, Y = 542.5f, Reach = 160, Empty = 129, Steps = 100, FreeSeconds = 20;
+            const auto freeSince = Since(meters, [](const MeterRecord& each) { return each.meter2 > 0; });
+            const float filled = freeSince ? Steps * (std::max)(1 - (at - *freeSince) / FreeSeconds, 0.0f) : mana->mana;
+            gauge.Show({Parts::Trough});
+            if (filled > 0) gauge.Show({freeSince ? Parts::Free : Parts::Mana, 0, 1, GaugeView::Wedge{X, Y, Reach, 90, Empty + filled}});
+            return gauge;
+        }
+
+        constexpr float MovieFrames = 24; // A second of hud.hudoverlays.
+
+        // UIHudSaati: a pip for every ten of her mana, and in her ultimate (TgDevice_WallBang) its three shots.
+        GaugeView PipsGauge(const Snapshot& s, const Player& player, std::span<const ManaRecord> mana, float at, float acting) {
+            namespace Parts = MovieArt::ManaPipsParts;
+            constexpr int Pips = 8, PartsPerPip = Parts::Pip1 - Parts::Pip0, LastOfPop = 19;
+            constexpr float PerPip = 10;
+            HudArt::RequestMovieArt(MovieArt::Art::ManaPips);
+            GaugeView gauge{MovieArt::Art::ManaPips};
+            const auto upTo = Window(mana, 0, at);
+            for (int pip = 0; pip < Pips; ++pip) {
+                const float fullAt = PerPip * static_cast<float>(pip + 1);
+                const bool full = !upTo.empty() && upTo.back().mana >= fullAt;
+                gauge.Show({Parts::Pip0 + PartsPerPip * pip, full ? 1 : 0});
+                if (!full) continue;
+                float since = 0;
+                for (const ManaRecord& record : upTo | std::views::reverse) {
+                    if (record.mana < fullAt || since >= LastOfPop / MovieFrames) break;
+                    since = at - record.at;
+                }
+                gauge.Show({Parts::Pop0 + PartsPerPip * pip, (std::min)(static_cast<int>(since * MovieFrames), LastOfPop)});
+            }
+
+            constexpr std::size_t Ultimate = 3; // As ChampionMoves::AbilityChains.
+            constexpr int Shots = 3, PartsPerShot = Parts::Shot1 - Parts::Shot0, LastOfMove = 11, LastOfFired = 14;
+            const auto doings = DoingsOf(s, player.id);
+            const auto use = FightPose::LatestUse(doings, Ultimate, acting);
+            const float shown = use ? FightPose::FirstFireOf(doings.abilities[Ultimate], *use, acting) : FLT_MAX;
+            if (shown > acting) return gauge;
+            const auto frameSince = [acting](float since) { return static_cast<int>((acting - since) * MovieFrames); };
+            const bool over = acting >= use->end;
+            if (over && frameSince(use->end) > LastOfMove) return gauge;
+            std::array<float, Shots> fired;
+            fired.fill(FLT_MAX);
+            std::size_t shots = 0;
+            bool started = false; // A shot's fire can be recorded twice.
+            for (const FlashRecord& event : Window(doings.flash, shown, acting)) {
+                if (event.player != doings.slot || event.slot != ChampionMoves::SupportEquipSlot) continue;
+                const auto code = static_cast<EventCode>(event.code);
+                if (code == EventCode::Start) started = true;
+                if (code != EventCode::Fire && code != EventCode::FireNoSim) continue;
+                if (started && shots < fired.size()) fired[shots++] = event.at;
+                started = false;
+            }
+            for (int shot = 0; shot < Shots; ++shot) {
+                const auto part = [&](int which, int frame = 0) { gauge.Show({which + PartsPerShot * shot, frame}); };
+                // The last one goes first.
+                const float spent = fired[static_cast<std::size_t>(Shots - 1 - shot)];
+                if (over) {
+                    part(Parts::Gone0, frameSince(use->end));
+                } else if (spent <= acting) {
+                    part(Parts::Spent0);
+                    part(Parts::Fired0, (std::min)(frameSince(spent), LastOfFired));
+                } else if (shots == 0) {
+                    part(Parts::Come0, (std::min)(frameSince(shown), LastOfMove));
+                } else {
+                    part(Parts::Shot0);
+                }
+            }
+            return gauge;
+        }
+
+        // UIHudTiberius, only in his ultimate: his throws, those left each in a ring that the time left keeps.
+        std::optional<GaugeView> ThrowsGauge(const PlayerStreams& streams, const MeterRecord& meter, float at) {
+            namespace Parts = MovieArt::ThrowsParts;
+            constexpr int Most = 5, PartsPerThrow = Parts::Light1 - Parts::Light0, LightFrames = 24, FramesKept = 6;
+            constexpr float Reach = 46, Degrees = 359;
+            constexpr std::array<std::pair<float, float>, Most> Middles{{{694.5f, 436.4f}, {648.5f, 476.4f}, {629.5f, 540}, {647.5f, 603.4f}, {695.5f, 646.4f}}};
+            HudArt::RequestMovieArt(MovieArt::Art::Throws);
+            if (meter.meter <= 0) return std::nullopt;
+            GaugeView gauge{MovieArt::Art::Throws};
+            const int most = (std::min)(static_cast<int>(meter.most), Most), thrown = most - static_cast<int>(meter.meter);
+            const int light = static_cast<int>(at * MovieFrames) % LightFrames / FramesKept * FramesKept;
+            const float left = RunningAt(streams.meters.View(), at, &MeterRecord::meter2);
+            for (int each = 0; each < most; ++each) {
+                const int parts = PartsPerThrow * each;
+                if (each < thrown) {
+                    gauge.Show({Parts::Thrown0 + parts});
+                    continue;
+                }
+                const auto& [x, y] = Middles[static_cast<std::size_t>(each)];
+                const GaugeView::Wedge ring{x, y, Reach, 0, Degrees * left};
+                if (each == 0) gauge.Show({Parts::SecondLight, light});
+                gauge.Show({Parts::Light0 + parts, light});
+                gauge.Show({Parts::Ring0 + parts, light, 1, ring});
+                gauge.Show({Parts::Edge0 + parts, 0, 1, ring});
+                gauge.Show({Parts::Blade0 + parts});
+            }
+            return gauge;
+        }
+
+        // UIHudMoji's and UIHudYagorath's rounds of the spray, hidden while it is full.
+        std::optional<GaugeView> SprayGauge(const Snapshot& s, const Player& player, const PlayerStreams& streams, MovieArt::Art art, float at, float acting) {
+            namespace Parts = MovieArt::SprayBarParts;
+            constexpr float PulseSeconds = 2, PulseLow = 0.52f, FadeSeconds = 0.15f;
+            constexpr int BubbleFrames = 25, FireFrames = 8;
+            // Bar1's mask, a quarter on, stands at frame 183 empty and 357 full.
+            const auto wedge = [](float share) {
+                constexpr float X = 962, Y = 487, Reach = 160, Empty = 272, Full = 446;
+                return GaugeView::Wedge{X, Y, Reach, 180, Empty + (Full - Empty) * share};
+            };
+            HudArt::RequestMovieArt(art);
+            const auto states = streams.state.View();
+            const auto* state = LastAt(states, at);
+            const int weapon = WeaponAt(streams.shots.View(), acting), magazine = MagazineAt(states, weapon, at);
+            if (!state || magazine <= 0) return std::nullopt;
+            const auto doings = DoingsOf(s, player.id);
+            const auto share = [magazine](int rounds) { return static_cast<float>(rounds) / static_cast<float>(magazine); };
+            const float left = share(FightPose::AmmoAt(doings, acting, magazine, ChampionAssets::ReadDeviceView(weapon).modeAmmo).value_or(state->ammo));
+
+            GaugeView gauge{art};
+            float shown = 1;
+            if (left > Whole) {
+                float fullSince = at;
+                for (const PlayerStateRecord& record : states.first(static_cast<std::size_t>(state - states.data()) + 1) | std::views::reverse) {
+                    if (share(record.ammo) <= Whole || at - fullSince >= FadeSeconds) break;
+                    fullSince = record.at;
+                }
+                shown = 1 - Playback::EaseOut(std::clamp((at - fullSince) / FadeSeconds, 0.0f, 1.0f));
+            }
+            const bool yagorath = art == MovieArt::Art::AcidJuice;
+            if (shown > 0) {
+                // Moji's movie masks what pulses at a tenth, Yagorath's not at all.
+                constexpr float Least = 0.1f;
+                const float phase = std::fmod(acting, PulseSeconds) / PulseSeconds;
+                const GaugeView::Wedge filled = wedge(left);
+                gauge.Show({Parts::Backdrop, 0, shown});
+                gauge.Show({Parts::Threshold, 0, shown * (1 - (1 - PulseLow) * (1 - std::abs(2 * phase - 1))), yagorath ? std::nullopt : std::optional(wedge(Least))});
+                gauge.Show({Parts::Bar, 0, shown, filled});
+                gauge.Show({Parts::Bubbles, static_cast<int>(acting * MovieFrames) % BubbleFrames, shown, filled});
+            }
+            // TgDevice_YagorathUlt sets TgPawn_Yagorath.m_bShowUltUI for as long as it fires.
+            constexpr std::size_t Ultimate = 3;
+            if (const auto use = yagorath ? FightPose::LatestUse(doings, Ultimate, acting) : std::nullopt; use && acting < use->end) gauge.Show({Parts::UltFire, static_cast<int>(acting * MovieFrames) % FireFrames});
+            return gauge.count ? std::optional(gauge) : std::nullopt;
+        }
     } // namespace
 
     std::optional<GaugeView> GaugeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
@@ -337,7 +543,21 @@ namespace MatchLedger::Ui::Detail {
         if (!streams) return std::nullopt;
         const auto at = static_cast<float>(clock), acting = static_cast<float>(clock + ActionsLead(s, player.id));
         const auto meters = Window(streams->meters.View(), 0, at);
-        if (!meters.empty() && static_cast<MeterKind>(meters.back().kind) == MeterKind::Vora) return StacksGauge(meters, at);
+        switch (meters.empty() ? MeterKind::None : static_cast<MeterKind>(meters.back().kind)) {
+            case MeterKind::Vora:
+                return StacksGauge(meters, at);
+            case MeterKind::Imani:
+                return ManaGauge(*streams, meters, at);
+            case MeterKind::Tiberius:
+                return ThrowsGauge(*streams, meters.back(), at);
+            default:
+                break;
+        }
+        if (const auto mana = streams->mana.View(); !mana.empty()) {
+            if (player.champion == "Saati") return PipsGauge(s, player, mana, at, acting);
+            if (player.champion == "Moji") return SprayGauge(s, player, *streams, MovieArt::Art::FamiliarSpray, at, acting);
+            if (player.champion == "Yagorath") return SprayGauge(s, player, *streams, MovieArt::Art::AcidJuice, at, acting);
+        }
         const auto devices = HudArt::DevicesOf(player.profile);
         const DeviceView altFire = DeviceAt(*streams, AltFireEquip, LoadoutAltFire, devices.altFire, at, mayLoad);
         if (altFire.manaShield != ManaShield::None) return ShieldGauge(s, player, *streams, altFire, at, mayLoad);

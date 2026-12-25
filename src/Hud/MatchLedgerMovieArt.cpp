@@ -40,6 +40,9 @@ namespace MatchLedger::MovieArt {
             float alpha = 1;
             std::size_t mostFrames = SIZE_MAX; // The rest repeat the last of these.
             bool added = false;                // Its clips have the "add" blend.
+            std::size_t inFrame = 0;           // Which frame of what holds it, where an earlier one has another thing at its depth.
+            std::size_t everyNth = 1;          // Of its frames, where those between look the same.
+            bool plays = false;                // The clips in it play too, each from the frame it came in on.
         };
 
         struct Source {
@@ -114,6 +117,92 @@ namespace MatchLedger::MovieArt {
             {"hud.hud", "hud.", "UIHudCenter", {}, {}, 1, {}, {{"FernandoShield/Frame", true}, {"FernandoShield/Frame/BrokenSheild"}, {"FernandoShield/DamageMeter"}, {"FernandoShield/ShieldMeter", true}}, false, {}, nullptr, false, {}, true},
             {"hud.hudoverlays", "hud.", "UIHudVatu", {"ProgressBar/VatuUlt_FillAnim"}, {}, 1, {}, {{"ProgressBar/FillBar"}}},
             {"hud.hudoverlays", "hud.", "UIHudVora", {}, {}, 1, {}, {{"StackActivated", true}, {"VoraPips/Pip0", true, false, 1, 2}, {"VoraPips/Pip0/#5", true}, {"VoraPips/Pip1", true, false, 1, 2}, {"VoraPips/Pip1/#5", true}, {"VoraPips/Pip2", true, false, 1, 2}, {"VoraPips/Pip2/#5", true}, {"VoraPips/Pip3", true, false, 1, 2}, {"VoraPips/Pip3/#5", true}, {"VoraPips/Pip4", true, false, 1, 2}, {"VoraPips/Pip4/#5", true}}},
+            {"hud.hudoverlays", "hud.", "UIHudImani", {}, {}, 1, {}, {{"ManaBar/Bar1/#1"}, {"ManaBar/Bar1/Bar"}, {.path = "ManaBar/Bar1/Bar", .inFrame = 1}, {"ImaniUltTimer/#1"}, {"ImaniUltTimer/Fill"}}, false, {}, nullptr, false, {}, true},
+            {"hud.hudoverlays",
+             "hud.",
+             "UIHudSaati",
+             {},
+             {},
+             1,
+             {},
+             {{"SaatiPips/SaatiPipsAnim/Pip0", true, false, 1, 2},
+              {"SaatiPips/SaatiPipsAnim/Pip0/#4", true},
+              {"SaatiPips/SaatiPipsAnim/Pip1", true, false, 1, 2},
+              {"SaatiPips/SaatiPipsAnim/Pip1/#4", true},
+              {"SaatiPips/SaatiPipsAnim/Pip2", true, false, 1, 2},
+              {"SaatiPips/SaatiPipsAnim/Pip2/#4", true},
+              {"SaatiPips/SaatiPipsAnim/Pip3", true, false, 1, 2},
+              {"SaatiPips/SaatiPipsAnim/Pip3/#4", true},
+              {"SaatiPips/SaatiPipsAnim/Pip4", true, false, 1, 2},
+              {"SaatiPips/SaatiPipsAnim/Pip4/#4", true},
+              {"SaatiPips/SaatiPipsAnim/Pip5", true, false, 1, 2},
+              {"SaatiPips/SaatiPipsAnim/Pip5/#4", true},
+              {"SaatiPips/SaatiPipsAnim/Pip6", true, false, 1, 2},
+              {"SaatiPips/SaatiPipsAnim/Pip6/#4", true},
+              {"SaatiPips/SaatiPipsAnim/Pip7", true, false, 1, 2},
+              {"SaatiPips/SaatiPipsAnim/Pip7/#4", true},
+              {"BarrageFrame0/#2"},
+              {.path = "BarrageFrame0/#1", .inFrame = 1},
+              {.path = "BarrageFrame0/#2", .everyFrame = true, .inFrame = 1},
+              {.path = "BarrageFrame0/#1", .everyFrame = true, .inFrame = 2},
+              {.path = "BarrageFrame0/#1", .everyFrame = true, .inFrame = 3},
+              {"BarrageFrame1/#2"},
+              {.path = "BarrageFrame1/#1", .inFrame = 1},
+              {.path = "BarrageFrame1/#2", .everyFrame = true, .inFrame = 1},
+              {.path = "BarrageFrame1/#1", .everyFrame = true, .inFrame = 2},
+              {.path = "BarrageFrame1/#1", .everyFrame = true, .inFrame = 3},
+              {"BarrageFrame2/#2"},
+              {.path = "BarrageFrame2/#1", .inFrame = 1},
+              {.path = "BarrageFrame2/#2", .everyFrame = true, .inFrame = 1},
+              {.path = "BarrageFrame2/#1", .everyFrame = true, .inFrame = 2},
+              {.path = "BarrageFrame2/#1", .everyFrame = true, .inFrame = 3}},
+             false,
+             {},
+             nullptr,
+             false,
+             {},
+             true},
+            {"hud.hudoverlays",
+             "hud.",
+             "UIHudTiberius",
+             {},
+             {},
+             1,
+             {},
+             {{.path = "TranceFrame0/#3", .everyFrame = true, .everyNth = 6},
+              {.path = "TranceFrame0/#1", .everyFrame = true, .everyNth = 6},
+              {.path = "TranceFrame0/#8", .everyFrame = true, .everyNth = 6},
+              {"TranceFrame0/#10"},
+              {"TranceFrame0/#14"},
+              {.path = "TranceFrame0/#1", .inFrame = 1},
+              {.path = "TranceFrame1/#1", .everyFrame = true, .everyNth = 6},
+              {.path = "TranceFrame1/#6", .everyFrame = true, .everyNth = 6},
+              {"TranceFrame1/#8"},
+              {"TranceFrame1/#12"},
+              {.path = "TranceFrame1/#1", .inFrame = 1},
+              {.path = "TranceFrame2/#1", .everyFrame = true, .everyNth = 6},
+              {.path = "TranceFrame2/#6", .everyFrame = true, .everyNth = 6},
+              {"TranceFrame2/#8"},
+              {"TranceFrame2/#12"},
+              {.path = "TranceFrame2/#1", .inFrame = 1},
+              {.path = "TranceFrame3/#1", .everyFrame = true, .everyNth = 6},
+              {.path = "TranceFrame3/#6", .everyFrame = true, .everyNth = 6},
+              {"TranceFrame3/#8"},
+              {"TranceFrame3/#12"},
+              {.path = "TranceFrame3/#1", .inFrame = 1},
+              {.path = "TranceFrame4/#1", .everyFrame = true, .everyNth = 6},
+              {.path = "TranceFrame4/#6", .everyFrame = true, .everyNth = 6},
+              {"TranceFrame4/#8"},
+              {"TranceFrame4/#12"},
+              {.path = "TranceFrame4/#1", .inFrame = 1}},
+             false,
+             {},
+             nullptr,
+             false,
+             {},
+             true},
+            {"hud.hudoverlays", "hud.", "UIHudMoji", {}, {}, 1, {}, {{"Bar1/#1"}, {"Bar1/Threshold"}, {"Bar1/Bar"}, {.path = "Bar1/Bar/#2", .everyFrame = true, .plays = true}}, false, {}, nullptr, false, {}, true},
+            {"hud.hudoverlays", "hud.", "UIHudYagorath", {}, {}, 1, {}, {{"Bar1/#1"}, {"Bar1/Threshold"}, {"Bar1/Bar"}, {.path = "Bar1/Bar/#2", .everyFrame = true, .plays = true}, {"UltFire/#1", true}}, false, {}, nullptr, false, {}, true},
         }};
 
         bool Below(std::string_view path, std::string_view name) {
@@ -229,17 +318,12 @@ namespace MatchLedger::MovieArt {
                 Placed(frames[frame], matrix, color, path, depth, index, {}, clip, inside);
             }
 
-            int PartAt(const std::string& path) const {
-                int number = 0;
-                for (const Part& part : source_.parts) {
-                    if (part.path == path) return number;
-                    ++number;
-                }
-                return -1;
+            bool IsPart(const std::string& path) const {
+                return std::any_of(source_.parts.begin(), source_.parts.end(), [&path](const Part& part) { return part.path == path; });
             }
 
-            std::string_view PartPath() const {
-                return std::next(source_.parts.begin(), part_)->path;
+            const Part& Wanted() const {
+                return *std::next(source_.parts.begin(), part_);
             }
 
             void Placed(Json frame, const Matrix& matrix, const ColorTransform& color, const std::string& path, int depth, int index, const std::set<int>& skipped, const Clip& clip, bool inside) {
@@ -268,11 +352,10 @@ namespace MatchLedger::MovieArt {
                         continue;
                     }
 
-                    const int part = PartAt(own);
-                    const bool reachesPart = part_ >= 0 && part == part_;
-                    const bool towardPart = part_ >= 0 && !inside && !reachesPart && Below(PartPath(), own);
+                    const bool reachesPart = part_ >= 0 && own == Wanted().path;
+                    const bool towardPart = part_ >= 0 && !inside && !reachesPart && Below(Wanted().path, own);
                     const bool drawn = inside || reachesPart;
-                    if (!towardPart && (!drawn || (part >= 0 && !reachesPart))) continue;
+                    if (!towardPart && (!drawn || (!reachesPart && IsPart(own)))) continue;
 
                     Clip placedClip = clip;
                     for (const Mask& mask : masks) {
@@ -281,7 +364,7 @@ namespace MatchLedger::MovieArt {
 
                     ColorTransform placedOwn = ColorOf(placed);
                     if (source_.opaque) placedOwn.mul[3] = 1.0f;
-                    if (reachesPart) placedOwn.mul[3] *= std::next(source_.parts.begin(), part_)->alpha;
+                    if (reachesPart) placedOwn.mul[3] *= Wanted().alpha;
                     const ColorTransform placedColor = color * placedOwn;
 
                     const auto found = characters_.find(character);
@@ -295,10 +378,12 @@ namespace MatchLedger::MovieArt {
 
                     std::size_t nested = NestedFrame(character);
                     if (towardPart) {
-                        nested = FrameToward(character, PartPath().substr(own.size() + 1), nested);
+                        nested = FrameToward(character, Wanted().path.substr(own.size() + 1), nested);
                     } else if (reachesPart) {
                         partFrames_ = Frames(character).size();
-                        if (std::next(source_.parts.begin(), part_)->everyFrame) nested = partFrame_;
+                        if (Wanted().everyFrame) nested = partFrame_;
+                    } else if (part_ >= 0 && Wanted().plays && path == Wanted().path) {
+                        nested = (partFrame_ - placed.value("since", std::size_t{0})) % (std::max)(Frames(character).size(), std::size_t{1});
                     }
                     Sprite(character, placedMatrix, placedColor, own, depth + 1, nested, index, placedClip, drawn);
                 }
@@ -320,6 +405,7 @@ namespace MatchLedger::MovieArt {
             // The given frame of a sprite on the way to a part, or the first that has what the path names next.
             std::size_t FrameToward(int sprite, std::string_view rest, std::size_t frame) {
                 const std::string_view next = rest.substr(0, rest.find('/'));
+                if (Wanted().inFrame && next == rest) return Wanted().inFrame;
                 const Json& frames = Frames(sprite);
                 const auto has = [next](const Json& each) { return std::any_of(each.begin(), each.end(), [next](const Json& placed) { return NameOf(placed) == next; }); };
                 if (frame < frames.size() && has(frames[frame])) return frame;
@@ -611,9 +697,10 @@ namespace MatchLedger::MovieArt {
         Walk walk(call, at, meta->characters, source, shapes);
         if (!source.partsOnly) walk.Root(root);
         for (int part = 0; part < static_cast<int>(source.parts.size()); ++part) {
-            const std::size_t frames = (std::min)(walk.Root(root, part, 0), std::next(source.parts.begin(), part)->mostFrames);
-            if (std::next(source.parts.begin(), part)->everyFrame) {
-                for (std::size_t frame = 1; frame < frames; ++frame) {
+            const Part& wanted = *std::next(source.parts.begin(), part);
+            const std::size_t frames = (std::min)(walk.Root(root, part, 0), wanted.mostFrames);
+            if (wanted.everyFrame) {
+                for (std::size_t frame = wanted.everyNth; frame < frames; frame += wanted.everyNth) {
                     walk.Root(root, part, frame);
                 }
             }

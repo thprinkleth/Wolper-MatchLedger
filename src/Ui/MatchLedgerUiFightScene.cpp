@@ -2627,6 +2627,16 @@ namespace MatchLedger::Ui::Detail {
         return 0;
     }
 
+    int MagazineAt(std::span<const PlayerStateRecord> states, int weapon, float clock) {
+        constexpr float Lately = 120;
+        const auto* state = LastAt(states, clock);
+        int most = state && state->maxAmmo > 0 ? state->maxAmmo : weapon ? ChampionAssets::ReadShotStyle(weapon, 0)->clip : 0;
+        if (most > 0)
+            for (const PlayerStateRecord& record : Window(states, clock - Lately, clock))
+                most = (std::max<int>)(most, record.ammo);
+        return most;
+    }
+
     namespace {
         float LongestRunOf(const Streams& streams, int player, std::uint8_t equipSlot) {
             struct Read {
@@ -2928,12 +2938,7 @@ namespace MatchLedger::Ui::Detail {
             hud.streak = Playback::PanelStreakAt(states, clock);
             hud.weapon = WeaponAt(streams->shots.View(), acting);
             // Shots and reloads say the rounds as they happen, where the recorded count comes about once a second, if at all.
-            // What the tables say it holds grows with cards, talents and items: the most it held lately says how far.
-            hud.magazine = hud.state && hud.state->maxAmmo > 0 ? hud.state->maxAmmo : hud.weapon ? ChampionAssets::ReadShotStyle(hud.weapon, 0)->clip : 0;
-            constexpr float Lately = 120;
-            if (hud.magazine > 0)
-                for (const PlayerStateRecord& state : Window(states, clock - Lately, clock))
-                    hud.magazine = (std::max<int>)(hud.magazine, state.ammo);
+            hud.magazine = MagazineAt(states, hud.weapon, clock);
             FightPose::Doings doings = DoingsOf(s, picture.watching);
             doings.cameraBack = HandDoingsOf(s, picture.watching, exactActing).cameraBack;
             if (const auto ammo = hud.state && hud.magazine > 0 ? FightPose::AmmoAt(doings, acting, hud.magazine, ChampionAssets::ReadDeviceView(hud.weapon).modeAmmo) : std::nullopt) {

@@ -310,7 +310,7 @@ namespace MatchLedger::Ui::Detail {
 
         MovieArt::Art art{};
         float alpha = 1;
-        std::array<Part, MovieArt::StackPipsParts::Count> parts{};
+        std::array<Part, MovieArt::ManaPipsParts::Count> parts{}; // The gauge of the most parts.
         std::size_t count = 0;
 
         void Show(const Part& part) {
@@ -641,6 +641,8 @@ namespace MatchLedger::Ui::Detail {
     bool HitCode(const CombatRecord& record);
     std::vector<float> TakeHitsShown(const Snapshot& s, int player, double clock);
     int WeaponAt(std::span<const ShotRecord> shots, float clock);
+    // The rounds a weapon holds. What the tables say grows with cards, talents and items: the most it held lately says how far.
+    int MagazineAt(std::span<const PlayerStateRecord> states, int weapon, float clock);
     void RequestHudArt(const Snapshot& s, double moment);
     void PreloadMatch(const Snapshot& s, const Fight& fight, const Position& eye, double clock, bool models);
     // The recording player's own camera, shakes and scope and all, where the recording has it with a player's pawn.
