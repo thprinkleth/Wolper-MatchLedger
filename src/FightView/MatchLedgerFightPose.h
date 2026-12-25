@@ -165,10 +165,13 @@ namespace MatchLedger::FightPose {
     // A support device's latest use by a moment, from its equip slot's ring events: from its Start, or a fire with none
     // before it, until it stops or is interrupted. A held device starts again before each fire (Imani's flame cannon)
     // and Makoa's smash builds up anew, so the use's latest Start by the moment and the first fire after it are kept,
-    // with its first and latest fire by the moment and that fire's mode.
+    // with its first and latest fire by the moment and that fire's mode, and the latest of each of four guns that fire in
+    // turn.
     struct SupportUse {
         float start = 0, end = FLT_MAX, latestStart = 0, fired = FLT_MAX, firstFire = FLT_MAX, lastFire = -1;
         std::uint8_t mode = 0;
+        std::array<float, 4> gunFired = {-1, -1, -1, -1};
+        std::size_t fires = 0;
     };
 
     std::optional<SupportUse> SupportUseOf(const Doings& doings, std::uint8_t equip, float clock);

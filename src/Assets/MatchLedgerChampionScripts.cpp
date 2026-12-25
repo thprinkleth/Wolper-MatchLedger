@@ -411,6 +411,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (lower.starts_with("fxactivategroup")) index.activates.insert(static_cast<std::int32_t>(index.names.size() - 1));
             if (lower.starts_with("fxreactivategroup")) index.reactivates.insert(static_cast<std::int32_t>(index.names.size() - 1));
             if (lower.starts_with("fxdeactivategroup")) index.deactivates.insert(static_cast<std::int32_t>(index.names.size() - 1));
+            if (lower == "activatefxgroup") index.formActivates = static_cast<std::int32_t>(index.names.size() - 1);
         }
 
         const auto classOf = [&](std::size_t entry) -> std::string {
@@ -512,6 +513,19 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
             return GroupCall{index.names[static_cast<std::size_t>(group)], view, on, off, again};
         }
+
+        // A group the form turns on itself at this byte (TgDeviceForm.ActivateFxGroup), written as above, and which case of a
+        // switch begins with it, 0 for none: EX_Case, the offset of the next one in two bytes, and its number.
+        std::optional<std::pair<std::string, std::uint8_t>> FormGroupAt(const ScriptIndex& index, std::span<const std::uint8_t> data, std::size_t at) {
+            constexpr std::uint8_t VirtualFunction = 0x1B, NameConst = 0x21, Case = 0x0A, IntOne = 0x26, IntConstByte = 0x2C;
+            if (at < 5 || at + 18 > data.size() || data[at] != VirtualFunction || Int32At(data, at + 1) != index.formActivates || Int32At(data, at + 5) != 0 || data[at + 9] != NameConst) return std::nullopt;
+            const std::int32_t group = Int32At(data, at + 10);
+            if (group < 0 || static_cast<std::size_t>(group) >= index.names.size()) return std::nullopt;
+            std::uint8_t inCase = 0;
+            if (data[at - 4] == Case && data[at - 1] == IntOne) inCase = 1;
+            if (data[at - 5] == Case && data[at - 2] == IntConstByte) inCase = data[at - 1];
+            return std::pair(index.names[static_cast<std::size_t>(group)], inCase);
+        }
     } // namespace
 
     // The effect groups a device form's script turns on or off by name on the champion's meshes, as Evie's Ice Block does
@@ -564,6 +578,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const auto isHelper = [&](const std::string& name) { return std::any_of(helperAt.begin(), helperAt.end(), [&name](const auto& entry) { return *entry.second == name; }); };
 
         std::map<std::string, std::vector<GroupCall>> groupCalls;
+        std::map<std::string, std::uint8_t> formFires;
         std::map<std::string, std::vector<HelperCall>> callers;
         for (const auto* function : functions) {
             const auto bytes = ExtractExport(call, package, function->entry);
@@ -592,6 +607,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 }
 
                 if (auto found = GroupCallAt(index, data, at)) groupCalls[own].push_back(std::move(*found));
+                if (own == "fire")
+                    if (auto found = FormGroupAt(index, data, at)) formFires.insert(std::move(*found));
             }
         }
 
@@ -633,7 +650,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             return groups;
         };
 
-        return {sort(views[Worn]), sort(views[Weapon]), sort(views[Held])};
+        return {sort(views[Worn]), sort(views[Weapon]), sort(views[Held]), std::move(formFires)};
     }
 
     // The groups a weapon actor's script turns on as it sets its meshes up or the view changes, and turns off only as it

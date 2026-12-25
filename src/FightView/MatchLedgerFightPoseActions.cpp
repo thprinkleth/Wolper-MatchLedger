@@ -1530,6 +1530,7 @@ namespace MatchLedger::FightPose {
                 use->firstFire = (std::min)(use->firstFire, event.at);
                 use->lastFire = event.at;
                 use->mode = event.mode;
+                use->gunFired[use->fires++ % use->gunFired.size()] = event.at;
             } else if (ends(*code) && use && use->end == FLT_MAX) {
                 use->end = event.at;
             }

@@ -1796,8 +1796,16 @@ namespace MatchLedger::ChampionAssets {
                             }
                         };
 
-                        for (const auto& support : supportForms)
-                            if (const auto when = whenOf(support.slot, support.scripted, AbilityEffect::When::Fire)) addFired(found.support[support.equip].effects, *when);
+                        for (const auto& support : supportForms) {
+                            auto& list = found.support[support.equip].effects;
+                            if (const auto when = whenOf(support.slot, support.scripted, AbilityEffect::When::Fire)) addFired(list, *when);
+                            if (const auto fired = support.scripted.formFires.find(group); fired != support.scripted.formFires.end() && which != weaponAt && (rowSlot == 0 || rowSlot == support.slot)) {
+                                const std::size_t before = list.size();
+                                add(list, AbilityEffect::When::Fire);
+                                for (std::size_t each = before; each < list.size(); ++each)
+                                    list[each].gun = fired->second;
+                            }
+                        }
                         for (std::size_t ability = 0; ability < SlotValues.size(); ++ability) {
                             auto when = whenOf(SlotValues[ability], scripted[ability], which == weaponAt ? weaponFires(SlotValues[ability]) : AbilityEffect::When::Fire);
                             if (!when && rowSlot == 0 && forms[ability] == "tgdeviceform_corvusdagger" && group == "corvusteleport_beam") when = AbilityEffect::When::Teleport;

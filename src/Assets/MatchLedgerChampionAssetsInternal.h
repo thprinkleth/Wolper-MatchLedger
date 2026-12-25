@@ -72,11 +72,14 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::multimap<int, Function> functions;                     // By the reference of the class they belong to.
         std::vector<bool> firstPerson, thirdPerson;                 // By export: its name ends in 1p or 3p, as m_WeaponMesh1P.
         std::set<std::int32_t> activates, deactivates, reactivates; // Names of MeshComponent's and TgPawn's FxActivateGroup family.
+        std::int32_t formActivates = -1;                            // The name of TgDeviceForm.ActivateFxGroup.
     };
 
     struct ScriptedGroupSets {
         // On the champion and its third-person weapon; on the third-person weapon alone; on the first-person one.
         std::map<std::string, AbilityEffect::When> worn, weapon, held;
+        // At each fire, on the champion and never on the held weapon (TgDeviceForm.ActivateFxGroup), with AbilityEffect::gun.
+        std::map<std::string, std::uint8_t> formFires;
     };
 
     // Display groups a weapon actor's script turns on for good: on the third-person weapon; on the first-person one.

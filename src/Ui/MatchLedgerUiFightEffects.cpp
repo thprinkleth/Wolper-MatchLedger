@@ -3706,7 +3706,8 @@ namespace MatchLedger::Ui::Detail {
                 if (!use) continue;
                 for (std::size_t each = 0; each < support.effects.size(); ++each) {
                     const auto& effect = support.effects[each];
-                    const auto span = SpanOf(effect.when, *use, support.chargeSeconds, acting);
+                    const float gunFired = effect.gun ? use->gunFired[(effect.gun - 1u) % use->gunFired.size()] : -1;
+                    const auto span = !effect.gun ? SpanOf(effect.when, *use, support.chargeSeconds, acting) : gunFired >= 0 ? std::optional(EffectSpan{gunFired}) : std::nullopt;
                     if (!span) continue;
                     if (effect.ofShots && ShotsShow(doings, look, false, entry.first, use->start, (std::min)(acting, use->end), *effect.ofShots)) continue;
                     // Nyx's chains go the mode's range along where she aimed as she fired, from where she stood

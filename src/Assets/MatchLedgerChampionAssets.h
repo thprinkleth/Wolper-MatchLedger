@@ -935,6 +935,9 @@ namespace MatchLedger::ChampionAssets {
         // For a row of the mesh the ability's shots leave from, the part of a shot's own style that shows it instead while
         // the ability fires shots: its loop or its flash.
         std::optional<Effects::Role> ofShots;
+        // With Fire, which of four guns that fire in turn shows it, from 1, or 0 for every fire: the flashes of Ruckus's
+        // ultimate (TgDeviceForm_HexaFireGuns.Fire).
+        std::uint8_t gun = 0;
     };
 
     // A decal that an ability's effect leaves on the ground its user stands on (UTgSpecialFx::ActivateDecal, straight down),
