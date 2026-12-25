@@ -41,7 +41,7 @@ namespace MatchLedger::Ui::Detail {
                 const float raise = headHeight > 0 ? std::round(font * 1.25f) * 0.5f + 2 : 0;
                 if (const auto spot = screen({walker.at.x, walker.at.y, walker.at.z + headHeight})) standing[id] = {spot->x, spot->y - raise};
                 if (const auto anchor = bar && bar->shown > 0.5f && !throughEyes ? screen(bar->anchor) : std::nullopt) {
-                    const BarPlace place = PlaceBar(*bar, *anchor, HudScale(size));
+                    const BarPlace place = PlaceBar(*bar, OnWorldOverlay(*anchor, at, size), HudScale(size));
                     constexpr float IconGapToBar = 4;
                     standing[id] = {place.left - std::round(font * 1.25f) * 0.5f - IconGapToBar, std::round((place.nameTop + place.top + place.height) * 0.5f)};
                 }
@@ -109,7 +109,7 @@ namespace MatchLedger::Ui::Detail {
                 if (const auto* bar = BarOfPlayer(bars, id)) {
                     const auto anchor = marks && bar->shown > 0.5f ? screen(bar->anchor) : std::nullopt;
                     if (anchor) {
-                        const BarPlace place = PlaceBar(*bar, *anchor, HudScale(size));
+                        const BarPlace place = PlaceBar(*bar, OnWorldOverlay(*anchor, at, size), HudScale(size));
                         marks->push_back({{{place.left, place.nameTop}, {place.left + place.width, place.top + place.height}}, id});
                     }
                     continue;
@@ -227,6 +227,13 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
+    ImVec2 OnWorldOverlay(ImVec2 spot, ImVec2 at, ImVec2 size) {
+        constexpr float MovieShape = 16 / 9.0f, NarrowestShape = 16 / 10.0f, SameShape = 0.01f;
+        const float shape = size.x / size.y, middle = at.y + size.y * 0.5f;
+        const float share = shape < NarrowestShape - SameShape ? 1 : (std::min)(shape / MovieShape, 1.0f);
+        return {spot.x, middle + (spot.y - middle) * share};
+    }
+
     void FightBars(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen) {
         auto* draw = ImGui::GetWindowDrawList();
         draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
@@ -234,10 +241,10 @@ namespace MatchLedger::Ui::Detail {
         const int viewersTeam = eyes ? eyes->team : -1;
         const float scale = HudScale(size);
         for (const auto& mark : picture.deadMarks)
-            if (const auto anchor = screen(mark.anchor)) DrawDeadMark(mark, KnownPlayer(s, mark.player), *anchor, Playback::OverlayScale(mark.distance, scale));
+            if (const auto anchor = screen(mark.anchor)) DrawDeadMark(mark, KnownPlayer(s, mark.player), OnWorldOverlay(*anchor, at, size), Playback::OverlayScale(mark.distance, scale));
         for (const auto& bar : picture.bars) {
             const Player& player = KnownPlayer(s, bar.player);
-            if (const auto anchor = bar.shown > 0 ? screen(bar.anchor) : std::nullopt) DrawFightBar(bar, player, ViewTeamColor(s, player, viewersTeam), PlaceBar(bar, *anchor, scale));
+            if (const auto anchor = bar.shown > 0 ? screen(bar.anchor) : std::nullopt) DrawFightBar(bar, player, ViewTeamColor(s, player, viewersTeam), PlaceBar(bar, OnWorldOverlay(*anchor, at, size), scale));
         }
 
         draw->PopClipRect();
@@ -536,7 +543,7 @@ namespace MatchLedger::Ui::Detail {
             if (!spot) continue;
             const NumberStyle style = StyleOf(number.look);
             const float place = Playback::OverlayScale(number.distance, HudScale(size));
-            const ImVec2 middle(spot->x + number.motion.screenX * place, spot->y + number.motion.screenY * place);
+            const ImVec2 middle = OnWorldOverlay({spot->x + number.motion.screenX * place, spot->y + number.motion.screenY * place}, at, size);
             const float unit = number.motion.scale * place, em = FontPixels(style.em * unit);
             const ImRect box({middle.x - em * 2, middle.y - em * 0.67f}, {middle.x + em * 2, middle.y + em * 0.67f});
             if (std::any_of(keepOut.begin(), keepOut.end(), [&box](const ImRect& hud) { return hud.Overlaps(box); })) continue;
@@ -1673,13 +1680,6 @@ namespace MatchLedger::Ui::Detail {
             const float outX = spot.x - middle.x, outY = spot.y - middle.y;
             const float reach = std::hypot(inside.GetWidth(), inside.GetHeight()) * 0.5f / (std::max)(std::hypot(outX, outY), 1.0f);
             return Spot{{std::clamp(middle.x + outX * reach, inside.Min.x, inside.Max.x), std::clamp(middle.y + outY * reach, inside.Min.y, inside.Max.y)}, true};
-        }
-
-        // The world overlay's movie lies in the middle of a picture taller than its own 16:9, and has the places squeezed into
-        // its height.
-        ImVec2 OnWorldOverlay(ImVec2 spot, ImVec2 at, ImVec2 size) {
-            const float middle = at.y + size.y * 0.5f, share = (std::min)(size.x / size.y * 9 / 16, 1.0f);
-            return {spot.x, middle + (spot.y - middle) * share};
         }
 
         // The sign's size and opacity by where it is in its life, as UIWorldOverlay eases them, and how far its ring stands off.

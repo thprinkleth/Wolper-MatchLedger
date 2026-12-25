@@ -184,7 +184,7 @@ namespace MatchLedger::Ui {
                 if (!anchor) return;
                 constexpr ImU32 Gold = IM_COL32(0xf5, 0xbe, 0x46, 255);
                 constexpr float StageEm = 30;
-                const BarPlace place = PlaceBar(*bar, *anchor, HudScale(size));
+                const BarPlace place = PlaceBar(*bar, OnWorldOverlay(*anchor, {}, size), HudScale(size));
                 const float alpha = bar->shown * Playback::DistanceOpacity(bar->distance), pixels = FontPixels(StageEm * MovieEm * place.scale);
                 const float arrowHalf = std::round(pixels * 0.22f), arrowHeight = std::round(pixels * 0.16f), gap = std::round(pixels * 0.12f);
                 const float arrowBottom = place.nameTop - gap, arrowTop = arrowBottom - arrowHeight, middle = std::round(anchor->x);

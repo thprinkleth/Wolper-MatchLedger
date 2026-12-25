@@ -128,6 +128,10 @@ namespace MatchLedger::Ui::Detail {
         ImGui::PopStyleVar(2);
     }
 
+    // Where UIWorldOverlay has a place of the picture. Its movie lies in the middle of a picture taller than its own 16:9, and
+    // the game squeezes the places into its height. On every screen the game's picture is 16:9 or 16:10, with black bars round it
+    // (TgClientSettings.GetDesiredAspectRatio), so in narrower ones the places stay.
+    ImVec2 OnWorldOverlay(ImVec2 spot, ImVec2 at, ImVec2 size);
     // The bars over everyone, and the portraits over dead teammates.
     void FightBars(const Snapshot& s, const FightPicture& picture, ImVec2 at, ImVec2 size, const std::function<std::optional<ImVec2>(const Position&)>& screen);
     void LockedHeadsOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen);
