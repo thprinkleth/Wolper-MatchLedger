@@ -563,9 +563,11 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
+        // hud.hudoverlays': its root sets all of its scenes down a little lower.
         SceneStage FitTall(ImVec2 at, ImVec2 size) {
+            constexpr float Down = 5;
             const float k = size.y / 1080;
-            return {at.x + (size.x - 1920 * k) * 0.5f, at.y, k};
+            return {at.x + (size.x - 1920 * k) * 0.5f, at.y + Down * k, k};
         }
 
         // hud.hud's: all of its stage stays in a picture taller than 16:9, and its root sets UIHud down a pixel off.
