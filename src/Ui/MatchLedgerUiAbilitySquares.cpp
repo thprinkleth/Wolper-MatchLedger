@@ -180,6 +180,18 @@ namespace MatchLedger::Ui::Detail {
                 return told ? told->left[static_cast<std::size_t>(index)] : ChargesAt(AbilityOf(square), views_[square], acting_, lead_);
             }
 
+            // The stop of a weapon's last shot comes up to half a second into the reload, but some are never told.
+            bool ReloadsUnstopped(const FlashRecord& event) const {
+                constexpr float LatestStop = 1;
+                if (!Is(event, EventCode::Reload)) return false;
+                for (const FlashRecord& next : Window(doings_.flash, event.at, event.at + LatestStop)) {
+                    if (&next <= &event || next.player != event.player || next.slot != event.slot) continue;
+                    if (Stops(next)) return false;
+                    if (Is(next, EventCode::Start) || Is(next, EventCode::Reload)) return true;
+                }
+                return true;
+            }
+
             Moment At(float at) const {
                 Moment moment;
                 std::array<bool, Equips.size()> found{};
@@ -191,7 +203,7 @@ namespace MatchLedger::Ui::Detail {
                     Use& use = moment.uses[square];
                     if (Fires(*event)) use.fired = event->at;
                     const bool starts = Is(*event, EventCode::Start);
-                    if (!starts && !Stops(*event)) continue;
+                    if (!starts && !Stops(*event) && !ReloadsUnstopped(*event)) continue;
                     use.running = starts;
                     if (!starts) use.stopped = event->at;
                     found[square] = true;
@@ -274,7 +286,7 @@ namespace MatchLedger::Ui::Detail {
                 constexpr float LongestLockPast = 1.6f; // Of a rule: Ying's ultimate's.
                 for (const FlashRecord& event : Window(events_, from - LongestLockPast, acting_)) {
                     const std::size_t square = SquareOf(event);
-                    if (event.player != doings_.slot || square >= Equips.size() || !(Is(event, EventCode::Start) || Fires(event) || Stops(event))) continue;
+                    if (event.player != doings_.slot || square >= Equips.size() || !(Is(event, EventCode::Start) || Fires(event) || Stops(event) || Is(event, EventCode::Reload))) continue;
                     add(event.at);
                     if (square == Mount) {
                         add(event.at + MountLockPast);
