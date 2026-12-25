@@ -18,7 +18,8 @@ namespace MatchLedger::Ui::Detail {
         constexpr std::array<std::uint8_t, 8> Equips{1, 16, 2, 3, 4, 18, 12, 23};
         constexpr std::array<std::uint8_t, 8> SecondEquips{18, 12, 2, 3, 4, 1, 16, 23}; // In the second of two stances.
         constexpr std::size_t Weapon = 0, AltFire = 1, Ult = 2, OtherWeapon = 5, OtherAltFire = 6, Mount = 7;
-        constexpr float MountLockPast = 0.3f; // TgDevice_Mount's outro lockout.
+        constexpr float MountLockPast = 0.3f;  // TgDevice_Mount's outro lockout.
+        constexpr float CameraBackLock = 0.2f; // TgPawn.m_f1PTransitionFireDelay.
         // Shadow Step, Agility and Dragon Stance ask for a box (custom value 1 or 2 of their rows).
         constexpr float EnergyNeeded = EnergyView::PerBox;
 
@@ -246,6 +247,7 @@ namespace MatchLedger::Ui::Detail {
             bool Locked(std::size_t square, const Moment& moment, float at) const {
                 const DeviceView& device = views_[square];
                 if (moment.dead || moment.mounted || moment.uses[Mount].running || at < moment.uses[Mount].stopped + MountLockPast || (moment.locks & ChampionAssets::LocksAll)) return true;
+                if (at >= doings_.cameraBack && at < doings_.cameraBack + CameraBackLock) return true;
                 if ((moment.locks & ChampionAssets::LocksAbilities) && square != Weapon) return true;
                 if ((moment.locks & ChampionAssets::LocksMovement) && device.kind == DeviceView::Movement) return true;
                 if (square == Weapon && (moment.empty || (moment.locks & ChampionAssets::LocksWeapon))) return true;
@@ -311,6 +313,7 @@ namespace MatchLedger::Ui::Detail {
                     add(state.at + lead_);
                 for (const ListIndexRecord& list : Window(streams_.effectIndex.View(), from - lead_, acting_ - lead_))
                     add(list.at + lead_);
+                add(doings_.cameraBack + CameraBackLock);
                 if (const auto enough = EnergyReached(streams_, EnergyNeeded, from - lead_, acting_ - lead_)) add(*enough + lead_);
                 constexpr float LongestReload = 5;
                 for (const FlashRecord& event : Window(events_, from - LongestReload, acting_))

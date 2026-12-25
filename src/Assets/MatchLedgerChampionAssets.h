@@ -628,6 +628,8 @@ namespace MatchLedger::ChampionAssets {
     struct DeviceView {
         bool known = false; // False while not asked for or being read.
         bool thirdPerson = false, thirdPersonWhileAiming = false;
+        // While the server has an effect on its user that it puts there for as long as it fires, as Evie's Ice Block does.
+        bool thirdPersonByEffect = false;
         // Only until it hits someone, whereupon the view is back at once, as it is when it ends without a hit.
         bool thirdPersonUntilHit = false;
         // Only from its first hit on, as Khan's ultimate once it has someone.
@@ -1028,7 +1030,7 @@ namespace MatchLedger::ChampionAssets {
         bool cutsHealing = false; // The healing they take is what it changes first of all.
         bool dazes = false;
         // Whoever it is on sees themselves from behind while it lasts, as one feared does. Not for what a player's own device
-        // does to them while in use: their game ends that with the device, before the server's list does (DeviceView::thirdPerson).
+        // does to them while in use, whose times are known better (DeviceView::thirdPersonByEffect).
         bool forcesThirdPerson = false;
         bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.
         std::uint8_t locks = 0;        // Which devices whoever it is on can't use (StatusLock).

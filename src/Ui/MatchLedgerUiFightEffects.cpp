@@ -704,6 +704,7 @@ namespace MatchLedger::Ui::Detail {
         struct Drawn {
             float at = FLT_MAX;
             bool newlyMade = false;
+            float cameraBack = FLT_MAX;
         };
 
         Drawn LastBackInEyes(const FightPose::Doings& doings, std::span<const HeldOut> heldOut, double moment, double lead);
@@ -739,6 +740,7 @@ namespace MatchLedger::Ui::Detail {
         const Drawn drawn = DrawnAt(s, id, doings, clock);
         doings.drawn = drawn.at;
         doings.newlyMade = drawn.newlyMade;
+        doings.cameraBack = drawn.cameraBack;
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;
@@ -794,6 +796,8 @@ namespace MatchLedger::Ui::Detail {
         }
 
         bool OutsideForUse(const ChampionAssets::DeviceView& view, const FightPose::Doings& doings, std::size_t ability, const FightPose::Use& use, float clock) {
+            // Their game has the effect only once the server's word of it comes in, and loses it so too.
+            if (view.thirdPersonByEffect && clock >= use.start + doings.lead && clock < use.end + doings.lead) return true;
             if (clock >= use.end) return clock < use.end + view.cameraWay.past;
             if (view.thirdPersonUntilHit) return !HasHit(doings, ability, use.start, clock);
             if (view.thirdPersonOnceHit) return HasHit(doings, ability, use.start, clock);
@@ -821,9 +825,11 @@ namespace MatchLedger::Ui::Detail {
                 const auto& stream = doings.abilities[ability];
                 if (const auto* last = LastAt(stream, clock)) {
                     if (mayLoad) ChampionAssets::RequestDeviceViews({&last->device, 1});
-                    if (const auto use = FightPose::LatestUse(doings, ability, clock); use && clock < use->end + ChampionAssets::DeviceView::CameraWay::LongestPast) {
+                    if (const auto use = FightPose::LatestUse(doings, ability, clock); use && clock < use->end + (std::max)(doings.lead, ChampionAssets::DeviceView::CameraWay::LongestPast)) {
                         const auto view = ChampionAssets::ReadDeviceView(last->device);
-                        if (OutsideForUse(view, doings, ability, *use, clock)) return {Outside::Other, view.cameraWay};
+                        auto way = view.cameraWay;
+                        if (clock >= use->end) way.distance = 1; // Its own distance ends with it.
+                        if (OutsideForUse(view, doings, ability, *use, clock)) return {Outside::Other, way};
                     }
                 }
                 const auto next = std::upper_bound(stream.begin(), stream.end(), clock, [](float at, const AbilityRecord& record) { return at < record.at; });
@@ -856,7 +862,16 @@ namespace MatchLedger::Ui::Detail {
             }
             const CameraOut left = CameraOutAt(&track, doings, out, false, heldOut);
             const float returns = left.zoom > ShownFrom ? (1 - ShownFrom / left.zoom) * left.back : 0;
-            return {static_cast<float>(out) + returns, left.why == Outside::Mount || dead(out)};
+            const auto cameBack = static_cast<float>(out);
+            const float raised = cameBack + returns;
+            if (dead(out)) return {raised, true, FLT_MAX};
+            // Nothing fires before the weapon is up. A shot at once may be a few hundredths of a second too soon here, as the
+            // lead is a whole match's, and would lose its clip to the raising.
+            constexpr std::uint8_t WeaponEquip = 1;
+            constexpr float JustBefore = 0.01f;
+            const auto returning = Window(doings.flash, cameBack, raised + JustBefore);
+            const auto shot = std::ranges::find_if(returning, [&](const FlashRecord& record) { return record.player == doings.slot && record.slot == WeaponEquip && record.code == static_cast<std::uint8_t>(EventCode::Start); });
+            return {shot != returning.end() ? shot->at - JustBefore : raised, left.why == Outside::Mount, cameBack};
         }
 
     } // namespace

@@ -2905,7 +2905,8 @@ namespace MatchLedger::Ui::Detail {
             if (!streams) return;
             const auto clock = static_cast<float>(picture.clock);
             // What their game did is at acting; their health and what hit them came as recorded.
-            const auto acting = static_cast<float>(picture.clock + ActionsLead(s, picture.watching));
+            const double exactActing = picture.clock + ActionsLead(s, picture.watching);
+            const auto acting = static_cast<float>(exactActing);
             const int slot = SlotOfPlayer(s, picture.watching);
             FightHud hud;
             if (const auto* vitals = Playback::HealthAt(streams->vitals.View(), clock)) {
@@ -2932,7 +2933,8 @@ namespace MatchLedger::Ui::Detail {
             if (hud.magazine > 0)
                 for (const PlayerStateRecord& state : Window(states, clock - Lately, clock))
                     hud.magazine = (std::max<int>)(hud.magazine, state.ammo);
-            const FightPose::Doings doings = DoingsOf(s, picture.watching);
+            FightPose::Doings doings = DoingsOf(s, picture.watching);
+            doings.cameraBack = HandDoingsOf(s, picture.watching, exactActing).cameraBack;
             if (const auto ammo = hud.state && hud.magazine > 0 ? FightPose::AmmoAt(doings, acting, hud.magazine, ChampionAssets::ReadDeviceView(hud.weapon).modeAmmo) : std::nullopt) {
                 hud.state->ammo = static_cast<std::int16_t>(*ammo);
                 hud.ammoRecorded = true;
@@ -3694,7 +3696,8 @@ namespace MatchLedger::Ui::Detail {
         LivingView LivingViewAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock, bool mayLoad) {
             const auto& track = tracks.at(player.id);
             const double acting = clock + ActionsLead(s, player.id);
-            const auto doings = DoingsOf(s, player.id);
+            auto doings = DoingsOf(s, player.id);
+            doings.lead = static_cast<float>(acting - clock);
             LivingView view{.eyes = EyesAt(tracks, player, clock).value_or(FightEyes{})};
             AddRecoil(s, tracks, player, clock, view.eyes);
             const ViewWhileFiring firing = WhileFiringAt(s, player, acting, mayLoad);

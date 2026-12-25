@@ -106,6 +106,9 @@ namespace MatchLedger::FightPose {
         // what the hands need.
         float drawn = FLT_MAX;
         bool newlyMade = false; // The weapon then is a new one, as after a mount or a death.
+        // When that camera set off for the eyes, which holds every device back for a moment. FLT_MAX for not lately and
+        // from a death. Only what the ability squares need.
+        float cameraBack = FLT_MAX;
         // When they were killed, which ends every use of an ability. FLT_MAX for the living.
         float killedAt = FLT_MAX;
     };

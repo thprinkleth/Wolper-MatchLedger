@@ -53,7 +53,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     inline constexpr int ForceThirdPerson = 1654;
     // TgDevice's TGEGT_ groups applied to the user: buildup, while firing, pre-hit delay, active, while holding.
     inline constexpr int BuildupGroup = 262;
-    inline constexpr std::array<int, 5> UsersGroups{BuildupGroup, 263, 10455, 11073, 15173};
+    inline constexpr int FiringGroup = 263;
+    inline constexpr std::array<int, 5> UsersGroups{BuildupGroup, FiringGroup, 10455, 11073, 15173};
 
     using ClassValues = std::map<std::string, Json>;
     using ClassCache = std::map<int, ClassValues>;

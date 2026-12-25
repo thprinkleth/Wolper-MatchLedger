@@ -636,12 +636,13 @@ namespace MatchLedger::FightPose {
         }
 
         DrawBranch DrawFor(const ChampionMoves::TreePlays& tree, const Doings& doings) {
-            // The camera is back in the eyes this soon after the end of a use that had it outside.
-            constexpr float ComesBack = 0.3f;
+            // The camera is back in the eyes this soon after the end of a use that had it outside, which may wait for the
+            // server's word.
+            const float comesBack = 0.3f + doings.lead;
             for (const ChampionMoves::OwnDraw& own : tree.ownDraws) {
                 if (doings.drawn == FLT_MAX) break;
                 const auto use = LatestUse(doings, static_cast<std::size_t>(own.ability), doings.drawn);
-                if (!use || doings.drawn > use->end + ComesBack) continue;
+                if (!use || doings.drawn > use->end + comesBack) continue;
                 const auto tells = [&](const FlashRecord& record) {
                     constexpr std::uint8_t Generic4 = 0x53;
                     if (record.player != doings.slot || record.slot != ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(own.ability)]) return false;

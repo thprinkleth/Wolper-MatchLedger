@@ -1004,6 +1004,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         // Terminus's pawn class keeps the view outside as he gets up again.
         if (inChain("tgdevice_omenult") || inChain("tgdevice_selfresurrection")) view.thirdPerson = true;
         view.cameraWay = CameraWayOf(chain);
+        // TgPawn.GetCameraZoomOverride takes the camera to a distance of the device's own at once, as in Makoa's shell, whose
+        // effect is only the server's.
+        if (view.cameraWay.distance != 1) view.thirdPerson = true;
         view.moonlight = inChain("tgdevice_druidrmb");
         view.setsOffShots = inChain("tgdevice_bombkingdetonator");
         if (inChain("tgdevice_kinessainhand")) view.scopeChargeSeconds = lastCustomValue1;
@@ -1065,7 +1068,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     if (hits)
                         view.throws |= std::ranges::find(Throws, property) != Throws.end();
                     else if (property == ForceThirdPerson && FloatOf(effect, "BASE_VALUE", 0) > 0)
-                        (type == BuildupGroup ? view.thirdPersonWhileAiming : view.thirdPerson) = true;
+                        (type == BuildupGroup ? view.thirdPersonWhileAiming : type == FiringGroup ? view.thirdPersonByEffect : view.thirdPerson) = true;
                 }
             }
         }
