@@ -1382,7 +1382,7 @@ namespace MatchLedger::Ui::Detail {
             draw(0, UiColor::ScaleAlpha(IM_COL32_WHITE, shown));
         }
 
-        bool ItemsArt(const HudStage& stage, const LoadoutRecord& loadout, std::optional<int> credits) {
+        bool ItemsArt(const HudStage& stage, const LoadoutRecord& loadout, const std::string& loadoutName, std::optional<int> credits) {
             using HudArt::Piece;
             const auto frame = HudArt::Get(Piece::ItemFrame);
             if (!frame) return false;
@@ -1391,6 +1391,10 @@ namespace MatchLedger::Ui::Detail {
             const float alpha = ImGui::GetStyle().Alpha;
             const int turnFrom = HudVertexCount();
             HudPicture(HudArt::Get(Piece::PlayerPlate), at(1438, 1020), at(1865, 1060), 0.85f, true);
+            if (!loadoutName.empty()) {
+                constexpr float Em = 16, LineTop = 1057;
+                HudFieldText(stage.Right(1440), stage.Right(1863), stage.Bottom(LineTop + MovieAscent(HudFace::Regular) * Em), Em * stage.scale, HudAlign::Center, loadoutName, HudWhite, 1, HudFace::Regular);
+            }
             if (credits) {
                 constexpr float Em = 20, LineTop = 987, MarkScale = 0.771f;
                 HudFieldText(stage.Right(1413.6f), stage.Right(1491.6f), stage.Bottom(LineTop + MovieAscent(HudFace::SemiBold) * Em), Em * stage.scale, HudAlign::Right, std::to_string(*credits), HudWhite);
@@ -1759,7 +1763,7 @@ namespace MatchLedger::Ui::Detail {
         if (hud.loadout)
             HudPart(shown, 3, {-60 * k, 0}, [&] {
                 bool drawn = false;
-                returning([&] { drawn = ItemsArt(shaken, *hud.loadout, hud.credits); });
+                returning([&] { drawn = ItemsArt(shaken, *hud.loadout, player->loadoutName, hud.credits); });
                 if (drawn) return;
                 const float alpha = ImGui::GetStyle().Alpha;
                 const float pixels = label(14), chipWidth = std::round(84 * k), chipHeight = std::round((std::max)(34 * k, pixels + 14)), pip = std::round((std::max)(5 * k, 3.0f));
