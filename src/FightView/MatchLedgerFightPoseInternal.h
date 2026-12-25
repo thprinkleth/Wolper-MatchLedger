@@ -486,7 +486,13 @@ namespace MatchLedger::FightPose::Detail {
     // A play of an ability's chain. A clip its slot picks by which way the player goes is blended as they go and turn, from
     // when the slot came in, `from` on the points' clock.
     void AddAbility(Pose& pose, const ChainClip& play, const ChampionMoves::AbilityClips* chain, std::span<const TrackRecord> points, int index, float from, float clock);
-    void ResizeJoints(Pose& pose, const std::vector<ChampionMoves::ScaleKeys>& scales);
+    // The ability whose posture the body is in, -1 for none, and for how long.
+    struct InPosture {
+        int ability = -1;
+        float since = 0;
+    };
+
+    void ResizeJoints(Pose& pose, const std::vector<ChampionMoves::ScaleKeys>& scales, const InPosture& posture = {});
     // The engine's rotator of an angle about a control's axis (roll about its x, pitch about its y, yaw about its z) as a
     // turn with the engine's y and z swapped, `strength` of the way from none.
     std::array<float, 4> ControlTurn(const std::array<float, 3>& axis, float degrees, float strength);

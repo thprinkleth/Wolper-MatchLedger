@@ -792,7 +792,14 @@ namespace MatchLedger::ChampionMoves {
                 const AbilityClips& chain = abilities[slot];
                 if (!holdsJoint(chain.start, chain.end, joint)) continue;
                 show(chain.hold, joint);
-                if (slot < postures.size()) holdStance(joint, postures[slot]);
+                if (slot >= postures.size()) continue;
+                holdStance(joint, postures[slot]);
+                // A run of the usual stance's shows nothing by itself, though the control stays where the intro set it: the
+                // second guns of Ruckus's ultimate, in which he walks as he does slowly without it.
+                if (std::ranges::none_of(postures[slot].run, [&](int clip) { return clip >= 0 && isUsual(clip); })) continue;
+                const auto intro = std::ranges::find_if(scales, [&](const ScaleKeys& each) { return each.clip == chain.start && each.joint == joint; });
+                auto keys = chain.start >= 0 && intro != scales.end() ? intro->keys : std::vector<std::pair<float, float>>{{0.0f, 1.0f}};
+                scales.push_back({-1, joint, std::move(keys), {}, static_cast<int>(slot)});
             }
             for (const PostureStance& posture : treePostures) {
                 if (!holdsJoint(posture.intro, posture.outro, joint)) continue;

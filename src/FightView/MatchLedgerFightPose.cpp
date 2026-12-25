@@ -1336,21 +1336,20 @@ namespace MatchLedger::FightPose {
                 plays.Add(static_cast<int>(TreeSlot::Idle), {clip, (std::min)(toggle.since, length), Blended(toggled.blend, toggle.since) * (1 - left)}, EveryNode);
             }
 
-            // The ability whose posture the body is in at the moment, -1 for none.
-            int PostureAt(const Moves& moves, const Doings& doings, std::span<const TrackRecord> points, const Moment& acting) {
+            InPosture PostureAt(const Moves& moves, const Doings& doings, std::span<const TrackRecord> points, const Moment& acting) {
                 for (int ability = 0; ability < static_cast<int>(ChampionMoves::AbilitySlots); ++ability) {
                     if (moves.postures[static_cast<std::size_t>(ability)].run[0] < 0) continue;
                     const auto use = AbilityUse(moves.tree, doings, points, acting.index, acting.clock, ability);
-                    if (use && acting.clock >= use->start && acting.clock < use->end) return ability;
+                    if (use && acting.clock >= use->start && acting.clock < use->end) return {ability, acting.clock - use->start};
                 }
-                return -1;
+                return {};
             }
         } // namespace
 
         // The size the tree's controls draw joints at, read at the share of each clip played. A joint the tree holds hidden
         // shows while a clip showing keys it in, and the newest layer has the last word. From one size it shows at to another
         // a joint goes with the clip's share.
-        void ResizeJoints(Pose& pose, const std::vector<ChampionMoves::ScaleKeys>& scales) {
+        void ResizeJoints(Pose& pose, const std::vector<ChampionMoves::ScaleKeys>& scales, const InPosture& posture) {
             constexpr float Showing = 0.5f;
             std::array<Pose::JointSize, Pose::MaxSizes * 2> decided{};
             int count = 0;
@@ -1376,7 +1375,7 @@ namespace MatchLedger::FightPose {
                 std::array<float, 3> move{};
             } grows;
             for (const auto& scale : scales)
-                if (scale.clip < 0) decide(scale.joint, scale.At(0), 1);
+                if (scale.clip < 0 && (scale.posture < 0 || scale.posture == posture.ability)) decide(scale.joint, scale.At(posture.since), 1);
             for (int layer = 0; layer < pose.count; ++layer) {
                 const auto& each = pose.layers[static_cast<std::size_t>(layer)];
                 if (each.additiveTo >= 0) continue;
@@ -1735,9 +1734,9 @@ namespace MatchLedger::FightPose {
         pose.going[ChampionModel::BodyWay::Standing] = 1;
         pose.swappedWeapon = &stance == &moves.swapped;
         // What the tree's controls do to the joints, over whatever clips show.
-        const auto addControls = [&] {
+        const auto addControls = [&](const InPosture& by = {}) {
             AddMovingParts(pose, clips, moves.parts, doings, acting.clock);
-            ResizeJoints(pose, moves.scales);
+            ResizeJoints(pose, moves.scales, by);
         };
         // A posture that holds the whole body in one clip plays it from its start, as its node's child becomes the one in
         // use, and takes over from how they stood in the time the node blends to that child.
@@ -1804,7 +1803,8 @@ namespace MatchLedger::FightPose {
         }
         const Flight flight = moves.soar.idle >= 0 ? FlightAt(points, index, clock) : Flight{};
         const float flying = flight.on ? Eased(0, FadeSeconds, flight.since) : 0;
-        const int posture = PostureAt(moves, doings, points, acting);
+        const InPosture inPosture = PostureAt(moves, doings, points, acting);
+        const int posture = inPosture.ability;
         constexpr int DifferentIds = 97;
         constexpr float IdleOffsetPerId = 0.37f;
         const float idleTime = clock + (player % DifferentIds) * IdleOffsetPerId;
@@ -1872,7 +1872,7 @@ namespace MatchLedger::FightPose {
         const float newestAbility = AddDevicePlays(pose, plays, clips, moves, stance, toggle, skipped, doings, points, acting, {clock, index}, motion);
         AddAim(pose, clips, moves, stance, pitch);
         AddRoll(pose, clips, moves.roll, TravelledAt(track, index, clock));
-        addControls();
+        addControls(inPosture);
         if (moves.facesMovement) return intoPosture({pose, yaw + motion.direction * RunShare(motion.speed)});
         // Turned in place, the legs lag behind the look and the upper body turns back to it (the tree's rotator turns the
         // root by the node's share of the tree, and its aim offsets aim from there).

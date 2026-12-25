@@ -1018,6 +1018,8 @@ namespace MatchLedger::ChampionMoves {
         int clip = -1, joint = -1;
         std::vector<std::pair<float, float>> keys; // In order of their time.
         std::array<float, 3> move{};               // As ScaleNames.
+        // With a clip of -1, the ability in whose posture alone it holds, its keys counted from the posture's start.
+        int posture = -1;
         float At(float seconds) const;
     };
 
