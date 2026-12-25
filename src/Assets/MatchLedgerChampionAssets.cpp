@@ -1900,13 +1900,6 @@ namespace MatchLedger::ChampionAssets {
                 return found;
             }
 
-            static std::vector<Effects::Placed> SystemsOfEffect(const Call& call, const Json& special) {
-                std::vector<Effects::Placed> systems;
-                for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array())
-                    if (const std::string name = ResourceName(call, IntOf(system, "PSC_TEMPLATE_RES_ID")); !name.empty() && Lower(name) != "none") systems.push_back({Effects::Intern(name), FloatOf(system, "SCALE", 1)});
-                return systems;
-            }
-
             // The weapon skin's item says which damage type its kills are shown by, and where it says none the body skin's
             // (ATgPawn::DeviceOnOverrideDamageType).
             static KillLook ReadKillLook(const Call& call, const Look& look) {

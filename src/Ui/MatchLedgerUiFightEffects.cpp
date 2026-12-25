@@ -3022,6 +3022,37 @@ namespace MatchLedger::Ui::Detail {
             }
         };
 
+        // The beam to whom it holds. The recording doesn't say whom that is, only who wears its device's statuses, and of those
+        // from two mines only the first one's. A mine keeps the one it has for as long as it reaches them
+        // (TgDeploy_OppressorMine.TickSpecial), so the longest held is its own.
+        const auto addTether = [&](const Life& life, int team, Effects::Relation relation) {
+            constexpr double UnitsPerTableUnit = 16;
+            const ChampionAssets::PieceLook& look = *life.look;
+            if (look.tether.empty() || clock < life.deployed || clock >= life.ends) return;
+            if (mayLoad) Effects::Request(look.tether, GameFiles::Priority::Urgent);
+            const auto fromMine = [&look](const EffectRecord& status) { return std::ranges::find(look.tetherGroups, status.group) != look.tetherGroups.end(); };
+            std::optional<Effects::Vec3> held;
+            float since = FLT_MAX;
+            for (const auto& [id, track] : tracks) {
+                const int slot = SlotOfPlayer(s, id);
+                const auto body = slot >= 0 && KnownPlayer(s, id).team != team ? BodyAt(track, clock) : std::nullopt;
+                if (!body) continue;
+                const Effects::Vec3 at = EffectVector(body->at);
+                if (std::hypot(at.x - life.actor.at.x, at.y - life.actor.at.y, at.z - life.actor.at.z) > look.radius * UnitsPerTableUnit) continue;
+                const PlayerStreams& on = streams.Of(static_cast<std::uint8_t>(slot));
+                if (std::ranges::none_of(ListAt(on.effectIndex.View(), on.effects.View(), clock), fromMine)) continue;
+                const float began = ListedSince(on.effectIndex.View(), on.effects.View(), clock, fromMine);
+                if (began >= since) continue;
+                since = began;
+                held = at;
+            }
+            if (!held) return;
+            const std::size_t before = picture.effects.size();
+            AddEffects(look.tether, life.actor, clock - (std::max)(since, life.deployed), UntilItGoes, 1, static_cast<std::uint32_t>(life.entry->id) ^ 0x7137449u, relation, picture.effects);
+            for (Effects::Placement& beam : std::span(picture.effects).subspan(before))
+                beam.target = *held;
+        };
+
         // Its effects by when the game turns each group on and off. Most hang on it and go at once with its actor, or as its
         // mesh is hidden: only marks with a time of their own stay on the map. What it leaves behind plays on where it stood.
         // True once those that hang on it now are read.
@@ -3117,6 +3148,7 @@ namespace MatchLedger::Ui::Detail {
                 }
             }
             addStruck(life, relation);
+            addTether(life, team, relation);
             return read;
         };
 

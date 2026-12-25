@@ -419,6 +419,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     std::optional<ProjectileFiles> ReadChainFiles(const Call& call, int assembly);
     std::shared_ptr<const ProjectileMesh> BakeChain(ProjectileFiles files);
     std::string EffectGroupName(const Call& call, const Json& effect);
+    std::vector<Effects::Placed> SystemsOfEffect(const Call& call, const Json& special);
     std::vector<Effects::Placed> GroupSystems(const Call& call, const Json& assembly, std::string_view group, const std::map<int, int>& swaps = {});
     std::string ResourceName(const Call& call, int resource);
     Found Dressed(const Call& call, Found mesh, const Json& assembly);

@@ -579,14 +579,18 @@ namespace MatchLedger::ChampionAssets {
         float rushSpeed = 0;
         // What it is instead of its body while it is on its way to where it should stand (its IoFoxWispForm group).
         std::vector<Effects::Placed> wisp;
+        // What it stretches to an opponent it holds within its radius, as Kinessa's mine (TgDeploy_OppressorMine.m_nBeamFXID),
+        // and the effect groups its device puts on them for as long.
+        std::vector<Effects::Placed> tether;
+        std::vector<int> tetherGroups;
 
         // Nothing is known of some of the table's rows.
         bool Empty() const {
             return name.empty() && !body && !barrier && !ShowsEffects();
         }
 
-        std::array<std::span<const Effects::Placed>, 13> WhileThere() const {
-            return {always, alive, deployed, deploying, blast, second, paired, alone, hurt, fired, struck, withTalent.alive, withTalent.deployed};
+        std::array<std::span<const Effects::Placed>, 14> WhileThere() const {
+            return {always, alive, deployed, deploying, blast, second, paired, alone, hurt, fired, struck, tether, withTalent.alive, withTalent.deployed};
         }
 
         std::array<std::span<const Effects::Placed>, 5> AtEnd() const {

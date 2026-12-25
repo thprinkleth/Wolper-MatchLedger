@@ -372,6 +372,13 @@ namespace MatchLedger::ChampionAssets::Detail {
         return group.is_object() ? Lower(TextOf(group, "NAME")) : std::string();
     }
 
+    std::vector<Effects::Placed> SystemsOfEffect(const Call& call, const Json& special) {
+        std::vector<Effects::Placed> systems;
+        for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array())
+            if (const std::string name = ResourceName(call, IntOf(system, "PSC_TEMPLATE_RES_ID")); !name.empty() && Lower(name) != "none") systems.push_back({Effects::Intern(name), FloatOf(system, "SCALE", 1)});
+        return systems;
+    }
+
     // The particle systems of an assembly's rows in one display group (lowercase), as a skin swaps them, at the assembly's scale.
     std::vector<Effects::Placed> GroupSystems(const Call& call, const Json& assembly, std::string_view group, const std::map<int, int>& swaps) {
         std::vector<Effects::Placed> systems;
@@ -708,6 +715,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         return 0;
     }
 
+    // The effect groups any fire mode of a deployable's device puts on somebody.
+    std::vector<int> DeployableEffectGroups(const Call& call, const Json& deployable) {
+        std::vector<int> groups;
+        const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", IntOf(deployable, "DEVICE_ID"));
+        for (const auto& mode : device.is_object() ? device.value("DATA_SET_DEVICE_MODES", Json::array()) : Json::array())
+            for (const auto& link : mode.value("DATA_SET_DEVICE_MODE_EFFECT_GROUPS", Json::array()))
+                groups.push_back(IntOf(link, "EFFECT_GROUP_ID"));
+        return groups;
+    }
+
     constexpr int EffectRadius = 6, EffectiveRadius = 343; // PROP_ID, in table units.
 
     // How much wider each level of a talent or card makes the area of what the ability it is for sets down: by the totem's
@@ -925,7 +942,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         look.scale = FloatOf(assembly, "SCALE", 1);
         ReadDeployableEnd(assembly, look);
         std::vector<std::string> chain;
-        const float radiusScale = NumberIn(ReadClassDefaults(call, classResource, {"m_fradiusvfxscale"}, &chain), "m_fradiusvfxscale", 1);
+        const auto defaults = ReadClassDefaults(call, classResource, {"m_fradiusvfxscale", "m_nbeamfxid"}, &chain);
+        const float radiusScale = NumberIn(defaults, "m_fradiusvfxscale", 1);
         ShownGroups groups = GroupsOfClass(look.name, chain, look.hiddenAtEnd);
         const bool shield = look.name.find("Shield") != std::string::npos;
         look.effectOnShape = shield && AddNativeGroup(call, assembly, groups);
@@ -944,6 +962,10 @@ namespace MatchLedger::ChampionAssets::Detail {
         owner.weaponSkin = deployable.weaponSkin;
         const auto swaps = SkinEffectSwaps(call, owner);
         ReadGroupEffects(call, assembly, groups, swaps, look);
+        if (const int beam = static_cast<int>(NumberIn(defaults, "m_nbeamfxid", 0))) {
+            look.tether = SystemsOfEffect(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, beam)));
+            look.tetherGroups = DeployableEffectGroups(call, row);
+        }
         ReadStages(call, deployable.id, row, look);
         SizeEffects(call, deployable.id, row, look);
         if (const auto [talent, ofTalent] = GroupsByTalent(look.name); talent) {
