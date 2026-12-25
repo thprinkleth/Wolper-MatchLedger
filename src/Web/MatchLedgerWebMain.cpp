@@ -361,7 +361,7 @@ namespace {
             if (live)
                 Message("Waiting for the match", "It shows here once the stream's delay lets the first of it through.");
             else
-                Message("Drop a match here", "Its save (.json) and recording (.wls) together, or a replay.zip.");
+                Message("Drop a match here", "Its .wls file, or a replay.zip.");
         } else {
             NoteLoadTimes();
         }

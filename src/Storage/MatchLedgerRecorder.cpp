@@ -90,8 +90,8 @@ namespace MatchLedger::Recorder {
                     const bool written = writer_.IsOpen();
                     writer_.Close();
                     LiveUpload::Finish();
-                    // The match was recorded from its start but never became one to keep (left at once): no save
-                    // names this file, so it goes. Its stream has ended as any other.
+                    // The match was recorded from its start but never became one to keep (left at once), so its file
+                    // goes. Its stream has ended as any other.
                     if (written && !Storage::WorthSaving(*last)) {
                         std::error_code error;
                         fs::remove(Storage::Directory() / fs::path(job->fileName), error);
