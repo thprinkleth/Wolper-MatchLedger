@@ -667,6 +667,8 @@ namespace MatchLedger::PackageObjects {
         Reader reader(data);
         if (!OpenObject(entry, true, reader)) return std::nullopt;
         HeightFog fog;
+        bool usesDirection = false;
+        std::array<float, 3> direction = fog.lightDirection;
         const auto readFloat = [](const Property& property, float& out) {
             if (property.value.size() == 4) std::memcpy(&out, property.value.data(), 4);
         };
@@ -687,9 +689,11 @@ namespace MatchLedger::PackageObjects {
             if (property.name == "lightinscatteringbrightness") readFloat(property, fog.lightBrightness);
             if (property.name == "oppositelightcolor") readColor(property, fog.oppositeColor);
             if (property.name == "lightinscatteringcolor") readColor(property, fog.lightColor);
-            if (property.name == "dominantdirectionallightdirection" && property.value.size() == sizeof(fog.lightDirection)) std::memcpy(fog.lightDirection.data(), property.value.data(), sizeof(fog.lightDirection));
+            if (property.name == "buseactordirectionforlightdirection") usesDirection = property.flag;
+            if (property.name == "dominantdirectionallightdirection" && property.value.size() == sizeof(direction)) std::memcpy(direction.data(), property.value.data(), sizeof(direction));
         });
         if (!properties) return std::nullopt;
+        if (usesDirection) fog.lightDirection = direction;
         return fog;
     }
 

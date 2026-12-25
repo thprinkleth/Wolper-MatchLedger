@@ -359,9 +359,10 @@ namespace MatchLedger::MapLook {
                     out.startDistance = fog->startDistance;
                     out.leastScene = 1 - fog->maxOpacity;
                     constexpr float RadiansPerDegree = 0.017453292f, Lowest = 0.0001f;
-                    // The colour is half way between the two at the terminator angle from the light.
+                    // Meant to make the colour half way between the two at the terminator angle from the light. The game divides a
+                    // logarithm to base ten by a natural one, though, so its light reaches less far.
                     const float halfWay = std::clamp(0.5f - 0.5f * std::cos(fog->terminatorAngle * RadiansPerDegree), Lowest, 1 - Lowest);
-                    out.lightExponent = std::log(0.5f) / std::log(halfWay);
+                    out.lightExponent = std::log10(0.5f) / std::log(halfWay);
                     out.oppositeColor = linear(fog->oppositeColor, fog->oppositeBrightness);
                     out.lightColor = linear(fog->lightColor, fog->lightBrightness);
                     out.lightDirection = fog->lightDirection;

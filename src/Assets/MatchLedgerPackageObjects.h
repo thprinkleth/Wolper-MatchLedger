@@ -142,7 +142,7 @@ namespace MatchLedger::PackageObjects {
         float height = 0, density = 0.02f, falloff = 0.2f, maxOpacity = 1, startDistance = 0, terminatorAngle = 45;
         float oppositeBrightness = 0.2f, lightBrightness = 1;
         std::array<std::uint8_t, 4> oppositeColor{255, 208, 177, 0}, lightColor{41, 212, 245, 0}; // Blue, green, red, alpha.
-        std::array<float, 3> lightDirection{0, 0, 1};
+        std::array<float, 3> lightDirection{0, 0, 1};                                             // Its own where told to use it, else straight up.
     };
 
     std::optional<HeightFog> ReadHeightFog(const GamePackage::Package& package, const GamePackage::Export& entry, const Bytes& data);
