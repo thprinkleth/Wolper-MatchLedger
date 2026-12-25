@@ -749,6 +749,9 @@ namespace MatchLedger::ChampionAssets {
         // the most they can hold (1001).
         float manaRefill = 0;
         float mostMana = 0;
+        // The seconds Vatu's ultimate is held until it hits hardest, which UIHudVatu's bar fills over (custom value 1 of
+        // TgDevice_ShadowUlt).
+        float holdSeconds = 0;
 
         // Its kind (DATA_SET_DEVICES.SLOT_USED_VALUE_ID), and whether it is held in the hand, as every weapon and a few
         // alternate fires are.

@@ -32,6 +32,7 @@ namespace MatchLedger::MovieArt {
         SkillStates,
         Energy,
         ShieldBar,
+        HoldBar,
         Count
     };
 
@@ -158,6 +159,14 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace ShieldBarParts
+
+    // UIHudVatu's bar, its trough and backdrop drawn as the movie's base. What the game plays over a full one is left out.
+    namespace HoldBarParts {
+        enum : int {
+            Fill,
+            Count
+        };
+    } // namespace HoldBarParts
 
     using SwfShapes::Outline;
 

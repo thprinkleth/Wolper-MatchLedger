@@ -117,14 +117,26 @@ namespace MatchLedger::Ui::Detail {
             float loweredAt_ = -FLT_MAX;
         };
 
-        constexpr std::uint8_t AltFireEquip = 16;
+        constexpr std::uint8_t UltimateEquip = 2, AltFireEquip = 16;
 
-        // Which device a player's alternate fire is at a moment.
-        int AltFireAt(const Player& player, const PlayerStreams& streams, float at) {
-            constexpr std::size_t LoadoutAltFire = 4;
-            if (const auto* recorded = LastAt(streams.abilities[static_cast<std::size_t>(AbilityIndex(AltFireEquip))].View(), at)) return recorded->device;
-            const auto* loadout = LastAt(streams.loadout.View(), at);
-            return loadout && loadout->devices[LoadoutAltFire] > 0 ? loadout->devices[LoadoutAltFire] : HudArt::DevicesOf(player.profile).altFire;
+        std::span<const AbilityRecord> UsesOf(const PlayerStreams& streams, std::uint8_t equip) {
+            return streams.abilities[static_cast<std::size_t>(AbilityIndex(equip))].View();
+        }
+
+        // Null while they are dead.
+        const Life* LifeAt(const Player& player, float at) {
+            const auto life = std::ranges::find_if(player.lives, [at](const Life& each) { return each.start <= at && at <= each.end; });
+            return life == player.lives.end() ? nullptr : &*life;
+        }
+
+        // The device a player has in one of their places at a moment, by its last use, else their loadout, else `otherwise`.
+        DeviceView DeviceAt(const PlayerStreams& streams, std::uint8_t equip, std::size_t inLoadout, int otherwise, float at, bool mayLoad) {
+            int device = otherwise;
+            if (const auto* loadout = LastAt(streams.loadout.View(), at); loadout && loadout->devices[inLoadout] > 0) device = loadout->devices[inLoadout];
+            if (const auto* use = LastAt(UsesOf(streams, equip), at)) device = use->device;
+            if (device <= 0) return {};
+            if (mayLoad) ChampionAssets::RequestDeviceViews({&device, 1});
+            return ChampionAssets::ReadDeviceView(device);
         }
 
         // The share of their most mana that comes back in a second, with their cards and talent.
@@ -204,8 +216,8 @@ namespace MatchLedger::Ui::Detail {
             constexpr float LookBack = 30, NextReading = 2.5f; // Any shield is whole again after the one, and read again within the other.
             HudArt::RequestMovieArt(MovieArt::Art::ShieldBar);
             // UIHudCenter goes with the eyes at a death, and all of the mana is back with the next life.
-            const auto life = std::ranges::find_if(player.lives, [at](const Life& each) { return each.start <= at && at <= each.end; });
-            if (life == player.lives.end()) return std::nullopt;
+            const Life* life = LifeAt(player, at);
+            if (!life) return std::nullopt;
             const float from = (std::max)(static_cast<float>(life->start), at - LookBack), perSecond = ManaPerSecond(player, streams, at, mayLoad);
             static std::vector<ManaChange> changes;
             FindManaChanges(s, player, SlotOfPlayer(s, player.id), device.deployable, from, at + NextReading, changes);
@@ -271,18 +283,35 @@ namespace MatchLedger::Ui::Detail {
             }
             return gauge;
         }
+
+        // UIComponent_ShadowUltBar, there for as long as the button is held: the fire comes a pre-hit delay after it is let go.
+        std::optional<GaugeView> HoldGauge(const Player& player, std::span<const AbilityRecord> uses, const DeviceView& device, float at, float acting) {
+            HudArt::RequestMovieArt(MovieArt::Art::HoldBar);
+            const auto next = std::ranges::upper_bound(uses, acting, {}, &AbilityRecord::at);
+            if (next == uses.begin()) return std::nullopt;
+            const AbilityRecord& use = *std::prev(next);
+            // Nothing is recorded of one that a death ends.
+            const Life* life = LifeAt(player, at);
+            if (static_cast<EventCode>(use.code) != EventCode::Start || !life || use.at < life->start) return std::nullopt;
+            if (next != uses.end() && static_cast<EventCode>(next->code) == EventCode::FireNoSim && next->at - device.sightIn <= acting) return std::nullopt;
+            constexpr float Left = 796.2f, Width = 318.9f; // The movie's mask over the bar.
+            GaugeView gauge{MovieArt::Art::HoldBar};
+            gauge.Show({.part = MovieArt::HoldBarParts::Fill, .span = GaugeView::Span{Left, Left + Width * (std::min)((acting - use.at) / device.holdSeconds, 1.0f)}});
+            return gauge;
+        }
     } // namespace
 
     std::optional<GaugeView> GaugeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad) {
+        constexpr std::size_t LoadoutUltimate = 1, LoadoutAltFire = 4;
         const PlayerStreams* streams = s.StreamsOf(player.id);
         if (!streams) return std::nullopt;
-        const auto at = static_cast<float>(clock);
-        const int altFire = AltFireAt(player, *streams, at);
-        if (altFire <= 0) return std::nullopt;
-        if (mayLoad) ChampionAssets::RequestDeviceViews({&altFire, 1});
-        const DeviceView device = ChampionAssets::ReadDeviceView(altFire);
-        if (device.manaShield != ManaShield::None) return ShieldGauge(s, player, *streams, device, at, mayLoad);
-        if (device.moonlight && device.clip > 0) return MoonlightGauge(s, player, device, static_cast<float>(clock + ActionsLead(s, player.id)));
+        const auto at = static_cast<float>(clock), acting = static_cast<float>(clock + ActionsLead(s, player.id));
+        const auto devices = HudArt::DevicesOf(player.profile);
+        const DeviceView altFire = DeviceAt(*streams, AltFireEquip, LoadoutAltFire, devices.altFire, at, mayLoad);
+        if (altFire.manaShield != ManaShield::None) return ShieldGauge(s, player, *streams, altFire, at, mayLoad);
+        if (altFire.moonlight && altFire.clip > 0) return MoonlightGauge(s, player, altFire, acting);
+        const DeviceView ultimate = DeviceAt(*streams, UltimateEquip, LoadoutUltimate, devices.ultimate, acting, mayLoad);
+        if (ultimate.holdSeconds > 0) return HoldGauge(player, UsesOf(*streams, UltimateEquip), ultimate, at, acting);
         return std::nullopt;
     }
 

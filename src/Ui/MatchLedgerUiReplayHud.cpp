@@ -744,6 +744,12 @@ namespace MatchLedger::Ui::Detail {
             HudPicture(layer.picture, stage.At(layer.left + dx, layer.top + dy), stage.At(layer.left + dx + layer.picture.width, layer.top + dy + layer.picture.height), alpha, false, clip);
         }
 
+        // What a mask leaves of a layer from one place across the stage to another.
+        void SpanLayer(const SceneStage& stage, const HudArt::MovieLayer& layer, float left, float right, float alpha = 1) {
+            const ImVec2 from = stage.At(layer.left, layer.top), to = stage.At(layer.left + layer.picture.width, layer.top + layer.picture.height);
+            HudPicture(layer.picture, from, to, alpha, false, ImRect(stage.At(left, 0).x, from.y, stage.At(right, 0).x, to.y));
+        }
+
         void SceneOutlines(const SceneStage& stage, const std::vector<MovieArt::Outline>& outlines, float shown = 1) {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = shown * ImGui::GetStyle().Alpha;
@@ -858,10 +864,13 @@ namespace MatchLedger::Ui::Detail {
                 if (layer.part < 0) SceneLayer(stage, layer, 0, 0, gauge.alpha);
                 for (const GaugeView::Part& shown : std::span(gauge.parts).first(gauge.count)) {
                     if (shown.part != layer.part || shown.frame != layer.frame) continue;
+                    const float alpha = shown.alpha * gauge.alpha;
                     if (shown.wedge)
-                        WedgeLayer(stage, layer, *shown.wedge, shown.alpha * gauge.alpha);
+                        WedgeLayer(stage, layer, *shown.wedge, alpha);
+                    else if (shown.span)
+                        SpanLayer(stage, layer, shown.span->left, shown.span->right, alpha);
                     else
-                        SceneLayer(stage, layer, 0, 0, shown.alpha * gauge.alpha);
+                        SceneLayer(stage, layer, 0, 0, alpha);
                 }
             }
         }

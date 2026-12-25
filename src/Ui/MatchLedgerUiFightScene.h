@@ -294,11 +294,17 @@ namespace MatchLedger::Ui::Detail {
             float from = 0, to = 0;
         };
 
+        // Or from one place across the stage to another.
+        struct Span {
+            float left = 0, right = 0;
+        };
+
         struct Part {
             int part = 0;
             int frame = 0;
             float alpha = 1;
             std::optional<Wedge> wedge;
+            std::optional<Span> span;
         };
 
         MovieArt::Art art{};

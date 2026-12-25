@@ -1028,6 +1028,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             for (const auto& mode : modes)
                 view.modeMana.push_back({ModeValue(mode, CustomValue5), ModeValue(mode, CustomValue4)});
         }
+        if (inChain("tgdevice_shadowult")) view.holdSeconds = customValue1;
         auto& firing = view.whileFiring;
         if (inChain("tgdevice_combatslide") || inChain("tgdevice_princessf")) {
             const float adjustment = number(values, "m_neyeheightadjustmentwhilesliding", 0);
