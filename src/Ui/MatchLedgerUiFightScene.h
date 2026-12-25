@@ -521,6 +521,11 @@ namespace MatchLedger::Ui::Detail {
         std::vector<float> changes; // When any of them came, went or was renewed, in order.
     };
 
+    // What the game lays over a player's own materials (TgPawn's OverlayMaterials) while they hold a shield, and while no
+    // crowd control takes hold of them.
+    inline const ChampionAssets::OverlayMaterials ShieldSheen{.everyone = "fx_generic_status.materials.mic_shield_overlay_a", .enemy = "fx_generic_status.materials.mic_shield_overlay_a_enemy"};
+    inline const ChampionAssets::OverlayMaterials ControlImmunitySheen{.everyone = "fx_generic_status.materials.mic_shield_overlay_immortal_a", .enemy = "fx_generic_status.materials.mic_shield_overlay_immortal_a_enemy"};
+
     inline FightPicture fightPicture;
     inline bool fightPictureShows = false;
     inline float fightBarShown = 0;

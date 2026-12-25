@@ -3760,6 +3760,18 @@ namespace MatchLedger::Ui::Detail {
                 AddHitStatuses(s, player, clock, once);
                 for (const StatusSpan& span : once)
                     show(span, {});
+                // One sheen at a time (ATgPawn::HandleBodyOverlaySwap).
+                const TrackRecord* stands = body && ownTrack && !died ? FightPose::PointAt(*ownTrack, shownAt) : nullptr;
+                if (stands && !((stands->flags >> TrackPolymorphShift) & TrackPolymorphMask)) {
+                    const bool resists = effects->showsControlImmunity && std::ranges::any_of(on.spans, [clock](const StatusSpan& span) { return clock < span.start + span.lasted && ChampionAssets::KindOfStatus(span.entry.group).resistsControl; });
+                    const VitalsRecord* vitals = Playback::HealthAt(own->vitals.View(), clock);
+                    const float left = resists ? 1 : vitals && vitals->maxShield ? (std::min)(static_cast<float>(vitals->shield) / vitals->maxShield, 1.0f) : 0;
+                    if (left > 0) {
+                        // The game makes a body before it knows whose it is, so an opponent's keeps the colours of a friend.
+                        const auto& sheen = resists ? ControlImmunitySheen : ShieldSheen;
+                        drawn->sheen = {ChampionAssets::ReadOverlay(sheen.everyone).look, ChampionAssets::ReadOverlay(sheen.For(relation)).look, left};
+                    }
+                }
             }
 
             // What their killer's weapon skin lays over them, over anything else.

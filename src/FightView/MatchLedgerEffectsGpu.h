@@ -65,6 +65,9 @@ namespace MatchLedger::EffectsGpu {
         // Draws the decals of a picture onto the map in the linear target. One whose system isn't whole yet is left out, as
         // Draw does. Leaves the linear target and depth bound.
         void DrawDecals(std::span<const Decals::Mark> marks, const View& view, const Targets& targets);
+        // What is drawn into the float copy between the two blends past white, as the effects do. False when there is no copy yet.
+        bool CopyIntoFloat(const Targets& targets, const D3D11_RECT& within);
+        void CopyBack(const Targets& targets, const D3D11_RECT& within);
         // Before each draw. Without a worker, makes what the draws wait for here, a few objects at a time within the budget.
         // True when a system left out of a draw is whole now, or the shaders a draw waited for are ready.
         bool MakeWaiting(std::chrono::steady_clock::duration budget);
@@ -167,8 +170,6 @@ namespace MatchLedger::EffectsGpu {
         D3D11_RECT Reach(const Effects::Frame& frame, const View& view, const Targets& targets) const;
         // Full-screen passes, each kept to `within`.
         bool ResolveFrameDepth(const Targets& targets, const D3D11_RECT& within);
-        bool CopyIntoFloat(const Targets& targets, const D3D11_RECT& within);
-        void CopyBack(const Targets& targets, const D3D11_RECT& within);
         void CopyPicture(ID3D11ShaderResourceView* from, ID3D11RenderTargetView* to, const D3D11_RECT& within);
         // Puts the triangles of the decals seen that aren't in decalVertices_ yet behind those of the pictures before.
         bool UploadDecals();

@@ -413,10 +413,7 @@ namespace MatchLedger::FightView::Detail {
     void Renderer::GatherOutlined() {
         outlined_.clear();
         glowRects_.clear();
-        const auto around = [this](const float root[3][4], float radius) {
-            const float scale = std::sqrt(root[0][0] * root[0][0] + root[1][0] * root[1][0] + root[2][0] * root[2][0]);
-            AddGlowRect(GlowRect({root[0][3], root[1][3], root[2][3]}, radius * scale));
-        };
+        const auto around = [this](const float root[3][4], float radius) { AddGlowRect(GlowRect(root, radius)); };
 
         // The game outlines nothing in a see-through material.
         const auto seeThrough = [this](const PosedActor& posed) {
@@ -431,8 +428,7 @@ namespace MatchLedger::FightView::Detail {
             if (!posed.outline || seeThrough(posed)) continue;
             outlined_.push_back({*posed.outline, own, &posed, nullptr});
             if (*posed.outline == Outline{}) continue;
-            // Bodies stand on their origin, so twice their radius at rest from it covers them, posed or not.
-            around(modelInstances_[own].root, 2 * (std::max)(posed.gpu->radius, posed.weaponGpu ? posed.weaponGpu->radius : 0));
+            around(modelInstances_[own].root, ReachOf(posed));
             if (posed.mountGpu) around(weaponInstances_[posed.mountInstance].root, 2 * posed.mountGpu->radius);
         }
         for (const PlacedPiece& piece : solidPieces_) {
@@ -551,7 +547,14 @@ namespace MatchLedger::FightView::Detail {
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
     }
 
-    D3D11_RECT Renderer::GlowRect(Float3 center, float radius) const {
+    float Renderer::ReachOf(const PosedActor& posed) {
+        // Bodies stand on their origin, so twice their radius at rest from it covers them, posed or not.
+        return 2 * (std::max)(posed.gpu->radius, posed.weaponGpu ? posed.weaponGpu->radius : 0);
+    }
+
+    D3D11_RECT Renderer::GlowRect(const float root[3][4], float radius) const {
+        const Float3 center{root[0][3], root[1][3], root[2][3]};
+        radius *= std::sqrt(root[0][0] * root[0][0] + root[1][0] * root[1][0] + root[2][0] * root[2][0]);
         // OutlineSpread reaches two texels past a shape and the filter as it is laid over the picture one more.
         const auto pixels = static_cast<LONG>(std::ceil(3 * glowTexel_));
         float low[2] = {1, 1}, high[2] = {-1, -1};
@@ -769,6 +772,57 @@ namespace MatchLedger::FightView::Detail {
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
         ID3D11Buffer* const noBlock = nullptr;
         context_->PSSetConstantBuffers(5, 1, &noBlock);
+    }
+
+    void Renderer::DrawSheens(std::span<const Actor> actors) {
+        const auto firstWeapon = static_cast<UINT>(modelInstances_.size());
+        UINT instance = 0;
+        for (std::size_t i = 0; i < posed_.size(); ++i) {
+            const PosedActor& posed = posed_[i];
+            if (!posed.gpu) continue;
+            const UINT own = instance++;
+            const Sheen& sheen = actors[i].sheen;
+            if ((!sheen.body && !sheen.weapon) || posed.riderHidden || posed.stealth.look != StealthLook::None) continue;
+            const D3D11_RECT within = GlowRect(modelInstances_[own].root, ReachOf(posed));
+            if (within.left >= within.right || within.top >= within.bottom) continue;
+            const EffectsGpu::Targets targets = EffectsTargets(width_, height_);
+            const bool pastWhite = EffectsRenderer().CopyIntoFloat(targets, within);
+            context_->OMSetRenderTargets(1, pastWhite ? &targets.floatCopy : &targets.linear, targets.depth);
+            context_->OMSetDepthStencilState(depthInFront_.Get(), 0);
+            DrawSheen(sheen.body, sheen.strength, posed.gpu, own);
+            DrawSheen(sheen.weapon, sheen.strength, posed.weaponGpu, firstWeapon + posed.weaponInstance);
+            if (pastWhite) EffectsRenderer().CopyBack(targets, within);
+            RestoreLitInputs();
+            context_->RSSetState(raster_.Get());
+            context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+            context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
+        }
+    }
+
+    void Renderer::DrawSheen(const std::shared_ptr<const ChampionLook::Look>& look, float strength, const GpuBody* gpu, UINT instance) {
+        const GameSection* laid = look && gpu ? OverlaySection(look) : nullptr;
+        if (!laid) return;
+        context_->OMSetBlendState(GameBlend(laid->material->blend), nullptr, 0xffffffff);
+        context_->RSSetState(laid->material->twoSided ? raster_.Get() : handsRaster_.Get());
+        const ChampionLook::Setting share[] = {{"fade", {strength, strength, strength, strength}}};
+        BindModel(*gpu, instances_.Get());
+        for (std::size_t at = 0; at < gpu->body->sections.size(); ++at) {
+            const auto& section = gpu->body->sections[at];
+            if (section.onDemand) continue;
+            // It takes the relief and the holes of what it lies on.
+            GameSection worn = *laid;
+            if (at < gpu->game.size() && gpu->game[at])
+                for (const auto& own : gpu->game[at]->material->textures)
+                    for (const auto& slot : laid->material->textures) {
+                        if (slot.parameter != own.parameter || (slot.parameter != "normal" && slot.parameter != "opacitymsk")) continue;
+                        worn.views[slot.slot] = gpu->game[at]->views[own.slot];
+                        worn.samplers[slot.sampler] = gpu->game[at]->samplers[own.sampler];
+                    }
+            BindGameSection(worn, 0, {}, share);
+            context_->DrawIndexedInstanced(section.indexCount, 1, section.firstIndex, 0, instance);
+            modelDraws_ += 1;
+            modelTriangles_ += section.indexCount / 3;
+        }
     }
 
     ID3D11BlendState* Renderer::GameBlend(ChampionLook::Blend blend) const {

@@ -632,7 +632,8 @@ Out main(In input) {
                     const TextureRef target = targetOf(table.textures[texture.expression]);
                     const int image = target ? TextureIndex(target) : -1;
                     if (image < 0) return "its image " + NameOf(target) + " could not be read";
-                    material.textures.push_back({static_cast<std::uint8_t>(texture.base), static_cast<std::uint8_t>(texture.extra), image});
+                    const Shaders::Expression& node = table.nodes[static_cast<std::size_t>(table.textures[texture.expression])];
+                    material.textures.push_back({static_cast<std::uint8_t>(texture.base), static_cast<std::uint8_t>(texture.extra), image, node.kind == Shaders::Expression::Kind::TextureParameter ? Lower(node.name) : std::string()});
                 }
                 for (const auto& cube : shader.cubes) {
                     const TextureRef target = targetOf(table.cubes[cube.expression]);

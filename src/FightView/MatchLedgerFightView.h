@@ -119,6 +119,13 @@ namespace MatchLedger::FightView {
         bool operator==(const Overlay&) const = default;
     };
 
+    // A see-through material the game lays over a player's own ones, as on everyone with a shield (TgPawn's OverlayMaterials).
+    struct Sheen {
+        std::shared_ptr<const ChampionLook::Look> body, weapon; // Null for none.
+        float strength = 1;                                     // 0 to 1.
+        bool operator==(const Sheen&) const = default;
+    };
+
     // A light an ability or a shot puts in the world. Each model takes the few that reach it most strongly.
     struct PointLight {
         Position where;
@@ -162,6 +169,7 @@ namespace MatchLedger::FightView {
         Glow glow;                // On the body, and on what they hold and ride.
         Stealth stealth;
         Overlay overlay; // Not with stealth, which takes its place.
+        Sheen sheen;     // Not with stealth either.
         // Lit as a pawn whose light environment makes no harmonics light (bSynthesizeSHLight off, as the payload's): the
         // engine gives what is left of the light all round as a sky light, which changes only from up to down.
         bool skyLight = false;

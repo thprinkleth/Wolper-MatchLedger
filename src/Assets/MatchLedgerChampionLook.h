@@ -31,7 +31,8 @@
 namespace MatchLedger::ChampionLook {
     struct TextureSlot {
         std::uint8_t slot = 0, sampler = 0;
-        int texture = -1; // In Look::textures, or Look::cubes for a cube.
+        int texture = -1;      // In Look::textures, or Look::cubes for a cube.
+        std::string parameter; // The material's name for it, lowercase. Empty for one it doesn't name.
     };
 
     // The engine's EBlendMode, in its order.

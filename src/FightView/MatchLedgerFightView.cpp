@@ -1262,6 +1262,7 @@ namespace MatchLedger::FightView {
             StageProbe::Mark(context_.Get(), "see-through");
             DrawSeeThrough();
             if (camera.darkness.density > 0) DrawDarkness(camera.darkness);
+            DrawSheens(actors);
             UnbindLitInputs();
             DrawEffects(camera, effects, width, height, EffectPass::World);
             StageProbe::Mark(context_.Get(), "outlines");

@@ -531,7 +531,7 @@ namespace MatchLedger::ChampionAssets {
             StatusKind KindOfStatus(int group) {
                 std::scoped_lock lock(mutex_);
                 const auto look = statusLooks_.find(group);
-                return look == statusLooks_.end() ? StatusKind{} : StatusKind{look->second.plain.behavior, look->second.plain.cutsHealing, look->second.plain.locks};
+                return look == statusLooks_.end() ? StatusKind{} : StatusKind{look->second.plain.behavior, look->second.plain.cutsHealing, look->second.plain.locks, look->second.plain.resistsControl};
             }
 
             void RequestOverlay(const std::string& material) {
@@ -1597,9 +1597,10 @@ namespace MatchLedger::ChampionAssets {
                 AbilityEffects found;
                 const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
                 if (!bot.is_object()) return found;
-                const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"c_ffxscalesize", "c_fnexttakehitdisplaydelay"});
+                const auto defaults = ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"c_ffxscalesize", "c_fnexttakehitdisplaydelay", "m_bshouldapplyccimmuneoverlay"});
                 if (const auto size = defaults.find("c_ffxscalesize"); size != defaults.end() && size->second.is_number() && size->second.get<float>() > 0) found.effectSize = size->second.get<float>();
                 found.takeHitDelay = NumberIn(defaults, "c_fnexttakehitdisplaydelay", found.takeHitDelay);
+                found.showsControlImmunity = FlagIn(defaults, "m_bshouldapplyccimmuneoverlay", true);
                 const Effects::Parameter size{"charactersize", found.effectSize};
                 found.healed.system = Effects::Intern("FX_Generic_Status.Particles.FX_Gen_Stat_Healing_Loop_3P", {&size, 1});
                 found.shielded.system = Effects::Intern("FX_Generic_Status.Particles.FX_Gen_Shield_A", {&size, 1});
@@ -1953,6 +1954,8 @@ namespace MatchLedger::ChampionAssets {
                 look.cutsHealing = !effects.empty() && IntOf(effects.front(), "PROP_ID") == HealingTaken;
                 // The properties TgDevice.CanDeviceFireNow asks the pawn about.
                 static constexpr std::array<std::pair<int, StatusLock>, 13> Locks{{{166, LocksAll}, {1653, LocksAll}, {1673, LocksAll}, {1051, LocksAll}, {1418, LocksAll}, {1555, LocksAll}, {2019, LocksAll}, {1841, LocksAll}, {2075, LocksAll}, {1023, LocksAbilities}, {303, LocksWeapon}, {338, LocksMovement}, {1523, LocksMovement}}};
+                // Those ATgPawn::IsCrowdControlImmune goes by.
+                static constexpr std::array ResistingControl{1417, 1796, 1894};
                 for (const auto& effect : effects) {
                     if (FloatOf(effect, "BASE_VALUE", 0) <= 0) continue;
                     const int property = IntOf(effect, "PROP_ID");
@@ -1960,6 +1963,7 @@ namespace MatchLedger::ChampionAssets {
                         if (property == locking) look.locks |= lock;
                     if (property == VisibleThroughWalls) look.seenThroughWalls = true;
                     if (property == Dazed) look.dazes = true;
+                    if (std::ranges::find(ResistingControl, property) != ResistingControl.end()) look.resistsControl = true;
                     if ((property == ForceThirdPerson && !usersOwn) || property == Stasis) look.forcesThirdPerson = true;
                 }
                 const int fx = IntOf(row, "TARGET_FX_ID");

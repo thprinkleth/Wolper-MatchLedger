@@ -3216,6 +3216,10 @@ namespace MatchLedger::Ui::Detail {
         // What each champion's abilities make and hang on them, so a first use already has its look, and what they
         // show through their own eyes and on the held weapon, read ahead of need.
         std::vector<Effects::Placed> abilityEffects, ownViewEffects;
+        for (const ChampionAssets::OverlayMaterials* sheen : {&ShieldSheen, &ControlImmunitySheen}) {
+            ChampionAssets::RequestOverlay(sheen->everyone);
+            ChampionAssets::RequestOverlay(sheen->enemy);
+        }
         for (const auto& [away, player] : players) {
             const auto look = LookOf(*player);
             ChampionAssets::RequestAbilityEffects(look);

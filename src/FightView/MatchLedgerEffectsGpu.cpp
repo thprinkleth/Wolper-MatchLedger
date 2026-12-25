@@ -1022,6 +1022,10 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
 
     bool Renderer::CopyIntoFloat(const Targets& targets, const D3D11_RECT& within) {
         if (!targets.picture || !targets.linear || !targets.floatCopy || !targets.floatCopyView) return false;
+        if (!Ready()) {
+            drawOwed_ = true;
+            return false;
+        }
         CopyPicture(targets.picture, targets.floatCopy, within);
         return true;
     }

@@ -989,6 +989,8 @@ namespace MatchLedger::ChampionAssets {
         Effects::Placed healed;
         // The bubble round them while they hold any shield, at their size (TgPawn.UpdateShieldFX).
         Effects::Placed shielded;
+        // Whether they shimmer while no crowd control takes hold of them (TgPawn.m_bShouldApplyCCImmuneOverlay).
+        bool showsControlImmunity = true;
         // On them as their mount arrives, besides what that has on itself (TgPawn.m_MountSummonFX3P).
         Effects::Placed mounted;
         // Where the champion's own assemblies put each origin an effect group names (FXORIGIN_Back, lowercase), on the
@@ -1033,6 +1035,7 @@ namespace MatchLedger::ChampionAssets {
         // does to them while in use, whose times are known better (DeviceView::thirdPersonByEffect).
         bool forcesThirdPerson = false;
         bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.
+        bool resistsControl = false;   // No crowd control takes hold of whoever it is on.
         std::uint8_t locks = 0;        // Which devices whoever it is on can't use (StatusLock).
         bool known = false;            // Read, whether or not it shows anything.
     };
@@ -1053,11 +1056,12 @@ namespace MatchLedger::ChampionAssets {
     bool SeenThroughWalls(int group);
     bool ForcesThirdPerson(int group);
 
-    // StatusLook::behavior, StatusLook::cutsHealing and StatusLook::locks alone.
+    // StatusLook's fields of the same names alone.
     struct StatusKind {
         int behavior = 0;
         bool cutsHealing = false;
         std::uint8_t locks = 0;
+        bool resistsControl = false;
     };
 
     StatusKind KindOfStatus(int group);

@@ -492,8 +492,10 @@ namespace MatchLedger::FightView::Detail {
         void GatherOutlined();
         bool EnsureOutlineGlow();
         void MarkOutlined();
-        // The part of the picture that the glow round a ball reaches.
-        D3D11_RECT GlowRect(Float3 center, float radius) const;
+        // How far an actor's body and weapon are from its origin at most, in the model's units.
+        static float ReachOf(const PosedActor& posed);
+        // The part of the picture that the glow round a ball of this radius in the model's units reaches.
+        D3D11_RECT GlowRect(const float root[3][4], float radius) const;
         void AddGlowRect(D3D11_RECT rect);
         void DrawSections(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light* gameLight, std::span<const ChampionLook::Setting> settings = {}, ID3D11RasterizerState* solidRaster = nullptr);
         // A body's see-through sections, and with onDemand its on-demand ones (ChampionModel::ShownOnDemand), in their game
@@ -509,6 +511,8 @@ namespace MatchLedger::FightView::Detail {
         void DrawModels(std::span<const Actor> actors, std::span<const PointLight> lights);
         void DrawOverlays(std::span<const Actor> actors, std::span<const PointLight> lights);
         void DrawOverlaid(const Overlay& overlay, const MapLight::Light& light, ID3D11Buffer* instances, std::span<const std::pair<const GpuBody*, UINT>> parts);
+        void DrawSheens(std::span<const Actor> actors);
+        void DrawSheen(const std::shared_ptr<const ChampionLook::Look>& look, float strength, const GpuBody* gpu, UINT instance);
         const GameSection* OverlaySection(const std::shared_ptr<const ChampionLook::Look>& look);
         // The picture so far into behind_.
         void CopyPicture();
