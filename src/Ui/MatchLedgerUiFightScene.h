@@ -167,6 +167,14 @@ namespace MatchLedger::Ui::Detail {
         Playback::PanelStreak streak;
         // The part of the map they are in, empty outside of all. ObjectiveMap keeps the maps it has read, and so the text.
         std::string_view area;
+        // The signs beside the panel of the marks others have put on them: which of TgPawn.HudSkillsMarkTypes each is, 0 for
+        // none, and for how long it has been there.
+        struct Mark {
+            std::uint8_t type = 0;
+            float age = 0;
+        };
+
+        std::array<Mark, 6> marks{};
         std::optional<LoadoutRecord> loadout;
         std::optional<int> credits;
         // Alternate fire, ultimate, Q and F.

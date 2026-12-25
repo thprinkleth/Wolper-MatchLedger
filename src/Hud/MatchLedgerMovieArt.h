@@ -39,6 +39,7 @@ namespace MatchLedger::MovieArt {
         Throws,
         FamiliarSpray,
         AcidJuice,
+        PlayerMarks,
         Count
     };
 
@@ -252,6 +253,17 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace SprayBarParts
+
+    // The first of UIHudSkills's signs beside the player's panel: a frame for each kind of mark, in the order of
+    // TgPawn.HudSkillsMarkTypes. Lillith's two, on opponents and on teammates, move and have parts of their own.
+    namespace PlayerMarksParts {
+        enum : int {
+            Sign,
+            LillithEnemy,
+            LillithAlly,
+            Count
+        };
+    } // namespace PlayerMarksParts
 
     using SwfShapes::Outline;
 

@@ -180,21 +180,10 @@ namespace MatchLedger::SwfBits {
         bool failed_ = false;
     };
 
-    // Splits an uncompressed "FWS" or "GFX" movie into tags. Compressed movies ("CWS"/"CFX") yield none.
-    inline std::vector<Tag> TagsOf(std::span<const std::uint8_t> movie) {
+    // The tags of a movie or of a sprite in it, which start at a byte of it.
+    inline std::vector<Tag> TagsFrom(std::span<const std::uint8_t> movie, std::size_t at) {
         std::vector<Tag> tags;
-        constexpr std::size_t HeaderSize = 8;
-        if (movie.size() < HeaderSize + 1) return tags;
-
-        const bool fws = movie[0] == 'F' && movie[1] == 'W' && movie[2] == 'S';
-        const bool gfx = movie[0] == 'G' && movie[1] == 'F' && movie[2] == 'X';
-        if (!fws && !gfx) return tags;
-
-        Bits header(movie, HeaderSize);
-        header.ReadRect();
-        if (header.Failed() || header.At() + 4 > movie.size()) return tags;
-
-        Bits cursor(movie, header.At() + 4);
+        Bits cursor(movie, at);
         while (cursor.Ok() && cursor.At() + 2 <= movie.size()) {
             const std::uint16_t head = cursor.U16();
             const unsigned code = static_cast<unsigned>(head >> 6);
@@ -207,6 +196,21 @@ namespace MatchLedger::SwfBits {
             cursor = Bits(movie, bodyStart + length);
         }
         return tags;
+    }
+
+    // Splits an uncompressed "FWS" or "GFX" movie into tags. Compressed movies ("CWS"/"CFX") yield none.
+    inline std::vector<Tag> TagsOf(std::span<const std::uint8_t> movie) {
+        constexpr std::size_t HeaderSize = 8;
+        if (movie.size() < HeaderSize + 1) return {};
+
+        const bool fws = movie[0] == 'F' && movie[1] == 'W' && movie[2] == 'S';
+        const bool gfx = movie[0] == 'G' && movie[1] == 'F' && movie[2] == 'X';
+        if (!fws && !gfx) return {};
+
+        Bits header(movie, HeaderSize);
+        header.ReadRect();
+        if (header.Failed() || header.At() + 4 > movie.size()) return {};
+        return TagsFrom(movie, header.At() + 4);
     }
 
     // Decoded SHAPERECORD in raw SWF integer units (twips for shapes, EM units for fonts).

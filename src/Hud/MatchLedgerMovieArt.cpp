@@ -60,6 +60,7 @@ namespace MatchLedger::MovieArt {
             bool opaque = false;
             std::string_view fill;
             bool partsOnly = false;
+            bool looks = false; // Has the blends and glows its movie gives its clips.
         };
 
         const std::array<Source, static_cast<std::size_t>(Art::Count)> Sources{{
@@ -203,6 +204,7 @@ namespace MatchLedger::MovieArt {
              true},
             {"hud.hudoverlays", "hud.", "UIHudMoji", {}, {}, 1, {}, {{"Bar1/#1"}, {"Bar1/Threshold"}, {"Bar1/Bar"}, {.path = "Bar1/Bar/#2", .everyFrame = true, .plays = true}}, false, {}, nullptr, false, {}, true},
             {"hud.hudoverlays", "hud.", "UIHudYagorath", {}, {}, 1, {}, {{"Bar1/#1"}, {"Bar1/Threshold"}, {"Bar1/Bar"}, {.path = "Bar1/Bar/#2", .everyFrame = true, .plays = true}, {"UltFire/#1", true}}, false, {}, nullptr, false, {}, true},
+            {"hud.hud", "hud.", "UIHudSkills", {}, {}, 1.5f, {}, {{"GenericMark_Player0", true}, {"GenericMark_Player0/VampireMark_Player_Enemy", true}, {"GenericMark_Player0/VampireMark_Player_Ally", true}}, true, "GenericMark_Player", nullptr, false, {}, true, true},
         }};
 
         bool Below(std::string_view path, std::string_view name) {
@@ -268,6 +270,13 @@ namespace MatchLedger::MovieArt {
             return {minX, minY, maxX, maxY};
         }
 
+        // What the clips a shape lies in say of it (SwfShapes::Look): whether one is added to what is under it, and the glows
+        // of the outermost that has some, which are of all that clip shows.
+        struct Blend {
+            bool added = false;
+            const std::vector<SwfShapes::Glow>* glows = nullptr;
+        };
+
         struct Item {
             int shape = 0;
             Matrix matrix;
@@ -278,6 +287,7 @@ namespace MatchLedger::MovieArt {
             int part = -1;
             int frame = 0;
             Clip clip;
+            Blend blend;
         };
 
         class Walk {
@@ -290,14 +300,14 @@ namespace MatchLedger::MovieArt {
                 part_ = part;
                 partFrame_ = frame;
                 partFrames_ = 0;
-                Sprite(root, {}, {}, {}, 0, 0, -1, std::nullopt, part < 0);
+                Sprite(root, {}, {}, {}, 0, 0, -1, std::nullopt, {}, part < 0);
                 return partFrames_;
             }
 
             std::vector<Item> items;
 
         private:
-            void Sprite(int sprite, const Matrix& matrix, const ColorTransform& color, const std::string& path, int depth, std::size_t frame, int index, const Clip& clip, bool inside) {
+            void Sprite(int sprite, const Matrix& matrix, const ColorTransform& color, const std::string& path, int depth, std::size_t frame, int index, const Clip& clip, const Blend& blend, bool inside) {
                 constexpr int DeepestNesting = 16;
                 if (depth > DeepestNesting) return;
 
@@ -311,11 +321,11 @@ namespace MatchLedger::MovieArt {
                         shared.insert(placed.value("character", -1));
                     }
                     for (std::size_t each = 1; each < frames.size(); ++each) {
-                        Placed(frames[each], matrix, color, path, depth, static_cast<int>(each), shared, clip, inside);
+                        Placed(sprite, frames[each], matrix, color, path, depth, static_cast<int>(each), shared, clip, blend, inside);
                     }
                     return;
                 }
-                Placed(frames[frame], matrix, color, path, depth, index, {}, clip, inside);
+                Placed(sprite, frames[frame], matrix, color, path, depth, index, {}, clip, blend, inside);
             }
 
             bool IsPart(const std::string& path) const {
@@ -326,7 +336,7 @@ namespace MatchLedger::MovieArt {
                 return *std::next(source_.parts.begin(), part_);
             }
 
-            void Placed(Json frame, const Matrix& matrix, const ColorTransform& color, const std::string& path, int depth, int index, const std::set<int>& skipped, const Clip& clip, bool inside) {
+            void Placed(int sprite, Json frame, const Matrix& matrix, const ColorTransform& color, const std::string& path, int depth, int index, const std::set<int>& skipped, const Clip& clip, const Blend& blend, bool inside) {
                 std::sort(frame.begin(), frame.end(), [](const Json& a, const Json& b) { return a.value("depth", 0) < b.value("depth", 0); });
 
                 struct Mask {
@@ -367,12 +377,18 @@ namespace MatchLedger::MovieArt {
                     if (reachesPart) placedOwn.mul[3] *= Wanted().alpha;
                     const ColorTransform placedColor = color * placedOwn;
 
+                    Blend placedBlend = blend;
+                    if (const auto* look = source_.looks ? shapes_.LookOf(sprite, placed.value("placedBy", -1)) : nullptr) {
+                        placedBlend.added |= look->added;
+                        if (!placedBlend.glows && !look->glows.empty()) placedBlend.glows = &look->glows;
+                    }
+
                     const auto found = characters_.find(character);
                     if (found == characters_.end()) continue;
                     const std::string& kind = found->second.kind;
 
                     if (drawn && (kind == "shape" || kind == "morph")) {
-                        items.push_back({character, placedMatrix, placedColor, own, index, RatioOf(placed), part_, static_cast<int>(partFrame_), placedClip});
+                        items.push_back({character, placedMatrix, placedColor, own, index, RatioOf(placed), part_, static_cast<int>(partFrame_), placedClip, placedBlend});
                     }
                     if (kind != "sprite") continue;
 
@@ -385,7 +401,7 @@ namespace MatchLedger::MovieArt {
                     } else if (part_ >= 0 && Wanted().plays && path == Wanted().path) {
                         nested = (partFrame_ - placed.value("since", std::size_t{0})) % (std::max)(Frames(character).size(), std::size_t{1});
                     }
-                    Sprite(character, placedMatrix, placedColor, own, depth + 1, nested, index, placedClip, drawn);
+                    Sprite(character, placedMatrix, placedColor, own, depth + 1, nested, index, placedClip, placedBlend, drawn);
                 }
             }
 
@@ -583,10 +599,18 @@ namespace MatchLedger::MovieArt {
                 const auto bounds = shapes.Bounds(item->shape, item->ratio);
                 if (!bounds) continue;
                 const auto [left, top, right, bottom] = Transformed(*bounds, item->matrix);
-                minX = (std::min)(minX, left);
-                maxX = (std::max)(maxX, right);
-                minY = (std::min)(minY, top);
-                maxY = (std::max)(maxY, bottom);
+                float across = 0;
+                float down = 0;
+                if (item->blend.glows) {
+                    for (const SwfShapes::Glow& glow : *item->blend.glows) {
+                        across += glow.blurX * 0.5f + std::abs(glow.right);
+                        down += glow.blurY * 0.5f + std::abs(glow.down);
+                    }
+                }
+                minX = (std::min)(minX, left - across);
+                maxX = (std::max)(maxX, right + across);
+                minY = (std::min)(minY, top - down);
+                maxY = (std::max)(maxY, bottom + down);
             }
             if (maxX <= minX || maxY <= minY) return std::nullopt;
 
@@ -612,11 +636,22 @@ namespace MatchLedger::MovieArt {
             layer.pixelWidth = static_cast<unsigned>(std::lround(layer.width * source.pixelsPerUnit));
             layer.pixelHeight = static_cast<unsigned>(std::lround(layer.height * source.pixelsPerUnit));
 
-            SwfShapes::Canvas canvas(layer.pixelWidth, layer.pixelHeight, layer.part >= 0 && std::next(source.parts.begin(), layer.part)->added);
+            const bool added = layer.part >= 0 && std::next(source.parts.begin(), layer.part)->added;
             const float k = source.pixelsPerUnit;
             const Matrix toLayer{k, 0, 0, k, -layer.left * k, -layer.top * k};
-            for (const Item* item : items) {
-                canvas.Draw(shapes, item->shape, toLayer * item->matrix, item->color, bitmaps, item->ratio);
+            SwfShapes::Canvas canvas(layer.pixelWidth, layer.pixelHeight);
+            for (auto item = items.begin(); item != items.end();) {
+                const auto* glows = (*item)->blend.glows;
+                SwfShapes::Canvas together(glows ? layer.pixelWidth : 0, glows ? layer.pixelHeight : 0);
+                SwfShapes::Canvas& onto = glows ? together : canvas;
+                for (; item != items.end() && (*item)->blend.glows == glows; ++item) {
+                    onto.Draw(shapes, (*item)->shape, toLayer * (*item)->matrix, (*item)->color, bitmaps, (*item)->ratio, added || (*item)->blend.added);
+                }
+                if (!glows) continue;
+                for (const SwfShapes::Glow& glow : *glows) {
+                    together.DrawGlow(glow, k);
+                }
+                canvas.DrawOver(together);
             }
             layer.rgba = canvas.Rgba();
             return layer;

@@ -5,11 +5,13 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 #include "Hud/MatchLedgerSwfBits.h"
 
 // CPU rasterizer and outline extractor for uncompressed SWF / Scaleform GFX shapes and morph shapes.
-// Supports solid, gradient, and bitmap fills plus solid strokes; masks, filters, and blend modes stay with the caller.
+// Supports solid, gradient, and bitmap fills plus solid strokes, the "add" blend, glows and drop shadows; masks and the
+// other filters and blend modes stay with the caller.
 namespace MatchLedger::SwfShapes {
 
     using Matrix = SwfBits::Matrix;
@@ -41,6 +43,22 @@ namespace MatchLedger::SwfShapes {
         std::vector<std::array<float, 2>> points;
     };
 
+    // A glow, or a drop shadow, which is one moved away: what is drawn, once more under itself in one colour and blurred.
+    struct Glow {
+        std::array<float, 4> color{};
+        float blurX = 0;
+        float blurY = 0;
+        float strength = 1;
+        float right = 0;
+        float down = 0;
+    };
+
+    // How a sprite places a character, beside its matrix and colours.
+    struct Look {
+        bool added = false; // The "add" blend.
+        std::vector<Glow> glows;
+    };
+
     class Movie {
     public:
         explicit Movie(std::span<const std::uint8_t> bytes);
@@ -57,6 +75,9 @@ namespace MatchLedger::SwfShapes {
         // Solid fills and strokes as vector outlines; gradient and bitmap fills are skipped.
         std::vector<Outline> Outlines(int shape, const Matrix& toPixels, const ColorTransform& color, float ratio = 0) const;
 
+        // Of what a sprite's tag of this number places, or null for one placed plainly.
+        const Look* LookOf(int sprite, int tag) const;
+
         struct Shape;
         struct Morph;
 
@@ -67,14 +88,22 @@ namespace MatchLedger::SwfShapes {
 
         std::map<int, Shape> shapes_;
         std::map<int, Morph> morphs_;
+        std::map<std::pair<int, int>, Look> looks_;
     };
 
     class Canvas {
     public:
-        // `added` sums what is drawn, as clips of the "add" blend do, and has the light's strength for its alpha.
-        Canvas(unsigned width, unsigned height, bool added = false);
+        Canvas(unsigned width, unsigned height);
 
-        void Draw(const Movie& movie, int shape, const Matrix& toPixels, const ColorTransform& color, const std::map<int, Bitmap>& bitmaps, float ratio = 0);
+        // `added` sums what is drawn with what is there, as clips of the "add" blend do, and has the light's strength for its
+        // alpha.
+        void Draw(const Movie& movie, int shape, const Matrix& toPixels, const ColorTransform& color, const std::map<int, Bitmap>& bitmaps, float ratio = 0, bool added = false);
+
+        // The glow of all that is drawn so far.
+        void DrawGlow(const Glow& glow, float pixelsPerUnit);
+
+        // Another canvas of the same size over this one.
+        void DrawOver(const Canvas& other);
 
         // Straight RGBA8, top to bottom.
         std::vector<std::uint8_t> Rgba() const;
@@ -82,7 +111,6 @@ namespace MatchLedger::SwfShapes {
     private:
         unsigned width_ = 0;
         unsigned height_ = 0;
-        bool added_ = false;
         std::vector<float> premultiplied_;
     };
 

@@ -2908,6 +2908,25 @@ namespace MatchLedger::Ui::Detail {
             return newest ? std::string_view(newest->name) : std::string_view();
         }
 
+        // Each mark keeps the place it took as it came, the first that was free (UIScene_UIHudSkillsBase).
+        std::array<FightHud::Mark, 6> MarksAt(std::span<const MarksRecord> records, float clock) {
+            std::array<FightHud::Mark, 6> places{};
+            const auto until = std::ranges::upper_bound(records, clock, {}, &MarksRecord::at);
+            auto from = until;
+            while (from != records.begin() && std::ranges::any_of(from[-1].markedBy, [](std::uint8_t marked) { return marked != 0; }))
+                --from;
+            for (; from != until; ++from) {
+                for (FightHud::Mark& place : places)
+                    if (place.type && !from->markedBy[place.type - 1]) place = {};
+                for (std::uint8_t type = 1; type <= std::size(from->markedBy); ++type) {
+                    if (!from->markedBy[type - 1] || std::ranges::find(places, type, &FightHud::Mark::type) != places.end()) continue;
+                    const auto free = std::ranges::find(places, 0, &FightHud::Mark::type);
+                    if (free != places.end()) *free = {type, clock - from->at};
+                }
+            }
+            return places;
+        }
+
         // The squares of the ability row and what stands beside it: the other stance's two, or VII's other fire modes.
         void TakeSquares(const PlayerStreams& streams, const FightPose::Doings& doings, const Player& watched, const ChampionAssets::Model* model, float clock, float acting, FightHud& hud) {
             constexpr std::size_t AltFire = 0, Q = 1; // As ChampionMoves::AbilityChains.
@@ -2992,6 +3011,7 @@ namespace MatchLedger::Ui::Detail {
                 }
             }
             hud.statusSigns = FadedStatusSigns(*streams, clock);
+            hud.marks = MarksAt(streams->marks.View(), clock);
             hud.healFeed = HealFeedOf(s, slot, clock);
             TakeHits(s, fight, picture, slot, hud);
             picture.hud = std::move(hud);
@@ -3095,6 +3115,7 @@ namespace MatchLedger::Ui::Detail {
         HudArt::RequestDeadPortraits(portraits);
         HudArt::RequestDeathCards(deathCards);
         HudArt::RequestMovieArt(MovieArt::Art::SkillStates);
+        HudArt::RequestMovieArt(MovieArt::Art::PlayerMarks);
         HudFonts::Request();
         ObjectiveMap::Request(s.map);
     }

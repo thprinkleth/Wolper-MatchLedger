@@ -97,7 +97,9 @@ namespace MatchLedger::SwfShapes {
         constexpr unsigned DefineShape = 2;
         constexpr unsigned DefineShape2 = 22;
         constexpr unsigned DefineShape3 = 32;
+        constexpr unsigned DefineSprite = 39;
         constexpr unsigned DefineMorphShape = 46;
+        constexpr unsigned PlaceObject3 = 70;
         constexpr unsigned DefineShape4 = 83;
         constexpr unsigned DefineMorphShape2 = 84;
 
@@ -767,6 +769,69 @@ namespace MatchLedger::SwfShapes {
             return outlines;
         }
 
+        // The blend and the filters of a PlaceObject3, up to the first filter that is neither a glow nor a drop shadow.
+        Look ReadLook(std::span<const std::uint8_t> body) {
+            enum : unsigned {
+                HasCharacter = 0x2,
+                HasMatrix = 0x4,
+                HasColor = 0x8,
+                HasRatio = 0x10,
+                HasName = 0x20,
+                HasClipDepth = 0x40,
+                HasFilters = 0x100,
+                HasBlend = 0x200,
+                HasClassName = 0x800
+            };
+
+            constexpr std::uint8_t AddBlend = 8;
+            Bits bits(body);
+            const unsigned has = bits.U16();
+            const auto skipName = [&bits] {
+                while (bits.U8() != 0) {
+                }
+            };
+            const auto fixed = [&bits] { return static_cast<float>(static_cast<std::int32_t>(bits.U32())) / 65536.0f; };
+
+            bits.U16(); // Depth.
+            if (has & HasClassName) skipName();
+            if (has & HasCharacter) bits.U16();
+            if (has & HasMatrix) bits.ReadMatrix();
+            if (has & HasColor) {
+                const unsigned terms = bits.Unsigned(1) + bits.Unsigned(1);
+                bits.Skip(bits.Unsigned(4) * 4 * terms);
+                bits.Align();
+            }
+            if (has & HasRatio) bits.U16();
+            if (has & HasName) skipName();
+            if (has & HasClipDepth) bits.U16();
+
+            Look look;
+            if (has & HasFilters) {
+                for (std::uint8_t left = bits.U8(); left > 0; --left) {
+                    constexpr std::uint8_t DropShadow = 0, PlainGlow = 2;
+                    const std::uint8_t kind = bits.U8();
+                    if (kind != DropShadow && kind != PlainGlow) return look;
+
+                    Glow glow;
+                    glow.color = bits.ReadColor(true);
+                    glow.blurX = fixed();
+                    glow.blurY = fixed();
+                    if (kind == DropShadow) {
+                        const float angle = fixed();
+                        const float distance = fixed();
+                        glow.right = std::cos(angle) * distance;
+                        glow.down = std::sin(angle) * distance;
+                    }
+                    glow.strength = static_cast<float>(bits.U16()) / 256.0f;
+                    bits.U8(); // Inner, knockout and passes.
+                    if (bits.Failed()) return look;
+                    look.glows.push_back(glow);
+                }
+            }
+            look.added = (has & HasBlend) && bits.U8() == AddBlend;
+            return look;
+        }
+
     } // namespace
 
     ColorTransform ColorTransform::operator*(const ColorTransform& inner) const {
@@ -784,6 +849,16 @@ namespace MatchLedger::SwfShapes {
                 if (auto shape = ReadShape(tag.body, tag.code)) shapes_.insert_or_assign(shape->first, std::move(shape->second));
             } else if (tag.code == DefineMorphShape || tag.code == DefineMorphShape2) {
                 if (auto morph = ReadMorph(tag.body, tag.code)) morphs_.insert_or_assign(morph->first, std::move(morph->second));
+            } else if (tag.code == DefineSprite) {
+                constexpr std::size_t HeaderSize = 4; // Its number and its frames'.
+                const int sprite = Bits(tag.body).U16();
+                int number = 0;
+                for (const SwfBits::Tag& placed : SwfBits::TagsFrom(tag.body, HeaderSize)) {
+                    if (placed.code == PlaceObject3) {
+                        if (Look look = ReadLook(placed.body); look.added || !look.glows.empty()) looks_.emplace(std::pair{sprite, number}, std::move(look));
+                    }
+                    ++number;
+                }
             }
         }
     }
@@ -798,6 +873,11 @@ namespace MatchLedger::SwfShapes {
         if (morph == morphs_.end()) return nullptr;
         scratch = Between(morph->second, std::clamp(ratio, 0.0f, 1.0f));
         return &scratch;
+    }
+
+    const Look* Movie::LookOf(int sprite, int tag) const {
+        const auto found = looks_.find({sprite, tag});
+        return found == looks_.end() ? nullptr : &found->second;
     }
 
     std::optional<Rect> Movie::Bounds(int shape, float ratio) const {
@@ -870,9 +950,9 @@ namespace MatchLedger::SwfShapes {
         return outlines;
     }
 
-    Canvas::Canvas(unsigned width, unsigned height, bool added) : width_(width), height_(height), added_(added), premultiplied_(static_cast<std::size_t>(width) * height * 4, 0.0f) {}
+    Canvas::Canvas(unsigned width, unsigned height) : width_(width), height_(height), premultiplied_(static_cast<std::size_t>(width) * height * 4, 0.0f) {}
 
-    void Canvas::Draw(const Movie& movie, int id, const Matrix& toPixels, const ColorTransform& color, const std::map<int, Bitmap>& bitmaps, float ratio) {
+    void Canvas::Draw(const Movie& movie, int id, const Matrix& toPixels, const ColorTransform& color, const std::map<int, Bitmap>& bitmaps, float ratio, bool added) {
         Movie::Shape scratch;
         const Movie::Shape* found = movie.Find(id, ratio, scratch);
         if (!found) return;
@@ -890,11 +970,12 @@ namespace MatchLedger::SwfShapes {
                     const int py = cover.top + y;
                     const Color source = colorAt(static_cast<float>(px) + 0.5f, static_cast<float>(py) + 0.5f);
                     float* out = premultiplied_.data() + (static_cast<std::size_t>(py) * width_ + static_cast<std::size_t>(px)) * 4;
-                    const float keep = added_ ? 1.0f : 1.0f - source[3] * share;
+                    const float before = out[3];
+                    const float keep = added ? 1.0f : 1.0f - source[3] * share;
                     for (std::size_t channel = 0; channel < 4; ++channel) {
                         out[channel] = source[channel] * share + out[channel] * keep;
                     }
-                    if (added_) out[3] = (std::max)({out[0], out[1], out[2]});
+                    if (added) out[3] = (std::max)({out[0], out[1], out[2], before});
                 }
             }
         };
@@ -971,6 +1052,58 @@ namespace MatchLedger::SwfShapes {
                 if (cover.share.empty()) continue;
                 const Color solid = premultiply(line.color);
                 paint(cover, [&solid](float, float) { return solid; });
+            }
+        }
+    }
+
+    void Canvas::DrawGlow(const Glow& glow, float pixelsPerUnit) {
+        const int width = static_cast<int>(width_);
+        const int height = static_cast<int>(height_);
+        const auto indexOf = [width](int x, int y) { return static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x); };
+        const auto inside = [width, height](int x, int y) { return x >= 0 && y >= 0 && x < width && y < height; };
+
+        std::vector<float> spread(static_cast<std::size_t>(width_) * height_);
+        for (std::size_t pixel = 0; pixel < spread.size(); ++pixel) {
+            spread[pixel] = premultiplied_[pixel * 4 + 3];
+        }
+        const auto blur = [&](int stepX, int stepY, float wide) {
+            const float half = (std::max)(wide * pixelsPerUnit * 0.5f, 0.5f);
+            const int reach = static_cast<int>(std::ceil(half - 0.5f));
+            const std::vector<float> from = spread;
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    float sum = 0;
+                    for (int step = -reach; step <= reach; ++step) {
+                        if (!inside(x + stepX * step, y + stepY * step)) continue;
+                        sum += from[indexOf(x + stepX * step, y + stepY * step)] * (std::min)(half + 0.5f - static_cast<float>(std::abs(step)), 1.0f);
+                    }
+                    spread[indexOf(x, y)] = sum / (2 * half);
+                }
+            }
+        };
+        blur(1, 0, glow.blurX);
+        blur(0, 1, glow.blurY);
+
+        const int right = static_cast<int>(std::lround(glow.right * pixelsPerUnit));
+        const int down = static_cast<int>(std::lround(glow.down * pixelsPerUnit));
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                if (!inside(x - right, y - down)) continue;
+                float* out = premultiplied_.data() + indexOf(x, y) * 4;
+                const float share = (std::min)(spread[indexOf(x - right, y - down)] * glow.strength, 1.0f) * glow.color[3] * (1.0f - out[3]);
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    out[channel] += glow.color[channel] * share;
+                }
+                out[3] += share;
+            }
+        }
+    }
+
+    void Canvas::DrawOver(const Canvas& other) {
+        for (std::size_t pixel = 0; pixel < premultiplied_.size(); pixel += 4) {
+            const float keep = 1.0f - other.premultiplied_[pixel + 3];
+            for (std::size_t channel = 0; channel < 4; ++channel) {
+                premultiplied_[pixel + channel] = other.premultiplied_[pixel + channel] + premultiplied_[pixel + channel] * keep;
             }
         }
     }
