@@ -67,6 +67,7 @@ namespace MatchLedger::Quality {
         bool shSecondaryLighting = true;
         bool dynamicLights = true;
         bool speedTreeWind = true;
+        bool bloom = true;
 
         bool operator==(const LiveGame&) const = default;
     };
@@ -113,6 +114,7 @@ namespace MatchLedger::Quality {
         // Whether maps get their levels of added detail. The engine's SpeedTreeWind says so: it is off in the game's two lowest
         // world details, and with settings of one's own the game goes by it alone.
         bool detailLevels = true;
+        bool bloom = true; // The light round what is bright, which the game's two lowest world details leave out as well.
 
         TextureSizing Textures(unsigned largest) const {
             return {largest, textureGroups};

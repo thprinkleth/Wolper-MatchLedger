@@ -65,7 +65,8 @@ namespace MatchLedger::MapLookGpu {
         // Drivers finish a shader on its first draw, which for all of them at once is a long frame.
         // Draws a few, out of sight, on the caller's own bindings: three, then more while the time lasts, as ones the
         // driver kept from an earlier run take it next to none. True once all have been drawn.
-        bool WarmSomeShaders(std::chrono::steady_clock::duration budget);
+        // Into a target of the format that Draw's will have.
+        bool WarmSomeShaders(std::chrono::steady_clock::duration budget, DXGI_FORMAT format);
         // Draws the map and its fog into cleared targets, as linear light that the caller finishes with Lookup once all
         // else is drawn. Binds whatever it needs, so the caller's own bindings have to be set again.
         // Materials that move with the time show these seconds on the replay's clock.
@@ -105,6 +106,10 @@ namespace MatchLedger::MapLookGpu {
 
         [[nodiscard]] ID3D11SamplerState* LookupFilter() const {
             return lookupFilter_.Get();
+        }
+
+        [[nodiscard]] const MapLook::Bloom& Bloom() const {
+            return tone_.bloom;
         }
 
     private:

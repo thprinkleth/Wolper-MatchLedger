@@ -132,12 +132,21 @@ namespace MatchLedger::MapLook {
     inline constexpr std::size_t GlobalRegisters = 10;
     using GlobalConstants = std::array<std::array<float, 4>, GlobalRegisters>;
 
-    // What the game does to a map's finished picture, from the map's world settings. It runs the
-    // settings through a 256 by 16 table in gamma space; bloom is left out on purpose.
+    // The light round what is bright, in linear light.
+    struct Bloom {
+        std::array<float, 3> light{0.4f, 0.4f, 0.4f}; // Times what the picture gives. Black: the map has none.
+        float threshold = 1;                          // Light up to here gives none.
+        float blendThreshold = 10;                    // The less, the darker the picture has to be for all of it to show.
+        float kernel = 16;                            // How wide it spreads, in the picture's pixels at 1280 across.
+    };
+
+    // What the game does to a map's finished picture, from the map's world settings. It runs all but the bloom
+    // through a 256 by 16 table in gamma space.
     struct Tone {
         std::array<float, 3> highlights{1, 1, 1}, midtones{1, 1, 1}, shadows{}, colorize{1, 1, 1};
         float desaturation = 0;
         int lookupTable = -1; // In Scene::textures. -1: only the settings above.
+        Bloom bloom;
     };
 
     // The map's exponential height fog. Colours are in linear light and lengths in game units.

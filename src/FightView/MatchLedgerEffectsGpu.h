@@ -42,6 +42,7 @@ namespace MatchLedger::EffectsGpu {
         UINT width = 0, height = 0;
         // Made with the picture's targets: the float copy, R16G16B16A16_FLOAT with the picture's samples, and the depth in one
         // sample for soft particles, R32_FLOAT. Without them the effects blend in the picture itself and treat the scene as far away.
+        // A picture that holds light past white itself is its own float copy: `linear` once more.
         ID3D11RenderTargetView* floatCopy = nullptr;
         ID3D11ShaderResourceView* floatCopyView = nullptr;
         ID3D11RenderTargetView* frameDepthTarget = nullptr;

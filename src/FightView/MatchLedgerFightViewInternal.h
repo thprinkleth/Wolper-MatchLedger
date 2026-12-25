@@ -178,6 +178,18 @@ namespace MatchLedger::FightView::Detail {
         float unused = 0;
     };
 
+    // The most taps a pass of the bloom's blur takes, each of two of its texels.
+    inline constexpr std::size_t MostBloomTaps = 16;
+
+    struct BloomConstants {
+        std::array<float, 3> light{};
+        float threshold = 0;
+        float acrossTexel = 0, downTexel = 0; // One over the size of the surfaces it is made in.
+        float blendThreshold = 0;
+        float taps = 0;                                        // Of a pass of the blur.
+        std::array<std::array<float, 4>, MostBloomTaps> tap{}; // Where, in texels from the middle, and its share.
+    };
+
     // A place LightAt has lit, by its coordinates' bits.
     struct LitPlace {
         std::array<std::uint32_t, 3> at{};
@@ -203,7 +215,7 @@ namespace MatchLedger::FightView::Detail {
 
     // baseloutline_color of fx_gen_mat_instances' MIC_Stealth_Friend and MIC_Stealth_Enemy.
     constexpr std::array<float, 3> FriendStealthOutline{1.2f, 0.9f, 8}, EnemyStealthOutline{3, 0.4f, 0.3f};
-    static_assert(sizeof(SceneConstants) == 144 && sizeof(ModelConstants) == 320 && sizeof(MaterialConstants) == 64 && sizeof(CasterConstants) == 176);
+    static_assert(sizeof(SceneConstants) == 144 && sizeof(ModelConstants) == 320 && sizeof(MaterialConstants) == 64 && sizeof(CasterConstants) == 176 && sizeof(BloomConstants) == 32 + 16 * MostBloomTaps);
     // A caster's tile around its middle: -1 to 1 across it either way, and 0 to 1 through the caster along the light.
 
     enum ShaderId {
@@ -247,6 +259,10 @@ namespace MatchLedger::FightView::Detail {
         ModelsPs,
         ModelsMsPs,
         DarknessMsPs,
+        BloomGatherPs,
+        BloomAcrossPs,
+        BloomDownPs,
+        ToneBloomPs,
         ShaderCount
     };
 
@@ -268,11 +284,23 @@ namespace MatchLedger::FightView::Detail {
         float radius = 0;
     };
 
+    // What the picture's light is drawn in: a range that goes past white where the bloom wants to know how bright it is,
+    // the game's own, whose rounding darkens what many see-through layers cover. A browser may not draw into that one.
+    inline DXGI_FORMAT LightFormat(bool pastWhite) {
+        if (!pastWhite) return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+#ifdef _WIN32
+        return DXGI_FORMAT_R11G11B10_FLOAT;
+#else
+        return DXGI_FORMAT_R16G16B16A16_FLOAT;
+#endif
+    }
+
     // Everything drawn at the picture's size, made in one go, so that a worker can make a new size while the last picture
     // stays up. Not whole when the GPU wouldn't take one of them.
     struct Targets {
         int width = 0, height = 0;
         UINT samples = 1;
+        bool pastWhite = false;
         bool whole = false;
         ComPtr<ID3D11Texture2D> shown, multisampled, behind;
         ComPtr<ID3D11ShaderResourceView> shownView, pictureView, depthReadView, stencilReadView, behindView, behindLinearView, floatCopyView, frameDepthView;
@@ -281,9 +309,10 @@ namespace MatchLedger::FightView::Detail {
     };
 
     struct MadeTargets {
-        MadeTargets(int wantedWidth, int wantedHeight, UINT wantedSamples) : width(wantedWidth), height(wantedHeight), samples(wantedSamples) {}
+        MadeTargets(int wantedWidth, int wantedHeight, UINT wantedSamples, bool wantedPastWhite) : width(wantedWidth), height(wantedHeight), samples(wantedSamples), pastWhite(wantedPastWhite) {}
         const int width, height;
         const UINT samples;
+        const bool pastWhite;
         Targets targets;
         std::atomic<bool> done{false};
     };
@@ -460,6 +489,10 @@ namespace MatchLedger::FightView::Detail {
         void Render(const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, const Hands* hands, int width, int height, ImU32 background, std::span<const Sight> sights = {}, std::span<const PointLight> lights = {}, std::span<const PointState> points = {},
                     std::span<const MoverState> movers = {});
         bool MakeSurface(Surface& surface, int width, int height, DXGI_FORMAT format);
+        // By the game's own setting, and only where the graphics card runs its shaders.
+        [[nodiscard]] bool WantsBloom() const;
+        // The light round what is bright in behind_ into bloom_[0]. False where there is none to add.
+        bool DrawBloom();
         // The picture drawn so far into the one that shows, finished as the game finishes its own.
         void Tone();
         // The picture given into focused_, which takes the given one's encoding.
@@ -621,6 +654,10 @@ namespace MatchLedger::FightView::Detail {
         // Overlays' game objects, each in a holder of one section, by their looks, kept alive beside them.
         std::map<const ChampionLook::Look*, std::pair<std::shared_ptr<const ChampionLook::Look>, GpuBody>> overlays_;
         ComPtr<ID3D11SamplerState> clampSampler_;
+        // The bloom at a quarter of the picture's width and height, and where a pass of its blur goes. Made at their first use.
+        std::array<Surface, 2> bloom_;
+        ComPtr<ID3D11PixelShader> bloomGatherPs_, bloomAcrossPs_, bloomDownPs_, toneBloomPs_;
+        ComPtr<ID3D11Buffer> bloomConstants_;
         // A single-sample copy of the picture, for what reads it and for the pass that finishes it.
         ComPtr<ID3D11Texture2D> behind_;
         ComPtr<ID3D11ShaderResourceView> behindView_, behindLinearView_;
@@ -695,7 +732,8 @@ namespace MatchLedger::FightView::Detail {
         D3D11_VIEWPORT viewport_{};
         ComPtr<ID3D11BlendState> blend_;
         // Everything draws its light into multisampled_ as the game does before its last pass, linear light through linearTarget_
-        // and colours already encoded through drawTarget_; Tone finishes it into shown_.
+        // and colours already encoded through drawTarget_; Tone finishes it into shown_. With the bloom it holds the light itself,
+        // past white too: one view is then both of these and the effects' float copy, and the shaders decode encoded colours.
         ComPtr<ID3D11Texture2D> shown_, multisampled_;
         ComPtr<ID3D11ShaderResourceView> shownView_, depthReadView_, pictureView_;
         ComPtr<ID3D11RenderTargetView> shownTarget_, drawTarget_, linearTarget_;
@@ -746,6 +784,7 @@ namespace MatchLedger::FightView::Detail {
         ImU32 lastBackground_ = 0;
         std::size_t mapVerticesDone_ = 0, mapIndicesDone_ = 0;
         UINT actorCapacity_ = 0, paletteCapacity_ = 0, instanceCapacity_ = 0, handRowsCapacity_ = 0, handInstanceCapacity_ = 0, ringVertexCount_ = 0, samples_ = 1, targetsSamples_ = 0, shadowAtlasSize_ = 0;
+        bool pastWhite_ = false; // As the targets were made.
         bool supportsMsaa2_ = false, supportsMsaa4_ = false, qualityInitialized_ = false;
         Quality::Settings appliedQuality_;
         std::size_t modelDraws_ = 0, modelTriangles_ = 0;

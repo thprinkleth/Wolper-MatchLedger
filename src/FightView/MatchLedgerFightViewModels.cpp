@@ -904,7 +904,7 @@ namespace MatchLedger::FightView::Detail {
     void Renderer::CopyPicture() {
         // Averaged as light, as the game averages its picture before finishing it.
         if (samples_ > 1)
-            context_->ResolveSubresource(behind_.Get(), 0, multisampled_.Get(), 0, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+            context_->ResolveSubresource(behind_.Get(), 0, multisampled_.Get(), 0, LightFormat(pastWhite_));
         else
             context_->CopyResource(behind_.Get(), multisampled_.Get());
     }

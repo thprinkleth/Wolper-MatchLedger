@@ -485,7 +485,7 @@ namespace MatchLedger::MapLookGpu {
         ready_ = true;
     }
 
-    bool Renderer::WarmSomeShaders(Clock::duration budget) {
+    bool Renderer::WarmSomeShaders(Clock::duration budget, DXGI_FORMAT format) {
         constexpr std::size_t ShadersAtATime = 3;
         constexpr UINT Side = 4;
         if (!warmTarget_) {
@@ -493,7 +493,7 @@ namespace MatchLedger::MapLookGpu {
             description.Width = description.Height = Side;
             description.MipLevels = 1;
             description.ArraySize = 1;
-            description.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            description.Format = format;
             description.SampleDesc.Count = 4;
             description.BindFlags = D3D11_BIND_RENDER_TARGET;
             ComPtr<ID3D11Texture2D> color, depth;

@@ -1021,6 +1021,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     }
 
     bool Renderer::CopyIntoFloat(const Targets& targets, const D3D11_RECT& within) {
+        if (targets.floatCopy && targets.floatCopy == targets.linear) return true;
         if (!targets.picture || !targets.linear || !targets.floatCopy || !targets.floatCopyView) return false;
         if (!Ready()) {
             drawOwed_ = true;
@@ -1031,7 +1032,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     }
 
     void Renderer::CopyBack(const Targets& targets, const D3D11_RECT& within) {
-        CopyPicture(targets.floatCopyView, targets.linear, within);
+        if (targets.floatCopy != targets.linear) CopyPicture(targets.floatCopyView, targets.linear, within);
     }
 
     void Renderer::CopyPicture(ID3D11ShaderResourceView* from, ID3D11RenderTargetView* to, const D3D11_RECT& within) {

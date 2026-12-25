@@ -102,6 +102,7 @@ namespace MatchLedger::Quality {
             const volatile LONG* shSecondaryLighting = nullptr;
             const volatile LONG* dynamicLights = nullptr;
             const volatile LONG* speedTreeWind = nullptr;
+            const volatile LONG* bloom = nullptr;
             const volatile BYTE* textureGroups = nullptr;
         };
 
@@ -182,6 +183,7 @@ namespace MatchLedger::Quality {
             out.mapLayerTextureSize = AtLevel(MapLayerTextureSizes, levels.mapTextures);
             out.mapLightMapSize = AtLevel(MapLightMapSizes, levels.mapLighting);
             out.mapCubeFaceSize = AtLevel(MapCubeFaceSizes, levels.mapLighting);
+            out.bloom = levels.mapLighting > 0;
             return out;
         }
 
@@ -199,6 +201,7 @@ namespace MatchLedger::Quality {
             out.shSecondaryLighting = live.shSecondaryLighting;
             out.dynamicLights = live.dynamicLights;
             out.detailLevels = live.speedTreeWind;
+            out.bloom = live.bloom;
             if (!live.textureGroups) return;
             out.textureGroups = live.textureGroups;
             out.characterTextureSize = out.handsTextureSize = out.mapLayerTextureSize = out.mapLightMapSize = out.mapCubeFaceSize = FullSize;
@@ -319,6 +322,7 @@ namespace MatchLedger::Quality {
                     {L"SHSecondaryLighting", reinterpret_cast<const volatile void**>(&systemSettingGlobals.shSecondaryLighting)},
                     {L"DynamicLights", reinterpret_cast<const volatile void**>(&systemSettingGlobals.dynamicLights)},
                     {L"SpeedTreeWind", reinterpret_cast<const volatile void**>(&systemSettingGlobals.speedTreeWind)},
+                    {L"Bloom", reinterpret_cast<const volatile void**>(&systemSettingGlobals.bloom)},
                     {L"OnlyStreamInTextures", reinterpret_cast<const volatile void**>(&onlyStreamInTextures)},
                 };
                 for (const int direction : {-1, 1}) {
@@ -518,6 +522,7 @@ namespace MatchLedger::Quality {
             if (ReadVolatileGlobal(systemSettingGlobals.shSecondaryLighting, &value)) live.shSecondaryLighting = value != 0;
             if (ReadVolatileGlobal(systemSettingGlobals.dynamicLights, &value)) live.dynamicLights = value != 0;
             if (ReadVolatileGlobal(systemSettingGlobals.speedTreeWind, &value)) live.speedTreeWind = value != 0;
+            if (ReadVolatileGlobal(systemSettingGlobals.bloom, &value)) live.bloom = value != 0;
             TextureGroups groups{};
             if (ReadTextureGroups(systemSettingGlobals.textureGroups, &groups)) live.textureGroups = groups;
 
@@ -662,6 +667,8 @@ namespace MatchLedger::Quality {
                 live.dynamicLights = IniFlag(value);
             } else if (key == "speedtreewind") {
                 live.speedTreeWind = IniFlag(value);
+            } else if (key == "bloom") {
+                live.bloom = IniFlag(value);
             }
         }
         // A group the file leaves out keeps the engine's default, which no texture of a match falls under.
@@ -701,6 +708,7 @@ namespace MatchLedger::Quality {
             live.shSecondaryLighting = fromIni->shSecondaryLighting;
             live.dynamicLights = fromIni->dynamicLights;
             live.speedTreeWind = fromIni->speedTreeWind;
+            live.bloom = fromIni->bloom;
             live.textureGroups = fromIni->textureGroups;
         } else if (fromIni) {
             live.textureGroups = fromIni->textureGroups;

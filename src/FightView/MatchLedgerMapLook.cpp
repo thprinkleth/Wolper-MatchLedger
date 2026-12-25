@@ -328,6 +328,10 @@ namespace MatchLedger::MapLook {
             // Values that can't be read leave the engine's: the picture is only a little off without them.
             void ReadWorldSettings() {
                 BeginStage();
+                const auto linear = [](const std::array<std::uint8_t, 4>& bgra, float brightness) {
+                    const auto channel = [&](std::size_t at) { return std::pow(bgra[at] / 255.0f, 2.2f) * brightness; };
+                    return std::array<float, 3>{channel(2), channel(1), channel(0)};
+                };
                 for (const ObjectRef& info : worldInfos_) {
                     const auto data = info.level->package.ExportData(info.index);
                     const auto tone = data ? Objects::ReadWorldTone(info.level->package, info.level->package.exports[info.index], *data) : std::nullopt;
@@ -337,6 +341,7 @@ namespace MatchLedger::MapLook {
                     scene_->tone.shadows = tone->shadows;
                     scene_->tone.colorize = tone->colorize;
                     scene_->tone.desaturation = tone->desaturation;
+                    scene_->tone.bloom = {linear(tone->bloomTint, tone->bloom ? tone->bloomScale : 0), tone->bloomThreshold, tone->bloomBlendThreshold, tone->bloomKernel};
                     if (tone->lookupTable != 0) lookupTable_ = TextureAt(*info.level, tone->lookupTable);
                     break;
                 }
@@ -357,10 +362,6 @@ namespace MatchLedger::MapLook {
                     // The colour is half way between the two at the terminator angle from the light.
                     const float halfWay = std::clamp(0.5f - 0.5f * std::cos(fog->terminatorAngle * RadiansPerDegree), Lowest, 1 - Lowest);
                     out.lightExponent = std::log(0.5f) / std::log(halfWay);
-                    const auto linear = [](const std::array<std::uint8_t, 4>& bgra, float brightness) {
-                        const auto channel = [&](int at) { return std::pow(bgra[static_cast<std::size_t>(at)] / 255.0f, 2.2f) * brightness; };
-                        return std::array<float, 3>{channel(2), channel(1), channel(0)};
-                    };
                     out.oppositeColor = linear(fog->oppositeColor, fog->oppositeBrightness);
                     out.lightColor = linear(fog->lightColor, fog->lightBrightness);
                     out.lightDirection = fog->lightDirection;

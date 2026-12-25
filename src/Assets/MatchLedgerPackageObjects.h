@@ -128,7 +128,10 @@ namespace MatchLedger::PackageObjects {
         std::array<float, 3> highlights{1, 1, 1}, midtones{1, 1, 1}, shadows{}, colorize{1, 1, 1};
         float desaturation = 0;
         std::int32_t lookupTable = 0; // Package index. Zero when the map names none.
-        bool hasSettings = false;     // Other levels of a map keep a world info without them.
+        bool bloom = true;
+        float bloomScale = 0.4f, bloomThreshold = 1, bloomBlendThreshold = 10, bloomKernel = 16;
+        std::array<std::uint8_t, 4> bloomTint{255, 255, 255, 0}; // Blue, green, red, alpha.
+        bool hasSettings = false;                                // Other levels of a map keep a world info without them.
     };
 
     std::optional<WorldTone> ReadWorldTone(const GamePackage::Package& package, const GamePackage::Export& entry, const Bytes& data);

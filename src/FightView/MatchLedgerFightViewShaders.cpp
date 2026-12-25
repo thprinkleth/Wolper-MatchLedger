@@ -8,7 +8,7 @@ namespace MatchLedger::FightView::Detail {
 cbuffer Scene : register(b0) {
     row_major float4x4 worldToClip;
     float4 eyeAndLook;  // The eye, and whether the picture finishes through the map's table.
-    float4 rayForward;  // A pixel's ray from the eye is forward + right * x + up * y, for x and y from -1 to 1 across the view.
+    float4 rayForward;  // A pixel's ray from the eye is forward + right * x + up * y, for x and y from -1 to 1 across the view. w: whether the picture holds light itself, past white too.
     float4 rayRight;
     float4 rayUp;
     float4 depthToView; // Distance along forward is x / (y + depth). Then one over the view's width and height.
@@ -62,16 +62,21 @@ MapOutput MapVS(MapInput input) {
     output.uv = input.uv;
     return output;
 }
+// An encoded colour as the picture takes it: as it is, or decoded where the picture holds light itself.
+float4 Painted(float4 color) {
+    if (rayForward.w < 0.5) return color;
+    return float4(color.rgb < 0.04045 ? color.rgb / 12.92 : pow((color.rgb + 0.055) / 1.055, 2.4), color.a);
+}
 float4 MapPS(MapOutput input) : SV_Target {
-    return float4(image.Sample(linearWrap, input.uv).rgb * Shade(input.normal), 1);
+    return Painted(float4(image.Sample(linearWrap, input.uv).rgb * Shade(input.normal), 1));
 }
 float4 CutoutPS(MapOutput input) : SV_Target {
     const float4 color = image.Sample(linearWrap, input.uv);
     clip(color.a - 0.5);
-    return float4(color.rgb * Shade(input.normal), 1);
+    return Painted(float4(color.rgb * Shade(input.normal), 1));
 }
 float4 GreyPS(MapOutput input) : SV_Target {
-    return float4(float3(0.42, 0.42, 0.42) * Shade(input.normal), 1);
+    return Painted(float4(float3(0.42, 0.42, 0.42) * Shade(input.normal), 1));
 }
 struct ActorInput { float3 position : POSITION; float3 normal : NORMAL; float4 color : COLOR; };
 struct ActorOutput { float4 position : SV_Position; float3 normal : NORMAL; float4 color : COLOR; };
@@ -83,7 +88,7 @@ ActorOutput ActorVS(ActorInput input) {
     return output;
 }
 float4 ActorPS(ActorOutput input) : SV_Target {
-    return float4(input.color.rgb * (0.6 + 0.5 * saturate(dot(normalize(input.normal), sun))), 1);
+    return Painted(float4(input.color.rgb * (0.6 + 0.5 * saturate(dot(normalize(input.normal), sun))), 1));
 }
 struct SkinInput {
     float3 position : POSITION;
@@ -315,14 +320,14 @@ PropOutput PropVS(PropInput input) {
 // Not the character material: its image under the same light, as the engine's plain materials take it.
 float4 PropImagePS(PropOutput input) : SV_Target {
     const float3 normal = normalize(input.normal);
-    return float4(Encoded(image.Sample(linearWrap, input.uv).rgb * (Surrounding(normal) + lightColor.rgb * saturate(dot(normal, toLight.xyz)))), 1);
+    return Painted(float4(Encoded(image.Sample(linearWrap, input.uv).rgb * (Surrounding(normal) + lightColor.rgb * saturate(dot(normal, toLight.xyz)))), 1));
 }
 float4 PropFlatPS(PropOutput input) : SV_Target {
-    return float4(input.color.rgb * Shade(input.normal), 1);
+    return Painted(float4(input.color.rgb * Shade(input.normal), 1));
 }
 // Barriers and shields: one flat see-through colour, its strength in the alpha.
 float4 PieceTintPS(PropOutput input) : SV_Target {
-    return input.color;
+    return Painted(input.color);
 }
 // A few pixels across at any distance, facing the eye: as near a single line of sight as samples can be counted over.
 float4 SightVS(float3 where : WHERE, uint vertex : SV_VertexID) : SV_Position {
@@ -337,15 +342,17 @@ float4 ScreenVS(uint vertex : SV_VertexID) : SV_Position {
     return float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1);
 }
 Texture2D<float4> scene : register(t0);
-// The end of the game's main post process pass over the whole picture, without its bloom: gamma, then the map's colour table.
-float4 TonePS(float4 position : SV_Position) : SV_Target {
-    const float3 light = scene.Load(int3(position.xy, 0)).rgb;
-    if (eyeAndLook.w < 0.5) return float4(Encoded(light), 1);
-    const float3 gamma = pow(light, 0.45454547);
+// The end of the game's main post process pass over the whole picture: gamma, then the map's colour table.
+float4 Finished(float3 light) {
+    const float3 gamma = pow(saturate(light), 0.45454547);
     const float slice = floor(gamma.b * 14.9999);
     const float2 at = float2(slice * 0.0625 + gamma.r * 0.05859375 + 0.001953125, gamma.g * 0.9375 + 0.03125);
     const float3 below = lookup.SampleLevel(lookupFilter, at, 0).rgb, above = lookup.SampleLevel(lookupFilter, at + float2(0.0625, 0), 0).rgb;
     return float4(lerp(below, above, gamma.b * 15 - slice), 1);
+}
+float4 TonePS(float4 position : SV_Position) : SV_Target {
+    const float3 light = scene.Load(int3(position.xy, 0)).rgb;
+    return eyeAndLook.w < 0.5 ? float4(Encoded(light), 1) : Finished(light);
 }
 Texture2D<float4> finishedPicture : register(t0);
 // The picture's grey by UE3's luminance weights, which the blend factor mixes in by the desaturation.
@@ -353,7 +360,7 @@ float4 DesaturatePS(float4 position : SV_Position) : SV_Target {
     return float4((float3)dot(finishedPicture.Load(int3(position.xy, 0)).rgb, float3(0.3, 0.59, 0.11)), 1);
 }
 float4 CopyPS(float4 position : SV_Position) : SV_Target {
-    return finishedPicture.Load(int3(position.xy, 0));
+    return Painted(finishedPicture.Load(int3(position.xy, 0)));
 }
 cbuffer Grade : register(b8) {
     float4 grade; // x: what linear light is multiplied by; y: contrast; z: saturation; w: warmth.
@@ -389,7 +396,7 @@ cbuffer Focus : register(b7) {
     // x: the sharp distance in map metres; y: metres either side of it that stay sharp; z: pixels of blur per share of the
     // distance past that; w: the most. Pixels of the whole picture.
     float4 focus;
-    float4 focusHalf; // xy: one over the half-size layers' width and height; z: the rings FocusBokehPS gathers over.
+    float4 focusHalf; // xy: one over the half-size layers' width and height; z: the rings FocusBokehPS gathers over; w: whether the picture given is light, not yet encoded.
 };
 Texture2D<float> focusDepth : register(t1);
 Texture2DMS<float> focusDepthMs : register(t2);
@@ -410,6 +417,10 @@ float FocusBlur(float depth) {
 float FocusDepthAt(int2 at, bool multisampled) {
     return multisampled ? focusDepthMs.Load(at, 0) : focusDepth.Load(int3(at, 0));
 }
+float3 FocusSeenAt(int2 at) {
+    const float3 color = finishedPicture.Load(int3(at, 0)).rgb;
+    return focusHalf.w < 0.5 ? color : Encoded(color);
+}
 // Each pixel of the half-size layer: the four it covers in linear light, highlights brighter as a lens's bright spots
 // are, leaning towards the blurrier ones; and the blur of the one that blurs most, a near one before a far one.
 float4 FocusHalved(float4 position, bool multisampled) {
@@ -419,7 +430,7 @@ float4 FocusHalved(float4 position, bool multisampled) {
     [unroll] for (int i = 0; i < 4; ++i) {
         const int2 tap = min(at + int2(i & 1, i >> 1), last);
         const float blur = FocusBlur(FocusDepthAt(tap, multisampled));
-        const float3 seen = finishedPicture.Load(int3(tap, 0)).rgb;
+        const float3 seen = FocusSeenAt(tap);
         const float bright = smoothstep(0.8, 1, max(seen.r, max(seen.g, seen.b)));
         const float counts = abs(blur) + 0.5;
         sum += pow(seen, 2.2) * (1 + FocusHighlight * bright) * counts;
@@ -473,7 +484,7 @@ FocusLayers FocusBokehPS(float4 position : SV_Position) {
 // tent that smooths out the rings' taps.
 float4 FocusCombined(float4 position, bool multisampled) {
     const int2 at = int2(position.xy);
-    const float3 sharp = pow(finishedPicture.Load(int3(at, 0)).rgb, 2.2);
+    const float3 sharp = pow(FocusSeenAt(at), 2.2);
     const float blur = FocusBlur(FocusDepthAt(at, multisampled));
     const float2 uv = position.xy * depthToView.zw, nudge = depthToView.zw * 0.75;
     const float2 offsets[4] = {-nudge, float2(nudge.x, -nudge.y), float2(-nudge.x, nudge.y), nudge};
@@ -545,6 +556,45 @@ float4 OutlineGlowMsPS(float4 position : SV_Position) : SV_Target {
 float4 OutlinePS(float4 position : SV_Position) : SV_Target {
     return outlineGlow.SampleLevel(clampLinear, position.xy * glowScale.yz, 0);
 }
+cbuffer Bloom : register(b6) {
+    float4 bloomLight;    // Times what the picture gives. w: light up to here gives none.
+    float4 bloomFrame;    // xy: one over the size of the surfaces it is made in; z: how dark the picture has to be for all of it to show; w: the taps of a pass of its blur.
+    float4 bloomTaps[16]; // x: where, in texels from the middle; y: its share.
+};
+Texture2D<float4> bloomed : register(t1);
+// What sixteen of the picture's pixels give, from four taps of the picture at half its size as the game takes them, each
+// here of four halves. Its surfaces for this hold light up to four.
+float4 BloomGatherPS(float4 position : SV_Position) : SV_Target {
+    const float2 middle = (position.xy - 1) * 4;
+    float3 gathered = 0;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        const float2 side = float2(i & 1, i >> 1) * 2 - 1;
+        float3 light = 0;
+        [unroll] for (int j = 0; j < 4; ++j) {
+            const float2 far = float2(j & 1, j >> 1), share = lerp(0.34, 0.66, far);
+            light += clamp(scene.SampleLevel(clampLinear, (middle + side * (1 + 2 * far)) * depthToView.zw, 0).rgb, 0, 4) * share.x * share.y;
+        }
+        gathered += light * saturate((max(light.r, max(light.g, light.b)) - bloomLight.w) * 0.5);
+    }
+    return float4(min(gathered * 0.25 * bloomLight.rgb, 4), 0);
+}
+float4 BloomSpread(float2 texel, float2 along) {
+    float4 spread = 0;
+    [loop] for (int tap = 0; tap < int(bloomFrame.w); ++tap)
+        spread += scene.SampleLevel(clampLinear, (texel + along * bloomTaps[tap].x) * bloomFrame.xy, 0) * bloomTaps[tap].y;
+    return spread;
+}
+float4 BloomAcrossPS(float4 position : SV_Position) : SV_Target {
+    return BloomSpread(position.xy, float2(1, 0));
+}
+float4 BloomDownPS(float4 position : SV_Position) : SV_Target {
+    return BloomSpread(position.xy, float2(0, 1));
+}
+float4 ToneBloomPS(float4 position : SV_Position) : SV_Target {
+    const float3 light = scene.Load(int3(position.xy, 0)).rgb;
+    const float shown = saturate(bloomFrame.z * exp2(-3 * dot(light, float3(0.3, 0.59, 0.11))));
+    return Finished(light + bloomed.SampleLevel(clampLinear, (position.xy * 0.25 + 1) * bloomFrame.xy, 0).rgb * shown);
+}
 cbuffer Stealth : register(b5) {
     float4 stealthOutline; // The material instance's baseloutline_color, in linear light. w: seconds.
     float4 stealthVisible; // x: SCAL_Visible.
@@ -577,8 +627,9 @@ float4 OverlayPS(LitOutput input, bool front : SV_IsFrontFace) : SV_Target {
 )";
 
         CompiledShaders CompileShaders() {
-            static constexpr const char* Entries[ShaderCount] = {"MapVS",     "ActorVS",   "SkinVS",    "SkinMarkVS", "RingVS",       "SightVS", "PropVS",  "ShadowCastVS", "ShadowBoxVS", "ScreenVS",      "MapPS",           "CutoutPS",     "GreyPS",         "ActorPS",      "PropImagePS",    "PropFlatPS",       "PieceTintPS", "LitPS",      "LitCutoutPS", "ShadowPS",
-                                                                 "OutlinePS", "StealthPS", "OverlayPS", "TonePS",     "DesaturatePS", "CopyPS",  "GradePS", "DarknessPS",   "ShadowMsPS",  "OutlineGlowPS", "OutlineGlowMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS",    "ModelsMsPS", "DarknessMsPS"};
+            static constexpr const char* Entries[ShaderCount] = {"MapVS",           "ActorVS",      "SkinVS",         "SkinMarkVS",   "RingVS",         "SightVS",          "PropVS",    "ShadowCastVS", "ShadowBoxVS",  "ScreenVS",      "MapPS",         "CutoutPS",    "GreyPS",     "ActorPS",    "PropImagePS",
+                                                                 "PropFlatPS",      "PieceTintPS",  "LitPS",          "LitCutoutPS",  "ShadowPS",       "OutlinePS",        "StealthPS", "OverlayPS",    "TonePS",       "DesaturatePS",  "CopyPS",        "GradePS",     "DarknessPS", "ShadowMsPS", "OutlineGlowPS",
+                                                                 "OutlineGlowMsPS", "FocusHalvePS", "FocusHalveMsPS", "FocusBokehPS", "FocusCombinePS", "FocusCombineMsPS", "ModelsPS",  "ModelsMsPS",   "DarknessMsPS", "BloomGatherPS", "BloomAcrossPS", "BloomDownPS", "ToneBloomPS"};
             const std::string source = std::string(MapLight::SurroundingHlsl) + ShaderSource;
             CompiledShaders compiled;
             for (int id = 0; id < ShaderCount && SUCCEEDED(compiled.result); ++id)

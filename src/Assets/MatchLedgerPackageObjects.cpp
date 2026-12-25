@@ -636,6 +636,10 @@ namespace MatchLedger::PackageObjects {
             if (property.value.size() == sizeof(out)) std::memcpy(out.data(), property.value.data(), sizeof(out));
         };
 
+        const auto readFloat = [](const Property& property, float& out) {
+            if (property.value.size() == 4) std::memcpy(&out, property.value.data(), 4);
+        };
+
         const bool properties = ReadActorProperties(package, entry, data, [&](const Property& settings) {
             if (settings.name != "defaultpostprocesssettings") return;
             tone.hasSettings = true;
@@ -645,8 +649,14 @@ namespace MatchLedger::PackageObjects {
                 if (member.name == "scene_midtones") readVector(member, tone.midtones);
                 if (member.name == "scene_shadows") readVector(member, tone.shadows);
                 if (member.name == "scene_colorize") readVector(member, tone.colorize);
-                if (member.name == "scene_desaturation" && member.value.size() == 4) std::memcpy(&tone.desaturation, member.value.data(), 4);
+                if (member.name == "scene_desaturation") readFloat(member, tone.desaturation);
                 if (member.name == "colorgrading_lookuptable" && member.value.size() == 4) std::memcpy(&tone.lookupTable, member.value.data(), 4);
+                if (member.name == "benablebloom") tone.bloom = member.flag;
+                if (member.name == "bloom_scale") readFloat(member, tone.bloomScale);
+                if (member.name == "bloom_threshold") readFloat(member, tone.bloomThreshold);
+                if (member.name == "bloom_screenblendthreshold") readFloat(member, tone.bloomBlendThreshold);
+                if (member.name == "dof_blurbloomkernelsize") readFloat(member, tone.bloomKernel);
+                if (member.name == "bloom_tint" && member.value.size() == tone.bloomTint.size()) std::memcpy(tone.bloomTint.data(), member.value.data(), tone.bloomTint.size());
             });
         });
         if (!properties) return std::nullopt;
