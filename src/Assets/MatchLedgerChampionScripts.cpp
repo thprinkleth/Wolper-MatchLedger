@@ -950,6 +950,9 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (view.timerBar == DeviceView::TimerBar::PostHit && flag("m_bnoautofireposthitdelay")) view.timerBar = DeviceView::TimerBar::None;
         }
 
+        const auto inChain = [&chain](std::string_view name) { return std::find(chain.begin(), chain.end(), name) != chain.end(); };
+        // Makoa's sets it only as the shield comes up.
+        if (inChain("tgdevice_shellshield")) view.timerBar = DeviceView::TimerBar::PostHit;
         view.timerBarFills = flag("m_devicetimerbarcountsup");
         constexpr int SetupTime = 2, Cooldown = 4, PreHitDelay = 1016, PostHitDelay = 1017, PersistTime = 150, RefireTime = 53, CustomValue1 = 1049, Range = 5, ClipSize = 426, AmmoPerShot = 1853, AmmoPerSecond = 1854, PreReloadTime = 435, PostReloadTime = 425;
         // In feet. Terminus's axe is 18; the next shortest weapon reaches 41, and flames such as Fernando's (50) keep to their cone.
@@ -997,7 +1000,6 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (damage.find("tgdamagetype_paladinsexplosive") != std::string::npos || damage.ends_with("tgdamagetype_paladinsice")) view.explodes = true;
         }
 
-        const auto inChain = [&chain](std::string_view name) { return std::find(chain.begin(), chain.end(), name) != chain.end(); };
         view.eats = inChain("tgdevice_riderult") || inChain("tgdevice_yagorathult");
         view.thirdPersonUntilHit = inChain("tgdevice_dragonslam");
         view.thirdPersonOnceHit = inChain("tgdevice_vanguardult");
