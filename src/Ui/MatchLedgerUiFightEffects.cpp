@@ -479,13 +479,14 @@ namespace MatchLedger::Ui::Detail {
         const auto overlay = view.overlay;
         if (overlay != MovieArt::Art::Binoculars && overlay != MovieArt::Art::SevenUlt) return;
         HudArt::RequestMovieArt(*overlay);
+        const auto fired = FiredAt(ult, clock);
+        if (fired && (picture.watchedDead || picture.outsideEyes)) return;
         // Opponents a running live fight hides stay out, as they do from the picture.
         std::map<int, FightPose::Track> opponents;
         for (const auto& [id, track] : tracks)
             if (const Player* other = PlayerById(s, id); other && other->team != player.team && !HiddenWhileFightRuns(s, fight, *other)) opponents.emplace(id, track);
         const auto own = tracks.find(player.id);
         const FightPose::Track* ownTrack = own != tracks.end() ? &own->second : nullptr;
-        const auto fired = FiredAt(ult, clock);
         if (overlay == MovieArt::Art::Binoculars && fired) {
             picture.binoculars = BinocularsAt(s, player, ownTrack, opponents, eyes, *fired, clock);
             if (view.sightOut > 0) picture.binoculars->timeLeft = std::clamp(1 - (clock - *fired) / view.sightOut, 0.0f, 1.0f);

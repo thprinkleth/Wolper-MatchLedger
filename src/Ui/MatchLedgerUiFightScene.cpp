@@ -4272,10 +4272,10 @@ namespace MatchLedger::Ui::Detail {
                     picture.camera.fieldOfView = scope.Narrowed(picture.camera.fieldOfView);
                     picture.scope = scope.overlay;
                     picture.sniper = scope.sniper;
-                    TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
                 }
                 // They stay up on the death screen, until the camera goes to a teammate.
                 if (picture.spectating.empty()) {
+                    TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
                     picture.energy = EnergyAt(s, player, clock);
                     picture.gauge = GaugeAt(s, player, clock, mayLoad);
                 }
