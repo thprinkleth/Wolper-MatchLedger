@@ -223,54 +223,77 @@ namespace MatchLedger::Ui::Detail {
             return read.most;
         }
 
-        constexpr float EnergyPerBox = 40;
-        constexpr float MostEnergy = EnergyPerBox * EnergyView::Boxes;
+        constexpr float MostEnergy = EnergyView::PerBox * EnergyView::Boxes;
+
+        bool OfKoga(const MeterRecord* meter) {
+            return meter && static_cast<MeterKind>(meter->kind) == MeterKind::Koga;
+        }
+
+        // How the energy goes on from a reading up to the next.
+        struct EnergyGlide {
+            float from = 0;
+            float begins = 0;
+            float perSecond = 0;
+
+            float At(float at) const {
+                return std::clamp(from + perSecond * (std::max)(at - begins, 0.0f), 0.0f, MostEnergy);
+            }
+        };
 
         // It is read four times a second and kept when it changes. In between it goes on as before, up to a spend or a
         // refill, which come at once.
-        float EnergyBetween(std::span<const MeterRecord> meters, float at) {
+        EnergyGlide GlideAfter(std::span<const MeterRecord> meters, const MeterRecord* last) {
             constexpr float ReadSeconds = 0.25f;
             constexpr float FastestPerSecond = 30; // Of what comes and goes by the second.
-            const MeterRecord* last = LastAt(meters, at);
-            if (!last) return 0;
-            if (last == &meters.back()) return last->meter;
+            if (last == &meters.back()) return {last->meter, last->at};
 
             const auto perSecond = [&](const MeterRecord* to) -> std::optional<float> {
                 if (to == meters.data()) return std::nullopt;
                 const float rate = (to->meter - to[-1].meter) / std::clamp(to->at - to[-1].at, 0.01f, ReadSeconds);
                 return std::abs(rate) <= FastestPerSecond ? std::optional(rate) : std::nullopt;
             };
-            const float since = (std::max)(at - (std::max)(last->at, last[1].at - ReadSeconds), 0.0f);
-            const float rate = perSecond(last + 1).value_or(perSecond(last).value_or(0.0f));
-            return std::clamp(last->meter + rate * since, 0.0f, MostEnergy);
+            return {last->meter, (std::max)(last->at, last[1].at - ReadSeconds), perSecond(last + 1).value_or(perSecond(last).value_or(0.0f))};
         }
 
     } // namespace
 
+    std::optional<float> EnergyOf(const PlayerStreams& streams, float at) {
+        const auto meters = streams.meters.View();
+        const MeterRecord* last = LastAt(meters, at);
+        return OfKoga(last) ? std::optional(GlideAfter(meters, last).At(at)) : std::nullopt;
+    }
+
+    std::optional<float> EnergyReached(const PlayerStreams& streams, float amount, float from, float at) {
+        const auto meters = streams.meters.View();
+        float until = at;
+        for (const MeterRecord* last = LastAt(meters, at); OfKoga(last) && until > from; --last) {
+            const EnergyGlide glide = GlideAfter(meters, last);
+            if (glide.from < amount && glide.At(until) >= amount) {
+                const float reached = glide.begins + (amount - glide.from) / glide.perSecond;
+                return reached > from ? std::optional(reached) : std::nullopt;
+            }
+            if (last == meters.data()) break;
+            until = last->at;
+            if (glide.from >= amount && GlideAfter(meters, last - 1).At(until) < amount) return until > from ? std::optional(until) : std::nullopt;
+        }
+        return std::nullopt;
+    }
+
     std::optional<EnergyView> EnergyAt(const Snapshot& s, const Player& player, double clock) {
         const PlayerStreams* streams = s.StreamsOf(player.id);
         if (!streams) return std::nullopt;
-        const auto meters = streams->meters.View();
         const auto at = static_cast<float>(clock);
-        const MeterRecord* meter = LastAt(meters, at);
-        if (!meter || static_cast<MeterKind>(meter->kind) != MeterKind::Koga) return std::nullopt;
+        const auto energy = EnergyOf(*streams, at);
+        if (!energy) return std::nullopt;
         HudArt::RequestMovieArt(MovieArt::Art::Energy);
 
-        const float energy = EnergyBetween(meters, at);
         const auto* state = LastAt(streams->state.View(), at);
-        if (energy >= MostEnergy && state && (state->flags & StateInShop)) return std::nullopt;
+        if (*energy >= MostEnergy && state && (state->flags & StateInShop)) return std::nullopt;
 
-        EnergyView view{energy / EnergyPerBox};
-        float after = energy;
-        for (int frame = 1; frame <= EnergyView::PulseFrames; ++frame) {
-            const float before = EnergyBetween(meters, at - static_cast<float>(frame) / EnergyView::FramesPerSecond);
-            for (int box = 0; box < EnergyView::Boxes; ++box) {
-                const float full = EnergyPerBox * static_cast<float>(box + 1);
-                int& pulse = view.pulses[static_cast<std::size_t>(box)];
-                if (!pulse && before < full && after >= full) pulse = frame;
-            }
-            after = before;
-        }
+        constexpr float PulseSeconds = EnergyView::PulseFrames / EnergyView::FramesPerSecond;
+        EnergyView view{*energy / EnergyView::PerBox};
+        for (int box = 0; box < EnergyView::Boxes; ++box)
+            if (const auto full = EnergyReached(*streams, EnergyView::PerBox * static_cast<float>(box + 1), at - PulseSeconds, at)) view.pulses[static_cast<std::size_t>(box)] = 1 + static_cast<int>((at - *full) * EnergyView::FramesPerSecond);
         return view;
     }
 

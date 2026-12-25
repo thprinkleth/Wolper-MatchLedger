@@ -277,6 +277,7 @@ namespace MatchLedger::Ui::Detail {
     // Koga's energy, which UIHudKoga shows in three boxes.
     struct EnergyView {
         static constexpr int Boxes = 3;
+        static constexpr float PerBox = 40;
         static constexpr int PulseFrames = 9;
         static constexpr float FramesPerSecond = 24;
 
@@ -617,7 +618,11 @@ namespace MatchLedger::Ui::Detail {
     int ClipAt(const Snapshot& s, const Player& player, double clock);
     // Io's Moonlight, 0 to 1 of the most she holds; nothing for a champion without it.
     std::optional<float> MoonlightAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
-    // Koga's energy; nothing for another champion, nor while it is full in the item shop.
+    // Koga's energy; nothing for another champion.
+    std::optional<float> EnergyOf(const PlayerStreams& streams, float at);
+    // When it last rose to an amount after `from` and up to `at`.
+    std::optional<float> EnergyReached(const PlayerStreams& streams, float amount, float from, float at);
+    // His gauge; nothing for another champion, nor while it is full in the item shop.
     std::optional<EnergyView> EnergyAt(const Snapshot& s, const Player& player, double clock);
     // Which of its three VII's weapon is in.
     int FireModeAt(const PlayerStreams& streams, float clock);

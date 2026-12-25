@@ -18,6 +18,8 @@ namespace MatchLedger::Ui::Detail {
         constexpr std::array<std::uint8_t, 6> SecondEquips{18, 12, 2, 3, 4, 23}; // In the second of two stances.
         constexpr std::size_t Weapon = 0, AltFire = 1, Ult = 2, Mount = 5;
         constexpr float MountLockPast = 0.3f; // TgDevice_Mount's outro lockout.
+        // Shadow Step, Agility and Dragon Stance ask for a box (custom value 1 or 2 of their rows).
+        constexpr float EnergyNeeded = EnergyView::PerBox;
 
         // Of a FlashRecord or an AbilityRecord.
         bool Is(const auto& record, EventCode code) {
@@ -145,6 +147,7 @@ namespace MatchLedger::Ui::Detail {
                 std::array<Use, Equips.size()> uses{};
                 std::uint8_t locks = 0;
                 bool dead = false, mounted = false, charged = false, empty = false;
+                bool spent = false; // Koga, with less energy than his abilities need.
             };
 
             // The ultimate's own flash follows its charge alone (FightHud::ultAge).
@@ -202,6 +205,7 @@ namespace MatchLedger::Ui::Detail {
                 constexpr std::int32_t Active = 1 << 25;
                 for (const EffectRecord& effect : ListAt(streams_.effectIndex.View(), streams_.effects.View(), at - lead_))
                     if (effect.extra & Active) moment.locks |= ChampionAssets::KindOfStatus(effect.group).locks;
+                moment.spent = EnergyOf(streams_, at - lead_).value_or(EnergyNeeded) < EnergyNeeded;
                 if (stance_.second) return moment; // The rounds are the first weapon's.
                 const auto reload = LastReload(doings_, at);
                 moment.empty = (reload && at < reload->until) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].ammoPerShot) == 0);
@@ -225,6 +229,8 @@ namespace MatchLedger::Ui::Detail {
                 if ((moment.locks & ChampionAssets::LocksAbilities) && square != Weapon) return true;
                 if ((moment.locks & ChampionAssets::LocksMovement) && device.kind == DeviceView::Movement) return true;
                 if (square == Weapon && (moment.empty || (moment.locks & ChampionAssets::LocksWeapon))) return true;
+                // Skewer spends what is left, so it stays free (TgDevice_NinjaRMB2 has no IsDeviceFiringLockedForUI of its own).
+                if (moment.spent && square != Weapon && square != Ult && !(square == AltFire && stance_.second)) return true;
                 if (device.setsOffShots && LastShotAt(at) <= moment.uses[square].stopped) return true;
                 for (std::size_t other = 0; other < Mount; ++other)
                     if (other != square && LockedBy(other, square, moment.uses[other], at)) return true;
@@ -285,6 +291,7 @@ namespace MatchLedger::Ui::Detail {
                     add(state.at + lead_);
                 for (const ListIndexRecord& list : Window(streams_.effectIndex.View(), from - lead_, acting_ - lead_))
                     add(list.at + lead_);
+                if (const auto enough = EnergyReached(streams_, EnergyNeeded, from - lead_, acting_ - lead_)) add(*enough + lead_);
                 constexpr float LongestReload = 5;
                 for (const FlashRecord& event : Window(events_, from - LongestReload, acting_))
                     if (event.player == doings_.slot && Is(event, EventCode::Reload)) add(event.at + event.value);
