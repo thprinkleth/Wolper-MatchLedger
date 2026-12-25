@@ -3756,8 +3756,11 @@ namespace MatchLedger::Ui::Detail {
                     const float left = resists ? 1 : vitals && vitals->maxShield ? (std::min)(static_cast<float>(vitals->shield) / vitals->maxShield, 1.0f) : 0;
                     if (left > 0) {
                         // The game makes a body before it knows whose it is, so an opponent's keeps the colours of a friend.
+                        // Ruckus's alone gets its materials anew later (TgPawn_Ruckus.InstanceBodyMaterials).
                         const auto& sheen = resists ? ControlImmunitySheen : ShieldSheen;
-                        drawn->sheen = {ChampionAssets::ReadOverlay(sheen.everyone).look, ChampionAssets::ReadOverlay(sheen.For(relation)).look, left};
+                        const std::string& onWeapon = sheen.For(relation);
+                        const std::string& onBody = player.champion == "Ruckus" ? onWeapon : sheen.everyone;
+                        drawn->sheen = {ChampionAssets::ReadOverlay(onBody).look, ChampionAssets::ReadOverlay(onWeapon).look, left};
                     }
                 }
             }
