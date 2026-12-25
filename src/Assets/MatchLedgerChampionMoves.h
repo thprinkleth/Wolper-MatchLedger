@@ -527,6 +527,27 @@ namespace MatchLedger::ChampionMoves {
 
     using AimNames = std::vector<AimBoneName>;
 
+    // A joint one of the tree's controls keeps on a place of another, as ChampionModel::Reach: by as much as the clips under
+    // some nodes show, or by what they leave when inverted.
+    struct ReachNames {
+        std::string joint;
+        std::string target;
+        ChampionModel::Reach how;
+        bool inverted = false;
+        std::vector<std::string> nodes;
+    };
+
+    struct HandReach {
+        std::shared_ptr<const ChampionModel::Reach> how;
+        bool inverted = false;
+    };
+
+    // What of the tree stands over a clip.
+    struct ClipAim {
+        int aim = -1;              // Which of the aim profiles, -1 for none.
+        std::uint32_t reaches = 0; // The reaches whose nodes do, as bits.
+    };
+
     // A first-person run additive the tree swaps in while an ability fires (TgAnimNodeBlendByAbilitySimple, or a device-slot
     // node over the run): Maeve's Prowl sprints on "add_sprint_*", Viktor's Hustle on "add_hustle_*".
     struct AbilityRunNames {
@@ -885,7 +906,8 @@ namespace MatchLedger::ChampionMoves {
         // through, -1 for none: most reloads and breaks of an idle don't follow the aim, and Imani's flame cannon leans her
         // whole body by a profile of its own.
         std::vector<AimNames> aims;
-        std::map<std::string, int> clipAims;
+        std::vector<ReachNames> reaches; // Third person only.
+        std::map<std::string, ClipAim> clipAims;
         // Third person only: what of the body each slot's clips show on.
         std::vector<PartBlend> partBlends;
         std::vector<std::vector<BlendSides>> places;
@@ -1172,7 +1194,8 @@ namespace MatchLedger::ChampionMoves {
         // As TreeSlots::aims, and for each clip which of them it plays through. Clips the tree doesn't have go by the stance's.
         // Empty where the tree's aim nodes couldn't be read, and the stance's aim clips then stand in.
         std::vector<std::shared_ptr<const ChampionModel::AimProfile>> aims;
-        std::vector<int> clipAims;
+        std::vector<HandReach> reaches; // As TreeSlots::reaches, those without their joints with none.
+        std::vector<ClipAim> clipAims;
         // Where a clip for the upper body starts. -1 when the body has no spine, as Yagorath's.
         int upperBody = -1;
         // Where a slot's clip for the upper body shows, or one for an arm alone.

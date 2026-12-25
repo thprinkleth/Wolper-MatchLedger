@@ -1435,7 +1435,8 @@ namespace MatchLedger::FightPose {
             }
 
             // The aim offsets the clips on the upper body play through, each for as much as they show. Where the tree's aim nodes
-            // weren't read, the stance's aim clips as differences from its centre one.
+            // weren't read, the stance's aim clips as differences from its centre one. With them the hands the tree keeps on a
+            // weapon while some of its clips show.
             void AddAim(Pose& pose, const Clips& clips, const Moves& moves, const Stance& stance, float pitch) {
                 // Where the game's aim offsets are at their full (TgAnimNodeAimOffset.GetAim).
                 constexpr float FullPitch = 17920 * 360.0f / 65536;
@@ -1449,7 +1450,7 @@ namespace MatchLedger::FightPose {
                 float under = 1;
                 for (int layer = pose.count - 1; layer >= 0 && under > 0; --layer) {
                     const int clip = pose.layers[static_cast<std::size_t>(layer)].clip;
-                    const int aim = clip < 0 ? -1 : moves.clipAims[static_cast<std::size_t>(clip)];
+                    const auto [aim, reaches] = clip < 0 ? ChampionMoves::ClipAim{} : moves.clipAims[static_cast<std::size_t>(clip)];
                     float cover = CoverAt(pose, clips, layer, moves.chest);
                     // An aim node stands over all of its branch, also where its clip is on an arm alone, as Talus's shot on the run.
                     if (aim >= 0 && cover < 1)
@@ -1458,7 +1459,16 @@ namespace MatchLedger::FightPose {
 
                     const float shows = under * cover;
                     under -= shows;
-                    if (aim < 0 || shows <= 0) continue;
+                    if (shows <= 0) continue;
+                    for (std::size_t each = 0; each < moves.reaches.size(); ++each) {
+                        const auto& [reach, inverted] = moves.reaches[each];
+                        if (!reach || ((reaches >> each) & 1) == (inverted ? 1u : 0u)) continue;
+                        const auto place = std::ranges::find_if(pose.reaches, [&](const ChampionModel::PoseReach& taken) { return !taken.reach || taken.reach == reach; });
+                        if (place == pose.reaches.end()) continue;
+                        place->reach = reach;
+                        place->strength += shows;
+                    }
+                    if (aim < 0) continue;
                     const auto& profile = moves.aims[static_cast<std::size_t>(aim)];
                     const auto place = std::ranges::find_if(pose.aims, [&](const ChampionModel::PoseAim& each) { return !each.profile || each.profile == profile; });
                     if (place == pose.aims.end()) continue;

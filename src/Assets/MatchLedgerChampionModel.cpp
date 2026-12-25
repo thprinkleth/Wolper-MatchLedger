@@ -828,6 +828,75 @@ namespace MatchLedger::ChampionModel {
             local[by.joint].translation = _mm_add_ps(local[by.joint].translation, Turned(undo, moved));
         }
 
+        // A joint in the frame another one is in, from its own turn and place against that one.
+        Sample Under(const Sample& parent, const Sample& own) {
+            return {MultiplyRotations(parent.rotation, own.rotation), _mm_add_ps(parent.translation, Turned(parent.rotation, own.translation))};
+        }
+
+        Sample UnitSample(const Sample& local) {
+            return {Unit(local.rotation), local.translation};
+        }
+
+        Sample InModel(const Clips& clips, int joint, const Sample* local) {
+            Sample at = UnitSample(local[joint]);
+            for (int parent = clips.parents[joint]; parent >= 0; parent = clips.parents[parent])
+                at = Under(UnitSample(local[parent]), at);
+            return at;
+        }
+
+        // The turn that brings one direction to another, or as far there as `most` radians go.
+        __m128 TurnBetween(__m128 from, __m128 to, float most) {
+            alignas(16) float a[4], b[4];
+            _mm_store_ps(a, from);
+            _mm_store_ps(b, to);
+            const __m128 across = _mm_setr_ps(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 0);
+            const float sine = std::sqrt(Dot(across, across));
+            if (sine <= 0) return _mm_setr_ps(0, 0, 0, 1);
+            const float half = (std::min)(std::atan2(sine, Dot(from, to)), most) / 2;
+            return _mm_add_ps(_mm_mul_ps(across, _mm_set1_ps(std::sin(half) / sine)), _mm_setr_ps(0, 0, 0, std::cos(half)));
+        }
+
+        // As the engine's USkelControl_CCD_IK, each joint blended by the strength in the model's space.
+        void ApplyReach(const Clips& clips, const Reach& reach, float strength, Sample* local) {
+            const Sample target = InModel(clips, reach.target, local);
+            __m128 goal = _mm_add_ps(target.translation, Turned(target.rotation, AlongJoint(clips, reach.target, _mm_setr_ps(reach.offset[0], reach.offset[1], reach.offset[2], 0))));
+
+            const int last = reach.joints - 1;
+            int chain[Reach::MostJoints];
+            for (int each = last, joint = reach.joint; each >= 0; --each, joint = clips.parents[joint])
+                chain[each] = joint;
+            const Sample above = InModel(clips, clips.parents[chain[0]], local);
+            Sample before[Reach::MostJoints], now[Reach::MostJoints];
+            float longest = -reach.slack;
+            for (int each = 0; each <= last; ++each) {
+                const Sample own = UnitSample(local[chain[each]]);
+                before[each] = now[each] = Under(each ? now[each - 1] : above, own);
+                longest += std::sqrt(Dot(own.translation, own.translation));
+            }
+
+            const __m128 away = _mm_sub_ps(goal, now[0].translation);
+            if (const float distance = std::sqrt(Dot(away, away)); distance > longest) goal = _mm_add_ps(now[0].translation, _mm_mul_ps(away, _mm_set1_ps(longest / distance)));
+
+            int turning = reach.fromTop ? 0 : last - 1;
+            for (int step = 0; step < reach.steps; ++step) {
+                const __m128 left = _mm_sub_ps(goal, now[last].translation);
+                if (Dot(left, left) <= reach.close) break;
+                const __m128 at = now[turning].translation;
+                const __m128 by = TurnBetween(_mm_sub_ps(now[last].translation, at), _mm_sub_ps(goal, at), reach.mostTurn);
+                for (int each = turning; each <= last; ++each)
+                    now[each] = {MultiplyRotations(by, now[each].rotation), _mm_add_ps(at, Turned(by, _mm_sub_ps(now[each].translation, at)))};
+                turning = (turning + (reach.fromTop ? 1 : last - 1)) % last;
+            }
+
+            Sample parent = above;
+            for (int each = 0; each <= last; ++each) {
+                const Sample shown{Unit(MixRotation(before[each].rotation, now[each].rotation, strength)), Mix(before[each].translation, now[each].translation, _mm_set1_ps(strength))};
+                const __m128 undo = _mm_mul_ps(parent.rotation, _mm_setr_ps(-1, -1, -1, 1));
+                local[chain[each]] = {_mm_mul_ps(MultiplyRotations(undo, shown.rotation), _mm_set1_ps(RotationSteps)), Turned(undo, _mm_sub_ps(shown.translation, parent.translation))};
+                parent = shown;
+            }
+        }
+
         bool LayeredPose(const Clips& clips, const Pose& pose, Sample* local);
         void BlendFrom(const PoseLeft& left, Sample* local);
 
@@ -842,6 +911,8 @@ namespace MatchLedger::ChampionModel {
                 if (const auto& turned = pose.turns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) local[turned.joint].rotation = MultiplyRotations(local[turned.joint].rotation, AlongJoint(clips, turned.joint, _mm_loadu_ps(turned.turn.data())));
             for (int each = 0; each < pose.moveCount; ++each)
                 MoveJoint(clips, pose.moves[static_cast<std::size_t>(each)], local);
+            for (const PoseReach& each : pose.reaches)
+                if (each.reach) ApplyReach(clips, *each.reach, each.strength, local);
             if (pose.left) BlendFrom(*pose.left, local);
             return true;
         }

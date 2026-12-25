@@ -2524,9 +2524,10 @@ namespace MatchLedger::ChampionAssets::Detail {
         return reader.Failed() ? ChampionMoves::AimNames{} : bones;
     }
 
-    // The clips under the nodes that turn a tree's blend by node name from its aim node to the same branch without one.
-    std::vector<std::string> ReadAimless(PackageFile& file, const Found& tree) {
-        std::set<std::string> wanted;
+    // The clips under the nodes that turn a tree's blend by node name from its aim node to the same branch without one, each
+    // with that aim node's name.
+    std::map<std::string, std::string> ReadAimless(PackageFile& file, const Found& tree) {
+        std::map<std::string, std::string> skipped;
         for (const int index : file.Inside(tree.index, "tganimblendbynodename")) {
             const auto* node = file.At(index);
             const auto children = ChildrenOf(file, node);
@@ -2535,14 +2536,17 @@ namespace MatchLedger::ChampionAssets::Detail {
                 return object && object->className == "tganimnodeaimoffset";
             };
             if (!aims(0)) continue;
+            const std::string aim = file.NameIn(Field(file.At(children[0].index)->properties, "nodename"));
             file.ForEachStruct(Field(node->properties, "m_nodenametochildindex"), [&](const Members& entry) {
-                if (const int child = IntegerIn(Field(entry, "childindex"), 0); child > 0 && !aims(static_cast<std::size_t>(child))) wanted.insert(file.NameIn(Field(entry, "nodename")));
+                if (const int child = IntegerIn(Field(entry, "childindex"), 0); child > 0 && !aims(static_cast<std::size_t>(child))) skipped.emplace(file.NameIn(Field(entry, "nodename")), aim);
             });
         }
 
-        std::vector<std::string> aimless;
-        for (const auto& [name, clips] : ReadNodeClips(file, tree, wanted))
-            aimless.insert(aimless.end(), clips.begin(), clips.end());
+        const auto names = std::views::keys(skipped);
+        std::map<std::string, std::string> aimless;
+        for (const auto& [name, clips] : ReadNodeClips(file, tree, {names.begin(), names.end()}))
+            for (const std::string& clip : clips)
+                aimless.emplace(clip, skipped.at(name));
         return aimless;
     }
 
@@ -2567,15 +2571,22 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (known == slots.aims.end()) slots.aims.push_back(std::move(profile));
             return number;
         };
+        const auto reachesOf = [&](const std::string& name) {
+            std::uint32_t reaches = 0;
+            for (std::size_t each = 0; each < slots.reaches.size(); ++each)
+                if (std::ranges::find(slots.reaches[each].nodes, name) != slots.reaches[each].nodes.end()) reaches |= 1u << each;
+            return reaches;
+        };
 
-        std::map<std::string, int> elsewhere;
+        std::map<std::string, ChampionMoves::ClipAim> elsewhere;
         for (const std::string_view state : {"inactive", "active", "inactivetoactive", "activetoinactive"}) {
-            std::map<std::string, int> found;
-            std::set<std::tuple<int, int, bool>> passed;
-            const auto walk = [&](const auto& self, int index, int aim, bool upper) -> void {
+            std::map<std::string, ChampionMoves::ClipAim> found;
+            std::set<std::tuple<int, int, std::uint32_t, bool>> passed;
+            const auto walk = [&](const auto& self, int index, ChampionMoves::ClipAim aim, bool upper) -> void {
                 const auto* node = file.At(index);
-                if (!node || !passed.emplace(index, aim, upper).second) return;
-                if (node->className == "tganimnodeaimoffset") aim = aimOf(*node);
+                if (!node || !passed.emplace(index, aim.aim, aim.reaches, upper).second) return;
+                if (node->className == "tganimnodeaimoffset") aim.aim = aimOf(*node);
+                aim.reaches |= reachesOf(file.NameIn(Field(node->properties, "nodename")));
 
                 const auto take = [&](const std::string& clip) {
                     if (!clip.empty() && clip != "none") (upper ? found : elsewhere).try_emplace(clip, aim);
@@ -2595,14 +2606,45 @@ namespace MatchLedger::ChampionAssets::Detail {
                 for (const TreeChild& child : children)
                     if (!toggle || child.name == state) self(self, child.index, aim, upper && (!bones || over || child.name != "target"));
             };
-            walk(walk, tree.index, -1, true);
+            walk(walk, tree.index, {}, true);
             // One without an aim may only be the legs under a clip of this state.
             for (const auto& [clip, aim] : found)
-                if (const auto [known, added] = slots.clipAims.try_emplace(clip, aim); !added && known->second < 0) known->second = aim;
+                if (const auto [known, added] = slots.clipAims.try_emplace(clip, aim); !added && known->second.aim < 0) known->second = aim;
         }
         slots.clipAims.merge(elsewhere);
-        for (const std::string& clip : ReadAimless(file, tree))
-            slots.clipAims[clip] = -1;
+        for (const auto& [clip, skipped] : ReadAimless(file, tree)) {
+            auto& [aim, reaches] = slots.clipAims[clip];
+            aim = -1;
+            reaches &= ~reachesOf(skipped);
+        }
+    }
+
+    std::vector<ChampionMoves::ReachNames> ReadReaches(PackageFile& file, const Found& tree, const Outfit& worn) {
+        constexpr float UnitsPerMetre = 100;
+        // USkelControl_CCD_IK's own.
+        constexpr int ClassJoints = 2, ClassTurnsEach = 3;
+        constexpr float ClassPrecision = 0.1f, ClassMostTurn = 0.4f;
+        std::vector<ChampionMoves::ReachNames> reaches;
+        ForEachControl(file, tree, worn, [&](const std::string& joint, const PackageFile::Object& control) {
+            const auto& properties = control.properties;
+            if (control.className != "skelcontrol_ccd_ik" || file.NameIn(Field(properties, "effectorlocationspace")) != "bcs_otherbonespace" || !FlagIn(Field(properties, "bsetstrengthfromanimnode"), false)) return;
+            ChampionMoves::ReachNames reach{joint, file.NameIn(Field(properties, "effectorspacebonename"))};
+            const auto offset = VectorIn(Field(properties, "effectorlocation"));
+            reach.how.offset = {offset[0] / UnitsPerMetre, offset[2] / UnitsPerMetre, offset[1] / UnitsPerMetre};
+            reach.how.joints = IntegerIn(Field(properties, "numbones"), ClassJoints);
+            if (reach.how.joints < 2 || reach.how.joints > ChampionModel::Reach::MostJoints) return;
+            // The engine takes one step more than the most it allows, and measures the square of a distance against the precision.
+            reach.how.steps = IntegerIn(Field(properties, "maxperboneiterations"), ClassTurnsEach) * (reach.how.joints - 1) + 1;
+            const float precision = NumberIn(Field(properties, "precision"), ClassPrecision);
+            reach.how.close = precision / (UnitsPerMetre * UnitsPerMetre);
+            reach.how.slack = precision / UnitsPerMetre;
+            reach.how.mostTurn = NumberIn(Field(properties, "maxanglesteps"), ClassMostTurn);
+            reach.how.fromTop = FlagIn(Field(properties, "bstartfromtail"), false);
+            reach.inverted = FlagIn(Field(properties, "binvertstrengthfromanimnode"), false);
+            reach.nodes = file.NamesIn(Field(properties, "strengthanimnodenamelist"));
+            reaches.push_back(std::move(reach));
+        });
+        return reaches;
     }
 
     // The PHYS_Custom child of the tree's physics node (TgAnimNodeBlendByPhysics keeps its children's EPhysics by name),
@@ -3007,6 +3049,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 CollectGaits(file, idle, {}, 0, seen, slots.gaits);
                 for (const int speeds : file.Inside(found->index, "blendbyspeed"))
                     CollectGaits(file, speeds, {}, 0, seen, slots.gaits);
+                slots.reaches = ReadReaches(file, *found, worn);
                 ReadClipAims(file, *found, slots);
             }
             for (const int node : file.Inside(found->index, "tganimnodefidget"))

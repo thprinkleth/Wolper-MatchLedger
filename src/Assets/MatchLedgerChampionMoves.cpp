@@ -400,11 +400,26 @@ namespace MatchLedger::ChampionMoves {
             return aims;
         }
 
+        std::vector<HandReach> ReadReaches(const ChampionModel::Clips& clips, const TreeSlots& slots) {
+            std::vector<HandReach> reaches;
+            for (const ReachNames& names : slots.reaches) {
+                ChampionModel::Reach how = names.how;
+                how.joint = clips.FindJoint(names.joint);
+                how.target = clips.FindJoint(names.target);
+                int above = 0;
+                for (int joint = how.joint; joint >= 0; joint = clips.parents[static_cast<std::size_t>(joint)])
+                    ++above;
+                const bool there = how.target >= 0 && above > how.joints;
+                reaches.push_back({there ? std::make_shared<ChampionModel::Reach>(how) : nullptr, names.inverted});
+            }
+            return reaches;
+        }
+
         // As Moves::clipAims.
-        std::vector<int> ReadClipAims(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
+        std::vector<ClipAim> ReadClipAims(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
             if (slots.aims.empty()) return {};
             const auto usual = idle < 0 ? slots.clipAims.end() : slots.clipAims.find(clips.all[static_cast<std::size_t>(idle)].name);
-            std::vector<int> aims(clips.all.size(), usual == slots.clipAims.end() ? 0 : usual->second);
+            std::vector<ClipAim> aims(clips.all.size(), usual == slots.clipAims.end() ? ClipAim{0} : usual->second);
             for (const auto& [name, aim] : slots.clipAims)
                 if (const int clip = clips.Find(name); clip >= 0) aims[static_cast<std::size_t>(clip)] = aim;
             return aims;
@@ -850,6 +865,7 @@ namespace MatchLedger::ChampionMoves {
         moves.support = ChainOf(clips, slots[TreeSlot::Support], moves.stance.idle);
         moves.deviceSlots = ReadDeviceSlots(clips, slots, moves.stance.idle);
         moves.aims = ReadAims(clips, slots);
+        moves.reaches = ReadReaches(clips, slots);
         moves.clipAims = ReadClipAims(clips, slots, moves.stance.idle);
         for (std::size_t ability = 0; ability < AbilitySlots; ++ability) {
             const StanceNames& legs = slots.slots[static_cast<std::size_t>(TreeSlot::Alt) + ability].legs;

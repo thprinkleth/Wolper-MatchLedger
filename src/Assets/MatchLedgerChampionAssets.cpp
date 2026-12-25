@@ -177,6 +177,9 @@ namespace MatchLedger::ChampionAssets {
             return joints;
         }
 
+        // Where on a weapon the trees keep its second hand (ChampionMoves::ReachNames): joints no mesh hangs from.
+        constexpr std::array<std::string_view, 3> HandTargets = {"secondhandik_bn", "secondhandik_sniper_bn", "secondhandik_pistol_bn"};
+
         // What ReadClipEffects found, of the clips and sockets there are.
         std::vector<ClipEffect> Placeable(std::vector<std::pair<std::string, ClipEffect>> found, const ChampionModel::Clips& clips, const MeshSockets& sockets) {
             std::vector<ClipEffect> effects;
@@ -824,7 +827,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             static std::string ClipsKept(const Found& mesh, const std::optional<Found>& weapon, const Limits& limits) {
-                return Baked::Key("clips", mesh, weapon, limits.lod);
+                return Baked::Key("clips", mesh, weapon, limits.lod, HandTargets);
             }
 
             void Load(const Call& call, const Look& look, unsigned generation, bool forceModestLod = false) {
@@ -903,8 +906,10 @@ namespace MatchLedger::ChampionAssets {
                     } catch (const std::exception&) {
                         files.weapon.reset();
                     }
+                    std::vector<std::string> undrawn = JointsOf(model.sockets);
+                    undrawn.insert(undrawn.end(), HandTargets.begin(), HandTargets.end());
                     const auto bakeClips = [&](bool lastTry) {
-                        return Shared(clips_, std::pair(files.mesh, files.weapon), generation, ClipsKept(files.mesh, files.weapon, files.limits), files.steady, [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets)); });
+                        return Shared(clips_, std::pair(files.mesh, files.weapon), generation, ClipsKept(files.mesh, files.weapon, files.limits), files.steady, [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, undrawn); });
                     };
                     try {
                         model.clips = bakeClips(!model.weapon);

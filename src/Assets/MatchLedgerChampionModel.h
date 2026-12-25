@@ -237,6 +237,27 @@ namespace MatchLedger::ChampionModel {
         bool operator==(const PoseAim&) const = default;
     };
 
+    // A joint the game's trees keep on a place of another one however the body turns, as the second hand on a weapon
+    // (SkelControl_CCD_IK): those it hangs from turn one after another toward that place, a step each, until it is there.
+    struct Reach {
+        static constexpr int MostJoints = 8;
+        int joint = -1;
+        int target = -1;
+        std::array<float, 3> offset{}; // Metres, x, z, y by the game's axes of the target.
+        int joints = 2;                // The joint and those above it that turn.
+        int steps = 0;
+        float close = 0;      // Metres squared from the target that will do.
+        float slack = 0;      // Metres it stays short of being stretched out.
+        float mostTurn = 0;   // Radians a step.
+        bool fromTop = false; // The upper ones turn first.
+    };
+
+    struct PoseReach {
+        std::shared_ptr<const Reach> reach; // Null for none.
+        float strength = 0;
+        bool operator==(const PoseReach&) const = default;
+    };
+
     struct Pose {
         // A first-person pose holds most as a toggle switches in the air: two stances' runs and jumps beside the rest.
         static constexpr int MaxLayers = 20;
@@ -295,6 +316,8 @@ namespace MatchLedger::ChampionModel {
         static constexpr int MaxModelSpaceTurns = 16;
         std::array<ModelSpaceTurn, MaxModelSpaceTurns> modelSpaceTurns{};
         int modelSpaceTurnCount = 0;
+        // Joints that reach for others, on top of everything above, in order.
+        std::array<PoseReach, 3> reaches;
         // What the body blends from into all of the above, null for nothing.
         std::shared_ptr<const struct PoseLeft> left;
         void Add(const PoseLayer& layer) {
