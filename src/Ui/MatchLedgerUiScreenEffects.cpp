@@ -345,6 +345,18 @@ namespace MatchLedger::Ui::Detail {
                 AddToLens(status.placed, clock - status.start, status.until - status.start, 1, seed ^ static_cast<std::uint32_t>(status.start * 100) * 40503u, picture, mayLoad, &carrier);
         }
 
+        // The flash as a portal puts the player out (TgEmitter_CameraEffect_Teleport).
+        void PlacePortalFlash(const Snapshot& s, int slot, std::uint32_t seed, FightPicture& picture, bool mayLoad) {
+            constexpr std::uint8_t OutOfPortal = 9;
+            constexpr float PlayedOutWithin = 1;
+            static const Effects::Placed flash{Effects::Intern("FX_Generic_Combat.Particles.FX_Gen_Cbt_Teleported_A_CAM"), 1};
+            const auto clock = static_cast<float>(picture.clock);
+            for (const FlashRecord& event : Window(s.streams->Flash().View(), clock - PlayedOutWithin, clock)) {
+                if (event.player != slot || static_cast<EventCode>(event.code) != EventCode::SpecialEffect || event.slot != OutOfPortal) continue;
+                AddToLens(flash, clock - event.at, UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(event.at * 100) * 40503u, picture, mayLoad);
+            }
+        }
+
         void PlaceHitMarks(const Snapshot& s, int slot, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
             constexpr float DegreesToRadians = 0.017453292f;
             constexpr float HitDistance = 500, HitLookBack = 10, HitLifeSpan = 10, PeakHalfLife = 1.5f, SumHalfLife = 0.6f, DecayStep = 0.07f, SumShare = 0.4f, PerPoint = 0.00125f, Unfelt = 0.15f;
@@ -427,6 +439,7 @@ namespace MatchLedger::Ui::Detail {
             Carrier carrier{&track->second, static_cast<float>(picture.clock)};
             PlaceStatuses(s, player, own, seed, picture, mayLoad, carrier);
             PlaceHealing(healing, seed, picture, mayLoad);
+            PlacePortalFlash(s, slot, seed, picture, mayLoad);
             if (picture.camera.darkness.density > 0) DarkenEffects(picture.camera, picture.effects);
         }
         PlaceLowHealth(own.vitals.View(), healing, picture, mayLoad);
