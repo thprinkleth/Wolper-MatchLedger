@@ -79,11 +79,14 @@ namespace MatchLedger::MapScript {
                 {"tgseqevent_botspawned", Kind::BotSpawned},
                 {"tgseqevent_botdied", Kind::BotDied},
                 {"tgseqevent_chaosobjectiveactive", Kind::ObjectiveActive},
+                {"tgseqevent_spawngatedeactivate", Kind::GatesOpen},
+                {"tgseqevent_spawngateactivate", Kind::GatesShut},
                 {"seqevent_remoteevent", Kind::RemoteEvent},
                 {"seqact_activateremoteevent", Kind::ActivateRemoteEvent},
                 {"seqact_interp", Kind::Interp},
                 {"seqact_togglehidden", Kind::ToggleHidden},
                 {"seqact_toggle", Kind::Toggle},
+                {"seqact_changecollision", Kind::ChangeCollision},
                 {"seqact_gate", Kind::Gate},
                 {"seqact_delay", Kind::Delay},
                 {"seqact_setbool", Kind::SetBool},
@@ -257,6 +260,9 @@ namespace MatchLedger::MapScript {
                                     if (const int at = OpOf(level, event); at >= 0) op.events.push_back(at);
                             },
                             [] {});
+                    } else if (name == "collisiontype") {
+                        const std::string type = NameOf(from, property);
+                        op.solid = type == "collide_blockall" || type == "collide_blockallbutweapons";
                     } else if (name == "originator") {
                         originator = ExportOf(from, property);
                     } else if (name == "maxtriggercount") {
@@ -398,18 +404,30 @@ namespace MatchLedger::MapScript {
                 return move;
             }
 
-            // The InterpActors the interps move and the toggles hide, each bound to the Matinee group its link names.
+            // The InterpActors the interps move and the toggles hide, each bound to the Matinee group its link names, and the
+            // walls the script switches.
             void BindActors() {
-                std::map<Where, int> actorAt;
-                const auto actorOf = [&](int variable) {
+                std::map<Where, int> actorAt, wallAt;
+                const auto objectOfClass = [&](int& variable, std::string_view kind) -> const Where* {
                     while (variable >= 0 && script_.variables[static_cast<std::size_t>(variable)].type == Variable::Type::Named)
                         variable = script_.variables[static_cast<std::size_t>(variable)].target;
                     const auto object = objectOf_.find(variable);
-                    if (variable < 0 || object == objectOf_.end()) return -1;
-                    const auto [level, index] = object->second;
-                    const GamePackage::Package& package = levels_[level]->package;
-                    if (package.ClassName(package.exports[index]).find("interpactor") == std::string::npos) return -1;
-                    const auto [found, added] = actorAt.try_emplace(object->second, static_cast<int>(script_.actors.size()));
+                    if (variable < 0 || object == objectOf_.end()) return nullptr;
+                    const GamePackage::Package& package = levels_[object->second.first]->package;
+                    return package.ClassName(package.exports[object->second.second]).find(kind) == std::string::npos ? nullptr : &object->second;
+                };
+                const auto wallOf = [&](int variable) {
+                    const Where* where = objectOfClass(variable, "blockingvolume");
+                    if (!where) return -1;
+                    const auto [found, added] = wallAt.try_emplace(*where, static_cast<int>(script_.walls.size()));
+                    if (added) script_.walls.push_back({levels_[where->first]->name, where->second});
+                    return found->second;
+                };
+                const auto actorOf = [&](int variable) {
+                    const Where* where = objectOfClass(variable, "interpactor");
+                    if (!where) return -1;
+                    const auto [level, index] = *where;
+                    const auto [found, added] = actorAt.try_emplace(*where, static_cast<int>(script_.actors.size()));
                     if (added) {
                         Actor actor;
                         actor.level = levels_[level]->name;
@@ -431,6 +449,11 @@ namespace MatchLedger::MapScript {
                         for (const VariableLink& link : op.variables)
                             for (const int variable : link.variables)
                                 actorOf(variable);
+                    }
+                    if (op.kind == Kind::Toggle || op.kind == Kind::ChangeCollision) {
+                        for (const VariableLink& link : op.variables)
+                            for (const int variable : link.variables)
+                                if (const int wall = wallOf(variable); wall >= 0) op.walls.push_back(wall);
                     }
                     if (op.kind != Kind::Interp || op.matinee < 0) continue;
                     const Matinee& matinee = script_.matinees[static_cast<std::size_t>(op.matinee)];
@@ -494,6 +517,11 @@ namespace MatchLedger::MapScript {
 
         // ----- playing -----
 
+        bool SwitchedOn(const Played::Switches& switches, float clock, bool atFirst) {
+            const auto after = std::upper_bound(switches.begin(), switches.end(), clock, [](float at, const auto& each) { return at < each.first; });
+            return after == switches.begin() ? atFirst : (after - 1)->second;
+        }
+
         struct Pending {
             enum class What : std::uint8_t {
                 Input,
@@ -519,6 +547,7 @@ namespace MatchLedger::MapScript {
             Player(const Script& script, const Facts& facts) : script_(script), facts_(facts), states_(script.ops.size()), values_(script.variables.size()), hidden_(script.actors.size()) {
                 played_.runs.resize(script.ops.size());
                 played_.hidden.resize(script.actors.size());
+                played_.stands.resize(script.walls.size());
                 for (std::size_t op = 0; op < script.ops.size(); ++op) {
                     states_[op].enabled = script.ops[op].enabled;
                     states_[op].open = script.ops[op].open;
@@ -606,6 +635,11 @@ namespace MatchLedger::MapScript {
                             break;
                         case Kind::ObjectiveActive:
                             Objectives(index);
+                            break;
+                        case Kind::GatesOpen:
+                        case Kind::GatesShut:
+                            for (const Playback::GateChange& change : Playback::GateChanges(facts_.objective))
+                                if (change.kind == 0 && change.open == (op.kind == Kind::GatesOpen)) Happen((std::max)(change.at, 0.0f), index, "out");
                             break;
                         default:
                             break;
@@ -722,6 +756,10 @@ namespace MatchLedger::MapScript {
                 return input >= 0 && static_cast<std::size_t>(input) < op.inputs.size() ? std::string_view(op.inputs[static_cast<std::size_t>(input)]) : std::string_view();
             }
 
+            void Stand(int wall, bool stands) {
+                played_.stands[static_cast<std::size_t>(wall)].emplace_back(now_, stands);
+            }
+
             void Activate(int index, int input, int pawn) {
                 const Op& op = script_.ops[static_cast<std::size_t>(index)];
                 State& state = states_[static_cast<std::size_t>(index)];
@@ -748,6 +786,13 @@ namespace MatchLedger::MapScript {
                             bool& enabled = states_[static_cast<std::size_t>(event)].enabled;
                             enabled = name == "turn on" ? true : name == "turn off" ? false : !enabled;
                         }
+                        for (const int wall : op.walls)
+                            Stand(wall, name == "turn on" ? true : name == "turn off" ? false : !SwitchedOn(played_.stands[static_cast<std::size_t>(wall)], now_, true));
+                        Emit(index, 0, pawn);
+                        break;
+                    case Kind::ChangeCollision:
+                        for (const int wall : op.walls)
+                            Stand(wall, op.solid);
                         Emit(index, 0, pawn);
                         break;
                     case Kind::Gate:
@@ -1047,6 +1092,10 @@ namespace MatchLedger::MapScript {
         return Player(script, facts).Play();
     }
 
+    bool StandsAt(const Played& played, std::size_t wall, float clock) {
+        return SwitchedOn(played.stands[wall], clock, true);
+    }
+
     void PosesAt(const Script& script, const Played& played, float clock, std::vector<Pose>& out) {
         out.clear();
         if (played.hidden.size() != script.actors.size() || played.runs.size() != script.ops.size()) return;
@@ -1054,9 +1103,7 @@ namespace MatchLedger::MapScript {
             const Actor& actor = script.actors[index];
             Pose pose;
             pose.actor = static_cast<int>(index);
-            pose.hidden = actor.hidden;
-            const auto& toggles = played.hidden[index];
-            if (const auto toggle = std::upper_bound(toggles.begin(), toggles.end(), clock, [](float at, const auto& each) { return at < each.first; }); toggle != toggles.begin()) pose.hidden = (toggle - 1)->second;
+            pose.hidden = SwitchedOn(played.hidden[index], clock, actor.hidden);
 
             // The interp that last set it going has it, where that interp's latest course takes it.
             const Played::Run* holding = nullptr;

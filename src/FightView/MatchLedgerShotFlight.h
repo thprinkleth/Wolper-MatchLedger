@@ -220,9 +220,23 @@ namespace MatchLedger::ShotFlight {
     WorldStatus World();
     // The map's collision once built, else null. Any thread.
     std::shared_ptr<const Collision> WorldCollision();
-    // What the game's camera behind a player can't pass (MapLook::Scene::cameraStops), and what is drawn where only the
-    // plain look was read. Null until built. Any thread.
-    std::shared_ptr<const Collision> CameraCollision();
+    // What the game's camera behind a player can't pass (MapLook::Scene::cameraStops and switchedWalls), and what is drawn
+    // where only the plain look was read.
+    struct CameraWalls {
+        // One of MapLook::Scene::switchedWalls.
+        struct Switched {
+            std::string level;
+            std::size_t exportIndex = 0;
+            int gate = -1, team = 0;
+            Collision collision;
+        };
+
+        std::shared_ptr<const Collision> always;
+        std::vector<Switched> switched;
+    };
+
+    // Null until built. Any thread.
+    std::shared_ptr<const CameraWalls> CameraCollision();
 
     // One shot to follow: everything the background thread needs, so nothing points into the view.
     struct Shot {

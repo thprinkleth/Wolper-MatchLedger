@@ -10,9 +10,10 @@
 #include "Model/MatchLedgerStreams.h"
 
 // The part of a map's Kismet that moves and hides its InterpActors, as Bazaar's gates that sink for their own team, Ice
-// Mines' doors that open for the payload and the shooting range's targets, with the Matinee tracks that move them. Read
-// from the map's persistent package and the levels it streams in, and played over a recorded match from what the
-// recording knows: where each player stood, the payload and the capture points.
+// Mines' doors that open for the payload and the shooting range's targets, with the Matinee tracks that move them, and
+// that takes away and puts back the invisible walls in such doors. Read from the map's persistent package and the levels
+// it streams in, and played over a recorded match from what the recording knows: where each player stood, the payload and
+// the capture points.
 namespace MatchLedger::MapScript {
     using Vector = std::array<float, 3>;
 
@@ -56,6 +57,12 @@ namespace MatchLedger::MapScript {
         std::vector<std::pair<int, int>> moves; // The interps that move it, by op, and their Matinee's group.
     };
 
+    // A blocking volume the script takes away and puts back. It stands as the level begins.
+    struct Wall {
+        std::string level; // The level package's name, lower case.
+        std::size_t exportIndex = 0;
+    };
+
     enum class Kind : std::uint8_t {
         Other, // Passes its first output on.
         Condition, // Unknown condition: goes nowhere.
@@ -64,11 +71,14 @@ namespace MatchLedger::MapScript {
         BotSpawned,
         BotDied,
         ObjectiveActive,
+        GatesOpen,
+        GatesShut,
         RemoteEvent,
         ActivateRemoteEvent,
         Interp,
         ToggleHidden,
         Toggle,
+        ChangeCollision,
         Gate,
         Delay,
         SetBool,
@@ -104,6 +114,9 @@ namespace MatchLedger::MapScript {
         std::vector<Output> outputs;
         std::vector<VariableLink> variables;
         std::vector<int> events; // A toggle's events, by op.
+        // What a toggle or a change of collision switches, in Script::walls, and whether the latter makes them stop a player.
+        std::vector<int> walls;
+        bool solid = false;
         bool enabled = true;
         int maxTriggers = 1; // 0 for no end.
         float retrigger = 0;
@@ -139,12 +152,13 @@ namespace MatchLedger::MapScript {
 
     struct Script {
         std::vector<Actor> actors;
+        std::vector<Wall> walls;
         std::vector<Matinee> matinees;
         std::vector<Op> ops;
         std::vector<Variable> variables;
 
         [[nodiscard]] bool Empty() const {
-            return actors.empty();
+            return actors.empty() && walls.empty();
         }
     };
 
@@ -166,17 +180,24 @@ namespace MatchLedger::MapScript {
         float end = 0; // The recording's last moment.
     };
 
-    // Each change a Matinee went through, and each time an actor was hidden or shown, as the script played.
+    // Each change a Matinee went through, each time an actor was hidden or shown and each time a wall was taken away or put
+    // back, as the script played.
     struct Played {
         struct Run {
             float at = 0, position = 0, speed = 0; // Speed in Matinee seconds a second, negative backwards, 0 when stopped.
         };
 
-        std::vector<std::vector<Run>> runs; // By op; empty for one never played.
-        std::vector<std::vector<std::pair<float, bool>>> hidden; // By actor.
+        using Switches = std::vector<std::pair<float, bool>>;
+
+        // By op, empty for one never played, then by actor and by wall.
+        std::vector<std::vector<Run>> runs;
+        std::vector<Switches> hidden;
+        std::vector<Switches> stands;
     };
 
     Played Play(const Script& script, const Facts& facts);
+    // Whether one of the script's walls stands at a moment.
+    bool StandsAt(const Played& played, std::size_t wall, float clock);
 
     // An actor as it stands at a moment: hidden, or moved by a matrix that takes it from where its level puts it to
     // where the script has it, in game units (rows of x, y and z, the fourth column the move).

@@ -951,15 +951,69 @@ namespace MatchLedger::Ui::Detail {
         Position PartOfWay(const Position& from, const Position& to, double share) {
             return {from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share, from.z + (to.z - from.z) * share};
         }
+
+        // The map's script played over the whole recording, played again only as a recording still being made grows.
+        const MapScript::Played& ScriptPlayed(const Snapshot& s, const std::shared_ptr<const MapScript::Script>& script) {
+            constexpr float PlayAgainAfter = 2;
+            static std::weak_ptr<const MapScript::Script> playedScript;
+            static std::weak_ptr<const Streams> playedStreams;
+            static float playedEnd = -1;
+            static MapScript::Played played;
+            const auto end = static_cast<float>(s.seconds);
+            if (playedScript.lock() == script && playedStreams.lock() == s.streams && end >= playedEnd && end < playedEnd + PlayAgainAfter) return played;
+            MapScript::Facts facts;
+            facts.end = end;
+            facts.objective = s.streams->Objective().View();
+            const auto ids = s.streams->PlayerIds();
+            for (std::size_t slot = 0; slot < ids.size(); ++slot) {
+                const Player* player = PlayerById(s, ids[slot]);
+                if (player && (player->team == 1 || player->team == 2)) facts.pawns.push_back({player->team, s.streams->Of(static_cast<int>(slot)).tracks.View()});
+            }
+            played = MapScript::Play(*script, facts);
+            playedScript = script;
+            playedStreams = s.streams;
+            playedEnd = end;
+            return played;
+        }
+
+        // A spawn gate stops everybody's camera while it is shut, and only the other side's while it is open
+        // (TgSpawnGate.ShouldTrace).
+        bool StopsCameraOf(const Snapshot& s, const Player& player, float clock, const ShotFlight::CameraWalls::Switched& wall) {
+            if (wall.gate >= 0) {
+                const Playback::GateChange* last = nullptr;
+                for (const auto& change : GateChangesOf(s)) {
+                    if (change.at > clock) break;
+                    if (change.kind == wall.gate) last = &change;
+                }
+                return !last || !last->open || (last->team ? last->team : wall.team) != player.team;
+            }
+
+            const auto script = MapScript::Get(s.map);
+            if (!script) return false;
+            const auto own = std::ranges::find_if(script->walls, [&wall](const MapScript::Wall& each) { return each.exportIndex == wall.exportIndex && each.level == wall.level; });
+            return own != script->walls.end() && MapScript::StandsAt(ScriptPlayed(s, script), static_cast<std::size_t>(own - script->walls.begin()), clock);
+        }
+
+        // How far the box TgPlayerCamera's CameraTrace moves out from the player gets before a wall stops it.
+        double CameraShare(const Snapshot& s, const Player& player, double clock, const Position& pivot, const Position& eye) {
+            constexpr double TraceExtent = 24; // m_fCollisionTraceExtent, half its side.
+            // How often a recording reads what opens a gate, which was open for up to that long before it says so.
+            constexpr float ReadEvery = 0.25f;
+            const auto walls = ShotFlight::CameraCollision();
+            if (!walls) return 1;
+            double share = walls->always->SweepBox(pivot, eye, TraceExtent);
+            const auto now = static_cast<float>(clock);
+            for (const auto& wall : walls->switched)
+                if (StopsCameraOf(s, player, now, wall) && StopsCameraOf(s, player, now + ReadEvery, wall)) share = (std::min)(share, wall.collision.SweepBox(pivot, eye, TraceExtent));
+            return share;
+        }
     } // namespace
 
     Position ClearOfWalls(const Position& pivot, const Position& eye) {
         return PartOfWay(pivot, eye, ClearShare(pivot, eye));
     }
 
-    FightView::Camera CameraFrom(const Position& pivot, const Position& from, float yaw, float pitch, const std::array<double, 3>& offset) {
-        // TgPlayerCamera's m_fCollisionTraceExtent, half the side of the box its CameraTrace moves out from the player.
-        constexpr double TraceExtent = 24;
+    FightView::Camera CameraFrom(const Snapshot& s, const Player& player, double clock, const Position& pivot, const Position& from, float yaw, float pitch, const std::array<double, 3>& offset) {
         constexpr double RadiansPerDegree = 0.017453292519943;
         const double turn = yaw * RadiansPerDegree, tilt = pitch * RadiansPerDegree;
         const double along[3] = {std::cos(tilt) * std::cos(turn), std::cos(tilt) * std::sin(turn), std::sin(tilt)};
@@ -969,11 +1023,10 @@ namespace MatchLedger::Ui::Detail {
         eye.x += along[0] * offset[0] + right[0] * offset[1] + upward[0] * offset[2];
         eye.y += along[1] * offset[0] + right[1] * offset[1] + upward[1] * offset[2];
         eye.z += along[2] * offset[0] + right[2] * offset[1] + upward[2] * offset[2];
-        const auto world = ShotFlight::CameraCollision();
-        return FightView::ThroughEyes(world ? PartOfWay(pivot, eye, world->SweepBox(pivot, eye, TraceExtent)) : eye, yaw, pitch);
+        return FightView::ThroughEyes(PartOfWay(pivot, eye, CameraShare(s, player, clock, pivot, eye)), yaw, pitch);
     }
 
-    OutOfEyes BehindEyes(const FightEyes& eyes, const CameraOut& out, const ChampionAssets::Mount* mount, float mountArrived) {
+    OutOfEyes BehindEyes(const Snapshot& s, const Player& player, double clock, const FightEyes& eyes, const CameraOut& out, const ChampionAssets::Mount* mount, float mountArrived) {
         constexpr std::array<double, 3> FirstPerson{-142, 0, 25}, Forced{-250, 0, 30};
         constexpr float MountedFieldOfView = 90;
         std::array<double, 3> target = Forced;
@@ -995,7 +1048,7 @@ namespace MatchLedger::Ui::Detail {
         // The game's camera out of the eyes goes by the pawn's mesh (TgCameraModule_ThirdPerson.Set3pCamAttachLocation).
         Position pivot = eyes.at;
         pivot.z -= ChampionAssets::MeshBelowCylinder * blend;
-        OutOfEyes behind{CameraFrom(pivot, pivot, eyes.yaw, eyes.pitch, offset), zoom};
+        OutOfEyes behind{CameraFrom(s, player, clock, pivot, pivot, eyes.yaw, eyes.pitch, offset), zoom};
         if (out.now == Outside::Mount) behind.camera.fieldOfView = MountedFieldOfView;
         return behind;
     }
@@ -2302,30 +2355,6 @@ namespace MatchLedger::Ui::Detail {
                     PlaceSystems(model->bagBombBlast, placed, out);
                 }
             }
-        }
-
-        // The map's script played over the whole recording, played again only as a recording still being made grows.
-        const MapScript::Played& ScriptPlayed(const Snapshot& s, const std::shared_ptr<const MapScript::Script>& script) {
-            constexpr float PlayAgainAfter = 2;
-            static std::weak_ptr<const MapScript::Script> playedScript;
-            static std::weak_ptr<const Streams> playedStreams;
-            static float playedEnd = -1;
-            static MapScript::Played played;
-            const auto end = static_cast<float>(s.seconds);
-            if (playedScript.lock() == script && playedStreams.lock() == s.streams && end >= playedEnd && end < playedEnd + PlayAgainAfter) return played;
-            MapScript::Facts facts;
-            facts.end = end;
-            facts.objective = s.streams->Objective().View();
-            const auto ids = s.streams->PlayerIds();
-            for (std::size_t slot = 0; slot < ids.size(); ++slot) {
-                const Player* player = PlayerById(s, ids[slot]);
-                if (player && (player->team == 1 || player->team == 2)) facts.pawns.push_back({player->team, s.streams->Of(static_cast<int>(slot)).tracks.View()});
-            }
-            played = MapScript::Play(*script, facts);
-            playedScript = script;
-            playedStreams = s.streams;
-            playedEnd = end;
-            return played;
         }
 
         // Inara's Impasse as the game lines up its pillars (TgDeploy_GeometryBarrierTank.SpawnMeshSegments): up to two on each

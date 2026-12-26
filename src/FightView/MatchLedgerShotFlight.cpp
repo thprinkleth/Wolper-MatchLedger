@@ -684,7 +684,8 @@ namespace MatchLedger::ShotFlight {
 
         // Of one map: what is drawn, and what stops the camera behind a player.
         struct MapCollision {
-            std::shared_ptr<const Collision> drawn, camera;
+            std::shared_ptr<const Collision> drawn;
+            std::shared_ptr<const CameraWalls> camera;
         };
 
         class Service {
@@ -1164,14 +1165,22 @@ namespace MatchLedger::ShotFlight {
     }
 
     void UseMap(const std::string& map, std::shared_ptr<const MapLook::Scene> scene) {
-        if (scene) Instance().UseMap(map, [scene = std::move(scene)] { return MapCollision{CollisionOf(*scene), std::make_shared<const Collision>(scene->cameraStops)}; });
+        if (scene)
+            Instance().UseMap(map, [scene = std::move(scene)] {
+                auto camera = std::make_shared<CameraWalls>();
+                camera->always = std::make_shared<const Collision>(scene->cameraStops);
+                for (const auto& wall : scene->switchedWalls)
+                    camera->switched.push_back({wall.level, wall.exportIndex, wall.gate, wall.team, Collision(wall.triangles)});
+                return MapCollision{CollisionOf(*scene), std::move(camera)};
+            });
     }
 
     void UseMap(const std::string& map, std::shared_ptr<const MapScene::Scene> scene) {
         if (scene)
             Instance().UseMap(map, [scene = std::move(scene)] {
-                const auto drawn = CollisionOf(*scene);
-                return MapCollision{drawn, drawn};
+                auto camera = std::make_shared<CameraWalls>();
+                camera->always = CollisionOf(*scene);
+                return MapCollision{camera->always, camera};
             });
     }
 
@@ -1183,7 +1192,7 @@ namespace MatchLedger::ShotFlight {
         return Instance().WorldCollision().drawn;
     }
 
-    std::shared_ptr<const Collision> CameraCollision() {
+    std::shared_ptr<const CameraWalls> CameraCollision() {
         return Instance().WorldCollision().camera;
     }
 

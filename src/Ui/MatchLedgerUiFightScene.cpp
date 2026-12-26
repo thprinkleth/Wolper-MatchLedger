@@ -1205,7 +1205,7 @@ namespace MatchLedger::Ui::Detail {
         // pawn's GetCamLocationOffset): it sits where the skeleton's EffectsSocket bone lies from its CamPivot_bn, swung
         // about the pivot with the view, whose pitch the pawn's class holds within its limits, in the view the class
         // locks. None for a pawn without those bones, or not posed yet.
-        std::optional<FightView::Camera> PawnCamera(const PawnStand& stand) {
+        std::optional<FightView::Camera> PawnCamera(const Snapshot& s, const Player& player, const PawnStand& stand, double clock) {
             constexpr double Radians = 0.017453292519943295;
             if (!stand.pose.count || !stand.model->possessed) return std::nullopt;
             const auto& model = *stand.model;
@@ -1217,7 +1217,7 @@ namespace MatchLedger::Ui::Detail {
             const std::array<double, 3> offset{x * std::cos(turn) + y * std::sin(turn), y * std::cos(turn) - x * std::sin(turn), seat->at.z - pivot->at.z};
             const Position about{pivot->at.x, pivot->at.y, pivot->at.z};
             const float swing = std::clamp(stand.pitch, model.possessed->lowestPitch, model.possessed->highestPitch);
-            auto camera = FightView::ThroughEyes(FightView::EyeOf(CameraFrom(about, about, stand.yaw, swing, offset)), stand.yaw, stand.pitch);
+            auto camera = FightView::ThroughEyes(FightView::EyeOf(CameraFrom(s, player, clock, about, about, stand.yaw, swing, offset)), stand.yaw, stand.pitch);
             camera.fieldOfView = model.possessed->fieldOfView;
             return camera;
         }
@@ -3801,12 +3801,12 @@ namespace MatchLedger::Ui::Detail {
             const TrackRecord* point = FightPose::PointAt(track, clock);
             view.mounted = point && ((point->flags >> TrackPostureShift) & TrackPostureMask) == TrackPostureMounted;
             const auto pawn = possessed ? PawnStandAt(s, player, track, *possessed, clock) : std::nullopt;
-            if (const auto onPawn = pawn ? PawnCamera(*pawn) : std::nullopt) {
+            if (const auto onPawn = pawn ? PawnCamera(s, player, *pawn, clock) : std::nullopt) {
                 view.camera = *onPawn;
                 view.outside = true;
             } else if (view.outside) {
                 const auto mount = ChampionAssets::ReadMount(LookOf(player), player.mountSkin);
-                const OutOfEyes behind = BehindEyes(view.eyes, out, mount.get(), MountOffsetShare(doings.states, static_cast<float>(clock)));
+                const OutOfEyes behind = BehindEyes(s, player, clock, view.eyes, out, mount.get(), MountOffsetShare(doings.states, static_cast<float>(clock)));
                 view.camera = behind.camera;
                 view.ownHidden = behind.zoom < 0.5f;
             } else {
@@ -3904,7 +3904,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto model = ChampionAssets::Read(LookOf(*mate)).model;
                 const double halfHeight = model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight;
                 const Position over{mateAt->at.x, mateAt->at.y, mateAt->at.z + halfHeight / 2 - ChampionAssets::MeshBelowCylinder};
-                picture.camera = CameraFrom(mateAt->at, over, mateAt->yaw, 0, {-BehindMate * (model ? model->scale : 1), 0, 0});
+                picture.camera = CameraFrom(s, *mate, clock, mateAt->at, over, mateAt->yaw, 0, {-BehindMate * (model ? model->scale : 1), 0, 0});
             } else {
                 LivingView view = LivingViewAt(s, tracks, player, diedAt, mayLoad);
                 picture.camera = view.camera;
@@ -4159,21 +4159,21 @@ namespace MatchLedger::Ui::Detail {
             return earlier;
         }
 
-        // The spawn gates over the whole recording, looked for again only as a recording still being made grows.
-        std::span<const Playback::GateChange> GateChangesOf(const Snapshot& s) {
-            static std::weak_ptr<const Streams> foundIn;
-            static std::size_t foundUpTo = 0;
-            static std::vector<Playback::GateChange> changes;
-            if (!s.streams) return {};
-            const auto objective = s.streams->Objective().View();
-            if (foundIn.lock() == s.streams && foundUpTo == objective.size()) return changes;
-            changes = Playback::GateChanges(objective);
-            foundIn = s.streams;
-            foundUpTo = objective.size();
-            return changes;
-        }
-
     } // namespace
+
+    // The spawn gates over the whole recording, looked for again only as a recording still being made grows.
+    std::span<const Playback::GateChange> GateChangesOf(const Snapshot& s) {
+        static std::weak_ptr<const Streams> foundIn;
+        static std::size_t foundUpTo = 0;
+        static std::vector<Playback::GateChange> changes;
+        if (!s.streams) return {};
+        const auto objective = s.streams->Objective().View();
+        if (foundIn.lock() == s.streams && foundUpTo == objective.size()) return changes;
+        changes = Playback::GateChanges(objective);
+        foundIn = s.streams;
+        foundUpTo = objective.size();
+        return changes;
+    }
 
     void TrailPawn(const Snapshot& s, const Player& player, const FightPose::Track& track, double clock, FightEyes& eyes, float share) {
         eyes.at.z += EyesTrailing(track, clock) * share;

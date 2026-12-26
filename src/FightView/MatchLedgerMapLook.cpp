@@ -279,11 +279,12 @@ namespace MatchLedger::MapLook {
             void ReadGate(LevelPackage& level, std::size_t index) {
                 const auto data = level.package.ExportData(index);
                 if (!data) return;
-                std::int32_t curtain = 0, mark = 0;
+                std::int32_t curtain = 0, mark = 0, team = 0;
                 std::uint8_t kind = 0;
                 Objects::ReadActorProperties(level.package, level.package.exports[index], *data, [&](const Objects::Property& property) {
                     if (property.name == "m_standardemitter" && property.value.size() == sizeof(curtain)) std::memcpy(&curtain, property.value.data(), sizeof(curtain));
                     if (property.name == "m_teamcoloredemitter" && property.value.size() == sizeof(mark)) std::memcpy(&mark, property.value.data(), sizeof(mark));
+                    if (property.name == "m_ncurrenttaskforce" && property.value.size() == sizeof(team)) std::memcpy(&team, property.value.data(), sizeof(team));
                     if (property.name == "m_espawngatetype") {
                         GamePackage::Reader value(property.value);
                         const std::string name = level.package.ReadName(value);
@@ -292,6 +293,7 @@ namespace MatchLedger::MapLook {
                 });
                 if (curtain > 0) gated_[{&level, static_cast<std::size_t>(curtain) - 1}] = {Runs::GateShut, kind};
                 if (mark > 0) gated_[{&level, static_cast<std::size_t>(mark) - 1}] = {Runs::GateOpen, kind};
+                gates_[{&level, index}] = {kind, team};
             }
 
             // The level a map streams in only from one of the game's world details on, 1 to 5.
@@ -624,12 +626,10 @@ namespace MatchLedger::MapLook {
             }
 
             // TgPlayerCamera.CameraTrace meets blocking volumes and the level's own meshes, hidden ones too, but no mesh of
-            // an actor that isn't world geometry, as the game's TgStaticMeshActor isn't. The volumes the map's script switches
-            // are walls in gates and doors, off from when these open.
+            // an actor that isn't world geometry, as the game's TgStaticMeshActor isn't.
             void CollectCameraStops(LevelPackage& level, const Json& actor, const Json& part, const std::array<double, 16>& actorWorld) {
-                if (switched_.contains({&level, actor.value("export", level.package.exports.size())})) return;
                 const std::string kind = part.value("kind", std::string()), owner = actor.value("class", std::string());
-                if (kind == "brush" && (owner == "blockingvolume" || owner == "tgplayerblockingvolume" || owner == "dynamicblockingvolume" || owner == "gamecamerablockingvolume")) {
+                if (kind == "brush" && (owner == "blockingvolume" || owner == "tgplayerblockingvolume" || owner == "dynamicblockingvolume" || owner == "gamecamerablockingvolume" || owner == "tgspawngate")) {
                     const auto positions = part.find("positions"), indices = part.find("indices");
                     if (positions == part.end() || indices == part.end() || !StopsCamera(level, actor, part)) return;
                     const Placement placement = MakePlacement(actorWorld);
@@ -639,9 +639,15 @@ namespace MatchLedger::MapLook {
                     for (std::size_t i = 0; i < corners.size(); ++i)
                         for (std::size_t c = 0; c < 3; ++c)
                             corners[i][c] = (*positions)[i * 3 + Swap[c]].get<float>() * 100;
+                    const std::size_t exportIndex = actor.value("export", level.package.exports.size());
+                    const auto gate = gates_.find({&level, exportIndex});
+                    const bool switched = gate != gates_.end() || switched_.contains({&level, exportIndex});
+                    if (switched) scene_->switchedWalls.push_back({level.name, exportIndex});
+                    if (gate != gates_.end()) std::tie(scene_->switchedWalls.back().gate, scene_->switchedWalls.back().team) = gate->second;
+                    auto& stops = switched ? scene_->switchedWalls.back().triangles : scene_->cameraStops;
                     for (std::size_t i = 0; i + 2 < indices->size(); i += 3) {
                         const std::size_t a = (*indices)[i].get<std::size_t>(), b = (*indices)[i + 1].get<std::size_t>(), c = (*indices)[i + 2].get<std::size_t>();
-                        if ((std::max)({a, b, c}) < corners.size()) AddCameraStop(placement, corners[a].data(), corners[b].data(), corners[c].data());
+                        if ((std::max)({a, b, c}) < corners.size()) AddCameraStop(stops, placement, corners[a].data(), corners[b].data(), corners[c].data());
                     }
                 } else if (kind == "mesh" && (owner == "staticmeshactor" || owner == "staticmeshcomponent")) {
                     const auto reference = part.find("mesh"), matrix = part.find("matrix");
@@ -651,12 +657,12 @@ namespace MatchLedger::MapLook {
                     if (!partWorld || !mesh) return;
                     const Placement placement = MakePlacement(Multiply(*partWorld, actorWorld));
                     for (const auto& triangle : ShapesOf(mesh))
-                        AddCameraStop(placement, triangle.data(), triangle.data() + 3, triangle.data() + 6);
+                        AddCameraStop(scene_->cameraStops, placement, triangle.data(), triangle.data() + 3, triangle.data() + 6);
                 }
             }
 
-            void AddCameraStop(const Placement& placement, const float* a, const float* b, const float* c) {
-                auto& stop = scene_->cameraStops.emplace_back();
+            static void AddCameraStop(std::vector<std::array<float, 9>>& stops, const Placement& placement, const float* a, const float* b, const float* c) {
+                auto& stop = stops.emplace_back();
                 auto out = stop.begin();
                 for (const float* corner : {a, b, c})
                     out = std::ranges::copy(placement.Apply(corner), out).out;
@@ -1284,6 +1290,7 @@ namespace MatchLedger::MapLook {
             std::set<std::string> leftOut_; // Levels, by their names.
             std::vector<ObjectRef> caches_, worldInfos_, fogs_;
             std::map<ObjectRef, std::pair<Runs, std::uint8_t>> gated_; // The emitters spawn gates switch, with the gate's type.
+            std::map<ObjectRef, std::pair<int, int>> gates_;           // The spawn gates' types and sides.
             std::set<ObjectRef> switched_;                             // The actors the map's script switches.
             ObjectRef lookupTable_;
             Shaders::MaterialMaps maps_;

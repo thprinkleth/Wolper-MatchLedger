@@ -223,6 +223,17 @@ namespace MatchLedger::MapLook {
         std::size_t exportIndex = 0;
     };
 
+    // A spawn gate, or an invisible wall the map's script takes away and puts back (MapScript::Wall). Its triangles are as
+    // Scene::cameraStops.
+    struct SwitchedWall {
+        std::string level; // As a mover's.
+        std::size_t exportIndex = 0;
+        // A spawn gate's TgSpawnGate.ESpawnGateType, or -1, and the side the map gives it to.
+        int gate = -1;
+        int team = 0;
+        std::vector<std::array<float, 9>> triangles;
+    };
+
     struct Scene {
         std::vector<Vertex> vertices;
         std::vector<std::uint32_t> indices;
@@ -240,6 +251,7 @@ namespace MatchLedger::MapLook {
         // What the game's camera behind a player can't pass, which isn't what is drawn: the level's blocking volumes and the
         // simple shapes its meshes collide as. Triangles as three corners each, in game units.
         std::vector<std::array<float, 9>> cameraStops;
+        std::vector<SwitchedWall> switchedWalls; // Those it can't pass only while they stand.
         Tone tone;
         Fog fog;
         const EffectShaders* effects = nullptr; // Never destroyed.
@@ -250,7 +262,7 @@ namespace MatchLedger::MapLook {
     template<typename Archive, typename Self>
         requires std::same_as<std::remove_const_t<Self>, Scene>
     void BlobFields(Archive& archive, Self& scene) {
-        archive(scene.vertices, scene.indices, scene.draws, scene.movers, scene.materials, scene.vertexShaders, scene.pixelShaders, scene.cubes, scene.constantBlocks, scene.constants, scene.liveBlocks, scene.emitters, scene.cameraStops, scene.tone, scene.fog);
+        archive(scene.vertices, scene.indices, scene.draws, scene.movers, scene.materials, scene.vertexShaders, scene.pixelShaders, scene.cubes, scene.constantBlocks, scene.constants, scene.liveBlocks, scene.emitters, scene.cameraStops, scene.switchedWalls, scene.tone, scene.fog);
     }
 
     // Result::progress counts 0 while the job waits, then each load stage in turn, up to this at the end.

@@ -722,8 +722,9 @@ namespace MatchLedger::Ui::Detail {
     float MountOffsetShare(std::span<const PlayerStateRecord> states, float clock);
     double ClearShare(const Position& pivot, const Position& eye);
     Position ClearOfWalls(const Position& pivot, const Position& eye);
-    FightView::Camera CameraFrom(const Position& pivot, const Position& from, float yaw, float pitch, const std::array<double, 3>& offset);
-    OutOfEyes BehindEyes(const FightEyes& eyes, const CameraOut& out, const ChampionAssets::Mount* mount, float mountArrived);
+    std::span<const Playback::GateChange> GateChangesOf(const Snapshot& s);
+    FightView::Camera CameraFrom(const Snapshot& s, const Player& player, double clock, const Position& pivot, const Position& from, float yaw, float pitch, const std::array<double, 3>& offset);
+    OutOfEyes BehindEyes(const Snapshot& s, const Player& player, double clock, const FightEyes& eyes, const CameraOut& out, const ChampionAssets::Mount* mount, float mountArrived);
     TopBar TakeTop(const Snapshot& s, const Fight& fight, double moment);
     KillNotices TakeKillNotices(const Snapshot& s, const Fight& fight, const FightPicture& picture, int viewersTeam);
     std::optional<float> HeldShowsSince(ChampionAssets::HeldWhen when, const FightPose::Doings& doings, float clock, float ammoShare = 0);
