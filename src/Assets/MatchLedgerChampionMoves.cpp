@@ -1030,7 +1030,7 @@ namespace MatchLedger::ChampionMoves {
         ShootByTree(moves.stance, moves.tree);
         moves.treePostures = ReadPostures(clips, slots);
         for (const auto& names : slots.abilityRuns) {
-            HandMoves::AbilityRun run{names.equip};
+            HandMoves::AbilityRun run{.equip = names.equip, .anew = names.anew};
             for (int direction = 0; direction < RunDirections; ++direction)
                 run.run[direction] = wholePose(names.run[direction]);
             run.run = WithEveryDirection(run.run);

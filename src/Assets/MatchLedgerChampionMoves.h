@@ -168,6 +168,7 @@ namespace MatchLedger::ChampionMoves {
         std::array<float, States> rates{1, 1, 1, 1, 1, 1};
         // How many times faster than that the landing plays for a player who moves (m_fLandingMovementPlayRate).
         float landsMoving = 1;
+        bool groundAnew = false; // The clip for the ground starts over as the node returns to it (bPlayActiveChild).
 
         constexpr float Between(FallState from, FallState to) const {
             return seconds[static_cast<std::size_t>(from)][static_cast<std::size_t>(to)];
@@ -422,6 +423,8 @@ namespace MatchLedger::ChampionMoves {
         unsigned stillsRun = 0, stillsJump = 0, leads = 0;
         bool fallStillsRun = false;
         bool dashStillsRun = false;
+        bool groundAnew = false; // The run starts over as that physics node returns to it (bPlayActiveChild).
+        bool toggleAnew = false; // The same for a toggle over it, as it switches.
         float fallBlend = 0.35f; // The seconds that physics node blends over: most trees' 0.35, 0.1 on Ying's, 0.5 on Grover's.
         // The device-slot node's children each half of the bits holds.
         static constexpr int Children = 16;
@@ -553,6 +556,7 @@ namespace MatchLedger::ChampionMoves {
     struct AbilityRunNames {
         std::uint8_t equip = 0;
         std::array<std::string, RunDirections> run;
+        bool anew = false; // The node starts it over with the ability, and the usual runs after it (bPlayActiveChild).
     };
 
     // A drone the first-person tree poses on joints of its own (TgAnimBlendByChurchillDrone, Vivian's ultimate): the joint its
@@ -1257,6 +1261,7 @@ namespace MatchLedger::ChampionMoves {
         struct AbilityRun {
             std::uint8_t equip = 0;
             std::array<int, RunDirections> run{};
+            bool anew = false;
         };
 
         // As TreeSlots::abilityRuns.

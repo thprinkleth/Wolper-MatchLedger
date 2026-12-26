@@ -86,9 +86,9 @@ namespace MatchLedger::FightPose {
 
         // The tree adds these over whatever the hands are doing, as a difference from `standing`, the idle of the stance the
         // runs are of (the set's add_run_f is run_f less that idle's first frame).
-        void AddHandRun(Pose& pose, const Clips& clips, const Stance& stance, int standing, const Running& running, float clock, float weight) {
+        void AddHandRun(Pose& pose, const Clips& clips, const Stance& stance, int standing, const Running& running, float played, float weight) {
             if (stance.run[0] < 0) return;
-            const float stride = StrideAt(clips, stance.run, stance.gait, clock);
+            const float stride = StrideAt(clips, stance.run, stance.gait, played);
             for (auto run = stance.run.begin(); run != stance.run.end(); ++run) {
                 // Directions without a clip of their own go by another's.
                 if (std::find(stance.run.begin(), run, *run) != run) continue;
@@ -98,6 +98,26 @@ namespace MatchLedger::FightPose {
                 share *= running.share * weight;
                 if (share >= FaintestLayer) pose.Add({*run, stride * SecondsOf(clips, *run), share, -1, standing});
             }
+        }
+
+        // How long the run additive has played since it began anew: it stops while the player stands, or is in the air where
+        // that takes it out of the tree too.
+        float RanFor(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, bool fallStillsRun, float since) {
+            float played = 0, stood = 0;
+            for (int at = index; at >= 0 && points[at].at + LongestTrackGap > since; --at) {
+                if (at + 1 == static_cast<int>(points.size())) continue;
+                const TrackRecord &from = points[at], &to = points[at + 1];
+                const float seconds = (std::min)(to.at, clock) - (std::max)(from.at, since);
+                if (seconds <= 0) continue;
+                if ((fallStillsRun && Falling(from)) || std::hypot(to.x - from.x, to.y - from.y) <= gait.above * (to.at - from.at)) {
+                    stood += seconds;
+                    continue;
+                }
+                // It plays on while it fades out.
+                played += seconds + (std::min)(stood, gait.toStand);
+                stood = 0;
+            }
+            return played;
         }
 
         // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall or a dash.
@@ -341,16 +361,18 @@ namespace MatchLedger::FightPose {
         std::array<float, SlotNode::Children> shares{};
         TreeSlot acting = TreeSlot::Idle;
         for (const int slot : order) {
-            const ChainClip& play = plays[slot];
+            ChainClip play = plays[slot];
             if (play.weight <= 0) continue;
             const auto* chain = play.ability >= 0 ? &moves.abilities[play.ability] : nullptr;
+            // A hold with a fall node of its own plays that node's jump in the air, as Viktor's Hustle.
+            const bool jumps = chain && play.clip == chain->hold && chain->jumpUp >= 0;
+            if (jumps) play.time = HoldTime(clips, *chain, play, shownFrom(play.use.start), points, index, clock);
             AddAbility(pose, play, chain, points, index, shownFrom(play.use.start), clock);
             for (float& share : shares)
                 share *= 1 - play.weight;
             shares[slot] = play.weight;
             acting = static_cast<TreeSlot>(slot);
-            // A hold with a fall node of its own plays that node's jump in the air, as Viktor's Hustle.
-            if (chain && play.clip == chain->hold && chain->jumpUp >= 0) AddAir(pose, clips, FallNode(*chain, shownFrom(play.use.start)), falls, clock, play.weight);
+            if (jumps) AddAir(pose, clips, FallNode(*chain, shownFrom(play.use.start)), falls, clock, play.weight);
         }
 
         // Joints with a node of their own stand and play apart from the rest where the two nodes show different things.
@@ -417,17 +439,34 @@ namespace MatchLedger::FightPose {
         const float toggledShare = toggledShareAfter(0);
         if (running >= FaintestLayer) {
             Stance runs = usual;
+            const float longAgo = clock - LongestLook;
+            float since = gates.groundAnew ? OnGroundSince(clips, FallNode(Stance{}, moves.fallBlends, longAgo), points, index, clock) : longAgo;
+            float toggledSince = since;
+            if (gates.toggleAnew) {
+                // Only the stance it switches to starts over. The run of the other one goes on as it fades out.
+                const float usualFrom = toggle.on ? ToggledAt(clips, toggled, doings, points[doingsIndex], std::nextafter(toggle.from, -FLT_MAX)).until : toggle.until;
+                since = (std::max)(since, shownFrom(usualFrom));
+                toggledSince = (std::max)(toggledSince, shownFrom(toggle.from));
+            }
             for (const auto& swap : moves.abilityRuns) {
                 const auto ability = std::find(ChampionMoves::AbilityEquipSlotOf.begin(), ChampionMoves::AbilityEquipSlotOf.end(), swap.equip);
                 if (ability == ChampionMoves::AbilityEquipSlotOf.end()) continue;
                 const auto use = AbilityUse(moves.tree, doings, points, doingsIndex, doingsClock, static_cast<int>(ability - ChampionMoves::AbilityEquipSlotOf.begin()));
-                if (use && doingsClock >= use->start && doingsClock < use->end) runs.run = swap.run;
+                if (!use || doingsClock < use->start) continue;
+                const bool lasts = doingsClock < use->end;
+                if (lasts) runs.run = swap.run;
+                if (swap.anew) since = (std::max)(since, shownFrom(lasts ? use->start : use->end));
             }
-            const auto going = [&](const Stance& stance) { return RunningAt(points, index, clock, stance.gait, !gates.fallStillsRun); };
+            const auto addRun = [&](const Stance& stance, int standing, float from, float weight) {
+                if (weight < FaintestLayer) return;
+                // Where nothing says since when, its place in the swing isn't known, and it goes by the clock.
+                const float played = from > longAgo ? RanFor(points, index, clock, usual.gait, gates.fallStillsRun, from) : clock;
+                AddHandRun(pose, clips, stance, standing, RunningAt(points, index, clock, stance.gait, !gates.fallStillsRun), played, weight);
+            };
             const bool ownRuns = hasToggled && toggled.stance.run[0] >= 0 && toggled.stance.run != moves.stance.run;
             const float usualShare = ownRuns || toggled.stillsRun ? 1 - toggledShare : 1;
-            AddHandRun(pose, clips, runs, usual.idle, going(runs), clock, running * usualShare);
-            if (ownRuns) AddHandRun(pose, clips, toggled.stance, toggled.stance.idle, going(toggled.stance), clock, running * toggledShare);
+            addRun(runs, usual.idle, since, running * usualShare);
+            if (ownRuns) addRun(toggled.stance, toggled.stance.idle, toggledSince, running * toggledShare);
         }
         if (!climbing) {
             const bool ownAir = hasToggled && toggled.stance.jumpUp >= 0 && toggled.stance.jumpUp != moves.stance.jumpUp;

@@ -479,6 +479,10 @@ namespace MatchLedger::FightPose::Detail {
     Glide GlideAt(std::span<const TrackRecord> points, const Falls& falls, float clock, float blend, float shownSince);
     // When the climb a climbing point is part of began.
     float ClimbStart(std::span<const TrackRecord> points, int index);
+    // Since when a fall node in the tree from its shownSince on has had its child for the ground: that, or the newest landing.
+    float OnGroundSince(const Clips& clips, const FallNode& node, std::span<const TrackRecord> points, int index, float clock);
+    // How far into its clip an ability's hold is, which a fall node of its own may have started over with a landing.
+    float HoldTime(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChainClip& hold, float shownSince, std::span<const TrackRecord> points, int index, float clock);
     // What a fall node shows, blending between its children. Differences from `standing` add up; whole poses (-1) blend with
     // what the pose holds, which stands for the node's own standing child. Returns how much of the node the others have.
     float AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight = 1, int standing = -1);

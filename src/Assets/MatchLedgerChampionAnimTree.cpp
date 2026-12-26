@@ -119,6 +119,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             const auto from = stateAt(IntegerIn(Field(entry, "fromchild"), 0)), to = stateAt(IntegerIn(Field(entry, "tochild"), 0));
             if (from && to) blends.seconds[*from][*to] = NumberIn(Field(entry, "blendtime"), 0);
         });
+        blends.groundAnew = FlagIn(Field(node.properties, "bplayactivechild"), false);
 
         // While a landing shows, the node sets the rate of this group of the tree's clips (m_nmNameLandingSynchGroup), which
         // few landings are in: 1 for a player who stands.
@@ -1303,7 +1304,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 auto run = DirectionClipsOf(file, *file.At(directions)).run;
                 const std::uint8_t equip = static_cast<std::uint8_t>(ChampionMoves::AbilityEquipSlotOf[slot - static_cast<std::size_t>(TreeSlot::Alt)]);
                 if (!run[0].starts_with("add_") || std::any_of(runs.begin(), runs.end(), [equip](const auto& known) { return known.equip == equip; })) continue;
-                runs.push_back({equip, std::move(run)});
+                runs.push_back({equip, std::move(run), FlagIn(Field(file.At(index)->properties, "bplayactivechild"), true)});
             }
         }
         return runs;
@@ -2413,7 +2414,12 @@ namespace MatchLedger::ChampionAssets::Detail {
                     // Its class's DefaultBlendTime where the node keeps none: TgAnimNodeBlendByPhysics's own 0.2, or
                     // TgAnimNodeBlendList's 0.25 for a TgAnimBlendByPhysics.
                     const float classDefault = node->className == "tganimnodeblendbyphysics" ? 0.2f : BlendListDefaultTime;
-                    if (*fallStills) gates.fallBlend = NumberIn(Field(node->properties, "defaultblendtime"), classDefault);
+                    if (*fallStills) {
+                        gates.fallBlend = NumberIn(Field(node->properties, "defaultblendtime"), classDefault);
+                        gates.groundAnew = FlagIn(Field(node->properties, "bplayactivechild"), false);
+                    }
+                } else if (fallStills && node->className == "tganimnodetogglewithtransition") {
+                    gates.toggleAnew = FlagIn(Field(node->properties, "bplayactivechild"), false);
                 }
                 at = parent;
             }

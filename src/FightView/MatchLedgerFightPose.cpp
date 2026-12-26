@@ -962,6 +962,26 @@ namespace MatchLedger::FightPose {
             EachToward(*chain, play, DirectionPartsAt(points, index, from, clock, chain->startTurnRate), [&](const PoseLayer& layer) { pose.Add(layer); });
         }
 
+        float OnGroundSince(const Clips& clips, const FallNode& node, std::span<const TrackRecord> points, int index, float clock) {
+            for (int at = index; at >= 0 && points[at].at > node.shownSince; --at) {
+                if (!Falling(points[at])) continue;
+                std::optional<float> since;
+                WalkFallNode(clips, node, Falls{{FallAround(points, at, 0, {})}, 1}, clock, [&since](const FallTurn& turn) {
+                    if (turn.state == FallState::Standing) since = turn.at;
+                });
+                if (since) return *since;
+                while (at > 0 && Falling(points[at - 1]))
+                    --at;
+            }
+            return node.shownSince;
+        }
+
+        float HoldTime(const Clips& clips, const ChampionMoves::AbilityClips& chain, const ChainClip& hold, float shownSince, std::span<const TrackRecord> points, int index, float clock) {
+            if (!chain.fallBlends.groundAnew) return hold.time;
+            const float since = OnGroundSince(clips, FallNode(chain, shownSince), points, index, clock);
+            return since > shownSince ? Looped(SecondsOf(clips, hold.clip), clock - since) : hold.time;
+        }
+
         float AddAir(Pose& pose, const Clips& clips, const FallNode& node, const Falls& falls, float clock, float weight, int standing) {
             if (weight < FaintestLayer || falls.count == 0) return 0;
             constexpr std::size_t States = ChampionMoves::FallBlends::States;
@@ -1261,7 +1281,7 @@ namespace MatchLedger::FightPose {
 
                 float newestAbility = 0;
                 unsigned fallen = 0; // The slots whose fall node is in the pose, which is one for the whole body.
-                const auto show = [&](int child, const ChainClip& play, unsigned nodes) {
+                const auto show = [&](int child, ChainClip play, unsigned nodes) {
                     const auto* chain = ChainOf(moves, child, play);
                     if (chain) newestAbility = (std::max)(newestAbility, play.use.start);
                     // Since when it shows, as the player's movement has it. A leap may begin with a clip of its own, after which
@@ -1284,6 +1304,7 @@ namespace MatchLedger::FightPose {
                         if (pose.count > before || (chain->airOnly && play.clip == chain->hold)) return;
                     }
 
+                    if (falls && play.clip == chain->hold) play.time = HoldTime(clips, *chain, play, shownSince, points, moving.index, moving.clock);
                     if (chain && chain->GoesByDirection(play.clip)) {
                         EachToward(*chain, play, DirectionPartsAt(points, moving.index, shownSince, moving.clock, chain->startTurnRate), [&](const PoseLayer& layer) { body.AddToward(child, layer, nodes); });
                     } else {
