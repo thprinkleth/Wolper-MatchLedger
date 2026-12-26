@@ -295,11 +295,11 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
         }
 
-        // The exports directly inside another whose class's name holds a word.
-        std::vector<int> Inside(int outer, std::string_view classWord) const {
+        // The exports directly inside another whose class's name holds a word, without those that can't be read.
+        std::vector<int> Inside(int outer, std::string_view classWord) {
             std::vector<int> found;
             for (std::size_t index = 0; index < package_.exports.size(); ++index)
-                if (package_.exports[index].outerIndex == outer + 1 && package_.ClassName(package_.exports[index]).find(classWord) != std::string::npos) found.push_back(static_cast<int>(index));
+                if (package_.exports[index].outerIndex == outer + 1 && package_.ClassName(package_.exports[index]).find(classWord) != std::string::npos && At(static_cast<int>(index))) found.push_back(static_cast<int>(index));
             return found;
         }
 

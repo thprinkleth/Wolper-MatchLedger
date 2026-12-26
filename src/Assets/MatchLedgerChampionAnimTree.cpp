@@ -1179,7 +1179,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // Every node that picks a clip by which device fires, the fullest first. A tree has two to five, and a
     // slot left empty in one can be filled in another: Evie's soar is only under her jumps. Of nodes as full, the one the
     // usual branches come to first: Rei's arms, before the node that plays her spirit's own clips over its bones.
-    std::vector<int> SlotNodes(const PackageFile& file, const Found& tree, TreeReader& reader) {
+    std::vector<int> SlotNodes(PackageFile& file, const Found& tree, TreeReader& reader) {
         std::vector<int> order = reader.NodesLike(tree.index, "paladinscharacter");
         for (const int index : file.Inside(tree.index, "paladinscharacter"))
             if (std::find(order.begin(), order.end(), index) == order.end()) order.push_back(index);
@@ -2661,7 +2661,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (custom == kinds.end() || at >= children.size() || children[at].index < 0) continue;
             const int climb = children[at].index;
             std::pair<std::string, std::string> clips{reader.FirstClip(climb).first, {}};
-            if (file.At(climb)->className.find("blendbyability") != std::string::npos)
+            if (const auto* node = file.At(climb); node && node->className.find("blendbyability") != std::string::npos)
                 for (const auto& side : reader.Children(climb))
                     if (side.name == "firing") clips.second = reader.FirstClip(side.index).first;
             if (!clips.first.empty()) return clips;
@@ -3009,7 +3009,8 @@ namespace MatchLedger::ChampionAssets::Detail {
 
             // The node that plays over a first-person tree's hands, which goes by its own rules where it has the slot, and
             // those of some joints alone.
-            const int main = hands && !nodes.empty() ? reader.NodesLike(found->index, "paladinscharacter").front() : -1;
+            const auto reached = hands ? reader.NodesLike(found->index, "paladinscharacter") : std::vector<int>();
+            const int main = reached.empty() ? -1 : reached.front();
             const auto splits = main >= 0 ? SplitNodes(file, *found, reader, main) : std::vector<std::pair<int, int>>();
             const auto isSplit = [&splits](int node) { return std::ranges::any_of(splits, [node](const auto& split) { return split.second == node; }); };
             const auto splitOnly = [&](std::size_t slot) {
@@ -3239,7 +3240,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 for (const int index : file.Inside(found->index, "blendbybuffmonsterintro"))
                     for (const auto& child : reader.Children(index))
                         if (child.name == "spawn" && child.index >= 0 && slots.introduction.empty()) slots.introduction = reader.FirstClip(child.index).first;
-                if (const int movement = holderOf(ChampionMoves::TreeSlot::F).second; movement >= 0 && file.At(movement)->className == "tganimnodetogglewithtransition")
+                const int movement = holderOf(ChampionMoves::TreeSlot::F).second;
+                if (const auto* node = file.At(movement); node && node->className == "tganimnodetogglewithtransition")
                     for (const auto& child : reader.Children(movement))
                         if (child.name == "active" && child.index >= 0) slots.movementSwitched = reader.FirstClip(child.index).first;
                 if (const auto states = file.Inside(found->index, "tganimnodeblendbysevenlatch"); !states.empty())
