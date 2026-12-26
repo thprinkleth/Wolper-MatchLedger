@@ -1004,6 +1004,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         if (!targets.depthView || !targets.frameDepthTarget || !targets.frameDepth) return false;
         D3D11_SHADER_RESOURCE_VIEW_DESC source{};
         targets.depthView->GetDesc(&source);
+        D3D11Util::Discard(context_.Get(), targets.frameDepthTarget);
         context_->OMSetRenderTargets(1, &targets.frameDepthTarget, nullptr);
         boundTarget_ = -1;
         context_->OMSetDepthStencilState(depthOff_.Get(), 0);

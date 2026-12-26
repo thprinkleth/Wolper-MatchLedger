@@ -1,6 +1,6 @@
 #pragma once
 
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -26,6 +26,12 @@ namespace MatchLedger::D3D11Util {
 #else
         return reinterpret_cast<ImTextureID>(view);
 #endif
+    }
+
+    // For a target about to be drawn over whole, whose old contents the GPU would otherwise load first.
+    inline void Discard(ID3D11DeviceContext* context, ID3D11View* view) {
+        ComPtr<ID3D11DeviceContext1> discarding;
+        if (SUCCEEDED(ComPtr<ID3D11DeviceContext>(context).As(&discarding))) discarding->DiscardView(view);
     }
 
     inline UINT AddressIndex(StoredImage::Address address) {

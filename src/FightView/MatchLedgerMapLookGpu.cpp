@@ -824,6 +824,7 @@ namespace MatchLedger::MapLookGpu {
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         const bool frameDepthWanted = usesFrameDepth_ && EnsureFrameDepth(targets.width, targets.height);
         if (frameDepthWanted) {
+            D3D11Util::Discard(context_, frameDepthTarget_.Get());
             context_->OMSetRenderTargets(1, frameDepthTarget_.GetAddressOf(), nullptr);
             context_->PSSetShaderResources(0, 1, &targets.depthView);
             DrawScreen(multisampled ? depthMsPs_.Get() : depthPs_.Get());
@@ -845,10 +846,12 @@ namespace MatchLedger::MapLookGpu {
             effect.depthToView[2] = view.farPlane - view.nearPlane;
             effect.fog = camera.fog;
             context_->UpdateSubresource(effect_.Get(), 0, nullptr, &effect, 0, 0);
-            context_->OMSetRenderTargets(1, &targets.linear, nullptr);
+            // Reading the depth just copied leaves the picture's own bound, so what's see-through follows in the same pass.
+            const bool readsCopy = frameDepthWanted && !multisampled;
+            context_->OMSetRenderTargets(1, &targets.linear, readsCopy ? targets.depth : nullptr);
             context_->OMSetBlendState(blendFog_.Get(), nullptr, 0xffffffff);
             context_->PSSetConstantBuffers(0, 1, effect_.GetAddressOf());
-            context_->PSSetShaderResources(0, 1, &targets.depthView);
+            context_->PSSetShaderResources(0, 1, readsCopy ? frameDepth_.GetAddressOf() : &targets.depthView);
             DrawScreen(multisampled ? fogMsPs_.Get() : fogPs_.Get());
         }
 

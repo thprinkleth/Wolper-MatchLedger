@@ -99,10 +99,10 @@ namespace MatchLedger::FightView {
                 return description;
             }
 
-            // The picture read back decoded, which the effects copy to blend in a range past white.
+            // The picture read back as light, which the effects copy to blend in a range past white, and the finish reads.
             bool MakePictureView(ID3D11Device* device, UINT samples, ID3D11Texture2D* color, Targets& made) {
                 D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-                view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                view.Format = LightFormat(made.pastWhite);
                 view.ViewDimension = samples > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
                 view.Texture2D.MipLevels = 1;
                 return SUCCEEDED(device->CreateShaderResourceView(color, &view, &made.pictureView));
@@ -139,10 +139,10 @@ namespace MatchLedger::FightView {
                     return SUCCEEDED(device->CreateRenderTargetView(made.multisampled.Get(), &view, &target));
                 };
 
-                if (!makeTarget(LightFormat(made.pastWhite), made.linearTarget)) return false;
+                if (!makeTarget(LightFormat(made.pastWhite), made.linearTarget) || !MakePictureView(device, samples, made.multisampled.Get(), made)) return false;
                 if (made.pastWhite)
                     made.drawTarget = made.floatCopyTarget = made.linearTarget;
-                else if (!makeTarget(DXGI_FORMAT_R8G8B8A8_UNORM, made.drawTarget) || !MakePictureView(device, samples, made.multisampled.Get(), made))
+                else if (!makeTarget(DXGI_FORMAT_R8G8B8A8_UNORM, made.drawTarget))
                     return false;
                 description.Format = DXGI_FORMAT_R24G8_TYPELESS;
                 description.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
@@ -1213,6 +1213,7 @@ namespace MatchLedger::FightView {
             ComPtr<ID3DDeviceContextState> saved;
             context_->SwapDeviceContextState(state_.Get(), &saved);
             if constexpr (FightProbe::Enabled) fightProbeGpu_.Begin(device_.Get(), context_.Get());
+            PrepareActors(actors);
             StageProbe::Mark(context_.Get(), "clear");
             const auto channel = [&](int shift) {
                 const float encoded = static_cast<float>((background >> shift) & 0xff) / 255;
@@ -1334,7 +1335,7 @@ namespace MatchLedger::FightView {
             return appliedQuality_.bloom && bloomGatherPs_ && bloomAcrossPs_ && bloomDownPs_ && toneBloomPs_;
         }
 
-        bool Renderer::DrawBloom() {
+        bool Renderer::DrawBloom(ID3D11ShaderResourceView* picture) {
             const MapLook::Bloom& bloom = look_->Bloom();
             if (*std::max_element(bloom.light.begin(), bloom.light.end()) <= 0) return false;
             // A quarter of the picture, and a texel of black around it: past its edges the game's blur finds no light.
@@ -1378,14 +1379,16 @@ namespace MatchLedger::FightView {
                 context_->Draw(3, 0);
             };
 
-            pass(bloomGatherPs_, behindLinearView_.Get(), bloom_[0]);
+            pass(bloomGatherPs_, picture, bloom_[0]);
             pass(bloomAcrossPs_, bloom_[0].view.Get(), bloom_[1]);
             pass(bloomDownPs_, bloom_[1].view.Get(), bloom_[0]);
             return true;
         }
 
         void Renderer::Tone() {
-            CopyPicture();
+            const bool resolves = samples_ > 1;
+            if (resolves) CopyPicture();
+            ID3D11ShaderResourceView* const picture = resolves ? behindLinearView_.Get() : pictureView_.Get();
             context_->RSSetState(raster_.Get());
             context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
             context_->OMSetDepthStencilState(nullptr, 0);
@@ -1393,13 +1396,14 @@ namespace MatchLedger::FightView {
             context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             context_->VSSetShader(screenVs_.Get(), nullptr, 0);
             context_->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
-            const bool blooms = pastWhite_ && showingLook_ && DrawBloom();
+            const bool blooms = pastWhite_ && showingLook_ && DrawBloom(picture);
+            context_->DiscardView(shownTarget_.Get());
             context_->OMSetRenderTargets(1, shownTarget_.GetAddressOf(), nullptr);
             context_->RSSetViewports(1, &viewport_);
             context_->PSSetShader(blooms ? toneBloomPs_.Get() : tonePs_.Get(), nullptr, 0);
             ID3D11ShaderResourceView* const table = showingLook_ ? look_->Lookup() : nullptr;
             ID3D11SamplerState* const tableFilter = showingLook_ ? look_->LookupFilter() : nullptr;
-            ID3D11ShaderResourceView* const sources[2] = {behindLinearView_.Get(), blooms ? bloom_[0].view.Get() : nullptr};
+            ID3D11ShaderResourceView* const sources[2] = {picture, blooms ? bloom_[0].view.Get() : nullptr};
             context_->PSSetShaderResources(0, 2, sources);
             context_->PSSetShaderResources(5, 1, &table);
             context_->PSSetSamplers(1, 1, &tableFilter);

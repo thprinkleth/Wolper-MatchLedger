@@ -493,8 +493,8 @@ namespace MatchLedger::FightView::Detail {
         bool MakeSurface(Surface& surface, int width, int height, DXGI_FORMAT format);
         // By the game's own setting, and only where the graphics card runs its shaders.
         [[nodiscard]] bool WantsBloom() const;
-        // The light round what is bright in behind_ into bloom_[0]. False where there is none to add.
-        bool DrawBloom();
+        // The light round what is bright in the picture given into bloom_[0]. False where there is none to add.
+        bool DrawBloom(ID3D11ShaderResourceView* picture);
         // The picture drawn so far into the one that shows, finished as the game finishes its own.
         void Tone();
         // The picture given into focused_, which takes the given one's encoding.
@@ -581,6 +581,7 @@ namespace MatchLedger::FightView::Detail {
         void DrawShadows();
         void DrawDarkness(const Darkness& darkness);
         void DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights);
+        void PrepareActors(std::span<const Actor> actors);
         void AskSights(std::span<const Sight> sights);
         ComPtr<ID3D11Query> TakeSightQuery();
         void ReadSights();

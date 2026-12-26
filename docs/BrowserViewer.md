@@ -344,6 +344,13 @@ frame. The rules the viewer follows:
   its place on the GPU and is sent only when it changes, a buffer is sent only as far as the frame's draws read it, and
   a draw reuses the last draw's pipeline and groups until something they depend on changes (see
   [Frame times](#frame-times)).
+- **The picture is drawn in few passes, and only when it changes.** A tile-based GPU, as every Apple one, writes the
+  whole picture out and reads it back each time a pass is broken. At 3024x1720 a frame of a fight took 18.6 passes with
+  1,112 MB written and read, and takes 14.5 with 734 MB since 2026-12-26, with the same draws: the models' shadow tiles
+  come before the picture, the fog reads the depth copy, the finish reads the picture without copying it, and the layer
+  breaks passes less often (`runtime/src/Web/D3D11/README.md`). The megabytes are added up from the passes' targets, not
+  measured on a Mac. While nothing on the page changes, as in a paused replay, the canvas is drawn twice a second rather
+  than at every refresh (`DrawFrame` in `WebHost.cpp`).
 - **The replay's clock steps by the browser's frame times.** ImGui's time between frames was when each frame's work
   began, which a frame running late moves by up to a frame. It is now the time the browser gives the frame
   (`requestAnimationFrame`), which steps by whole refreshes as the picture does, and a live replay's clock follows the

@@ -1039,9 +1039,6 @@ namespace MatchLedger::FightView::Detail {
             DrawWholeActor(posed, own, true);
             casters_.push_back(caster);
         }
-        if (casters_.empty()) return;
-        context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
-        context_->RSSetViewports(1, &viewport_);
     }
 
     void Renderer::DrawShadows() {
@@ -1090,7 +1087,9 @@ namespace MatchLedger::FightView::Detail {
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
     }
 
-    void Renderer::DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights) {
+    // Poses and lights everyone and draws the shadow tiles, all before the picture is begun: a tile-based GPU writes the
+    // whole picture out and reads it back whenever another target is drawn into in the middle of it.
+    void Renderer::PrepareActors(std::span<const Actor> actors) {
         modelDraws_ = modelTriangles_ = 0;
         StageProbe::Mark(context_.Get(), "pose");
         PrepareModels(actors);
@@ -1107,10 +1106,17 @@ namespace MatchLedger::FightView::Detail {
         for (std::size_t i = 0; i < actors.size(); ++i)
             if (!posed_[i].gpu) AddCapsule(actorScratch_, actors[i]);
         if (!actorScratch_.empty() && !WriteActorVertices()) actorScratch_.clear();
-        if (!modelInstances_.empty()) context_->VSSetShaderResources(1, 1, paletteView_.GetAddressOf());
         StageProbe::Mark(context_.Get(), "shadow-tiles");
+        context_->RSSetState(raster_.Get());
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        BindLitInputs();
+        if (!modelInstances_.empty()) context_->VSSetShaderResources(1, 1, paletteView_.GetAddressOf());
         DrawShadowTiles(actors);
+    }
+
+    void Renderer::DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights) {
         StageProbe::Mark(context_.Get(), "models");
+        if (!modelInstances_.empty()) context_->VSSetShaderResources(1, 1, paletteView_.GetAddressOf());
         context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         DrawCapsules();
