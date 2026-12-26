@@ -581,6 +581,8 @@ namespace MatchLedger::PackageObjects {
                 material.depthFirst = property.flag;
             } else if (property.name == "bdisabledepthtest") {
                 material.ignoresDepth = property.flag;
+            } else if (property.name == "buseonelayerdistortion") {
+                material.mixesItself = property.flag;
             } else if (property.name == "bhasstaticpermutationresource") {
                 hasPermutation = property.flag;
             } else if (property.name == "bhasqualityswitch") {

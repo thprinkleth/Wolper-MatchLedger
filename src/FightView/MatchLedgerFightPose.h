@@ -87,6 +87,8 @@ namespace MatchLedger::FightPose {
     struct Doings {
         // Alternate fire, Q, F and ultimate, as ChampionMoves::AbilityChains.
         std::array<std::span<const AbilityRecord>, ChampionMoves::AbilitySlots> abilities;
+        // The same as recorded, where those are at the moments the player's own game had them (OwnDoings).
+        std::array<std::span<const AbilityRecord>, ChampionMoves::AbilitySlots> recorded;
         // The player's own flash-ring events (Streams::OwnFlash): every reader leaves out other players' ones, which, where
         // the ring isn't kept apart by player, are here too.
         std::span<const FlashRecord> flash;
@@ -166,9 +168,10 @@ namespace MatchLedger::FightPose {
     // before it, until it stops or is interrupted. A held device starts again before each fire (Imani's flame cannon)
     // and Makoa's smash builds up anew, so the use's latest Start by the moment and the first fire after it are kept,
     // with its first and latest fire by the moment and that fire's mode, and the latest of each of four guns that fire in
-    // turn.
+    // turn. The use's last fire of all is kept too once its end is recorded.
     struct SupportUse {
         float start = 0, end = FLT_MAX, latestStart = 0, fired = FLT_MAX, firstFire = FLT_MAX, lastFire = -1;
+        float finalFire = FLT_MAX;
         std::uint8_t mode = 0;
         std::array<float, 4> gunFired = {-1, -1, -1, -1};
         std::size_t fires = 0;

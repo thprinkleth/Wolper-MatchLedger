@@ -1712,6 +1712,11 @@ namespace MatchLedger::FightPose {
                     pose.TurnInModel({sway.joint, {x * share, z * share, y * share, std::cos(angle / 2)}});
                 }
             }
+            for (const auto& lock : parts.locks) {
+                const float shown = strengthOf(lock.strength, lock.joint);
+                const float strength = lock.snapsAt <= 0 ? shown : shown >= lock.snapsAt ? 1.0f : 0.0f;
+                if (strength > 0) pose.Lock({lock.joint, lock.target, lock.turnsOnly, strength});
+            }
             if (!parts.barrels[0].empty()) AddBarrels(pose, parts.barrels, doings, clock);
             for (const auto& loop : parts.loops)
                 pose.Add({loop.clip, Looped(SecondsOf(clips, loop.clip), clock * loop.rate), 1, loop.joint});
@@ -1925,8 +1930,11 @@ namespace MatchLedger::FightPose {
             return intoPosture({pose, yaw});
         }
 
-        // Evie's soar has its own clips above, as a posture of the whole body has.
-        const bool wholePosture = posture >= 0 && moves.abilities[static_cast<std::size_t>(posture)].overJoint < 0;
+        // Evie's soar has its own clips above, as a posture of the whole body has. That one is what its ability holds, after the
+        // clip the ability opens with, as Khan raising his shield.
+        const auto* chain = posture >= 0 ? &moves.abilities[static_cast<std::size_t>(posture)] : nullptr;
+        const bool opens = chain && chain->hold >= 0 && chain->start >= 0 && inPosture.since < SecondsOf(clips, chain->start);
+        const bool wholePosture = chain && chain->overJoint < 0 && !opens;
         const StanceState state = StanceStateAt(moves, doings, acting.clock);
         if (state.chain) {
             AddStanceState(pose, clips, state, acting.clock);

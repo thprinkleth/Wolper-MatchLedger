@@ -211,6 +211,8 @@ namespace MatchLedger::Ui::Detail {
             // Seconds since it became ready, for as long as the flash over it lasts, else negative.
             float readyFor = -1;
             int charges = 0; // Left of an ability that holds several uses.
+            float cooldownLeft = 0;
+            float cooldownLength = 0;
         };
 
         // The weapon's, then those of `abilities` in their order. The ultimate's is Cooling until it is charged.
@@ -219,6 +221,10 @@ namespace MatchLedger::Ui::Detail {
         // they are in up there, and here those of the other, which stand small and dim beside the row.
         bool secondStance = false;
         std::array<Square, 2> otherStance{};
+        // Seconds since they last changed it.
+        float stanceAge = FLT_MAX;
+        // Which of `squares` shows an icon of its pawn's (HudArt::PawnIcon) in place of its device's, -1 for none.
+        int pawnIconSquare = -1;
         // VII's (FireModeAt), whose weapon shows there once more for each of the other two.
         std::optional<int> fireMode;
         // Whether they have changed stance or mode in the match, from when on the game shows those beside the row fainter.

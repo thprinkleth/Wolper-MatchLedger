@@ -65,6 +65,7 @@ namespace MatchLedger::FightPose::Detail {
         if (EquipPlayed(tree_, doings_, record) != equip) return false;
         if (play->startsOnFire) return IsFire(record) && !(doings_.ownGame && LetGoByStart(record, doings_.flash));
         if (play->startsOnAim && Is(record, EventCode::Targeting)) return AimedUseAt(doings_, equip, record.at).aimed == record.at;
+        if (child == static_cast<int>(TreeSlot::Fire) && Is(record, EventCode::Start) && !tree_.PlaysShot(record.value)) return false;
         return (!play->needsAim && Is(record, EventCode::Start)) || (play->startsOnBuildUp && Is(record, EventCode::BuildUp));
     }
 
@@ -81,6 +82,10 @@ namespace MatchLedger::FightPose::Detail {
     bool SlotNode::LeavesAlone(int child, int other) const {
         const SlotPlay& play = *slots_[child].play;
         return nodes_ == EveryNode ? (play.yieldsTo >> other) & 1u : (play.yieldsOn[other] & Fullest(NodesOf(child))) != 0;
+    }
+
+    float SlotNode::BlendOver(int taker, int child) const {
+        return taker == Draw && RaisedAtOnce(doings_) ? 0 : slots_[taker].play->blendOver[child];
     }
 
     SlotNode::Takeover SlotNode::TakenFrom(int child, float started, float left, float until) const {
@@ -105,7 +110,7 @@ namespace MatchLedger::FightPose::Detail {
 
     float SlotNode::GoesUntil(int child, float started, float left, float until) const {
         const Takeover taker = TakenFrom(child, started, left, until);
-        return taker.child ? (std::min)(left, taker.at + slots_[taker.child].play->blendOver[child]) : left;
+        return taker.child ? (std::min)(left, taker.at + BlendOver(taker.child, child)) : left;
     }
 
     std::array<int, SlotNode::Children> SlotNode::Settle(Plays& plays, float clock) const {
@@ -164,7 +169,7 @@ namespace MatchLedger::FightPose::Detail {
             ChainClip& play = plays[child];
             if (play.clip < 0) continue;
             for (const int from : shown)
-                if (taken[from].child == child && AtOnce(taken[from].at, play.took) && plays[from].left > play.took && slots_[child].play->nodes) play.blendIn = slots_[child].play->blendOver[from];
+                if (taken[from].child == child && AtOnce(taken[from].at, play.took) && plays[from].left > play.took && slots_[child].play->nodes) play.blendIn = BlendOver(child, from);
             play.weight = play.WeightAt(clock);
         }
         for (const int child : shown) {
@@ -173,7 +178,7 @@ namespace MatchLedger::FightPose::Detail {
             const ChainClip& over = plays[taker.child];
             const SlotPlay& by = *slots_[taker.child].play;
             const bool blendsIn = over.clip >= 0 && AtOnce(over.took, taker.at) && clock < over.took + over.blendIn;
-            plays[child].weight = blendsIn ? plays[child].WeightAt(taker.at) : by.stands ? plays[child].WeightAt(taker.at) * (1 - Blended(by.blendOver[child], clock - taker.at)) : 0;
+            plays[child].weight = blendsIn ? plays[child].WeightAt(taker.at) : by.stands ? plays[child].WeightAt(taker.at) * (1 - Blended(BlendOver(taker.child, child), clock - taker.at)) : 0;
         }
         return order;
     }

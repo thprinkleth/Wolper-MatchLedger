@@ -132,6 +132,14 @@ namespace MatchLedger::FightPose::Detail {
     // Records of one moment in different streams, whose times can differ by a rounding.
     inline constexpr float SameMoment = 0.005f;
 
+    // Of a mesh that wasn't drawn for this long the nodes blend no more but switch at once (bRecentlyRendered).
+    inline constexpr float RecentlyDrawn = 1;
+
+    // Whether that raises the weapon at once.
+    inline bool RaisedAtOnce(const Doings& doings) {
+        return doings.drawn > doings.hidden + RecentlyDrawn;
+    }
+
     // Whether another device's start let go of a shot already held: Imani's change of stance throws the fireball in her hand
     // before it begins itself (TgDevice_ImaniSwap.StartFiringLogic), though the server's word of the shot comes last.
     bool LetGoByStart(const FlashRecord& shot, std::span<const FlashRecord> ring);
@@ -427,6 +435,8 @@ namespace MatchLedger::FightPose::Detail {
         unsigned NodesOf(int child) const;
         bool SameNode(int child, int other) const;
         bool LeavesAlone(int child, int other) const;
+        // How long the slot that takes the node blends in over what another plays.
+        float BlendOver(int taker, int child) const;
 
         const ChampionMoves::TreePlays& tree_;
         const Doings& doings_;

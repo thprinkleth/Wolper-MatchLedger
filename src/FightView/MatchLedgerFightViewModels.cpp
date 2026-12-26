@@ -891,26 +891,28 @@ namespace MatchLedger::FightView::Detail {
         }
     }
 
-    void Renderer::DrawSeeThrough(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings, bool onDemand) {
+    bool Renderer::DrawSeeThrough(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings, bool onDemand, Mixers mixers) {
         const auto& mesh = *gpu.body;
-        if (mesh.solidIndices == (onDemand ? mesh.indices.size() : mesh.steadyIndices) && !SectionsPutIn(SeeThrough, settings)) return;
+        if (mesh.solidIndices == (onDemand ? mesh.indices.size() : mesh.steadyIndices) && !SectionsPutIn(SeeThrough, settings)) return false;
         const auto shownOf = [&](std::size_t at) {
             const bool demanded = mesh.sections[at].onDemand;
             const GameSection* const worn = demanded && !onDemand ? nullptr : WornSection(gpu, at, settings);
             return worn && (demanded || SeeThrough(*worn)) ? worn : nullptr;
         };
-        bool readsPicture = false;
+        bool readsPicture = false, mixes = false;
         for (std::size_t at = 0; at < mesh.sections.size(); ++at) {
             const GameSection* const shown = shownOf(at);
             readsPicture = readsPicture || (shown && shown->material->readsSceneColor);
+            mixes = mixes || (shown && shown->material->mixesItself);
         }
-        if (readsPicture) CopyPicture();
+        // Drawn alone, they take the picture that was copied when they were left out.
+        if (readsPicture && mixers != Mixers::Alone) CopyPicture();
         context_->OMSetRenderTargets(1, linearTarget_.GetAddressOf(), depthView_.Get());
         BindModel(gpu, instances);
         for (std::size_t at = 0; at < mesh.sections.size(); ++at) {
             const auto& section = mesh.sections[at];
             const GameSection* const shown = shownOf(at);
-            if (!shown) continue;
+            if (!shown || mixers == (shown->material->mixesItself ? Mixers::LeftOut : Mixers::Alone)) continue;
             const GameSection& game = *shown;
             const auto draw = [&] {
                 context_->DrawIndexedInstanced(section.indexCount, 1, section.firstIndex, 0, instance);
@@ -918,7 +920,7 @@ namespace MatchLedger::FightView::Detail {
                 modelTriangles_ += section.indexCount / 3;
             };
             context_->RSSetState(game.material->twoSided ? raster_.Get() : handsRaster_.Get());
-            context_->OMSetBlendState(GameBlend(game.material->blend), nullptr, 0xffffffff);
+            context_->OMSetBlendState(game.material->mixesItself ? nullptr : GameBlend(game.material->blend), nullptr, 0xffffffff);
             BindGameSection(game, at, light, settings);
             if (game.material->depthFirst) {
                 context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
@@ -933,6 +935,7 @@ namespace MatchLedger::FightView::Detail {
         context_->RSSetState(raster_.Get());
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
+        return mixes;
     }
 
     const Renderer::GameSection* Renderer::OverlaySection(const std::shared_ptr<const ChampionLook::Look>& look) {
@@ -1144,14 +1147,14 @@ namespace MatchLedger::FightView::Detail {
         return true;
     }
 
-    void Renderer::DrawHands(const Camera& camera, const Hands& hands, float aspect, std::span<const PointLight> lights) {
+    const Renderer::GpuBody* Renderer::DrawHands(const Camera& camera, const Hands& hands, float aspect, std::span<const PointLight> lights) {
         const auto seen = ChampionAssets::ReadHands(hands.look).hands;
-        if (!seen || !hands.pose.count || hands.lowered >= 1) return;
+        if (!seen || !hands.pose.count || hands.lowered >= 1) return nullptr;
         const GpuBody* const arms = WholeOnGpu(seen->arms);
         const GpuBody* const weapon = seen->weapon ? WholeOnGpu(seen->weapon) : nullptr;
-        if (!arms || (seen->weapon && !weapon)) return;
+        if (!arms || (seen->weapon && !weapon)) return nullptr;
         EyeFrame lens = FrameOf(camera);
-        if (!WriteHandPalette(*seen, hands) || !WriteHandInstances(lens, seen->clips->bodyEntries, hands.lowered)) return;
+        if (!WriteHandPalette(*seen, hands) || !WriteHandInstances(lens, seen->clips->bodyEntries, hands.lowered)) return nullptr;
         // Lit as their owner's body is. Their places count from the eye.
         const Float3 eye = lens.eye;
         lens.eye = {};
@@ -1176,9 +1179,10 @@ namespace MatchLedger::FightView::Detail {
         if (!armsStealthed && !overlaid) DrawSections(*arms, handInstances_.Get(), 0, game, hands.settings.body, handsRaster_.Get());
         if (weapon && !weaponStealthed && !overlaid) DrawSections(*weapon, handInstances_.Get(), 1, game, hands.settings.weapon, handsRaster_.Get());
         context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
+        bool mixersLeft = false;
         if (!armsStealthed && !overlaid) {
             DrawSeeThrough(*arms, handInstances_.Get(), 0, gameLight, hands.settings.body, hands.showOnDemand);
-            if (weapon) DrawSeeThrough(*weapon, handInstances_.Get(), 1, gameLight, hands.settings.weapon, hands.showOnDemand);
+            mixersLeft = weapon && DrawSeeThrough(*weapon, handInstances_.Get(), 1, gameLight, hands.settings.weapon, hands.showOnDemand, Mixers::LeftOut);
             context_->VSSetShaderResources(1, 1, handRowsView_.GetAddressOf());
         }
         if (overlaid) {
@@ -1188,7 +1192,7 @@ namespace MatchLedger::FightView::Detail {
             DrawOverlaid(hands.overlay, gameLight, handInstances_.Get(), parts);
             context_->VSSetShaderResources(1, 1, handRowsView_.GetAddressOf());
         }
-        if (!armsStealthed) return;
+        if (!armsStealthed) return mixersLeft ? weapon : nullptr;
         BeginStealth();
         context_->RSSetState(handsRaster_.Get());
         context_->OMSetDepthStencilState(depthWriteMarked_.Get(), StencilFirstModel);
@@ -1196,6 +1200,14 @@ namespace MatchLedger::FightView::Detail {
         DrawWhole(*arms, handInstances_.Get(), 0);
         if (weaponStealthed) DrawWhole(*weapon, handInstances_.Get(), 1);
         EndStealth();
+        return nullptr;
+    }
+
+    void Renderer::DrawHandMixers(const GpuBody& weapon, const Hands& hands) {
+        BindLitInputs();
+        context_->VSSetShaderResources(1, 1, handRowsView_.GetAddressOf());
+        DrawSeeThrough(weapon, handInstances_.Get(), 1, MapLight::Plain(), hands.settings.weapon, hands.showOnDemand, Mixers::Alone);
+        UnbindLitInputs();
     }
 
     void Renderer::ReleaseModels() {

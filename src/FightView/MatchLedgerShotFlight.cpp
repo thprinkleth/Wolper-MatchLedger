@@ -130,12 +130,12 @@ namespace MatchLedger::ShotFlight {
         constexpr float LayUntilRead = 0.3f;
 
         // Lets a recording's stop replace a traced one: the flight then ends at its moment closest to that point, no later than
-        // the stop was read where that moment is known.
-        void EndNear(Flight& flight, const Position& point, End end, std::optional<float> readAt) {
+        // the stop was read where that moment is known. The flight is `ahead` of what the recording says of it.
+        void EndNear(Flight& flight, const Position& point, End end, std::optional<float> readAt, float ahead = 0) {
             const float best = NearestMoment(flight, point, (std::min)(flight.ends, readAt.value_or(flight.ends)));
             EndAt(flight, best, point, end);
             flight.recorded = true;
-            if (!readAt || *readAt - best <= LayUntilRead) return;
+            if (!readAt || *readAt - best <= LayUntilRead + ahead) return;
             flight.legs.push_back({best, point});
             flight.ends = *readAt;
         }
@@ -164,16 +164,25 @@ namespace MatchLedger::ShotFlight {
             bool working = false;
         };
 
-        // The ring's spawn of this shot, if the server sent it here: by the shooter, about when and where they aimed.
-        const ProjectileRecord* SpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& aim) {
-            constexpr float Before = 0.2f, After = 0.25f;
+        // How long before the server sent a spawn it may have left its weapon (LeaveWeapon).
+        constexpr double MostLead = 0.5;
+
+        // Whether a spawn goes the way a shot was thrown, apart from what it has fallen by then.
+        bool GoesAs(const ProjectileRecord& spawn, const Vector& thrown, float gravity) {
             constexpr double SameWay = 0.99; // About 8 degrees.
+            Vector velocity{spawn.vx, spawn.vy, spawn.vz};
+            const double level = std::hypot(velocity[0], velocity[1]) / (std::max)(std::hypot(thrown[0], thrown[1]), 1e-6);
+            velocity[2] += std::clamp(thrown[2] * level - velocity[2], 0.0, (std::max)(-gravity * MostLead, 0.0));
+            const double speed = Length(velocity);
+            return speed > 0 && Dot(velocity, thrown) >= SameWay * speed * Length(thrown);
+        }
+
+        // The ring's spawn of this shot, if the server sent it here: by the shooter, about when and where they threw it.
+        const ProjectileRecord* SpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& thrown, float gravity) {
+            constexpr float Before = 0.2f, After = 0.25f;
             const ProjectileRecord* best = nullptr;
             for (const auto& entry : Window(ring, at - Before, at + After)) {
-                if (entry.type != 0 || entry.player != shooter) continue;
-                const Vector velocity{entry.vx, entry.vy, entry.vz};
-                const double speed = Length(velocity);
-                if (speed <= 0 || Dot(velocity, aim) / speed < SameWay) continue;
+                if (entry.type != 0 || entry.player != shooter || !GoesAs(entry, thrown, gravity)) continue;
                 if (!best || std::abs(entry.at - at) < std::abs(best->at - at)) best = &entry;
             }
             return best;
@@ -182,9 +191,8 @@ namespace MatchLedger::ShotFlight {
         // A shot's spawn among its mode's (the low word of nOwnerFireModeId), taken in the order the mode fired: by nearness in time
         // alone, a shot fired within about twice the shooter's latency of the one before takes that one's spawn, as Maeve's second
         // dagger did. Kept only if it goes the shot's way; else the nearest.
-        const ProjectileRecord* InFiringOrder(std::span<const ProjectileRecord> ring, std::span<const ShotRecord> shots, std::size_t index, std::uint8_t shooter, const ProjectileRecord& nearest, const Vector& aim) {
+        const ProjectileRecord* InFiringOrder(std::span<const ProjectileRecord> ring, std::span<const ShotRecord> shots, std::size_t index, std::uint8_t shooter, const ProjectileRecord& nearest, const Vector& thrown, float gravity) {
             constexpr float Before = 0.2f, After = 0.25f, Back = 0.6f;
-            constexpr double SameWay = 0.99;
             const ShotRecord& record = shots[index];
             std::vector<float> fired{record.at};
             for (std::size_t each = index; each-- > 0 && record.at - shots[each].at < Back;) {
@@ -204,10 +212,7 @@ namespace MatchLedger::ShotFlight {
                     ++next;
                 taken = next < spawns.size() && spawns[next]->at <= at + After ? spawns[next++] : nullptr;
             }
-            if (!taken) return &nearest;
-            const Vector velocity{taken->vx, taken->vy, taken->vz};
-            const double speed = Length(velocity);
-            return speed > 0 && Dot(velocity, aim) / speed >= SameWay ? taken : &nearest;
+            return taken && GoesAs(*taken, thrown, gravity) ? taken : &nearest;
         }
 
         // The server sends a spawn already moved on along its flight by about its shooter's latency (Sha Lin's arrows 0.11 s,
@@ -215,7 +220,7 @@ namespace MatchLedger::ShotFlight {
         // at twice its pace, catches up with where the game has it, or goes straight to its stop where that comes first. A
         // spawn far off the line through the launch is left where it is.
         void LeaveWeapon(Flight& flight, const Position& launch) {
-            constexpr double MostLead = 0.5, OffLine = 150, CatchingUp = 2;
+            constexpr double OffLine = 150, CatchingUp = 2;
             const Leg first = flight.legs.front();
             const double speed = Length(first.velocity);
             if (speed < 1e-3) return;
@@ -324,8 +329,8 @@ namespace MatchLedger::ShotFlight {
         // them it is played out on the map, which catches the smaller bounces and where it comes to lie. Each recorded event is
         // read a little after it happened, so a bounce happens where the path before it passes nearest its place, no later than
         // it was read; the stop, likewise, unless the path only reaches it long before, when it lay there until its fuse set it
-        // off at the moment it was read. The game's own land timer sets it off before word of that comes.
-        Flight Followed(const Position& start, const Vector& velocity, std::span<const ProjectileRecord* const> bounces, const ProjectileRecord& stop, const Ballistics& ballistics, float launchAt, const Collision* world, const PlayerAt& playerAt) {
+        // off at the moment it was read. The game's own land timer sets it off before word of that comes. `ahead` as in EndNear.
+        Flight Followed(const Position& start, const Vector& velocity, std::span<const ProjectileRecord* const> bounces, const ProjectileRecord& stop, const Ballistics& ballistics, float launchAt, const Collision* world, const PlayerAt& playerAt, float ahead = 0) {
             constexpr float Step = 1.0f / 240, TimerReadLate = 0.15f;
             const float stopRead = stop.at - launchAt;
             Ballistics between = ballistics;
@@ -360,7 +365,7 @@ namespace MatchLedger::ShotFlight {
                         nearest = t;
                     }
                 }
-                lay = mayLie && readAt - nearest > LayUntilRead;
+                lay = mayLie && readAt - nearest > LayUntilRead + ahead;
                 const float until = lay ? readAt : nearest;
                 for (Leg leg : piece.legs) {
                     if (leg.start > 0 && leg.start + from >= until) break;
@@ -587,10 +592,10 @@ namespace MatchLedger::ShotFlight {
             Vector velocity{aim[0] * ballistics.speed, aim[1] * ballistics.speed, aim[2] * ballistics.speed + ballistics.tossZ};
             const float recordedAt = record.at + static_cast<float>(shot.burstIndex) * shot.burst.secondsApart;
             const float shownAt = recordedAt - shot.lead;
-            float launchAt = shownAt;
+            float launchAt = shownAt, ahead = shot.lead;
             const auto ring = shot.streams->Projectiles().View();
-            const ProjectileRecord* spawn = shot.burst.count > 1 ? BurstSpawnOf(ring, shot.shooter, record.at, aim, shot.burstIndex, shot.burst) : SpawnOf(ring, shot.shooter, record.at, aim);
-            if (spawn && shot.burst.count <= 1) spawn = InFiringOrder(ring, own.shots.View(), shot.index, shot.shooter, *spawn, aim);
+            const ProjectileRecord* spawn = shot.burst.count > 1 ? BurstSpawnOf(ring, shot.shooter, record.at, aim, shot.burstIndex, shot.burst) : SpawnOf(ring, shot.shooter, record.at, velocity, ballistics.gravity);
+            if (spawn && shot.burst.count <= 1) spawn = InFiringOrder(ring, own.shots.View(), shot.index, shot.shooter, *spawn, velocity, ballistics.gravity);
             if (spawn) {
                 velocity = {spawn->vx, spawn->vy, spawn->vz};
                 ballistics.gravity = GravityAt(ballistics, Length(velocity));
@@ -601,6 +606,7 @@ namespace MatchLedger::ShotFlight {
                 constexpr float ReadsApart = 0.0625f;
                 start = {spawn->x, spawn->y, spawn->z};
                 launchAt = std::clamp(recordedAt, spawn->at - ReadsApart, spawn->at);
+                ahead = 0;
             }
             // From the spawn's moment to the shot's.
             const auto spawned = [&](Flight flight) {
@@ -638,7 +644,7 @@ namespace MatchLedger::ShotFlight {
 
             if (spawn)
                 if (const auto* stop = StopOf(ring, *spawn)) {
-                    if (ballistics.bounces != 0) return spawned(Followed(start, velocity, BouncesOf(ring, *spawn, *stop), *stop, ballistics, launchAt, world, playerAt));
+                    if (ballistics.bounces != 0) return spawned(Followed(start, velocity, BouncesOf(ring, *spawn, *stop), *stop, ballistics, launchAt, world, playerAt, ahead));
                     const Position recorded{stop->x, stop->y, stop->z};
                     float read = stop->at - launchAt;
                     // Of one that sticks the ring holds when it went off and where it stuck, unless it got to its range.
@@ -646,9 +652,9 @@ namespace MatchLedger::ShotFlight {
                     const bool stuck = ballistics.sticksFor > 0 && read > ballistics.sticksFor - ReadApart;
                     if (stuck) read = (std::max)(read - ballistics.sticksFor, 0.0f);
                     Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
-                    if (read <= free.ends + 0.3f) {
+                    if (read <= free.ends + 0.3f + ahead) {
                         const bool onPlayer = stop->player < StreamPlayers;
-                        EndNear(free, recorded, onPlayer ? End::Player : End::World, read);
+                        EndNear(free, recorded, onPlayer ? End::Player : End::World, read, ahead);
                         free.struck = stop->player;
                         free.detonated = stop->type == ExplodedSpecial;
                         if (stuck || (ballistics.becomes && !free.detonated)) return stopped(std::move(free), onPlayer ? stop->player : -1);
@@ -662,7 +668,7 @@ namespace MatchLedger::ShotFlight {
                 constexpr float Late = 0.35f;
                 Flight free = Simulate(start, velocity, ballistics, launchAt, nullptr, {}, playerAt);
                 // One that sticks hits as it does so and again as it goes off.
-                const float within = ballistics.sticksFor > 0 ? (std::min)(free.ends + Late, ballistics.sticksFor) : free.ends + Late;
+                const float within = (ballistics.sticksFor > 0 ? (std::min)(free.ends + Late, ballistics.sticksFor) : free.ends + Late) + ahead;
                 for (const auto& hit : Window(combat, launchAt, launchAt + within)) {
                     if (pressed && hit.at >= *pressed) break; // By the bomb's own blast.
                     if (hit.code != static_cast<std::uint8_t>(EventCode::Hit) || hit.source != shot.shooter || (record.device && hit.device && hit.device != record.device)) continue;
@@ -674,7 +680,7 @@ namespace MatchLedger::ShotFlight {
                     }
                     if (DistanceToPath(free, where) > DirectHit) continue;
                     // Along the path with no map: its drawn surfaces can stand in the way where the game's collision doesn't.
-                    EndNear(free, where, End::Player, spawn ? std::optional(hit.at - launchAt) : std::nullopt);
+                    EndNear(free, where, End::Player, spawn ? std::optional(hit.at - launchAt) : std::nullopt, ahead);
                     free.struck = hit.target;
                     return stopped(std::move(free), hit.target < StreamPlayers ? hit.target : -1);
                 }

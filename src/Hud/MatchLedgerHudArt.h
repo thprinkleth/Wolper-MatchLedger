@@ -183,7 +183,7 @@ namespace MatchLedger::HudArt {
     Picture Get(Piece piece);
     Picture DeviceIcon(int device);
     // What a champion's pawn shows in place of a device's icon (TgPawn.GetUISkillIconOverride): that of the change of stance
-    // in the second one, or by `which` VII's weapon in each of its fire modes.
+    // in the second one, Tiberius's recall of his blade, or by `which` VII's weapon in each of its fire modes.
     Picture PawnIcon(int champion, int which = 0);
     Picture ItemIcon(int item);
     // The grey portrait the game shows of a champion who is dead.

@@ -113,6 +113,7 @@ namespace MatchLedger::PackageObjects {
         std::string blendMode;                                      // Empty when this object doesn't set it.
         std::optional<bool> twoSided, depthFirst;                   // depthFirst: bUseLitTranslucencyDepthPass.
         bool ignoresDepth = false;                                  // bDisableDepthTest, which no instance sets.
+        bool mixesItself = false;                                   // bUseOneLayerDistortion, which none sets either.
         bool hasResource = false;
         bool usesSceneColor = false, usesSceneDepth = false; // The compiled resource's, as its shaders read the frame behind.
         GameShaders::Permutation permutation;

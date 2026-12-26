@@ -322,6 +322,19 @@ namespace MatchLedger::ChampionModel {
         static constexpr int MaxModelSpaceTurns = 16;
         std::array<ModelSpaceTurn, MaxModelSpaceTurns> modelSpaceTurns{};
         int modelSpaceTurnCount = 0;
+        // Joints that stand as another one does, before the turns and moves in frames of their own: a weapon stays where its
+        // clips have it, whatever an aim or a run makes of the arm that holds it.
+        struct JointLock {
+            int joint = -1;
+            int target = -1;
+            bool turnsOnly = false;
+            float strength = 1;
+            bool operator==(const JointLock&) const = default;
+        };
+
+        static constexpr int MaxLocks = 4;
+        std::array<JointLock, MaxLocks> locks{};
+        int lockCount = 0;
         // Joints that reach for others, on top of everything above, in order.
         std::array<PoseReach, 3> reaches;
         // What the body blends from into all of the above, null for nothing.
@@ -354,6 +367,10 @@ namespace MatchLedger::ChampionModel {
 
         void TurnInModel(const ModelSpaceTurn& turn) {
             if (modelSpaceTurnCount < MaxModelSpaceTurns) modelSpaceTurns[modelSpaceTurnCount++] = turn;
+        }
+
+        void Lock(const JointLock& lock) {
+            if (lockCount < MaxLocks) locks[lockCount++] = lock;
         }
 
         bool operator==(const Pose&) const = default;

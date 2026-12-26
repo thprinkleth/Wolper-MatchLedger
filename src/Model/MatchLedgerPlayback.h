@@ -1089,16 +1089,13 @@ namespace MatchLedger::Playback {
         return state;
     }
 
-    // As their own screen has it: they use it at acting, `lead` seconds ahead of the server's word, by which its cooldown runs.
+    // As their own screen has it: they use it at acting, `lead` seconds ahead of the server's word, by which alone it cools
+    // down.
     inline AbilityState AbilityShownAt(std::span<const AbilityRecord> stream, float acting, float lead) {
         AbilityState state = AbilityAt(stream, acting);
         const AbilityState told = AbilityAt(stream, acting - lead);
-        if (told.cooldownLeft > 0) {
-            state.cooldownLeft = told.cooldownLeft;
-            state.cooldownLength = told.cooldownLength;
-        } else if (state.cooldownLeft > 0) {
-            state.cooldownLeft += lead;
-        }
+        state.cooldownLeft = told.cooldownLeft;
+        state.cooldownLength = told.cooldownLength;
         return state;
     }
 } // namespace MatchLedger::Playback

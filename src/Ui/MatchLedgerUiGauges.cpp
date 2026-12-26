@@ -406,31 +406,38 @@ namespace MatchLedger::Ui::Detail {
             namespace Parts = MovieArt::ManaPipsParts;
             constexpr int Pips = 8, PartsPerPip = Parts::Pip1 - Parts::Pip0, LastOfPop = 19;
             constexpr float PerPip = 10;
+            constexpr std::size_t Ultimate = 3; // As ChampionMoves::AbilityChains.
+            constexpr int Shots = 3, PartsPerShot = Parts::Shot1 - Parts::Shot0, LastOfMove = 11, LastOfFired = 14;
             HudArt::RequestMovieArt(MovieArt::Art::ManaPips);
             GaugeView gauge{MovieArt::Art::ManaPips};
+
+            const auto doings = DoingsOf(s, player.id);
+            const auto use = FightPose::LatestUse(doings, Ultimate, acting);
+            const float shown = use ? FightPose::FirstFireOf(doings.abilities[Ultimate], *use, acting) : FLT_MAX;
+            const bool fires = shown <= acting, over = fires && acting >= use->end;
+            const auto frameSince = [acting](float since) { return static_cast<int>((acting - since) * MovieFrames); };
+
+            // SaatiPips fades out over its frames 1 to 5 as the shots come, and in again likewise.
+            float pipsAlpha = 1;
+            if (fires) {
+                const float faded = std::clamp(static_cast<float>(frameSince(over ? use->end : shown) - 1) / 4, 0.0f, 1.0f);
+                pipsAlpha = over ? faded : 1 - faded;
+            }
             const auto upTo = Window(mana, 0, at);
-            for (int pip = 0; pip < Pips; ++pip) {
+            for (int pip = 0; pip < Pips && pipsAlpha > 0; ++pip) {
                 const float fullAt = PerPip * static_cast<float>(pip + 1);
                 const bool full = !upTo.empty() && upTo.back().mana >= fullAt;
-                gauge.Show({Parts::Pip0 + PartsPerPip * pip, full ? 1 : 0});
+                gauge.Show({Parts::Pip0 + PartsPerPip * pip, full ? 1 : 0, pipsAlpha});
                 if (!full) continue;
                 float since = 0;
                 for (const ManaRecord& record : upTo | std::views::reverse) {
                     if (record.mana < fullAt || since >= LastOfPop / MovieFrames) break;
                     since = at - record.at;
                 }
-                gauge.Show({Parts::Pop0 + PartsPerPip * pip, (std::min)(static_cast<int>(since * MovieFrames), LastOfPop)});
+                gauge.Show({Parts::Pop0 + PartsPerPip * pip, (std::min)(static_cast<int>(since * MovieFrames), LastOfPop), pipsAlpha});
             }
 
-            constexpr std::size_t Ultimate = 3; // As ChampionMoves::AbilityChains.
-            constexpr int Shots = 3, PartsPerShot = Parts::Shot1 - Parts::Shot0, LastOfMove = 11, LastOfFired = 14;
-            const auto doings = DoingsOf(s, player.id);
-            const auto use = FightPose::LatestUse(doings, Ultimate, acting);
-            const float shown = use ? FightPose::FirstFireOf(doings.abilities[Ultimate], *use, acting) : FLT_MAX;
-            if (shown > acting) return gauge;
-            const auto frameSince = [acting](float since) { return static_cast<int>((acting - since) * MovieFrames); };
-            const bool over = acting >= use->end;
-            if (over && frameSince(use->end) > LastOfMove) return gauge;
+            if (!fires || (over && frameSince(use->end) > LastOfMove)) return gauge;
             std::array<float, Shots> fired;
             fired.fill(FLT_MAX);
             std::size_t shots = 0;

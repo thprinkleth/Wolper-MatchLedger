@@ -16,6 +16,8 @@ namespace MatchLedger::FightPose {
             // Shots closer together than this are one burst. With a tree that couldn't be read, a burst also loops its clip
             // from the first shot, where a read tree says for itself when a clip starts over.
             constexpr float ShotsApart = 0.3f;
+            // The alternate fire's place among the abilities.
+            constexpr int AltFire = 0;
             // How clips blend when the tree couldn't be read. Most trees blend a shot in at once and out over 0.2 s.
             constexpr ChampionMoves::SlotPlay UnreadFirePlay{0, 0.2f}, UnreadReloadPlay{0.06f, 0.12f}, UnreadAbilityPlay{0.08f, 0.15f};
 
@@ -135,7 +137,6 @@ namespace MatchLedger::FightPose {
             // device form switches them there (TgDeviceForm_ToggleWithLockout), or from its start for a use with no Fire, until
             // the use is over.
             ToggleState ToggledByAltFire(const ChampionMoves::Toggled& toggled, const Doings& doings, const TrackRecord& point, float clock) {
-                constexpr std::size_t AltFire = 0;
                 ToggleState state;
                 if (!toggled.withAltFire) return state;
                 const auto stream = doings.abilities[AltFire];
@@ -321,7 +322,7 @@ namespace MatchLedger::FightPose {
                 const auto upTo = Window(doings.flash, -FLT_MAX, clock);
                 for (auto record = upTo.rbegin(); record != upTo.rend(); ++record) {
                     if (count ? shots[count - 1].at - record->at >= gapEndsBurst : clock - record->at >= gapEndsBurst + LookBack) break;
-                    if (!OfWeapon(*record, doings) || !Is(*record, EventCode::Start)) continue;
+                    if (!OfWeapon(*record, doings) || !Is(*record, EventCode::Start) || !tree.PlaysShot(record->value)) continue;
                     if (!take(startedBy(*record))) break;
                 }
             } else if (std::any_of(doings.shots.begin(), doings.shots.end(), [](const ShotRecord& shot) { return shot.slot <= 1; })) {
@@ -422,7 +423,7 @@ namespace MatchLedger::FightPose {
                 float previousStart = 0;
                 int turn = 0;
                 for (const FlashRecord& record : Window(doings.flash, SpawnedAt(points, index), shots[0].at)) {
-                    if (record.at >= shots[0].at || !OfWeapon(record, doings) || !Is(record, EventCode::Start)) continue;
+                    if (record.at >= shots[0].at || !OfWeapon(record, doings) || !Is(record, EventCode::Start) || !tree.PlaysShot(record.value)) continue;
                     const Shot next = startedBy(record);
                     if (!before || playsAgain(next.at, before->at, previousStart, playOf(clipOf(*before, turn, false), before->refire, false))) {
                         if (before) turn = turnAfter(*before, turn, next, false);
@@ -666,7 +667,7 @@ namespace MatchLedger::FightPose {
             shown.time = (std::min)((clock - event.at) * when.rate, LastFrame(seconds));
             shown.began = shown.started = shown.took = event.at;
             shown.left = event.at + seconds / when.rate;
-            shown.blendIn = play.blendIn;
+            shown.blendIn = RaisedAtOnce(doings) ? 0 : play.blendIn;
             shown.blendOut = play.blendOut;
             shown.weight = shown.WeightAt(clock);
             if (doings.newlyMade && tree.drawnFrom.first >= 0) {
@@ -1137,12 +1138,26 @@ namespace MatchLedger::FightPose {
                 return std::ranges::count(changes, static_cast<std::uint8_t>(EventCode::Start), &AbilityRecord::code) % 2 != 0;
             }
 
+            // Whether the player respawned between a use of an ability and the one before it, which gives every device a cooldown
+            // of no length.
+            bool RespawnedSinceUse(const Doings& doings, std::uint8_t equip, float start) {
+                for (const FlashRecord& record : std::views::reverse(Window(doings.flash, -FLT_MAX, start - SameMoment))) {
+                    if (record.player != doings.slot || record.slot != equip) continue;
+                    if (Is(record, EventCode::Start)) return false;
+                    if (Is(record, EventCode::Cooldown) && record.packed >> 24 == 0) return true;
+                }
+                return false;
+            }
+
             // The clip is that of the stance the player's own game has them in, so from the press on it is the way into the one
             // they are leaving. The server's word of the change (TgPawn_Imani.r_bUseSecondaryStance) then starts the way into
-            // the new one from its beginning (TgAnimNodeBlendBySimpleStance.ChangeStance).
+            // the new one from its beginning (TgAnimNodeBlendBySimpleStance.ChangeStance). After a respawn the first change out of
+            // the second stance is the way into the first at once: the tree is then a new one in the first (TgPawn.OnRespawn),
+            // which nothing changes in between (TgWeaponMeshActor_ImaniInhand.UpdateCurrentStance).
             void MoveOnByStance(AbilityPlay& play, const Doings& doings, float clock, int ability) {
                 const float told = play.use.start + doings.lead;
                 const bool second = SecondStanceFrom(doings, ability, play.use.start);
+                if (!second && RespawnedSinceUse(doings, EquipOf(ability), play.use.start)) return;
                 if (second == (clock >= told)) play.chain.start = play.chain.secondStance;
                 if (clock >= told) play.use = {told, (std::max)(told, play.use.end)};
             }
@@ -1220,7 +1235,13 @@ namespace MatchLedger::FightPose {
             constexpr float UsedAfter = 0.1f;
             if (chain.usedAbility >= 0 && InUseAt(doings, chain.usedAbility, play.use.start + UsedAfter)) play.chain = chain.WhileUsed();
             if (chain.Alternates() && PlaysBefore(stream, play.use.start, chain.alternateReset) % 2 == 0) play.chain = play.chain.Alternated();
-            if (chain.secondStance >= 0)
+            if (chain.secondStance >= 0 && ability == AltFire) {
+                // The device picks its stance by its fire mode as it starts (TgDeviceForm_TiberiusRMB.StartFire).
+                if (const AbilityRecord* start = LastAt(stream, play.use.start); start && start->mode > 0) {
+                    play.chain.start = chain.secondStance;
+                    play.chain.hold = chain.secondStanceHold;
+                }
+            } else if (chain.secondStance >= 0)
                 MoveOnByStance(play, doings, clock, ability);
             else if (chain.drags)
                 MoveOnByDrag(play, doings, ability, clock);
@@ -1533,18 +1554,22 @@ namespace MatchLedger::FightPose {
                 use->gunFired[use->fires++ % use->gunFired.size()] = event.at;
             } else if (ends(*code) && use && use->end == FLT_MAX) {
                 use->end = event.at;
+                use->finalFire = use->lastFire;
             }
         }
         if (use) use->end = (std::min)(use->end, (std::max)(use->start, doings.killedAt));
         if (!use || use->end != FLT_MAX) return use;
         bool startedAgain = false;
+        float finalFire = use->lastFire;
         for (const FlashRecord& event : Window(doings.flash, clock, use->start + LongestHold)) {
             const auto code = codeOf(event);
             if (!code || event.at <= clock) continue;
             startedAgain = startedAgain || *code == EventCode::Start;
+            if (fires(*code)) finalFire = event.at;
             if (fires(*code) && !startedAgain) use->fired = (std::min)(use->fired, event.at);
             if (ends(*code)) {
                 use->end = event.at;
+                use->finalFire = finalFire;
                 break;
             }
         }
@@ -1650,7 +1675,7 @@ namespace MatchLedger::FightPose {
     }
 
     std::optional<bool> InSecondStance(const ChampionMoves::AbilityChains& chains, const Doings& doings, float clock) {
-        const auto swap = std::find_if(chains.begin(), chains.end(), [](const ChampionMoves::AbilityClips& chain) { return chain.secondStance >= 0; });
+        const auto swap = std::find_if(chains.begin() + Detail::AltFire + 1, chains.end(), [](const ChampionMoves::AbilityClips& chain) { return chain.secondStance >= 0; });
         if (swap == chains.end()) return std::nullopt;
         return HasEvents(doings) && SecondStanceFrom(doings, static_cast<int>(swap - chains.begin()), clock);
     }
@@ -1691,7 +1716,8 @@ namespace MatchLedger::FightPose {
         const auto perShot = [&](const FlashRecord& start) { return start.mode < modes.size() && modes[start.mode].perShot >= 1 ? static_cast<int>(modes[start.mode].perShot) : 1; };
         const auto taken = [&](const FlashRecord& start) {
             const int usual = perShot(start);
-            if (usual == 1) return usual;
+            // Ying's and Atlas's bursts take their round with the first shot, the only one that waits before the next.
+            if (usual == 1 && start.value <= 0) return 0;
             // Some shots are free, as those of Kinessa's ultimate, which the next one tells by finding as many.
             constexpr float NextShot = 5;
             for (const FlashRecord& each : Window(doings.flash, start.at, start.at + NextShot))
@@ -1733,9 +1759,9 @@ namespace MatchLedger::FightPose {
                 ammo = clip;
             }
 
-            // A weapon that refills without a reload says so only in the recorded count, which comes up to a second late: one
-            // no higher than what the shots of that second found may be from before them.
-            constexpr float CountLate = 1;
+            // A weapon that refills without a reload says so only in the recorded count, which comes a second late or a little
+            // more: one no higher than what the shots of that time found may be from before them.
+            constexpr float CountLate = 1.1f;
             if (const auto* counted = LastAt(doings.states, clock); counted && counted->at > since) {
                 int old = reload ? found : 0;
                 for (const FlashRecord& each : Window(doings.flash, counted->at - CountLate, since))

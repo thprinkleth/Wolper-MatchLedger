@@ -316,6 +316,7 @@ namespace MatchLedger::ChampionMoves {
             chain.end = find(names.end);
             chain.fire = find(names.fire);
             chain.secondStance = find(names.secondStance);
+            chain.secondStanceHold = find(names.secondStanceHold);
             chain.takeOff = find(names.takeOff);
             chain.jumpUp = find(names.jumpUp);
             chain.jumpDown = find(names.jumpDown);
@@ -462,10 +463,16 @@ namespace MatchLedger::ChampionMoves {
                 posture.run[direction] = clips.Find(run + std::string(DirectionNames[direction]));
             posture.run = WithEveryDirection(posture.run);
             posture.idle = chain.hold;
-            posture.takeOff = clips.Find(prefix + "jump_prejump");
-            posture.jumpUp = clips.Find(prefix + "jump_upstate");
-            posture.jumpDown = clips.Find(prefix + "jump_downstate");
-            posture.land = clips.Find(prefix + "jump_land");
+            const auto jump = [&](std::initializer_list<const char*> names) {
+                for (const char* name : names)
+                    if (const int clip = clips.Find(prefix + name); clip >= 0) return clip;
+                return -1;
+            };
+            // Tyra's ultimate has "ult_jump_com_upstate", and Tiberius's "ult_jump_uploop".
+            posture.takeOff = jump({"jump_prejump", "jump_com_prejump", "jump_start"});
+            posture.jumpUp = jump({"jump_upstate", "jump_com_upstate", "jump_uploop"});
+            posture.jumpDown = jump({"jump_downstate", "jump_com_downstate", "jump_downloop"});
+            posture.land = jump({"jump_land", "jump_com_land"});
             return posture;
         }
 
@@ -743,6 +750,8 @@ namespace MatchLedger::ChampionMoves {
                 const int joint = clips.FindJoint(names.joint), frame = names.frame.empty() ? joint : clips.FindJoint(names.frame);
                 if (joint >= 0 && frame >= 0) parts.sways.push_back({joint, frame, names.turns, names.reach, names.perSecond, FindStrength(clips, names.strength)});
             }
+            for (const LockNames& names : slots.locks)
+                if (const int joint = clips.FindJoint(names.joint), target = clips.FindJoint(names.target); joint >= 0 && target >= 0 && clips.parents[static_cast<std::size_t>(joint)] >= 0) parts.locks.push_back({joint, target, names.turnsOnly, names.snapsAt, FindStrength(clips, names.strength)});
             for (const PartLoopNames& names : slots.loops)
                 if (const int clip = clips.Find(names.clip), joint = clips.FindJoint(names.joint); clip >= 0 && joint >= 0) parts.loops.push_back({clip, joint, names.rate});
             for (std::size_t barrel = 0; barrel < slots.barrels.size(); ++barrel)

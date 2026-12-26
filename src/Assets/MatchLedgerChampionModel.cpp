@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <numbers>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -868,6 +869,32 @@ namespace MatchLedger::ChampionModel {
             return _mm_add_ps(_mm_mul_ps(across, _mm_set1_ps(std::sin(half) / sine)), _mm_setr_ps(0, 0, 0, std::cos(half)));
         }
 
+        // A joint's turn and place against its parent, from those of both in the model's space.
+        Sample Against(const Sample& parent, const Sample& own) {
+            const __m128 undo = _mm_mul_ps(parent.rotation, _mm_setr_ps(-1, -1, -1, 1));
+            return {_mm_mul_ps(MultiplyRotations(undo, own.rotation), _mm_set1_ps(RotationSteps)), Turned(undo, _mm_sub_ps(own.translation, parent.translation))};
+        }
+
+        // By `strength` of the way in the model's space, as the engine blends its skeletal controls.
+        Sample Toward(const Sample& from, const Sample& to, float strength) {
+            return {Unit(MixRotation(from.rotation, to.rotation, strength)), Mix(from.translation, to.translation, _mm_set1_ps(strength))};
+        }
+
+        // As the engine's USkelControlSingleBone in the space of another joint. The clips' export gave each joint axes of its
+        // own, so it is the game's that come to point the same way.
+        void ApplyLock(const Clips& clips, const Pose::JointLock& lock, Sample* local) {
+            const Sample above = InModel(clips, clips.parents[lock.joint], local);
+            const Sample before = Under(above, UnitSample(local[lock.joint]));
+            const Sample target = InModel(clips, lock.target, local);
+            Sample locked{before.rotation, lock.turnsOnly ? before.translation : target.translation};
+            for (int axis = 0; axis < 2; ++axis) {
+                const __m128 along = axis ? _mm_setr_ps(0, 1, 0, 0) : _mm_setr_ps(1, 0, 0, 0);
+                const __m128 own = Turned(locked.rotation, AlongJoint(clips, lock.joint, along)), wanted = Turned(target.rotation, AlongJoint(clips, lock.target, along));
+                locked.rotation = MultiplyRotations(TurnBetween(own, wanted, std::numbers::pi_v<float>), locked.rotation);
+            }
+            local[lock.joint] = Against(above, Toward(before, locked, lock.strength));
+        }
+
         // As the engine's USkelControl_CCD_IK, each joint blended by the strength in the model's space.
         void ApplyReach(const Clips& clips, const Reach& reach, float strength, Sample* local) {
             const Sample target = InModel(clips, reach.target, local);
@@ -902,9 +929,8 @@ namespace MatchLedger::ChampionModel {
 
             Sample parent = above;
             for (int each = 0; each <= last; ++each) {
-                const Sample shown{Unit(MixRotation(before[each].rotation, now[each].rotation, strength)), Mix(before[each].translation, now[each].translation, _mm_set1_ps(strength))};
-                const __m128 undo = _mm_mul_ps(parent.rotation, _mm_setr_ps(-1, -1, -1, 1));
-                local[chain[each]] = {_mm_mul_ps(MultiplyRotations(undo, shown.rotation), _mm_set1_ps(RotationSteps)), Turned(undo, _mm_sub_ps(shown.translation, parent.translation))};
+                const Sample shown = Toward(before[each], now[each], strength);
+                local[chain[each]] = Against(parent, shown);
                 parent = shown;
             }
         }
@@ -919,6 +945,8 @@ namespace MatchLedger::ChampionModel {
                 if (aim.profile) ApplyAim(clips, aim, local);
             for (int each = 0; each < pose.modelSpaceTurnCount; ++each)
                 if (const auto& turned = pose.modelSpaceTurns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) TurnInModel(clips, turned, local);
+            for (int each = 0; each < pose.lockCount; ++each)
+                ApplyLock(clips, pose.locks[static_cast<std::size_t>(each)], local);
             for (int each = 0; each < pose.turnCount; ++each)
                 if (const auto& turned = pose.turns[static_cast<std::size_t>(each)]; turned.joint >= 0 && turned.joint < static_cast<int>(clips.parents.size())) local[turned.joint].rotation = MultiplyRotations(local[turned.joint].rotation, AlongJoint(clips, turned.joint, _mm_loadu_ps(turned.turn.data())));
             for (int each = 0; each < pose.moveCount; ++each)

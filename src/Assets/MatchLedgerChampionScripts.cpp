@@ -140,6 +140,13 @@ namespace MatchLedger::ChampionAssets::Detail {
         return Lower(FormClassOf(call, SupportDeviceOf(call, bot))) == "tgdeviceform_accursedarmgun" ? ChampionMoves::SupportEquipSlot : 0;
     }
 
+    // The weapon scripts of these champions, as TgWeaponMeshActor_YingInhand.PlayFireAnimation, leave out a burst's further shots.
+    bool PlaysBurstsOnceOf(const Call& call, const Json& bot) {
+        constexpr std::string_view Classes[] = {"tgpawn_ying", "tgpawn_barriertank", "tgpawn_atlas"};
+        const std::string pawnClass = Lower(ResourceName(call, IntOf(bot, "PAWN_CLASS_RES_ID")));
+        return std::ranges::any_of(Classes, [&](std::string_view name) { return pawnClass.ends_with(name); });
+    }
+
     // The equip slots, as bits, of the devices whose dash moves as in flight and ends with all of its speed gone
     // (TgDevice_Charge's m_bUsePhysFlying and m_fPostChargeVelocityMult).
     std::uint32_t HaltingDashesOf(const Call& call, const Json& bot) {
@@ -803,7 +810,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::vector<DeviceView::LockRule> LockRulesOf(std::span<const std::string> chain) {
             using Until = DeviceView::LockRule::Until;
             constexpr int Weapon = DeviceView::WeaponKind, Movement = DeviceView::Movement;
-            constexpr int RuckusEmitter = 11434, RuckusRepulsor = 15170, FernandoShield = 11059, TorvaldProtection = 15793, TorvaldRecharge = 15794, MakoaShield = 14844, MakoaSpin = 14191, DrogozThrust = 13328, ShaLinPlanted = 14988, LillithSwarm = 30612, IoHeal = 24293, VoraAbilityQ = 25532, SevenAbilityQ = 27787;
+            constexpr int RuckusEmitter = 11434, RuckusRepulsor = 15170, FernandoShield = 11059, TorvaldProtection = 15793, TorvaldRecharge = 15794, MakoaShield = 14844, MakoaSpin = 14191, DrogozThrust = 13328, ShaLinPlanted = 14988, LillithSwarm = 30612, IoHeal = 24293, VoraAbilityQ = 25532, SevenAbilityQ = 27787, TiberiusPounce = 25151, TiberiusSlam = 25148;
             static constexpr auto Rules = std::to_array<ClassLock>({
                 {"healingtotem", {0, 0, Until::Never}},
                 {"midnight", {0, 0, Until::Never}},
@@ -894,7 +901,11 @@ namespace MatchLedger::ChampionAssets::Detail {
                 {"ninjaaltinhand", {0, 0, Until::Fired}},
                 {"ninjaswap", {0, 0, Until::Fired}},
                 {"imaniswap", {0, 0, Until::Fired}},
-                {"imanirmb1", {0, 0, Until::Fired}},
+                {"imanirmb1", {0, 0, Until::ShotGone}},
+                {"tigronult", {TiberiusPounce, 0, Until::Fired}},
+                {"tigronult", {TiberiusSlam, 0, Until::Fired}},
+                {"tiberiuspounce", {0, 0, Until::Stopped, 0.55f}},
+                {"tiberiusultslam", {0, 0, Until::Stopped, 0.4f}},
                 {"weaponswap", {0, 0, Until::Fired}},
                 {"demonteleport", {0, 0, Until::Fired}},
                 {"wardersfield", {0, 0, Until::Fired, 0.3f}},
@@ -962,7 +973,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
         if (!device.is_object()) return view;
         std::vector<std::string> chain;
-        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay", "m_faegisshielddestroyedlockouttime"}, &chain);
+        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay", "m_faegisshielddestroyedlockouttime", "m_bconsumepowerpoolonstartfire", "m_balwaysstartcooldown"}, &chain);
         const auto flag = [&values](const char* name) {
             const auto found = values.find(name);
             return found != values.end() && found->second.is_boolean() && found->second.get<bool>();
@@ -985,14 +996,28 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
 
         const auto inChain = [&chain](std::string_view name) { return std::find(chain.begin(), chain.end(), name) != chain.end(); };
-        // Makoa's sets it only as the shield comes up.
-        if (inChain("tgdevice_shellshield")) view.timerBar = DeviceView::TimerBar::PostHit;
+        // Makoa's sets it only as the shield comes up. The others' own code picks the timer (GetTimerBarInfo); Corvus's, which
+        // is his dagger's as it lies there, is left out.
+        constexpr std::pair<std::string_view, DeviceView::TimerBar> OwnBars[] = {
+            {"tgdevice_shellshield", DeviceView::TimerBar::PostHit},
+            {"tgdevice_stealth", DeviceView::TimerBar::PostHit},
+            {"tgdevice_ninjaf", DeviceView::TimerBar::PostHit},
+            {"tgdevice_fraggrenade", DeviceView::TimerBar::PreHit},
+            {"tgdevice_hyperbeam", DeviceView::TimerBar::Persist},
+            {"tgdevice_recharge", DeviceView::TimerBar::Persist},
+            {"tgdevice_midnight", DeviceView::TimerBar::Period},
+            {"tgdevice_dimensionallink", DeviceView::TimerBar::Period},
+        };
+        for (const auto& [name, bar] : OwnBars)
+            if (inChain(name)) view.timerBar = bar;
         view.timerBarFills = flag("m_devicetimerbarcountsup");
-        constexpr int SetupTime = 2, Cooldown = 4, PreHitDelay = 1016, PostHitDelay = 1017, PersistTime = 150, RefireTime = 53, CustomValue1 = 1049, Range = 5, ClipSize = 426, AmmoPerShot = 1853, AmmoPerSecond = 1854, PreReloadTime = 435, PostReloadTime = 425;
+        constexpr int SetupTime = 2, Cooldown = 4, PreHitDelay = 1016, PostHitDelay = 1017, PersistTime = 150, RefireTime = 53, CustomValue1 = 1049, Range = 5, ClipSize = 426, AmmoPerShot = 1853, AmmoPerSecond = 1854, PreReloadTime = 435, PostReloadTime = 425, ManaCost = 1012;
         // In feet. Terminus's axe is 18; the next shortest weapon reaches 41, and flames such as Fernando's (50) keep to their cone.
         constexpr float LongestReach = 30;
         Json modes = device.value("DATA_SET_DEVICE_MODES", Json::array());
         std::stable_sort(modes.begin(), modes.end(), [](const Json& a, const Json& b) { return IntOf(a, "FIRE_MODE_SEQUENCE") < IntOf(b, "FIRE_MODE_SEQUENCE"); });
+        // The abilities whose DeviceCanUsePowerPool lets them ask for mana, which only Imani's weapons do beside them.
+        const bool needsMana = inChain("tgdevice_saaticoin") || inChain("tgdevice_saatidecoy") || inChain("tgdevice_blastback");
         int curvesResource = 0, cameraAnim = 0;
         float customValue1 = 0;
         float lastCustomValue1 = 0;
@@ -1022,8 +1047,12 @@ namespace MatchLedger::ChampionAssets::Detail {
                     if (id == Range) view.swings = value > 0 && value <= LongestReach;
                     if (id == ClipSize) view.clip = (std::max)(value, 0.0f);
                     if (id == AmmoPerSecond) view.ammoPerSecond = (std::max)(value, 0.0f);
+                    if (id == ManaCost && needsMana) view.manaCost = value;
                 }
             }
+            // Viktor's grenade is held for that long at most, and Ying's period begins with the use and not with its fire.
+            if (inChain("tgdevice_fraggrenade")) times.preHit = lastCustomValue1;
+            if (inChain("tgdevice_dimensionallink")) times.preHit = 0;
             if (view.timerBar != DeviceView::TimerBar::None) view.modeTimes.push_back(times);
             if (!view.charges && (held > 0 || &mode == &modes.front())) {
                 view.charges = view.inHand ? 0 : static_cast<int>(held);
@@ -1046,6 +1075,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (view.cameraWay.distance != 1) view.thirdPerson = true;
         view.moonlight = inChain("tgdevice_druidrmb");
         view.setsOffShots = inChain("tgdevice_bombkingdetonator");
+        view.neverLocked = inChain("tgdevice_imaniswap");
+        view.locksItself = inChain("tgdevice_tiberiuspounce") || inChain("tgdevice_tiberiusultslam");
+        view.spentAtStart = flag("m_bconsumepowerpoolonstartfire") || flag("m_balwaysstartcooldown");
         if (inChain("tgdevice_kinessainhand")) view.scopeChargeSeconds = lastCustomValue1;
         // Vatu's Ambush, Evie's Blink, Ying's Dimensional Link, Talus's teleport punch and the rest that set their user's place.
         constexpr std::string_view Teleports[] = {"tgdevice_shadowteleport", "tgdevice_blink", "tgdevice_dimensionallink", "tgdevice_telepunch", "tgdevice_demonteleport", "tgdevice_markandrecall", "tgdevice_kasumimovement", "tgdevice_kasumiq"};
@@ -1117,6 +1149,10 @@ namespace MatchLedger::ChampionAssets::Detail {
                         (type == BuildupGroup ? view.thirdPersonWhileAiming : type == FiringGroup ? view.thirdPersonByEffect : view.thirdPerson) = true;
                     else if (property == ManaRefill || property == MostMana)
                         (property == ManaRefill ? view.manaRefill : view.mostMana) += FloatOf(effect, "BASE_VALUE", 0);
+                    else if (property == ManaCost) {
+                        view.manaCost = FloatOf(effect, "BASE_VALUE", 0);
+                        view.setsCostOf = IntOf(device, "REF_DEVICE_ID");
+                    }
                 }
             }
         }

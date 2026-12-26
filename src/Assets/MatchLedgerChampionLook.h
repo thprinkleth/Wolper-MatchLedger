@@ -62,6 +62,8 @@ namespace MatchLedger::ChampionLook {
         bool readsFrameDepth = false;
         // One that reads the picture behind it there instead, in linear light, which the draw copies before it.
         bool readsSceneColor = false;
+        // One whose shader mixes that picture in by its opacity, so that nothing is left to blend, as Ying's mirror does.
+        bool mixesItself = false;
         bool twoSided = false;
         bool depthFirst = false; // Its depth goes down before it, so that only its nearest faces show.
         // The constants that move with the time, as a glow's pulse does, for a draw to work out again over the others.

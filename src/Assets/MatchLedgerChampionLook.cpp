@@ -252,6 +252,7 @@ Out main(In input) {
             std::vector<TextureRef> uniformTextures;
             const Shaders::MaterialMap* shaders = nullptr;
             bool usesSceneColor = false, usesSceneDepth = false;
+            bool mixesItself = false;
             bool twoSided = false, depthFirst = false;
             Blend blend = Blend::Opaque;
             bool softMasked = false;
@@ -463,6 +464,7 @@ Out main(In input) {
                     if (!blendMode && !object->blendMode.empty()) blendMode = object->blendMode;
                     if (!twoSided) twoSided = object->twoSided;
                     if (!depthFirst) depthFirst = object->depthFirst;
+                    result.mixesItself |= object->mixesItself;
                     if (!result.shaders && object->hasResource) {
                         if (const auto map = maps_.find(object->permutation); map != maps_.end()) {
                             result.shaders = &map->second;
@@ -561,6 +563,7 @@ Out main(In input) {
                 const bool readsFrame = seeThrough && declared->textures2d == (bound2d | FrameDepthSlot) && !(bound2d & FrameDepthSlot);
                 material.readsSceneColor = readsFrame && resolved.usesSceneColor && !resolved.usesSceneDepth;
                 material.readsFrameDepth = readsFrame && !material.readsSceneColor;
+                material.mixesItself = material.readsSceneColor && resolved.mixesItself;
                 if ((bound2d != declared->textures2d && !readsFrame) || boundCube != declared->texturesCube) return "its declared textures aren't its table's";
                 for (std::size_t i = 1; i < declared->inputs.size(); ++i)
                     if (declared->inputs[i].reg == declared->inputs[i - 1].reg) return "its inputs share a register";

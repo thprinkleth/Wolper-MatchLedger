@@ -1075,6 +1075,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (node && node->className == "tganimnodeblendbysimplestance" && children.size() >= 2 && children[0].index >= 0 && children[1].index >= 0) {
                 slot = Slot(children[0].index, depth + 1);
                 slot.secondStance = FirstClip(children[1].index).first;
+                slot.secondStanceHold = Slot(children[1].index, depth + 1).hold;
                 return slot;
             }
             if (const int standing = node && node->className == "tganimblendbyfall" ? named({"none"}) : -1; standing >= 0) {
@@ -1099,6 +1100,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             const auto branches = Branches(node);
             if (node && node->className.ends_with("sequencechain") && branches.size() >= 2) {
                 slot.start = FirstClip(branches[0]).first;
+                // Tiberius's ultimate opens over his upper body alone.
+                if (slot.start == standing_) slot.start = Slot(branches[0], depth + 1).start;
                 if (ChampionMoves::SlotNames leap = Slot(branches[1], depth + 1); leap.airOnly) {
                     leap.start = slot.start;
                     return leap;
@@ -2848,6 +2851,27 @@ namespace MatchLedger::ChampionAssets::Detail {
         return sways;
     }
 
+    std::vector<ChampionMoves::LockNames> ReadLocks(PackageFile& file, const Found& tree, const Outfit& worn) {
+        std::vector<ChampionMoves::LockNames> locks;
+        ForEachControl(file, tree, worn, [&](const std::string& joint, const PackageFile::Object& control) {
+            if (control.className != "skelcontrolsinglebone" && control.className != "tgskelcontrolsinglebone") return;
+            const auto& properties = control.properties;
+            const auto takenFrom = [&](const char* applies, const char* adds, const char* space, const char* bone) {
+                const bool taken = FlagIn(Field(properties, applies), false) && !FlagIn(Field(properties, adds), false) && file.NameIn(Field(properties, space)) == "bcs_otherbonespace";
+                return taken ? file.NameIn(Field(properties, bone)) : std::string();
+            };
+            const std::string target = takenFrom("bapplyrotation", "baddrotation", "bonerotationspace", "rotationspacebonename");
+            // One that stands beside the other is only ever set by a device's form.
+            if (target.empty() || Field(properties, "bonetranslation") || Field(properties, "bonerotation")) return;
+            const auto strength = StrengthOf(file, tree, properties);
+            if (!strength) return;
+            const bool turnsOnly = takenFrom("bapplytranslation", "baddtranslation", "bonetranslationspace", "translationspacebonename") != target;
+            const float snapsAt = FlagIn(Field(properties, "snapstrengthfromanimnodes"), false) ? NumberIn(Field(properties, "snapstrengththreshold"), 0) : 0;
+            locks.push_back({joint, target, turnsOnly, snapsAt, *strength});
+        });
+        return locks;
+    }
+
     ChampionMoves::Barrels<std::string> ReadBarrels(PackageFile& file, const Found& tree, const Outfit& worn) {
         static constexpr std::array<std::string_view, 4> Order = {"rt_upperpistonbarrels", "lt_lowerpistonbarrels", "rt_lowerpistonbarrels", "lt_upperpistonbarrels"};
         ChampionMoves::Barrels<std::string> barrels;
@@ -3039,6 +3063,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             slots.rates = ReadRates(file, *found);
             slots.spinners = ReadSpinners(file, *found, worn);
             slots.sways = ReadSways(file, *found, worn);
+            slots.locks = ReadLocks(file, *found, worn);
             slots.loops = ReadPartLoops(file, *found);
             slots.barrels = ReadBarrels(file, *found, worn);
             std::tie(slots.climb, slots.swappedClimb) = ReadClimb(file, reader, found->index);

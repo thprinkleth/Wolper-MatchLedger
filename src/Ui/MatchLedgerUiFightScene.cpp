@@ -16,6 +16,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -2715,12 +2716,13 @@ namespace MatchLedger::Ui::Detail {
             std::vector<FightHud::CastBar> bars;
             for (std::size_t index = 0; index < Order.size() && bars.size() < MostBars; ++index) {
                 const Activation& activation = activations[index];
-                if ((activation.start < 0 && activation.fire < 0) || (activation.end >= 0 && clock >= activation.end)) continue;
+                if (activation.start < 0 && activation.fire < 0) continue;
                 const int device = deviceOf(Order[index]);
                 if (!device) continue;
                 const auto view = ChampionAssets::ReadDeviceView(device);
                 if (!view.known) ChampionAssets::RequestDeviceViews({&device, 1});
                 if (view.timerBar == Bar::None || view.timerBar == Bar::FireHold) continue;
+                if (view.timerBar != Bar::Period && activation.end >= 0 && clock >= activation.end) continue;
                 const auto times = static_cast<std::size_t>(activation.mode) < view.modeTimes.size() ? view.modeTimes[static_cast<std::size_t>(activation.mode)] : ChampionAssets::DeviceView::ModeTimes{};
                 const bool timed = activation.start >= 0 && activation.refire > 0 && activation.refire < LongestBar;
                 const float fired = activation.fire >= 0 ? activation.fire : activation.start >= 0 ? activation.start + times.preHit : -1;
@@ -2743,6 +2745,14 @@ namespace MatchLedger::Ui::Detail {
                             from = fired, until = activation.start + activation.refire;
                         } else if (activation.start < 0) {
                             from = activation.fire, until = from + (std::min)(LongestRunOf(*s.streams, slot, Order[index]), LongestBar);
+                        }
+                        break;
+                    case Bar::Period:
+                        if (times.preHit > 0 && activation.fire < 0) break;
+                        for (const FlashRecord& event : Window(s.streams->Flash().View(), clock - LongestBar, clock)) {
+                            if (event.player != slot || event.slot != Order[index] || static_cast<EventCode>(event.code) != EventCode::Start) continue;
+                            const float began = event.at + times.preHit;
+                            if (began >= until) from = began, until = began + times.persist;
                         }
                         break;
                     default:
@@ -2936,22 +2946,40 @@ namespace MatchLedger::Ui::Detail {
             return places;
         }
 
+        // Whether the blade Tiberius's alternate fire throws is away, from its throw until it is back and the device cools down
+        // (TgDevice_TigronHeavyBlade.BladeIsAway).
+        bool BladeAway(std::span<const AbilityRecord> altFire, float clock, float acting) {
+            constexpr float LongestAway = 20;
+            for (const AbilityRecord& record : std::views::reverse(Window(altFire, acting - LongestAway, acting))) {
+                const auto code = static_cast<EventCode>(record.code);
+                if (code == EventCode::Cooldown && record.at <= clock) return false;
+                if (code == EventCode::Fire && record.mode == 0) return true;
+            }
+            return false;
+        }
+
         // The squares of the ability row and what stands beside it: the other stance's two, or VII's other fire modes.
         void TakeSquares(const PlayerStreams& streams, const FightPose::Doings& doings, const Player& watched, const ChampionAssets::Model* model, float clock, float acting, FightHud& hud) {
-            constexpr std::size_t AltFire = 0, Q = 1; // As ChampionMoves::AbilityChains.
+            constexpr std::size_t AltFire = 0, Q = 1, Ultimate = 3; // As ChampionMoves::AbilityChains.
+            constexpr int AltFireSquare = 1, QSquare = 3;
             const auto squaresOf = [&](SquaresStance stance) { return AbilitySquaresAt(streams, doings, hud, watched.profile, stance, acting, acting - clock); };
             const auto usedOnce = [&](std::size_t ability) { return FightPose::FirstFireOf(doings.abilities[ability], {0, FLT_MAX}, acting) <= acting; };
             if (HudArt::DevicesOf(watched.profile).secondWeapon) {
                 const auto told = model ? FightPose::InSecondStance(model->moves.abilities, doings, clock) : std::nullopt;
-                // Koga's and Strix's Q goes on for as long as they are in the second.
-                const auto use = FightPose::LatestUse(doings, Q, acting);
-                hud.secondStance = told.value_or(use && acting < use->end);
-                hud.changedOnce = usedOnce(Q);
+                // Koga's and Strix's Q goes on for as long as they are in the second, and so does Tiberius's ultimate.
+                const bool byUltimate = watched.champion == "Tiberius";
+                const std::size_t change = byUltimate ? Ultimate : Q;
+                const auto use = FightPose::LatestUse(doings, change, acting);
+                const bool inUse = use && acting < use->end;
+                hud.secondStance = told.value_or(inUse);
+                if (use && !byUltimate) hud.stanceAge = acting - (told || inUse ? use->start : use->end);
+                hud.changedOnce = usedOnce(change);
                 // The rounds are the first weapon's.
                 if (hud.secondStance) hud.reload.rounds = 0;
-                // Imani's devices refuse to fire in the stance they are not of.
-                const auto other = squaresOf({!hud.secondStance, told.has_value()});
+                // Imani's and Tiberius's devices refuse to fire in the stance they are not of.
+                const auto other = squaresOf({!hud.secondStance, told || byUltimate});
                 std::copy_n(other.begin(), hud.otherStance.size(), hud.otherStance.begin());
+                if (byUltimate ? BladeAway(doings.abilities[AltFire], clock, acting) : hud.secondStance) hud.pawnIconSquare = byUltimate ? AltFireSquare : QSquare;
             } else if (watched.champion == "VII") {
                 hud.fireMode = FireModeAt(streams, acting);
                 hud.changedOnce = usedOnce(AltFire);
@@ -3197,6 +3225,7 @@ namespace MatchLedger::Ui::Detail {
             std::size_t deployables = 0, pieces = 0, serverShots = 0;
             std::vector<ChampionAssets::AbilityShots> devices, abilityShots;
             std::vector<int> weapons, loadoutDevices, statuses;
+            std::vector<std::pair<int, int>> statusesOn; // With the slot of whoever had it, until their effects are asked for.
             std::vector<ChampionAssets::WornPiece> placed, pets;
             std::vector<ChampionAssets::Look> shapes; // What polymorphs turn players into.
         };
@@ -3233,8 +3262,10 @@ namespace MatchLedger::Ui::Detail {
                     if (device > 0) add(state.loadoutDevices, device);
             state.loadouts[slot] = loadouts.size();
             const auto effects = streams.effects.View();
-            for (std::size_t i = state.effects[slot]; i < effects.size(); ++i)
+            for (std::size_t i = state.effects[slot]; i < effects.size(); ++i) {
                 add(state.statuses, effects[i].group);
+                add(state.statusesOn, std::pair{effects[i].group, slot});
+            }
             state.effects[slot] = effects.size();
             for (std::size_t a = 0; a < streams.abilities.size(); ++a) {
                 const auto uses = streams.abilities[a].View();
@@ -3370,6 +3401,17 @@ namespace MatchLedger::Ui::Detail {
             Effects::Request(std::span(&IceShattering(), 1), Ahead);
             Effects::Request(CommonScreenEffects(), Ahead);
             Effects::Request(ownViewEffects, Ahead);
+            // A status can be over before what it shows is read, as the leaps of Tiberius's ultimate.
+            std::erase_if(state.statusesOn, [&](const std::pair<int, int>& status) {
+                const Player* player = PlayerById(s, ids[status.second]);
+                const auto effects = player ? ChampionAssets::ReadAbilityEffects(LookOf(*player)) : nullptr;
+                if (!effects) return false;
+                const auto look = ChampionAssets::ReadStatusLook(status.first, effects->effectSize);
+                for (const auto& system : look.systems)
+                    Effects::Request(std::span(&system.placed, 1), Ahead);
+                Effects::Request(look.onScreen, Ahead);
+                return look.known;
+            });
         }
         for (const auto& [away, player] : players) {
             const auto look = LookOf(*player);
@@ -4277,7 +4319,9 @@ namespace MatchLedger::Ui::Detail {
                     LivingView view = LivingViewAt(s, tracks, player, clock, mayLoad);
                     picture.camera = view.camera;
                     picture.heldOut = std::move(view.heldOut);
-                    picture.outsideEyes = recorded ? recorded->outsideEyes : view.outside;
+                    // The recording has them in their eyes from the moment the camera sets off for them.
+                    const auto cameFrom = recorded && !recorded->outsideEyes && view.outside ? RecordedViewAt(s, tracks, player, clock - CameraMoveSteps / 60.0) : std::nullopt;
+                    picture.outsideEyes = recorded ? recorded->outsideEyes || (cameFrom && cameFrom->outsideEyes) : view.outside;
                     picture.lensShown = view.lensShown;
                     viewTarget = watching;
                     penetrates = true;

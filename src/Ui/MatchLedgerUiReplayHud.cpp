@@ -1254,8 +1254,7 @@ namespace MatchLedger::Ui::Detail {
 
             struct Square {
                 float x;
-                const char* key;                       // None beside the row.
-                const Playback::AbilityState* ability; // None where no cooldown is recorded.
+                const char* key; // None beside the row.
                 const FightHud::Square& shown;
                 HudArt::Picture icon;
                 int count;
@@ -1292,12 +1291,29 @@ namespace MatchLedger::Ui::Detail {
             const bool ready = hud.state && UltReady(*hud.state);
             constexpr float LayoutSeconds = 0.25f;
             const float changed = Playback::EaseOut((std::min)(hud.ultAge / LayoutSeconds, 1.0f)), opened = ready ? changed : 1 - changed;
-            const auto drawSquare = [&](const Square& square) {
+
+            // At a change of stance the row drops out of sight and comes back from above, and those beside it go the other way.
+            struct Moved {
+                float down, opacity;
+            };
+            const auto movedAt = [since = hud.stanceAge](float reach, float outSeconds, float backAt, float backSeconds) {
+                constexpr float FadeSeconds = 0.08f;
+                const auto left = [since](float from, float seconds) {
+                    const float share = 1 - std::clamp((since - from) / seconds, 0.0f, 1.0f);
+                    return share * share;
+                };
+                if (since < backAt) return Moved{reach * (1 - left(0, outSeconds)), left(0, FadeSeconds)};
+                return Moved{-reach * left(backAt, backSeconds), 1 - left(backAt, FadeSeconds)};
+            };
+            const Moved row = movedAt(84, 0.1f, 0.2f, 0.08f), beside = movedAt(-54, 0.28f, 0.215f, 0.12f);
+
+            const auto drawSquare = [&](const Square& square, const Moved& moved) {
+                if (moved.opacity <= 0) return;
                 const bool right = square.x > 960;
-                const float apart = (right ? 20 : -20) * opened, x = square.x + apart, unit = k * square.scale;
+                const float apart = (right ? 20 : -20) * opened, x = square.x + apart, top = square.top + moved.down, unit = k * square.scale;
                 const int turnFrom = HudVertexCount();
-                const auto own = [&](float ownX, float ownY) { return at(x + square.scale * ownX, square.top + square.scale * ownY); };
-                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * square.opacity);
+                const auto own = [&](float ownX, float ownY) { return at(x + square.scale * ownX, top + square.scale * ownY); };
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * square.opacity * moved.opacity);
                 const ImRect window(own(3, 3.5f), own(75, 75.5f));
                 const std::array<ImVec2, 4> outline{window.GetTL(), window.GetTR(), window.GetBR(), window.GetBL()};
                 // As it gets ready a glow opens behind the square and a shine runs over it.
@@ -1310,7 +1326,7 @@ namespace MatchLedger::Ui::Detail {
 
                 HudPicture(tile, own(2.35f, 2.4f), own(75.35f, 75.4f));
                 const auto& icon = square.icon;
-                const bool cooling = square.ability && square.ability->cooldownLeft > 0 && square.ability->cooldownLength > 0;
+                const bool cooling = square.shown.cooldownLeft > 0 && square.shown.cooldownLength > 0;
                 // The square's text fields in its own pixels: Timer in $Monotserrat 48 centred over 6.35 to 69.8 from a line
                 // top of 19.15, Ammo (charges, or the weapon's ammo) in $MontserratRegular 28 from 8 at 44.6, Key in 18 over
                 // 2 to 78 at 92, and the mouse at (40, 106).
@@ -1321,7 +1337,7 @@ namespace MatchLedger::Ui::Detail {
                     HudTextCentered(middle.x, middle.y, 20 * unit, square.key, HudWhite);
                 }
                 if (cooling) {
-                    const float share = std::clamp(square.ability->cooldownLeft / square.ability->cooldownLength, 0.0f, 1.0f);
+                    const float share = std::clamp(square.shown.cooldownLeft / square.shown.cooldownLength, 0.0f, 1.0f);
                     ImRect dark(own(0, Icon * (1 - share)), own(Icon, Icon));
                     dark.ClipWithFull(window);
                     if (dark.Min.y < dark.Max.y) draw->AddRectFilled(dark.Min, dark.Max, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0xbf), ImGui::GetStyle().Alpha));
@@ -1333,14 +1349,14 @@ namespace MatchLedger::Ui::Detail {
                     const float baseline = lineTop + MovieAscent(face) * em;
                     HudFieldText(own(from, baseline).x, own(to, baseline).x, own(from, baseline).y, em * unit, align, text, HudWhite, 1, face);
                 };
-                if (cooling) field(6.35f, 69.8f, 19.15f, 48, HudAlign::Center, CooldownText(square.ability->cooldownLeft), HudFace::Timer);
+                if (cooling) field(6.35f, 69.8f, 19.15f, 48, HudAlign::Center, CooldownText(square.shown.cooldownLeft), HudFace::Timer);
                 HudPicture(frame, own(right ? -3.0f : -6.0f, -3), own(right ? 84.0f : 81.0f, 83), 1, right);
                 if (square.count > 0) field(8, 73.3f, 44.6f, 28, HudAlign::Left, std::to_string(square.count), HudFace::Regular);
                 const float keyShown = square.shown.state == Ready ? 1 : UnreadyKey;
                 if (square.key && (square.x == AbilityBar::Lmb || square.x == AbilityBar::Rmb)) {
-                    MouseKey(stage, x + 40, square.top + 106, right, keyShown);
+                    MouseKey(stage, x + 40, top + 106, right, keyShown);
                 } else if (square.key) {
-                    AbilityKey(stage, x + 2, x + 78, square.top + 92 + MovieAscent(HudFace::SemiBold) * 18, 18, square.key, keyShown);
+                    AbilityKey(stage, x + 2, x + 78, top + 92 + MovieAscent(HudFace::SemiBold) * 18, 18, square.key, keyShown);
                 }
                 ImGui::PopStyleVar();
                 TurnSince(turnFrom, stage, stage.Middle((right ? 1201.2f : 721.2f) + apart), right ? -25 : 25);
@@ -1348,25 +1364,25 @@ namespace MatchLedger::Ui::Detail {
 
             const int rounds = hud.state && hud.ammoRecorded ? hud.state->ammo : 0;
             const auto weapon = [&](bool second) { return second ? HudArt::DeviceIcon(table.secondWeapon) : iconOf(nullptr, 0, table.weapon); };
-            const auto altFire = [&](bool second) { return second ? HudArt::DeviceIcon(table.secondAltFire) : iconOf(&rmb, 4, table.altFire); };
+            const auto altFire = [&](bool second) { return second ? HudArt::DeviceIcon(table.secondAltFire) : hud.pawnIconSquare == 1 ? HudArt::PawnIcon(champion) : iconOf(&rmb, 4, table.altFire); };
             // Beside the row on either side, one further out and higher than the other.
             constexpr float BesideLeft = 689.2f, BesideRight = 1171.2f, BesideTop = 930, FurtherLeft = 669.2f, FurtherTop = 910, BesideScale = 0.75f;
             const float opacity = hud.changedOnce ? 0.5f : 0.7f;
             const bool second = hud.secondStance;
             if (table.secondWeapon) {
-                drawSquare({BesideLeft, nullptr, nullptr, hud.otherStance[0], weapon(!second), second ? rounds : 0, BesideTop, BesideScale, opacity});
-                drawSquare({BesideRight, nullptr, second ? &rmb : nullptr, hud.otherStance[1], altFire(!second), hud.otherStance[1].charges, BesideTop, BesideScale, opacity});
+                drawSquare({BesideLeft, nullptr, hud.otherStance[0], weapon(!second), second ? rounds : 0, BesideTop, BesideScale, opacity}, beside);
+                drawSquare({BesideRight, nullptr, hud.otherStance[1], altFire(!second), hud.otherStance[1].charges, BesideTop, BesideScale, opacity}, beside);
             }
             const auto modeIcon = [&](int next) { return HudArt::PawnIcon(champion, (*hud.fireMode + next) % 3); };
             if (hud.fireMode) {
-                drawSquare({FurtherLeft, nullptr, nullptr, hud.squares[0], modeIcon(2), rounds, FurtherTop, BesideScale, opacity});
-                drawSquare({BesideLeft, nullptr, nullptr, hud.squares[0], modeIcon(1), rounds, BesideTop, BesideScale, opacity});
+                drawSquare({FurtherLeft, nullptr, hud.squares[0], modeIcon(2), rounds, FurtherTop, BesideScale, opacity}, beside);
+                drawSquare({BesideLeft, nullptr, hud.squares[0], modeIcon(1), rounds, BesideTop, BesideScale, opacity}, beside);
             }
 
-            drawSquare({AbilityBar::Lmb, "LMB", nullptr, hud.squares[0], hud.fireMode ? modeIcon(0) : weapon(second), second ? 0 : rounds});
-            drawSquare({AbilityBar::Q, "Q", &q, hud.squares[3], second ? HudArt::PawnIcon(champion) : iconOf(&q, 2, table.q), hud.squares[3].charges});
-            drawSquare({AbilityBar::F, "F", &f, hud.squares[4], iconOf(&f, 3, table.f), hud.squares[4].charges});
-            drawSquare({AbilityBar::Rmb, "RMB", second ? nullptr : &rmb, hud.squares[1], altFire(second), hud.squares[1].charges});
+            drawSquare({AbilityBar::Lmb, "LMB", hud.squares[0], hud.fireMode ? modeIcon(0) : weapon(second), second ? 0 : rounds}, row);
+            drawSquare({AbilityBar::Q, "Q", hud.squares[3], hud.pawnIconSquare == 3 ? HudArt::PawnIcon(champion) : iconOf(&q, 2, table.q), hud.squares[3].charges}, row);
+            drawSquare({AbilityBar::F, "F", hud.squares[4], iconOf(&f, 3, table.f), hud.squares[4].charges}, row);
+            drawSquare({AbilityBar::Rmb, "RMB", hud.squares[1], altFire(second), hud.squares[1].charges}, row);
 
             // The ultimate's own pixels. Without its charge recorded it shows dimmed, with no percentage.
             const float ultTop = 895 - 25 * opened, ultScale = 0.78f + 0.12f * opened;
@@ -1459,13 +1475,12 @@ namespace MatchLedger::Ui::Detail {
             return true;
         }
 
-        // Smaller than the game's own feed, which crowds the crosshair in a replay.
-        constexpr float HealFeedSize = 0.7f;
+        // The game changes UIHudHealFeed's place, size and text from what its movie has; the feed's numbers here are measured in films.
+        constexpr float HealFeedSize = 0.8f;
 
-        // UIHudHealFeed's container sits at (851.2, 650.15) of the stage, and each place's portrait 42 further left than
-        // the one before, from (-32, -32) in it.
+        // Each place's portrait is 42 further left than the one before.
         ImVec2 HealPlaceMiddle(const HudStage& stage, int place) {
-            return {stage.Middle(819.2f - 42 * HealFeedSize * static_cast<float>(place)), stage.Center(618.15f)};
+            return {stage.Middle(728.7f - 42 * HealFeedSize * static_cast<float>(place)), stage.Center(610.7f)};
         }
 
         // The portrait's glow: one 60 by 88 picture, standing on its foot, drawn four times, one of them upside down, each
@@ -1511,7 +1526,6 @@ namespace MatchLedger::Ui::Detail {
             HudPicture(HudArt::Get(HudArt::Piece::HealRing), {middle.x - ring, middle.y - ring}, {middle.x + ring, middle.y + ring}, portrait.alpha);
         }
 
-        // Green, 18 high in the movie's font, its left edge 3.2 right of the mark's place and its line 8.65 above it.
         std::string HealMarkText(const Playback::HealMark& mark) {
             switch (Runtime::GameHealFeedMode()) {
                 case 0:
@@ -1527,11 +1541,10 @@ namespace MatchLedger::Ui::Detail {
             const float k = stage.scale * HealFeedSize;
             for (const auto& portrait : feed.portraits)
                 HealPortraitOver(s, portrait, HealPlaceMiddle(stage, portrait.place), k, clock);
-            constexpr float Em = 18, Left = 3.2f, LineTop = -8.65f;
+            constexpr float Em = 19.8f, Up = 6.85f;
             for (const auto& mark : feed.marks) {
                 const ImVec2 place = HealPlaceMiddle(stage, mark.place);
-                const float x = place.x + (mark.x + Left * mark.scale) * k, lineTop = place.y + (mark.y + LineTop * mark.scale) * k, em = Em * mark.scale * k;
-                HudTextOn(x, lineTop + MovieAscent(HudFace::SemiBold) * em, em, HealMarkText(mark), IM_COL32(0x00, 0xff, 0x00, 0xff), mark.alpha);
+                HudTextCentered(place.x + mark.x * k, place.y + (mark.y - Up * mark.scale) * k, Em * mark.scale * k, HealMarkText(mark), IM_COL32(0x5a, 0xff, 0x46, 0xff), mark.alpha);
             }
         }
 

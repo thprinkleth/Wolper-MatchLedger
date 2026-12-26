@@ -616,6 +616,7 @@ namespace MatchLedger::Ui::Detail {
         doings.deployableIndex = s.streams->DeployableIndex().View();
         doings.deployables = s.streams->Deployables().View();
         doings.points = streams->tracks.View();
+        doings.recorded = doings.abilities;
         if (const OwnDoings* own = OwnDoingsOf(s, id)) {
             std::ranges::copy(own->abilities, doings.abilities.begin());
             doings.flash = own->flash;
@@ -639,11 +640,12 @@ namespace MatchLedger::Ui::Detail {
     // tick later, and is what the recording holds. Measured between the weapon's starts in their game and the server's, in
     // older recordings between the recoil kicks their game applied and the weapon's Fires that followed (on Androxus's
     // matches 53 to 58 ms, middle of each), or without enough of either from their ping: those matches' 36 to 44 ms came
-    // within a few ms of the kicks with a tick added.
+    // within a few ms of the kicks with a tick added. The ping also tells which word answers which click, as the answer to
+    // the one before can come first.
     double ActionsLead(const Snapshot& s, int id) {
         constexpr std::size_t FewestEchoes = 8;
         constexpr std::uint8_t WeaponEquip = 1;
-        constexpr float EchoBefore = 0.02f, LongestEcho = 0.2f;
+        constexpr float UsualEcho = 0.09f, EchoSpread = 0.11f;
         constexpr double ServerTick = 0.016, LongestLead = 0.6;
         const Player* player = PlayerById(s, id);
         const PlayerStreams* streams = player && player->local && !s.replay && s.streams ? s.StreamsOf(id) : nullptr;
@@ -669,10 +671,16 @@ namespace MatchLedger::Ui::Detail {
             if (code == EventCode::Start) starts.push_back(record.at);
             if (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti) fires.push_back(record.at);
         }
+        const double ping = PingSeconds(scores);
+        const float expected = ping > 0 ? static_cast<float>(ping + ServerTick) : UsualEcho;
         std::vector<float> echoes;
-        const auto listen = [&echoes](std::span<const float> server, float did) {
-            const auto echo = std::ranges::lower_bound(server, did - EchoBefore);
-            if (echo != server.end() && *echo - did <= LongestEcho) echoes.push_back(*echo - did);
+        const auto listen = [&](std::span<const float> server, float did) {
+            const auto after = std::ranges::lower_bound(server, did + expected);
+            float off = FLT_MAX;
+            if (after != server.end()) off = *after - did - expected;
+            if (after != server.begin())
+                if (const float before = *std::prev(after) - did - expected; -before < off) off = before;
+            if (std::abs(off) <= EchoSpread) echoes.push_back(expected + off);
         };
         for (const OwnActionRecord& action : actions)
             if (action.slot == WeaponEquip && action.kind == OwnActionKind::Start) listen(starts, action.at);
@@ -686,8 +694,8 @@ namespace MatchLedger::Ui::Detail {
             const auto middle = echoes.begin() + static_cast<std::ptrdiff_t>(echoes.size() / 2);
             std::nth_element(echoes.begin(), middle, echoes.end());
             lead = *middle;
-        } else if (const double ping = PingSeconds(scores); ping > 0) {
-            lead = ping + ServerTick;
+        } else if (ping > 0) {
+            lead = expected;
         }
         kept = {s.streams.get(), id, kicks.size(), actions.size(), flash.size(), scores.size(), std::clamp(lead, 0.0, LongestLead)};
         return kept.lead;
@@ -795,9 +803,17 @@ namespace MatchLedger::Ui::Detail {
             return last != events.rend() && last->code == static_cast<std::uint8_t>(EventCode::Start);
         }
 
+        // Whether the server's word has an ability in use, which comes in a lead after their game did it.
+        bool InUseByRecording(FightPose::Doings doings, std::size_t ability, float clock) {
+            doings.abilities = doings.recorded;
+            const float told = clock - doings.lead;
+            const auto use = FightPose::LatestUse(doings, ability, told);
+            return use && told < use->end;
+        }
+
         bool OutsideForUse(const ChampionAssets::DeviceView& view, const FightPose::Doings& doings, std::size_t ability, const FightPose::Use& use, float clock) {
             // Their game has the effect only once the server's word of it comes in, and loses it so too.
-            if (view.thirdPersonByEffect && clock >= use.start + doings.lead && clock < use.end + doings.lead) return true;
+            if (view.thirdPersonByEffect && InUseByRecording(doings, ability, clock)) return true;
             if (clock >= use.end) return clock < use.end + view.cameraWay.past;
             if (view.thirdPersonUntilHit) return !HasHit(doings, ability, use.start, clock);
             if (view.thirdPersonOnceHit) return HasHit(doings, ability, use.start, clock);
@@ -879,11 +895,11 @@ namespace MatchLedger::Ui::Detail {
             const auto cameBack = static_cast<float>(out);
             const float raised = cameBack + returns;
             if (dead(out)) return {raised, true, FLT_MAX};
-            // Nothing fires before the weapon is up. A shot at once may be a few hundredths of a second too soon here, as the
-            // lead is a whole match's, and would lose its clip to the raising.
+            // Nothing fires while the camera returns. A shot at once may be a few hundredths of a second too soon here, as the
+            // lead is a whole match's, and would lose its clip to the raising. One from the moment the camera set off does.
             constexpr std::uint8_t WeaponEquip = 1;
-            constexpr float JustBefore = 0.01f;
-            const auto returning = Window(doings.flash, cameBack, raised + JustBefore);
+            constexpr float JustBefore = 0.01f, TooSoon = 0.1f;
+            const auto returning = Window(doings.flash, raised - TooSoon, raised + JustBefore);
             const auto shot = std::ranges::find_if(returning, [&](const FlashRecord& record) { return record.player == doings.slot && record.slot == WeaponEquip && record.code == static_cast<std::uint8_t>(EventCode::Start); });
             return {shot != returning.end() ? shot->at - JustBefore : raised, left.why == Outside::Mount, cameBack, static_cast<float>(hidden)};
         }
@@ -2461,7 +2477,7 @@ namespace MatchLedger::Ui::Detail {
             case When::Full:
                 return full <= (std::min)(clock, held) ? std::optional(between(full, held)) : std::nullopt;
             case When::Firing:
-                return use.firstFire < FLT_MAX ? std::optional(between(use.firstFire, use.end)) : std::nullopt;
+                return use.firstFire < FLT_MAX ? std::optional(between(use.firstFire, (std::min)(use.finalFire, use.end))) : std::nullopt;
             case When::Fire:
                 return use.lastFire >= 0 ? std::optional(EffectSpan{use.lastFire}) : std::nullopt;
             case When::Stop:

@@ -1293,14 +1293,16 @@ namespace MatchLedger::FightView {
 
             StageProbe::Mark(context_.Get(), "hands");
             if (depthReused) context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | (drawsHands ? D3D11_CLEAR_STENCIL : 0), 1, 0);
+            const GpuBody* mixing = nullptr;
             if (drawsHands) {
-                DrawHands(camera, *hands, aspect, lights);
+                mixing = DrawHands(camera, *hands, aspect, lights);
                 UnbindLitInputs();
                 context_->RSSetState(raster_.Get());
             }
             // Hands and what lies over the view share the engine's foreground group, which draws what is solid first.
             if (foreground) DrawEffects(camera, effects, width, height, EffectPass::Lens);
             if (drawsHands) DrawEffects(camera, effects, width, height, EffectPass::Hands);
+            if (mixing) DrawHandMixers(*mixing, *hands);
             StageProbe::Mark(context_.Get(), "resolve");
             Tone();
             gradedShown_ = false;

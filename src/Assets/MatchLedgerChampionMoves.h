@@ -206,8 +206,9 @@ namespace MatchLedger::ChampionMoves {
         // as Androxus's Accursed Arm.
         std::string fire;
         // The start in the pawn's secondary stance, where a stance node picks it (TgAnimNodeBlendBySimpleStance): Imani's
-        // swap into fire, where start is the swap into frost.
-        std::string secondStance;
+        // swap into fire, where start is the swap into frost. An alternate fire's is that of its second fire mode, with a
+        // hold of its own: Tiberius's recall, where start and hold are the throw.
+        std::string secondStance, secondStanceHold;
         // What a stance transitioner's other child plays (TgAnimNodeStanceTransitionerSynchronized), which takes every other
         // use in a row: Androxus's dashes swing one arm, then the other. Empty where the slot has none. See AbilityClips.
         std::string startAlternate, holdAlternate, endAlternate;
@@ -693,6 +694,24 @@ namespace MatchLedger::ChampionMoves {
         ControlStrength strength;
     };
 
+    // A joint one of the tree's controls keeps as another stands (SkelControlSingleBone in that one's space), as
+    // ChampionModel::Pose::JointLock: Ying's mirror and Kinessa's rifle always, Lex's guns while he slides or reloads.
+    struct LockNames {
+        std::string joint;
+        std::string target;
+        bool turnsOnly = false;
+        float snapsAt = 0; // Whole from this strength on and nothing below it, 0 for one that blends.
+        ControlStrengthNames strength;
+    };
+
+    struct Lock {
+        int joint = -1;
+        int target = -1;
+        bool turnsOnly = false;
+        float snapsAt = 0;
+        ControlStrength strength;
+    };
+
     // A clip the tree loops on a joint and all that hangs from it whatever the rest of the body does: the blades of an axe
     // of Terminus's, the eyes on a weapon of Jenos's and of Atlas's.
     struct PartLoopNames {
@@ -715,6 +734,7 @@ namespace MatchLedger::ChampionMoves {
     struct MovingParts {
         std::vector<Spinner> spinners;
         std::vector<Sway> sways;
+        std::vector<Lock> locks;
         std::vector<PartLoop> loops;
         Barrels<int> barrels;
     };
@@ -828,6 +848,7 @@ namespace MatchLedger::ChampionMoves {
         std::array<SlotNames, static_cast<std::size_t>(TreeSlot::Count)> slots;
         std::vector<SpinnerNames> spinners;
         std::vector<SwayNames> sways;
+        std::vector<LockNames> locks;
         std::vector<PartLoopNames> loops;
         Barrels<std::string> barrels;
         // The rate each clip plays at that a node plays at one of its own, where nothing fits it to a time.
@@ -941,7 +962,7 @@ namespace MatchLedger::ChampionMoves {
     struct AbilityClips {
         int start = -1, hold = -1, end = -1;
         int fire = -1;                                           // Over the hold on each of the device's shots.
-        int secondStance = -1;                                   // As SlotNames::secondStance.
+        int secondStance = -1, secondStanceHold = -1;            // As SlotNames's.
         int takeOff = -1, jumpUp = -1, jumpDown = -1, land = -1; // As SlotNames's, in place of the hold.
         FallApex apex;
         FallBlends fallBlends;
@@ -1127,6 +1148,14 @@ namespace MatchLedger::ChampionMoves {
         // The equip slot of a gun an ability puts in the hand, whose shots play the ability's fire clip as the weapon's do:
         // Androxus's Accursed Arm's at the support slot. 0 for none. The model's loader fills it in.
         std::uint8_t abilityGunEquip = 0;
+        // Only the first shot of the weapon's bursts plays the clip: the Starts of the others carry no refire time. The model's
+        // loader fills it in.
+        bool playsBurstsOnce = false;
+
+        bool PlaysShot(float refire) const {
+            return !playsBurstsOnce || refire > 0;
+        }
+
         // The equip slots, as bits, of the devices whose dash moves as in flight and ends with all of its speed gone, which
         // leaves the player falling for a moment on the ground as well. The model's loader fills them in.
         std::uint32_t haltingDashes = 0;

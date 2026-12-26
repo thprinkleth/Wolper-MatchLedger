@@ -533,9 +533,16 @@ namespace MatchLedger::FightView::Detail {
         D3D11_RECT GlowRect(const float root[3][4], float radius) const;
         void AddGlowRect(D3D11_RECT rect);
         void DrawSections(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light* gameLight, std::span<const ChampionLook::Setting> settings = {}, ID3D11RasterizerState* solidRaster = nullptr);
+        // The see-through sections that mix the picture behind them in themselves (ChampionLook::Material::mixesItself).
+        enum class Mixers : std::uint8_t {
+            WithOthers,
+            LeftOut,
+            Alone
+        };
+
         // A body's see-through sections, and with onDemand its on-demand ones (ChampionModel::ShownOnDemand), in their game
-        // looks over what is drawn; the back faces only of a two-sided material, as the game culls them.
-        void DrawSeeThrough(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings, bool onDemand = false);
+        // looks over what is drawn; the back faces only of a two-sided material, as the game culls them. True when it has mixers.
+        bool DrawSeeThrough(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings, bool onDemand = false, Mixers mixers = Mixers::WithOthers);
         void DrawSeeThroughActors(std::span<const Actor> actors, std::span<const PointLight> lights);
         // How a game material's look blends over the picture.
         ID3D11BlendState* GameBlend(ChampionLook::Blend blend) const;
@@ -597,7 +604,9 @@ namespace MatchLedger::FightView::Detail {
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
         bool WriteHandInstances(const EyeFrame& eye, std::size_t armsEntries, float lowered);
-        void DrawHands(const Camera& camera, const Hands& hands, float aspect, std::span<const PointLight> lights);
+        // The weapon when it has mixers, which the game draws over the hands' effects: for DrawHandMixers after those.
+        const GpuBody* DrawHands(const Camera& camera, const Hands& hands, float aspect, std::span<const PointLight> lights);
+        void DrawHandMixers(const GpuBody& weapon, const Hands& hands);
         void ReleaseModels();
         void ReleaseMap();
 

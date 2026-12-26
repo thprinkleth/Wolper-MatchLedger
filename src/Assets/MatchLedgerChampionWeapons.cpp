@@ -372,12 +372,14 @@ namespace MatchLedger::ChampionAssets::Detail {
     // (TgProj_ExtraColliders.PlayHitWallExplosionFX). A bomb its owner sets off (Ballistics::setOffBySlot) shows nothing where
     // it lands, and Generic1, or without one its wall row, as it goes off. One that sticks (Ballistics::sticksFor) shows its
     // burst on a player wherever it goes off, at its range too (TgProj_ShadowStickyBomb's and TgProj_YagoNeedler's
-    // PlayHitTargetFX), and Vatu's leaves a prop of this assembly where it sticks.
+    // PlayHitTargetFX), and Vatu's leaves a prop of this assembly where it sticks. Tiberius's blade called back shows no wall
+    // row where he catches it (TgProj_TigronHeavyBlade.PlayHitWallExplosionFX).
     struct ProjectileRows {
         bool plainImpacts = false, genericFlies = false;
         bool genericMarks = false;
         bool setOff = false;
         bool sticks = false;
+        bool calledBack = false;
         int stuckAssembly = 0;
         // Of its explosion, in table units, 0 for none.
         float radius = 0;
@@ -510,6 +512,10 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (classRows.genericMarks) takeMarks(projectile, GenericGroup, Effects::Role::Impact, AlongTheWay);
             if (classRows.setOff) takeMarks(projectile, GenericGroup, Effects::Role::Detonated, AnyWay);
             effects->roles[static_cast<std::size_t>(Effects::Role::Shadow)] = std::move(classRows.shadow);
+            if (classRows.calledBack) {
+                effects->roles[static_cast<std::size_t>(Effects::Role::Impact)].clear();
+                effects->marks.clear();
+            }
         } else {
             takeMarks(weapon, by.headhunter ? PlainWallGroup : WallGroup, Effects::Role::Impact, weaponMarks);
         }
@@ -884,6 +890,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.bounceEffectSpeed = NumberIn(projectileClass, "m_fspeedtoactivatebouncefx", style.bounceEffectSpeed);
                 const bool leavesProp = OfClass(projectileClass, "tgproj_shadowstickybomb");
                 constexpr int VatuStuckBomb = 11687; // TgPawn_Shadow.GetStickyBombAsmId, which is native.
+                constexpr std::size_t RecallMode = 1;
+                classRows.calledBack = OfClass(projectileClass, "tgproj_tigronheavyblade") && styles.size() == RecallMode;
                 classRows.sticks = style.ballistics.sticksFor > 0;
                 classRows.stuckAssembly = leavesProp ? VatuStuckBomb : 0;
                 if (const int shadow = static_cast<int>(NumberIn(projectileClass, "m_nshadowfxid", 0))) classRows.shadow = DecalsOf(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", shadow));

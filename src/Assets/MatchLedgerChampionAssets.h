@@ -719,7 +719,8 @@ namespace MatchLedger::ChampionAssets {
             Persist, // From its fire for its persist time.
             Refire,  // From its start for its refire window.
             FireHold,
-            Custom
+            Custom,
+            Period // As Persist, but on through its stop and further uses.
         };
 
         TimerBar timerBar = TimerBar::None;
@@ -785,6 +786,9 @@ namespace MatchLedger::ChampionAssets {
         // the most they can hold (1001).
         float manaRefill = 0;
         float mostMana = 0;
+        // Of a use, by its first mode (property 1012). A talent's is what it sets the cost of the device `setsCostOf` to.
+        float manaCost = 0;
+        int setsCostOf = 0;
         // The seconds Vatu's ultimate is held until it hits hardest, which UIHudVatu's bar fills over (custom value 1 of
         // TgDevice_ShadowUlt).
         float holdSeconds = 0;
@@ -800,8 +804,9 @@ namespace MatchLedger::ChampionAssets {
         struct LockRule {
             enum class Until : std::uint8_t {
                 Never,
-                Fired, // And for `past` seconds more.
-                Stopped
+                Fired,    // And for `past` seconds more.
+                ShotGone, // What it shot burst, as the second Generic1 of a use of Imani's frost bomb says.
+                Stopped   // And for `past` seconds more.
             };
 
             int device = 0; // This one alone, or 0.
@@ -818,6 +823,9 @@ namespace MatchLedger::ChampionAssets {
         int charges = 0;
         float chargeSeconds = 0;
         bool setsOffShots = false; // Bomb King's Detonate, of no use until the weapon has thrown a bomb since the last one.
+        bool neverLocked = false;  // Imani's change of stance, whose square stays free while something keeps her from it.
+        bool locksItself = false;  // By its lockRules too, as the leaps of Tiberius's ultimate, which come one after a pause.
+        bool spentAtStart = false; // An ultimate whose charge goes as it starts, where the others' goes as they fire.
     };
 
     // Ahead of any models waiting, like shot styles, unless read ahead of need.
@@ -930,8 +938,9 @@ namespace MatchLedger::ChampionAssets {
             // the blast of Bomb King's ultimate. Of the groups an ability's own script turns on then, none: they are often a
             // talent's, which the script reader can't tell (Tiberius's Leap_Assault).
             Fire,
-            // From the device's first fire until the use ends: Imani's flame cannon, on in Fire and off in StopFire
-            // (TgDeviceForm_ImaniRMB2.SetFireloopState), not through the 0.5 s her hands take to come up.
+            // From the device's first fire until the use ends, a support device's until its last fire: Imani's flame cannon,
+            // off in the Fire of the last shot (TgDeviceForm_ImaniRMB2.SetFireloopState), not through the 0.5 s her hands
+            // take to come up.
             Firing,
             // While a charge is held full: the fire in Imani's hands. Support devices only.
             Full

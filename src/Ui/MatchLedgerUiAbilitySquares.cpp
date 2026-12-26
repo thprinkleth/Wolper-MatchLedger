@@ -8,15 +8,19 @@
 #include <optional>
 #include <vector>
 
+#include "Anticheat/FlashEventLayout.h"
+
 namespace MatchLedger::Ui::Detail {
     namespace {
+        namespace Layout = LocalAnticheat::FlashEventLayout;
         using Square = FightHud::Square;
         using DeviceView = ChampionAssets::DeviceView;
 
         // By square, then the other stance's weapon and alternate fire and the mount, which locks them all as it is called
         // and ridden.
-        constexpr std::array<std::uint8_t, 8> Equips{1, 16, 2, 3, 4, 18, 12, 23};
-        constexpr std::array<std::uint8_t, 8> SecondEquips{18, 12, 2, 3, 4, 1, 16, 23}; // In the second of two stances.
+        constexpr std::uint8_t SecondAltFire = 12;
+        constexpr std::array<std::uint8_t, 8> Equips{1, 16, 2, 3, 4, 18, SecondAltFire, 23};
+        constexpr std::array<std::uint8_t, 8> SecondEquips{18, SecondAltFire, 2, 3, 4, 1, 16, 23}; // In the second of two stances.
         constexpr std::size_t Weapon = 0, AltFire = 1, Ult = 2, OtherWeapon = 5, OtherAltFire = 6, Mount = 7;
         constexpr float MountLockPast = 0.3f;  // TgDevice_Mount's outro lockout.
         constexpr float CameraBackLock = 0.2f; // TgPawn.m_f1PTransitionFireDelay.
@@ -114,8 +118,21 @@ namespace MatchLedger::Ui::Detail {
                     views_[square] = ChampionAssets::ReadDeviceView(devices_[square]);
                 }
                 ChampionAssets::RequestDeviceViews(devices_);
+                if (const auto* loadout = LastAt(streams.loadout.View(), acting); loadout && loadout->talent) {
+                    ChampionAssets::RequestDeviceViews({&loadout->talent, 1});
+                    const DeviceView talent = ChampionAssets::ReadDeviceView(loadout->talent);
+                    const auto device = std::ranges::find(devices_, talent.setsCostOf);
+                    if (talent.setsCostOf && device != devices_.end()) views_[static_cast<std::size_t>(device - devices_.begin())].manaCost = talent.manaCost;
+                }
                 views_[Weapon].inHand = views_[OtherWeapon].inHand = true;
                 events_ = Window(doings.flash, acting - LongestUse, acting);
+
+                for (const FlashRecord& event : events_) {
+                    const bool cools = Is(event, EventCode::Cooldown);
+                    if (event.player != doings.slot || event.slot != SecondAltFire || !(cools || Is(event, EventCode::CooldownComplete))) continue;
+                    const float seconds = cools ? static_cast<float>(event.packed >> Layout::kExtraShift) * Layout::kCooldownRangeSeconds / 255 : 0;
+                    secondCooldowns_.push_back({.at = event.at, .cooldownStart = event.at, .cooldownEnds = event.at + seconds});
+                }
             }
 
             std::array<Square, 5> Read() const {
@@ -124,6 +141,9 @@ namespace MatchLedger::Ui::Detail {
                 const Moment now = At(acting_);
                 std::size_t waiting = 0;
                 for (std::size_t square = 0; square < squares.size(); ++square) {
+                    const Playback::AbilityState shown = Playback::AbilityShownAt(AbilityOf(square), acting_, lead_);
+                    squares[square].cooldownLeft = shown.cooldownLeft;
+                    squares[square].cooldownLength = shown.cooldownLength;
                     squares[square].state = StateOf(square, now, acting_);
                     // Io's heal holds her Moonlight that way, which her crescent shows, not a count.
                     if (square != Weapon && square != Ult && !views_[square].moonlight) squares[square].charges = ChargesOf(square);
@@ -150,13 +170,16 @@ namespace MatchLedger::Ui::Detail {
             struct Use {
                 bool running = false;
                 float fired = -1, stopped = 0;
+                int generics = 0; // Its Generic1 so far, by the server's word.
             };
 
             struct Moment {
                 std::array<Use, Equips.size()> uses{};
                 std::uint8_t locks = 0;
                 bool dead = false, mounted = false, charged = false, empty = false;
-                bool spent = false; // Koga, with less energy than his abilities need.
+                bool spent = false;   // Koga, with less energy than his abilities need.
+                float mana = FLT_MAX; // Of a champion whose abilities cost some.
+                bool ultimateTaken = false;
             };
 
             // The ultimate's own flash follows its charge alone (FightHud::ultAge).
@@ -170,6 +193,7 @@ namespace MatchLedger::Ui::Detail {
 
             // Nothing is recorded of the second stance's devices but their events.
             std::span<const AbilityRecord> AbilityOf(std::size_t square) const {
+                if (equips_[square] == SecondAltFire) return secondCooldowns_;
                 const int index = AbilityIndex(equips_[square]);
                 if (index < 0) return {};
                 return streams_.abilities[static_cast<std::size_t>(index)].View();
@@ -194,6 +218,12 @@ namespace MatchLedger::Ui::Detail {
                 return true;
             }
 
+            // Whether the server has just taken the ultimate's charge, which the square shows up to a second later.
+            bool UltimateTaken(float told) const {
+                constexpr float ShownWithin = 1.5f;
+                return std::ranges::any_of(Window(AbilityOf(Ult), told - ShownWithin, told), [this](const AbilityRecord& record) { return Fires(record) || (views_[Ult].spentAtStart && Is(record, EventCode::Start)); });
+            }
+
             Moment At(float at) const {
                 Moment moment;
                 std::array<bool, Equips.size()> found{};
@@ -204,6 +234,7 @@ namespace MatchLedger::Ui::Detail {
                     if (event->player != doings_.slot || square >= Equips.size() || found[square]) continue;
                     Use& use = moment.uses[square];
                     if (Fires(*event)) use.fired = event->at;
+                    if (Is(*event, EventCode::Generic1) && event->at <= at - lead_) ++use.generics;
                     const bool starts = Is(*event, EventCode::Start);
                     if (!starts && !Stops(*event) && !ReloadsUnstopped(*event)) continue;
                     use.running = starts;
@@ -228,6 +259,8 @@ namespace MatchLedger::Ui::Detail {
                 for (const EffectRecord& effect : ListAt(streams_.effectIndex.View(), streams_.effects.View(), at - lead_))
                     if (effect.extra & Active) moment.locks |= ChampionAssets::KindOfStatus(effect.group).locks;
                 moment.spent = EnergyOf(streams_, at - lead_).value_or(EnergyNeeded) < EnergyNeeded;
+                if (const auto* mana = LastAt(streams_.mana.View(), at - lead_); mana && mana->most > 0) moment.mana = mana->mana;
+                moment.ultimateTaken = UltimateTaken(at - lead_);
                 if (stance_.second) return moment; // The rounds are the first weapon's.
                 const auto reload = LastReload(doings_, at, magazine_);
                 moment.empty = (reload && at < reload->until) || (magazine_ > 0 && FightPose::AmmoAt(doings_, at, magazine_, views_[Weapon].modeAmmo) == 0);
@@ -237,7 +270,7 @@ namespace MatchLedger::Ui::Detail {
             Square::State StateOf(std::size_t square, const Moment& moment, float at) const {
                 if (square == Ult) {
                     if (!moment.charged) return Square::State::Cooling;
-                    return Locked(square, moment, at) ? Square::State::Locked : Square::State::Ready;
+                    return moment.ultimateTaken || Locked(square, moment, at) ? Square::State::Locked : Square::State::Ready;
                 }
                 if (square != Weapon && Playback::AbilityShownAt(AbilityOf(square), at, lead_).cooldownLeft > 0) return Square::State::Cooling;
                 if (stance_.refused && square <= AltFire) return Square::State::Locked;
@@ -247,6 +280,7 @@ namespace MatchLedger::Ui::Detail {
 
             bool Locked(std::size_t square, const Moment& moment, float at) const {
                 const DeviceView& device = views_[square];
+                if (device.neverLocked) return false;
                 if (moment.dead || moment.mounted || moment.uses[Mount].running || at < moment.uses[Mount].stopped + MountLockPast || (moment.locks & ChampionAssets::LocksAll)) return true;
                 if (at >= doings_.cameraBack && at < doings_.cameraBack + CameraBackLock) return true;
                 if ((moment.locks & ChampionAssets::LocksAbilities) && square != Weapon) return true;
@@ -254,9 +288,10 @@ namespace MatchLedger::Ui::Detail {
                 if (square == Weapon && (moment.empty || (moment.locks & ChampionAssets::LocksWeapon))) return true;
                 // Skewer spends what is left, so it stays free (TgDevice_NinjaRMB2 has no IsDeviceFiringLockedForUI of its own).
                 if (moment.spent && square != Weapon && square != Ult && !(square == AltFire && stance_.second)) return true;
+                if (square != Weapon && moment.mana < device.manaCost) return true;
                 if (device.setsOffShots && LastShotAt(at) <= moment.uses[square].stopped) return true;
                 for (std::size_t other = 0; other < Mount; ++other)
-                    if (other != square && devices_[other] && LockedBy(other, square, moment.uses[other], at)) return true;
+                    if ((other != square || device.locksItself) && devices_[other] && LockedBy(other, square, moment.uses[other], at)) return true;
                 return false;
             }
 
@@ -275,7 +310,8 @@ namespace MatchLedger::Ui::Detail {
                     if (rule.device && rule.device != devices_[square]) continue;
                     if (rule.kind && !(rule.kind == DeviceView::WeaponKind ? device.inHand : device.kind == rule.kind)) continue;
                     if (rule.until == Until::Fired) return (use.running && use.fired < 0) || at < use.fired + rule.past;
-                    return use.running && rule.until == Until::Stopped;
+                    if (rule.until == Until::ShotGone) return use.running && use.generics < 2;
+                    return rule.until == Until::Stopped && (use.running || at < use.stopped + rule.past);
                 }
                 if (user.inHand) return use.running && device.inHand;
                 return use.running || at < use.stopped + user.lockPast;
@@ -289,11 +325,12 @@ namespace MatchLedger::Ui::Detail {
                 constexpr float LongestLockPast = 1.6f; // Of a rule: Ying's ultimate's.
                 for (const FlashRecord& event : Window(events_, from - LongestLockPast, acting_)) {
                     const std::size_t square = SquareOf(event);
+                    if (Is(event, EventCode::Generic1)) add(event.at + lead_);
                     if (event.player != doings_.slot || square >= Equips.size() || !(Is(event, EventCode::Start) || Fires(event) || Stops(event) || Is(event, EventCode::Reload))) continue;
                     add(event.at);
                     if (square == Mount) {
                         add(event.at + MountLockPast);
-                    } else if (Fires(event)) {
+                    } else if (Fires(event) || Stops(event)) {
                         for (const DeviceView::LockRule& rule : views_[square].lockRules)
                             add(event.at + rule.past);
                     }
@@ -316,6 +353,13 @@ namespace MatchLedger::Ui::Detail {
                     add(list.at + lead_);
                 add(doings_.cameraBack + CameraBackLock);
                 if (const auto enough = EnergyReached(streams_, EnergyNeeded, from - lead_, acting_ - lead_)) add(*enough + lead_);
+                if (const auto* before = LastAt(streams_.mana.View(), from - lead_)) {
+                    for (const ManaRecord& mana : Window(streams_.mana.View(), from - lead_, acting_ - lead_)) {
+                        const auto reaches = [&](const DeviceView& device) { return before->mana < device.manaCost && mana.mana >= device.manaCost; };
+                        if (std::ranges::any_of(views_, reaches)) add(mana.at + lead_);
+                        before = &mana;
+                    }
+                }
                 constexpr float LongestReload = 5;
                 for (const FlashRecord& event : Window(events_, from - LongestReload, acting_))
                     if (event.player == doings_.slot && Is(event, EventCode::Reload)) add(event.at + event.value);
@@ -330,6 +374,7 @@ namespace MatchLedger::Ui::Detail {
             std::array<int, Mount> devices_{};
             std::array<DeviceView, Mount> views_;
             std::span<const FlashRecord> events_;
+            std::vector<AbilityRecord> secondCooldowns_;
         };
     } // namespace
 

@@ -369,6 +369,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     Json HeldDevice(const Call& call, const Json& bot, const char* modelField);
     Json SupportDeviceOf(const Call& call, const Json& bot);
     std::uint8_t AbilityGunEquipOf(const Call& call, const Json& bot);
+    bool PlaysBurstsOnceOf(const Call& call, const Json& bot);
     std::uint32_t HaltingDashesOf(const Call& call, const Json& bot);
     std::optional<ChampionModel::ShownOnDemand> AccursedArmSlotOf(const Call& call, const Json& bot, const Look& look);
     void AddFormedSlots(const Call& call, ChampionModel::ShownOnDemand& onDemand, const Found& held, std::span<const std::string> heldMaterials);

@@ -177,8 +177,15 @@ namespace MatchLedger::ChampionAssets {
             return joints;
         }
 
-        // Where on a weapon the trees keep its second hand (ChampionMoves::ReachNames): joints no mesh hangs from.
-        constexpr std::array<std::string_view, 3> HandTargets = {"secondhandik_bn", "secondhandik_sniper_bn", "secondhandik_pistol_bn"};
+        // Joints no mesh hangs from that the trees' controls need: where on a weapon they keep its second hand
+        // (ChampionMoves::ReachNames), and where its clips have a weapon (ChampionMoves::LockNames).
+        constexpr std::array<std::string_view, 5> ControlTargets = {"secondhandik_bn", "secondhandik_sniper_bn", "secondhandik_pistol_bn", "prop1_sc", "prop2_sc"};
+
+        std::vector<std::string> UndrawnJoints(const MeshSockets& sockets) {
+            std::vector<std::string> joints = JointsOf(sockets);
+            joints.insert(joints.end(), ControlTargets.begin(), ControlTargets.end());
+            return joints;
+        }
 
         // What ReadClipEffects found, of the clips and sockets there are.
         std::vector<ClipEffect> Placeable(std::vector<std::pair<std::string, ClipEffect>> found, const ChampionModel::Clips& clips, const MeshSockets& sockets) {
@@ -827,7 +834,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             static std::string ClipsKept(const Found& mesh, const std::optional<Found>& weapon, const Limits& limits) {
-                return Baked::Key("clips", mesh, weapon, limits.lod, HandTargets);
+                return Baked::Key("clips", mesh, weapon, limits.lod, ControlTargets);
             }
 
             void Load(const Call& call, const Look& look, unsigned generation, bool forceModestLod = false) {
@@ -906,8 +913,7 @@ namespace MatchLedger::ChampionAssets {
                     } catch (const std::exception&) {
                         files.weapon.reset();
                     }
-                    std::vector<std::string> undrawn = JointsOf(model.sockets);
-                    undrawn.insert(undrawn.end(), HandTargets.begin(), HandTargets.end());
+                    const std::vector<std::string> undrawn = UndrawnJoints(model.sockets);
                     const auto bakeClips = [&](bool lastTry) {
                         return Shared(clips_, std::pair(files.mesh, files.weapon), generation, ClipsKept(files.mesh, files.weapon, files.limits), files.steady, [&] { return files.resting ? ChampionModel::RestClips(*model.body) : ChampionModel::BakeClips(lastTry ? std::move(files.clips) : files.clips, *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, undrawn); });
                     };
@@ -981,6 +987,7 @@ namespace MatchLedger::ChampionAssets {
                 float fastest = 0; // The speed the tree's roll turns at its full rate at.
                 bool supportIsBooster = false;
                 std::uint8_t abilityGunEquip = 0;
+                bool playsBurstsOnce = false;
                 std::uint32_t haltingDashes = 0;
                 try {
                     PackageFiles packages;
@@ -1000,6 +1007,7 @@ namespace MatchLedger::ChampionAssets {
                     supportChargeSeconds = ChargeSecondsOf(support);
                     supportIsBooster = Lower(FormClassOf(call, support)) == "tgdeviceform_booster";
                     abilityGunEquip = AbilityGunEquipOf(call, bot);
+                    playsBurstsOnce = PlaysBurstsOnceOf(call, bot);
                     haltingDashes = HaltingDashesOf(call, bot);
                     if (!facts.slots.roll.joint.empty()) {
                         // TgPawn_Yagorath.GetTravelFormSpeedMultPercent: her speed's multiple of the bot's own over the most it gets to.
@@ -1019,6 +1027,7 @@ namespace MatchLedger::ChampionAssets {
                 model->moves.tree.chargeSeconds = chargeSeconds;
                 model->moves.tree.supportChargeSeconds = supportChargeSeconds;
                 model->moves.tree.abilityGunEquip = abilityGunEquip;
+                model->moves.tree.playsBurstsOnce = playsBurstsOnce;
                 model->moves.tree.haltingDashes = haltingDashes;
                 if (fastest > 0) model->moves.roll.degreesPerUnit = model->moves.roll.degreesPerSecond / fastest;
                 if (supportIsBooster) model->moves.tree.flyingEquip = ChampionMoves::SupportEquipSlot;
@@ -1530,6 +1539,7 @@ namespace MatchLedger::ChampionAssets {
                 TreeFacts tree;
                 float chargeSeconds = 0, supportChargeSeconds = 0;
                 std::uint8_t abilityGunEquip = 0;
+                bool playsBurstsOnce = false;
                 std::uint32_t haltingDashes = 0;
                 std::optional<ChampionModel::ShownOnDemand> onDemand; // Of the held model.
                 std::vector<std::pair<std::string, CameraKick>> kicks;
@@ -2508,6 +2518,7 @@ namespace MatchLedger::ChampionAssets {
                 files.chargeSeconds = ChargeSecondsOf(device);
                 files.supportChargeSeconds = ChargeSecondsOf(SupportDeviceOf(call, bot));
                 files.abilityGunEquip = AbilityGunEquipOf(call, bot);
+                files.playsBurstsOnce = PlaysBurstsOnceOf(call, bot);
                 files.haltingDashes = HaltingDashesOf(call, bot);
                 try {
                     PackageFiles packages;
@@ -2571,11 +2582,12 @@ namespace MatchLedger::ChampionAssets {
                 constexpr int UltimateAbility = 3;
                 if (files.onDemand) hands.onDemandAbility = UltimateAbility;
                 // Against the mesh the set belongs to, whichever the arms then follow by their joints' names.
-                hands.clips = Shared(handClips_, std::pair(files.held, files.arms), generation, HandClipsKept(files.held, files.arms), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clipsFile), *hands.arms, hands.weapon.get(), ChampionModel::Viewpoint::FirstPerson, JointsOf(hands.sockets)); });
+                hands.clips = Shared(handClips_, std::pair(files.held, files.arms), generation, HandClipsKept(files.held, files.arms), files.steady, [&] { return ChampionModel::BakeClips(std::move(files.clipsFile), *hands.arms, hands.weapon.get(), ChampionModel::Viewpoint::FirstPerson, UndrawnJoints(hands.sockets)); });
                 hands.moves = ChampionMoves::FindHands(*hands.clips, files.tree.slots);
                 hands.moves.tree.chargeSeconds = files.chargeSeconds;
                 hands.moves.tree.supportChargeSeconds = files.supportChargeSeconds;
                 hands.moves.tree.abilityGunEquip = files.abilityGunEquip;
+                hands.moves.tree.playsBurstsOnce = files.playsBurstsOnce;
                 hands.moves.tree.haltingDashes = files.haltingDashes;
                 hands.moves.scales = ChampionMoves::FindScales(*hands.clips, files.tree.scales, hands.moves.abilities, {}, hands.moves.treePostures);
                 // The pose hides a drone by whether it is out.

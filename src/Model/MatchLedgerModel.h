@@ -40,6 +40,7 @@ namespace MatchLedger {
         KillOrAssist = 0x19,
         SpecialEffect = 0x32, // One of the player's own, its number in the slot: 6 a jump, 7 a jump in the air, 8 a landing, 9 out of a portal.
         Healed = 0x35,
+        Generic1 = 0x50, // What the device's own class makes of it (TgDeviceForm.Generic1).
         DamageReceived = 0x55,
         Reload = 0x58,
         PawnGeneric1 = 0x59, // What the champion's own pawn script makes of it (TgPawn.PawnGeneric1Flashed).

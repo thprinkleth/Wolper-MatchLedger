@@ -279,13 +279,14 @@ namespace MatchLedger::HudArt {
         };
 
         // Their pictures are kept on disk by their place here (IconKept), so others go at the end.
-        constexpr std::array<PawnTexture, 6> PawnIcons{{
+        constexpr std::array<PawnTexture, 7> PawnIcons{{
             {2438, "abilityicon_strix.ability_strix_swaptosniperrifle"},
             {2493, "abilityicon_koga.abilityicon_koga_smgstance"},
             {2509, "abilityicon_imani.ability_imani_elementalshift-ice"},
             {2549, "abilityicon_seven.seven_ability_lmb_0"},
             {2549, "abilityicon_seven.seven_ability_lmb_1"},
             {2549, "abilityicon_seven.seven_ability_lmb_2"},
+            {2529, "abilityicon_tiberius.tiberius_recall"},
         }};
 
         Kind MapKind(MapCut cut) {
@@ -514,10 +515,11 @@ namespace MatchLedger::HudArt {
             }
 
             // Champions with a single stance keep there what their abilities set off: no weapon to hold, or nothing with an
-            // icon.
+            // icon. Tiberius holds none either in the second he has, his ultimate.
+            constexpr int Tiberius = 2529;
             const auto fields = [&](int device) { return RowFields(call, "DATA_SET_DEVICES", "DEVICE_ID", device); };
             const bool stances = devices.secondWeapon && devices.secondAltFire && UpkQuery::TextOf(fields(devices.secondWeapon), "IN_HAND_DEVICE_FLAG") == "y" && UpkQuery::IntOf(fields(devices.secondAltFire), "ICON_ID");
-            if (!stances) devices.secondWeapon = devices.secondAltFire = 0;
+            if (!stances && bot != Tiberius) devices.secondWeapon = devices.secondAltFire = 0;
 
             constexpr float RegainedPerSecond = 0.2f; // Of the regeneration (TgPawn.RegainManaPool).
             if (const float most = UpkQuery::FloatOf(row, "BASE_MANA"); most > 0) devices.manaPerSecond = RegainedPerSecond * UpkQuery::FloatOf(row, "BASE_MANA_REGEN") / most;

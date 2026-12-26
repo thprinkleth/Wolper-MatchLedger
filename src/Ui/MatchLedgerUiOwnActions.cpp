@@ -55,8 +55,14 @@ namespace MatchLedger::Ui::Detail {
             float later = 0; // How much later than the server's word of it, for the answered ones.
         };
 
+        constexpr int Parts = 4;
+
         int Key(std::uint8_t slot, Part part) {
-            return slot * 4 + static_cast<int>(part);
+            return slot * Parts + static_cast<int>(part);
+        }
+
+        Part PartOf(const Doing& doing) {
+            return static_cast<Part>(doing.of % Parts);
         }
 
         void Sort(std::vector<Doing>& doings) {
@@ -82,9 +88,15 @@ namespace MatchLedger::Ui::Detail {
                     if (const Part part = PartOf(action.kind); part != Part::None) presses.push_back({Key(action.slot, part), action.at + lead});
                 Sort(events);
                 Sort(presses);
+
+                // What the server cuts short goes on in their game until the word of it is there, a lead after the server's end.
+                constexpr float WordTaken = 0.05f;
+                const float latestEnd = (std::max)(lead + WordTaken, LongestAnswer);
                 for (const Doing& press : presses) {
                     const Doing* event = Nearest(events, press.of, press.at);
-                    if (event && std::abs(event->at - press.at) <= LongestAnswer && Nearest(presses, press.of, event->at) == &press) answered_.push_back({press.of, event->at, press.at - event->at});
+                    if (!event || Nearest(presses, press.of, event->at) != &press) continue;
+                    const float later = press.at - event->at;
+                    if (later >= -LongestAnswer && later <= (PartOf(press) == Part::End ? latestEnd : LongestAnswer)) answered_.push_back({press.of, event->at, later});
                 }
             }
 
