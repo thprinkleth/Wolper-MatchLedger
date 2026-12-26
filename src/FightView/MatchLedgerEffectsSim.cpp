@@ -1686,6 +1686,20 @@ namespace MatchLedger::Effects {
         return (std::min)(needed, Longest);
     }
 
+    void Frame::Append(const Frame& from, const Extent& begin, const Extent& end) {
+        const Extent here = End();
+        const auto add = [](auto& to, const auto& all, std::size_t first, std::size_t last) { to.insert(to.end(), all.data() + first, all.data() + last); };
+        add(batches, from.batches, begin.batches, end.batches);
+        add(sprites, from.sprites, begin.sprites, end.sprites);
+        add(points, from.points, begin.points, end.points);
+        add(meshes, from.meshes, begin.meshes, end.meshes);
+        for (std::size_t i = here.batches; i < batches.size(); ++i) {
+            const Kind kind = batches[i].system->emitters[static_cast<std::size_t>(batches[i].emitter)].kind;
+            const auto moved = kind == Kind::Sprite ? here.sprites - begin.sprites : kind == Kind::Mesh ? here.meshes - begin.meshes : here.points - begin.points;
+            batches[i].first = static_cast<std::uint32_t>(batches[i].first + moved);
+        }
+    }
+
     void Simulate(const System& system, const Placement& given, const Eye* eye, Frame& frame) {
         // The emitters' clock runs ahead of the effect's age by the system's warm-up. Whatever is born before the effect
         // began is born where it began. The system's delay is each effect's own between the system's two.

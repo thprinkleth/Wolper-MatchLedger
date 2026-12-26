@@ -1213,6 +1213,10 @@ namespace MatchLedger::FightView {
             ComPtr<ID3DDeviceContextState> saved;
             context_->SwapDeviceContextState(state_.Get(), &saved);
             if constexpr (FightProbe::Enabled) fightProbeGpu_.Begin(device_.Get(), context_.Get());
+            const EyeFrame eye = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
+            const float aspect = static_cast<float>(width) / static_cast<float>(height);
+            const bool drawsHands = hands && camera.firstPerson;
+            Crew::Job simulation = SimulateEffects(eye, effects, aspect, drawsHands);
             PrepareActors(actors);
             StageProbe::Mark(context_.Get(), "clear");
             const auto channel = [&](int shift) {
@@ -1222,7 +1226,6 @@ namespace MatchLedger::FightView {
             const float clear[4] = {channel(0), channel(8), channel(16), 1};
             context_->ClearRenderTargetView(drawTarget_.Get(), clear);
             context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
-            const float aspect = static_cast<float>(width) / static_cast<float>(height);
             StageProbe::Mark(context_.Get(), "map");
             if (showingLook_) {
                 captureStates_.clear();
@@ -1241,7 +1244,6 @@ namespace MatchLedger::FightView {
             viewport_ = {0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
             context_->RSSetViewports(1, &viewport_);
             context_->RSSetState(raster_.Get());
-            const EyeFrame eye = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
             worldToClip_ = WorldToClip(eye, aspect);
             WriteScene(eye, aspect);
             BindLitInputs();
@@ -1282,11 +1284,11 @@ namespace MatchLedger::FightView {
             DrawSheens(actors);
             if (camera.darkness.density > 0) DrawDarkness(camera.darkness);
             UnbindLitInputs();
-            DrawEffects(camera, effects, width, height, EffectPass::World);
+            simulation.Finish();
+            DrawEffects(eye, width, height, EffectPass::World);
             StageProbe::Mark(context_.Get(), "outlines");
             DrawOutlines();
             const bool foreground = std::any_of(effects.begin(), effects.end(), [](const Effects::Placement& placement) { return placement.foreground; });
-            const bool drawsHands = hands && camera.firstPerson;
             const bool focuses = camera.focus > 0 && camera.aperture > 0;
             const bool depthReused = foreground || drawsHands;
             if (focuses && depthReused) FocusBehind(camera, width, height);
@@ -1301,8 +1303,8 @@ namespace MatchLedger::FightView {
                 context_->RSSetState(raster_.Get());
             }
             // Hands and what lies over the view share the engine's foreground group, which draws what is solid first.
-            if (foreground) DrawEffects(camera, effects, width, height, EffectPass::Lens);
-            if (drawsHands) DrawEffects(camera, effects, width, height, EffectPass::Hands);
+            if (foreground) DrawEffects(eye, width, height, EffectPass::Lens);
+            if (drawsHands) DrawEffects(eye, width, height, EffectPass::Hands);
             if (mixing) DrawHandMixers(*mixing, *hands);
             StageProbe::Mark(context_.Get(), "resolve");
             Tone();
@@ -1911,23 +1913,48 @@ namespace MatchLedger::FightView {
             context_->RSSetState(raster_.Get());
         }
 
-        void Renderer::DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass) {
-            StageProbe::Mark(context_.Get(), "effects-simulate");
-            effectFrame_.Clear();
-            if (pass == EffectPass::World) {
-                effectSystems_.clear();
-                effectsLoading_ = 0;
+        Crew::Job Renderer::SimulateEffects(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, bool drawsHands) {
+            effectsLoading_ = 0;
+            simulated_.clear();
+            for (Effects::Frame& frame : handFrames_)
+                frame.Clear();
+            for (const auto& placement : effects) {
+                const EffectPass pass = placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World;
+                if (pass == EffectPass::Hands && !drawsHands) continue;
+                auto loaded = Effects::Read(placement.system);
+                if (loaded.status == Effects::Status::Loading) ++effectsLoading_;
+                // Decals went onto the map with it (DrawLook).
+                if (loaded.system && !loaded.system->decal) simulated_.push_back({&placement, std::move(loaded.system), pass});
             }
 
-            const EyeFrame scene = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
+            // The frame's eye is in the map's metres.
+            const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
+            // The game's test has no near plane (FSceneView::Initialize).
+            const Frustum frustum(EffectsView(eye, aspect, clock_).worldToClip, false);
+            return Crew::Job(simulated_.size(), [this, seenFrom, frustum](std::size_t index, std::size_t hand) {
+                SimulatedEffect& effect = simulated_[index];
+                if (effect.pass == EffectPass::World) {
+                    const auto bounds = Effects::BoundsOf(*effect.system, *effect.placement);
+                    if (bounds && !frustum.Sees(Math::ToMap({bounds->center.x, bounds->center.y, bounds->center.z}), Math::ToMap({bounds->half.x, bounds->half.y, bounds->half.z}))) return;
+                }
+                effect.frame = &handFrames_[hand];
+                effect.begin = effect.frame->End();
+                Effects::Simulate(*effect.system, *effect.placement, &seenFrom, handFrames_[hand]);
+                effect.end = effect.frame->End();
+            });
+        }
+
+        void Renderer::DrawEffects(const EyeFrame& scene, int width, int height, EffectPass pass) {
+            StageProbe::Mark(context_.Get(), "effects-simulate");
+            effectFrame_.Clear();
+            if (pass == EffectPass::World) effectSystems_.clear();
+
             EyeFrame eye = scene;
             if (pass != EffectPass::World) {
                 eye.nearPlane = HandsNearPlane;
                 eye.farPlane = HandsFarPlane;
             }
 
-            // The frame's eye is in the map's metres.
-            const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
             EffectsGpu::View view = EffectsView(eye, static_cast<float>(width) / static_cast<float>(height), clock_);
             if (pass == EffectPass::Lens) {
                 // Those of the depth they read, which was kept before the hands.
@@ -1935,33 +1962,25 @@ namespace MatchLedger::FightView {
                 view.farPlane = scene.farPlane;
             }
 
-            // The game's test has no near plane (FSceneView::Initialize).
-            const auto inPicture = [frustum = Frustum(view.worldToClip, false)](const Effects::System& system, const Effects::Placement& placement) {
-                const auto bounds = Effects::BoundsOf(system, placement);
-                return !bounds || frustum.Sees(Math::ToMap({bounds->center.x, bounds->center.y, bounds->center.z}), Math::ToMap({bounds->half.x, bounds->half.y, bounds->half.z}));
-            };
             bool readsPicture = false;
-            for (const auto& placement : effects) {
-                if (pass != (placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World)) continue;
-                const auto loaded = Effects::Read(placement.system);
-                if (loaded.status == Effects::Status::Loading) ++effectsLoading_;
-                // Decals went onto the map with it (DrawLook).
-                if (!loaded.system || loaded.system->decal) continue;
+            for (SimulatedEffect& effect : simulated_) {
+                if (effect.pass != pass) continue;
                 const std::size_t before = effectFrame_.batches.size();
-                if (pass != EffectPass::World || inPicture(*loaded.system, placement)) Effects::Simulate(*loaded.system, placement, &seenFrom, effectFrame_);
+                if (effect.frame) effectFrame_.Append(*effect.frame, effect.begin, effect.end);
                 if (effectFrame_.batches.size() > before) {
                     // A lit material takes one colour for all the light around it: the sky's average and half the main light,
                     // as a surface facing it at an angle gets.
                     constexpr float SkyAverage = 0.886228f, MainShare = 0.5f;
-                    const MapLight::Light light = LightAt({placement.at.x, placement.at.y, placement.at.z}, MapLight::Receiver::Placed, false);
+                    const auto& at = effect.placement->at;
+                    const MapLight::Light light = LightAt({at.x, at.y, at.z}, MapLight::Receiver::Placed, false);
                     std::array<float, 3> ambient{};
                     for (std::size_t c = 0; c < 3; ++c)
                         ambient[c] = light.harmonics[0][c] * SkyAverage + light.color[c] * MainShare;
                     for (std::size_t batch = before; batch < effectFrame_.batches.size(); ++batch)
                         effectFrame_.batches[batch].ambient = ambient;
-                    if (const auto& look = loaded.system->look; look) readsPicture = readsPicture || std::any_of(look->shadings.begin(), look->shadings.end(), [](const EffectLook::Shading& shading) { return shading.sceneColorSlot != 0; });
+                    if (const auto& look = effect.system->look; look) readsPicture = readsPicture || std::any_of(look->shadings.begin(), look->shadings.end(), [](const EffectLook::Shading& shading) { return shading.sceneColorSlot != 0; });
                 }
-                if (std::find(effectSystems_.begin(), effectSystems_.end(), loaded.system) == effectSystems_.end()) effectSystems_.push_back(loaded.system);
+                if (std::find(effectSystems_.begin(), effectSystems_.end(), effect.system) == effectSystems_.end()) effectSystems_.push_back(std::move(effect.system));
             }
             if (effectFrame_.batches.empty()) return;
             StageProbe::Mark(context_.Get(), "effects-draw");

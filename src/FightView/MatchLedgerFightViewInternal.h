@@ -34,6 +34,7 @@
 #include "FightView/MatchLedgerMapScene.h"
 #include "FightView/MatchLedgerShotFlight.h"
 #include "Product/MatchLedgerQuality.h"
+#include "Support/MatchLedgerCrew.h"
 #include "Support/MatchLedgerFightProbe.h"
 #include "Support/MatchLedgerMath.h"
 
@@ -580,8 +581,8 @@ namespace MatchLedger::FightView::Detail {
         void DrawShadowTiles(std::span<const Actor> actors);
         void DrawShadows();
         void DrawDarkness(const Darkness& darkness);
-        void DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights);
         void PrepareActors(std::span<const Actor> actors);
+        void DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights);
         void AskSights(std::span<const Sight> sights);
         ComPtr<ID3D11Query> TakeSightQuery();
         void ReadSights();
@@ -601,7 +602,9 @@ namespace MatchLedger::FightView::Detail {
         EffectsGpu::Targets EffectsTargets(int width, int height) const;
         // Before the depth is cleared, for the effects over the view that read it.
         void KeepSceneDepth(std::span<const Effects::Placement> effects, int width, int height);
-        void DrawEffects(const Camera& camera, std::span<const Effects::Placement> effects, int width, int height, EffectPass pass);
+        // Starts working out what the picture's effects show, for DrawEffects once the job is finished. The effects must stay until then.
+        [[nodiscard]] Crew::Job SimulateEffects(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, bool drawsHands);
+        void DrawEffects(const EyeFrame& scene, int width, int height, EffectPass pass);
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
         bool WriteHandInstances(const EyeFrame& eye, std::size_t armsEntries, float lowered);
@@ -649,6 +652,17 @@ namespace MatchLedger::FightView::Detail {
         UINT propCapacity_ = 0;
         std::unique_ptr<EffectsGpu::Renderer> effects_;
         Decals::Layer decals_;
+        // What an effect of this picture shows: a stretch of the frame of the hand that worked it out, none when out of view.
+        struct SimulatedEffect {
+            const Effects::Placement* placement = nullptr;
+            std::shared_ptr<const Effects::System> system;
+            EffectPass pass = EffectPass::World;
+            Effects::Frame* frame = nullptr;
+            Effects::Frame::Extent begin, end;
+        };
+
+        std::vector<SimulatedEffect> simulated_;
+        std::array<Effects::Frame, Crew::MostHands> handFrames_;
         Effects::Frame effectFrame_;
         std::vector<std::shared_ptr<const Effects::System>> effectSystems_;
         std::vector<Effects::Placement> lastEffects_;

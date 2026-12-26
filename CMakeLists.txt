@@ -89,6 +89,7 @@ wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/FightView/MatchLedgerKillcamLayer.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Model/MatchLedgerModel.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Model/MatchLedgerModelStreams.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerCrew.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerGlb.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionAssets.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionAnimTree.cpp"
@@ -207,6 +208,7 @@ set(WOLPER_MATCH_LEDGER_WEB_ASSETS
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Hud/MatchLedgerMovieArt.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Hud/MatchLedgerSwfShapes.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Hud/MatchLedgerTitles.cpp"
+    "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerCrew.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerGlb.cpp"
     "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerImage.cpp")
 # The 3D view and what feeds it, on Direct3D 11 over WebGPU (runtime/src/Web/D3D11). MatchLedgerKillcamLayer hooks

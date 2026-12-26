@@ -351,6 +351,9 @@ frame. The rules the viewer follows:
   breaks passes less often (`runtime/src/Web/D3D11/README.md`). The megabytes are added up from the passes' targets, not
   measured on a Mac. While nothing on the page changes, as in a paused replay, the canvas is drawn twice a second rather
   than at every refresh (`DrawFrame` in `WebHost.cpp`).
+- **Effects are worked out beside the drawing.** Threads of the pool simulate a picture's particles
+  (`Support/MatchLedgerCrew.h`) while the main thread draws the map and models. Since 2026-12-26 the main thread's work
+  per frame of a fight at 1600x900 is 2.5 ms in the middle, from 4.0 (one run each).
 - **The replay's clock steps by the browser's frame times.** ImGui's time between frames was when each frame's work
   began, which a frame running late moves by up to a frame. It is now the time the browser gives the frame
   (`requestAnimationFrame`), which steps by whole refreshes as the picture does, and a live replay's clock follows the

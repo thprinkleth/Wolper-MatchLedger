@@ -69,6 +69,7 @@ Before writing any helper in an anonymous namespace, check the shared utilities 
 - 3D math, coordinate swizzle (`ToMap` / `ToEngine`), float16, smoothstep -> `Support/MatchLedgerMath.h`
 - Win32 RAII file handle, `ReadWholeFile`, atomic temp-file replace -> `Support/MatchLedgerFileUtil.h`
 - DLL-pinned background worker thread -> `Support/MatchLedgerWorker.h`
+- Work of one picture shared out over several threads -> `Support/MatchLedgerCrew.h`
 - UpkTool/MCTS JSON queries (`Ask`, `IntOf`, `FloatOf`, `TextOf`, `RowOf`, `RowsOf`, `OpenTables`, `FindObject`, `ExtractExport`, JSON property helpers) -> `Support/MatchLedgerUpkQuery.h`
 - Shared material/shader binding and blend helpers -> `Assets/MatchLedgerMaterialUtil.h`
 - Shared D3D11 sampler sets, immutable/dynamic buffers, `StoredImage` SRV upload, blend states, global constants -> `FightView/MatchLedgerD3D11Util.h`

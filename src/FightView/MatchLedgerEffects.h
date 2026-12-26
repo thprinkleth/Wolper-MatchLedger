@@ -827,6 +827,17 @@ namespace MatchLedger::Effects {
             points.clear();
             meshes.clear();
         }
+
+        struct Extent {
+            std::size_t batches = 0, sprites = 0, points = 0, meshes = 0;
+        };
+
+        [[nodiscard]] Extent End() const {
+            return {batches.size(), sprites.size(), points.size(), meshes.size()};
+        }
+
+        // Adds what another frame holds from one end of it to a later one.
+        void Append(const Frame& from, const Extent& begin, const Extent& end);
     };
 
     struct Eye {
