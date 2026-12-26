@@ -382,7 +382,7 @@ int main() {
         UpkTool::StartWebReader();
         std::thread(MountFolders).detach();
     };
-    callbacks.build = [](const Web::Frame&) { ShowPage(); };
+    callbacks.build = ShowPage;
     Web::Run(std::move(callbacks));
     return 0;
 }
