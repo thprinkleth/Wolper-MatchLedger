@@ -663,6 +663,25 @@ namespace MatchLedger::ChampionAssets::Detail {
         return materials;
     }
 
+    // What a special effect's material rows lay over the whole of its owner: one for everything (615), its material
+    // group's versions, or the owner's, a teammate's and an opponent's own rows (17279, 17280, 17281).
+    OverlayMaterials OverlayOfEffect(const Call& call, const Json& special) {
+        constexpr int Everything = 615, OwnersRow = 17279, TeammatesRow = 17280, OpponentsRow = 17281;
+        OverlayMaterials materials;
+        if (!special.is_object()) return materials;
+        for (const auto& row : special.value("DATA_SET_SPECIAL_FX_MATERIALS", Json::array())) {
+            const int type = IntOf(row, "FX_MATERIAL_TYPE_VALUE_ID");
+            const std::string own = ResourceName(call, IntOf(row, "MATERIAL_RES_ID"));
+            if (type == Everything) {
+                materials = MaterialVersions(call, IntOf(row, "MATERIAL_RES_GROUP_ID"), own);
+            } else if (std::string* which = type == OwnersRow ? &materials.owner : type == TeammatesRow ? &materials.friendly : type == OpponentsRow ? &materials.enemy : nullptr) {
+                *which = own;
+            }
+        }
+        if (!materials.Any()) materials.everyone = ResourceName(call, IntOf(special, "MIC_RES_ID"));
+        return Lowered(materials);
+    }
+
     // The decals a special effect lays on the map (TgSpecialFx's c_DecalList).
     std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special) {
         constexpr float UnitsPerTableUnit = 16;
@@ -1048,6 +1067,20 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
     }
 
+    void ReadIllusion(const Call& call, const Json& bot, const std::map<int, int>& swaps, PieceLook& look) {
+        constexpr int ShatterSlotValue = 204, CustomValue1 = 1049;
+        const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(bot, "CORE_ASM_ID"));
+        if (look.name != "TgPawn_Illusion" || !assembly.is_object()) return;
+        for (const auto& effect : assembly.value("DATA_SET_ASM_MESH_FXS", Json::array())) {
+            const std::string group = EffectGroupName(call, effect);
+            if (OverlayMaterials* const materials = group == "generic3" ? &look.seeThrough : group == "generic2" ? &look.pulsing : nullptr) *materials = OverlayOfEffect(call, RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID"))));
+        }
+        look.fadeSeconds = NumberIn(ReadClassDefaults(call, IntOf(bot, "PAWN_CLASS_RES_ID"), {"m_ftimeddestroyedfxduration"}), "m_ftimeddestroyedfxduration", 0);
+        for (const auto& entry : bot.value("DATA_SET_BOT_DEVICES", Json::array()))
+            if (IntOf(entry, "SLOT_USED_VALUE_ID") == ShatterSlotValue) look.shatterSeconds = DeployableModeValue(call, entry, CustomValue1);
+        ReadGroupEffects(call, assembly, {{"illusiondestroyed", &PieceLook::gone}, {"illusionshattered", &PieceLook::blast}, {"illusionshattertrail", &PieceLook::shatterTrail}}, swaps, look);
+    }
+
     PieceFiles ReadPetFiles(const Call& call, const WornPiece& pet) {
         OpenTables(call);
         PieceFiles files;
@@ -1059,14 +1092,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         look.name = className.substr(className.rfind('.') + 1);
         look.champion = SkeletonOf(call, row).is_object() && IntOf(row, "BODY_ASM_ID");
         ReadOutlineAndSign(call, IntOf(row, "PAWN_CLASS_RES_ID"), "m_busesilhouettes", look);
+        Look worn;
+        worn.skin = pet.skin;
+        const auto swaps = SkinEffectSwaps(call, worn);
+        ReadIllusion(call, row, swaps, look);
         if (look.champion && IntOf(row, "CORE_ASM_ID")) return files;
         const Json assembly = RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", WornAssembly(call, IntOf(row, "BODY_ASM_ID"), pet.skin));
         if (!assembly.is_object()) return files;
         look.scale = FloatOf(assembly, "SCALE", 1);
-        Look worn;
-        worn.skin = pet.skin;
         // The payload's team ring round it (PushObjective Prox Active), and a body-only pet's own glow, as Luna's.
-        ReadGroupEffects(call, assembly, {{"alwayson", &PieceLook::always}, {"iofoxwispform", &PieceLook::wisp}}, SkinEffectSwaps(call, worn), look);
+        ReadGroupEffects(call, assembly, {{"alwayson", &PieceLook::always}, {"iofoxwispform", &PieceLook::wisp}}, swaps, look);
         ReadRush(call, row, look);
         if (const auto mesh = FindDressedMesh(call, assembly)) files.body = ReadPieceMesh(call, *mesh, true);
         return files;

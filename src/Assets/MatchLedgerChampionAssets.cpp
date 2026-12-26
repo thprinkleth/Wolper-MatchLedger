@@ -2043,25 +2043,6 @@ namespace MatchLedger::ChampionAssets {
                 return looks;
             }
 
-            // What a special effect's material rows lay over the whole of its owner: one for everything (615), its material
-            // group's versions, or the owner's, a teammate's and an opponent's own rows (17279, 17280, 17281).
-            static OverlayMaterials OverlayOfEffect(const Call& call, const Json& special) {
-                constexpr int Everything = 615, OwnersRow = 17279, TeammatesRow = 17280, OpponentsRow = 17281;
-                OverlayMaterials materials;
-                if (!special.is_object()) return materials;
-                for (const auto& row : special.value("DATA_SET_SPECIAL_FX_MATERIALS", Json::array())) {
-                    const int type = IntOf(row, "FX_MATERIAL_TYPE_VALUE_ID");
-                    const std::string own = ResourceName(call, IntOf(row, "MATERIAL_RES_ID"));
-                    if (type == Everything) {
-                        materials = MaterialVersions(call, IntOf(row, "MATERIAL_RES_GROUP_ID"), own);
-                    } else if (std::string* which = type == OwnersRow ? &materials.owner : type == TeammatesRow ? &materials.friendly : type == OpponentsRow ? &materials.enemy : nullptr) {
-                        *which = own;
-                    }
-                }
-                if (!materials.Any()) materials.everyone = ResourceName(call, IntOf(special, "MIC_RES_ID"));
-                return Lowered(materials);
-            }
-
             static std::string TgGamePackage() {
                 return GameFiles::Utf8(Runtime::CookedFolder() / L"TgGame.upk");
             }

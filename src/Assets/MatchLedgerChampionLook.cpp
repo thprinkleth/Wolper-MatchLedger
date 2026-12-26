@@ -254,6 +254,7 @@ Out main(In input) {
             bool usesSceneColor = false, usesSceneDepth = false;
             bool twoSided = false, depthFirst = false;
             Blend blend = Blend::Opaque;
+            bool softMasked = false;
             std::string reason;
         };
 
@@ -477,7 +478,9 @@ Out main(In input) {
                 }
                 for (auto& [name, image] : lobbyImages)
                     if (auto& kept = result.textures[name]; !kept) kept = image;
+                constexpr int SoftMasked = 6; // In EBlendMode.
                 result.blend = BlendOf(blendMode.value_or(std::string()), blendOverride);
+                result.softMasked = blendOverride >= 0 ? blendOverride == SoftMasked : blendMode == "blend_softmasked";
                 result.twoSided = twoSided.value_or(false);
                 result.depthFirst = depthFirst.value_or(false);
                 if (!result.shaders) result.reason = "no compiled shaders for it in its package";
@@ -588,6 +591,7 @@ Out main(In input) {
                 }
                 material.lit = shader.lit;
                 material.blend = resolved.blend;
+                material.softMasked = resolved.softMasked;
                 material.twoSided = resolved.twoSided;
                 material.depthFirst = resolved.depthFirst;
                 material.aging = resolved.aging;

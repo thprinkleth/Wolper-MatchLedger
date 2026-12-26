@@ -3380,13 +3380,29 @@ namespace MatchLedger::Ui::Detail {
             const ImU32 color = TeamColorOf(s, team, viewersTeam);
             const ChampionAssets::Look petLook{pet.bot, pet.skin, 0, {}};
             const auto model = look && look->champion ? ChampionAssets::Read(petLook).model : nullptr;
+            const auto relation = relationOf(team, pet.owner);
+            const auto seed = static_cast<std::uint32_t>(pet.id) ^ 0x2545f491u;
+            const auto standOf = [](const PetMoment& at) { return Effects::Stand{EffectVector(at.where), Facing(at.yaw, 0)}; };
+            const bool illusion = look && look->fadeSeconds > 0;
+            const auto end = illusion && pet.owner < ids.size() ? EndOfIllusion(pieces, streams.Of(pet.owner), pet, look->shatterSeconds, clock) : std::nullopt;
+            const bool ended = end && clock >= end->at;
             // Destroyed, a pet with a clip for that plays it once where it stood and is gone, as Barik's turret folds up and
-            // Luna dissolves; any other is gone at once, as an illusion that shatters.
-            float diedAt = pet.at;
+            // Luna dissolves; any other is gone at once.
+            float diedAt = ended ? end->at : pet.at;
             int dying = -1;
-            if (pet.flags & PieceDead) {
+            if (ended) {
+                // Under this alpha its material discards everything, and only a shadow would be left.
+                constexpr float LeastAlpha = 1.0f / 3;
+                const float since = clock - diedAt;
+                const auto& systems = end->goesOff ? look->blast : look->gone;
+                if (mayLoad) Effects::Request(systems, GameFiles::Priority::Urgent);
+                if (since < EffectsPlayOutWithin) AddEffects(systems, standOf(PetAt(pieces, combat, *end->alive, look.get(), model.get(), diedAt)), since, Effects::PlaysOut, 1, seed ^ static_cast<std::uint32_t>(diedAt * 1000), relation, picture.effects);
+                if (end->goesOff || since >= look->fadeSeconds * (1 - LeastAlpha)) continue;
+            } else if (illusion && (pet.flags & PieceDead)) {
+                continue;
+            } else if (pet.flags & PieceDead) {
                 constexpr int MostFramesBack = 16;
-                if (model) dying = model->moves.tree.destroyed >= 0 || pet.kind == static_cast<std::uint8_t>(PieceKind::IllusionPawn) ? model->moves.tree.destroyed : model->moves.stance.death;
+                if (model) dying = model->moves.tree.destroyed >= 0 ? model->moves.tree.destroyed : model->moves.stance.death;
                 if (dying < 0) continue;
                 // A dead one out of sight for a while is recorded again later, and hasn't died a second time.
                 bool sawAlive = false;
@@ -3404,11 +3420,9 @@ namespace MatchLedger::Ui::Detail {
             if (look && look->champion) {
                 // Between frames it goes on to where the next one has it.
                 PetMoment moment = PetAt(pieces, combat, pet, look.get(), model.get(), clock);
+                const bool gone = ended || dying >= 0;
                 if (model && dying >= 0) moment.Play(*model->clips, dying, diedAt);
-                if (model && dying < 0) fire(pet, *look, *model, moment);
-                const auto relation = relationOf(team, pet.owner);
-                const auto seed = static_cast<std::uint32_t>(pet.id) ^ 0x2545f491u;
-                const auto standOf = [](const PetMoment& at) { return Effects::Stand{EffectVector(at.where), Facing(at.yaw, 0)}; };
+                if (model && !gone) fire(pet, *look, *model, moment);
                 const Effects::Stand stands = standOf(moment);
                 Carrier carrier{.clock = clock, .wayOver = [&](float reach) {
                                     constexpr float Step = 1.0f / 30;
@@ -3428,30 +3442,46 @@ namespace MatchLedger::Ui::Detail {
                     if (mayLoad) Effects::Request(systems);
                     AddEffects(systems, stands, clock - since, until == FLT_MAX ? UntilItGoes : until - since, 1, seed ^ static_cast<std::uint32_t>(since * 1000), relation, picture.effects, &carrier);
                 };
-                if (dying < 0) wear(look->always, pet.bornAt, FLT_MAX);
+                if (!gone) wear(look->always, pet.bornAt, FLT_MAX);
                 if (moment.wispSince) wear(look->wisp, *moment.wispSince, moment.arrives);
                 WorldSign sign;
                 // On top of its collision cylinder, at whose foot its mesh is.
                 sign.place = {moment.where.x, moment.where.y, moment.where.z + (hasMesh(&pet) ? pet.z - pet.mesh.z : model ? model->halfHeight : 0) + look->sign.raised};
                 sign.whose = relation;
                 sign.age = clock - pet.bornAt;
-                sign.goneFor = dying >= 0 ? clock - diedAt : -1;
+                sign.goneFor = gone ? clock - diedAt : -1;
                 sign.broughtDown = true;
                 addSign(*look, Outlined::PetSign, pet.id, team, pet.health, pet.maxHealth, sign);
                 // A body with no collision height of its own (Luna's) has its feet put a capsule's half below the middle;
                 // its recorded mesh says where they really are.
                 if (model && !(model->halfHeight > 0) && hasMesh(&pet)) moment.where.z += pet.mesh.z + model->Feet() - pet.z;
                 FightView::Actor actor{moment.where, moment.yaw, static_cast<float>(pet.pitch), color, petLook};
-                actor.outline = outlines.OfPet(pet.id, team, moment.where, look.get(), dying >= 0 ? clock - diedAt : -1);
+                actor.outline = outlines.OfPet(pet.id, team, moment.where, look.get(), gone ? clock - diedAt : -1);
                 if (model) actor.pose = moment.PoseAt(*model->clips, clock);
                 if (!actor.pose.count) actor.pose = IdlePose(petLook, clock - pet.bornAt, moment.runs);
                 if (model) {
                     PlacePetClipEffects(*model, moment, actor.pose, mayLoad, seed, relation, carrier, picture.effects);
                     FightPose::AddClipSettings(model->clipSettings, actor.pose, actor.settings.body, actor.settings.weapon);
                 }
+
+                const bool sent = !ended && end && end->sentAt && clock >= *end->sentAt;
+                if (sent) wear(look->shatterTrail, *end->sentAt, end->at);
+                if (illusion && (ended || sent || relation == Effects::Relation::Friendly)) {
+                    const std::string& material = (sent ? look->pulsing : look->seeThrough).For(relation);
+                    if (mayLoad) ChampionAssets::RequestOverlay(material);
+                    const auto worn = ChampionAssets::ReadOverlay(material).look;
+                    if (!worn && ended) continue;
+                    if (worn) {
+                        const float value = sent ? (clock - *end->sentAt) / look->shatterSeconds : ended ? 1 - (clock - diedAt) / look->fadeSeconds : 1;
+                        const ChampionLook::Setting changed{sent ? "speed" : "alpha", {value, value, value, value}, ChampionLook::Setting::Everywhere, std::make_shared<ChampionLook::Replacement>(worn, std::vector<std::string>{"normal", "diffuse", "specular"})};
+                        actor.settings.body.push_back(changed);
+                        actor.settings.weapon.push_back(changed);
+                    }
+                }
+
                 if (ChampionAssets::Read(petLook).status == ChampionAssets::Status::Loading) notLoaded.push_back(petLook);
                 if (!moment.wispSince || clock >= moment.arrives) {
-                    if (dropShadows && model && dying < 0) PlaceDropShadow(moment.where, moment.where.z - model->Feet(), mayLoad, picture.effects);
+                    if (dropShadows && model && !gone) PlaceDropShadow(moment.where, moment.where.z - model->Feet(), mayLoad, picture.effects);
                     picture.actors.push_back(std::move(actor));
                 }
                 continue;

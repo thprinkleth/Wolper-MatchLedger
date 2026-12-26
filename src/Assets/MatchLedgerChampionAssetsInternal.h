@@ -435,6 +435,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     float ModeValue(const Json& mode, int propertyId);
     OverlayMaterials MaterialVersions(const Call& call, int group, const std::string& own);
     OverlayMaterials Lowered(OverlayMaterials materials);
+    OverlayMaterials OverlayOfEffect(const Call& call, const Json& special);
     std::vector<Effects::Decal> DecalRowsOf(const Call& call, const Json& special);
     std::vector<Effects::Placed> DecalsOf(const Call& call, const Json& special);
     PieceFiles ReadDeployableFiles(const Call& call, const WornPiece& deployable);

@@ -306,11 +306,15 @@ namespace MatchLedger::FightView::Detail {
             posed.riderHidden = actor.riderHidden;
             posed.stealth = actor.stealth;
             posed.overlay = actor.overlay;
-            const std::uint32_t faded = FadedSections(actor.settings.body);
-            std::uint32_t solid = 0;
-            for (std::size_t at = 0; faded && at < (std::min)(body->sections.size(), std::size_t{32}); ++at)
-                if (!body->sections[at].onDemand && !body->sections[at].seeThrough) solid |= 1u << at;
-            posed.faded = faded && !(solid & ~faded);
+            const auto whole = [&](bool (*such)(const GameSection&)) {
+                const std::uint32_t put = SectionsPutIn(such, actor.settings.body);
+                std::uint32_t solid = 0;
+                for (std::size_t at = 0; put && at < (std::min)(body->sections.size(), std::size_t{32}); ++at)
+                    if (!body->sections[at].onDemand && !body->sections[at].seeThrough) solid |= 1u << at;
+                return put && !(solid & ~put);
+            };
+            posed.faded = whole(SeeThrough);
+            posed.unlined = whole(Unlined);
             rows += static_cast<std::uint32_t>(posed.palette.size()) * 3;
             modelInstances_.push_back(InstanceOf(actor, *model, posed.firstRow, ridden ? ridden->riderScale : 0));
             posed.mountGpu = ridden ? &mount->second : nullptr;
@@ -420,17 +424,17 @@ namespace MatchLedger::FightView::Detail {
         glowRects_.clear();
         const auto around = [this](const float root[3][4], float radius) { AddGlowRect(GlowRect(root, radius)); };
 
-        // The game outlines nothing in a see-through material.
-        const auto seeThrough = [this](const PosedActor& posed) {
-            if (!posed.Overlaid()) return false;
+        // The game's outline pass takes only what is in an opaque or masked material (FSilhouetteDrawingPolicyFactory).
+        const auto unlined = [this](const PosedActor& posed) {
+            if (!posed.Overlaid()) return posed.unlined;
             const GameSection* game = posed.overlay.look ? OverlaySection(posed.overlay.look) : nullptr;
-            return !game || game->material->blend >= ChampionLook::Blend::Translucent;
+            return !game || Unlined(*game);
         };
         UINT instance = 0;
         for (const PosedActor& posed : posed_) {
             if (!posed.gpu) continue;
             const UINT own = instance++;
-            if (!posed.outline || posed.faded || seeThrough(posed)) continue;
+            if (!posed.outline || unlined(posed)) continue;
             outlined_.push_back({*posed.outline, own, &posed, nullptr});
             if (*posed.outline == Outline{}) continue;
             around(modelInstances_[own].root, ReachOf(posed));
@@ -652,13 +656,13 @@ namespace MatchLedger::FightView::Detail {
         }
     }
 
-    std::uint32_t Renderer::FadedSections(std::span<const ChampionLook::Setting> settings) {
-        std::uint32_t faded = 0;
+    std::uint32_t Renderer::SectionsPutIn(bool (*such)(const GameSection&), std::span<const ChampionLook::Setting> settings) {
+        std::uint32_t sections = 0;
         for (const ChampionLook::Setting& setting : settings) {
             const GameSection* const instead = setting.instead ? OverlaySection(setting.instead->look) : nullptr;
-            if (instead && SeeThrough(*instead)) faded |= setting.sections;
+            if (instead && such(*instead)) sections |= setting.sections;
         }
-        return faded;
+        return sections;
     }
 
     void Renderer::BindGameSection(const GameSection& game, std::size_t section, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings) {
@@ -866,7 +870,7 @@ namespace MatchLedger::FightView::Detail {
     }
 
     void Renderer::DrawSeeThroughActors(std::span<const Actor> actors, std::span<const PointLight> lights) {
-        const auto shows = [this](const GpuBody* gpu, std::span<const ChampionLook::Setting> settings) { return gpu && (gpu->body->solidIndices < gpu->body->steadyIndices || FadedSections(settings)); };
+        const auto shows = [this](const GpuBody* gpu, std::span<const ChampionLook::Setting> settings) { return gpu && (gpu->body->solidIndices < gpu->body->steadyIndices || SectionsPutIn(SeeThrough, settings)); };
         const auto firstWeapon = static_cast<UINT>(modelInstances_.size());
         UINT instance = 0;
         for (std::size_t i = 0; i < posed_.size(); ++i) {
@@ -889,7 +893,7 @@ namespace MatchLedger::FightView::Detail {
 
     void Renderer::DrawSeeThrough(const GpuBody& gpu, ID3D11Buffer* instances, UINT instance, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings, bool onDemand) {
         const auto& mesh = *gpu.body;
-        if (mesh.solidIndices == (onDemand ? mesh.indices.size() : mesh.steadyIndices) && !FadedSections(settings)) return;
+        if (mesh.solidIndices == (onDemand ? mesh.indices.size() : mesh.steadyIndices) && !SectionsPutIn(SeeThrough, settings)) return;
         const auto shownOf = [&](std::size_t at) {
             const bool demanded = mesh.sections[at].onDemand;
             const GameSection* const worn = demanded && !onDemand ? nullptr : WornSection(gpu, at, settings);

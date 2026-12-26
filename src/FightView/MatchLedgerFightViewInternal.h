@@ -435,7 +435,8 @@ namespace MatchLedger::FightView::Detail {
             bool riderHidden = false;
             Stealth stealth;
             Overlay overlay;
-            bool faded = false; // A clip has its whole body in see-through materials (FadedSections).
+            // Its settings put its whole body in see-through materials, or in ones the game outlines nothing in.
+            bool faded = false, unlined = false;
             bool Overlaid() const {
                 return overlay.Any() && stealth.look == StealthLook::None;
             }
@@ -545,10 +546,14 @@ namespace MatchLedger::FightView::Detail {
             return section.material->blend >= ChampionLook::Blend::Translucent;
         }
 
+        static bool Unlined(const GameSection& section) {
+            return SeeThrough(section) || section.material->softMasked;
+        }
+
         // Gives a material the images another one has under these parameters.
         static void TakeOverImages(GameSection& laid, const GameSection& own, std::span<const std::string> parameters);
-        // The sections settings put a see-through material on, bits by their place in the mesh.
-        std::uint32_t FadedSections(std::span<const ChampionLook::Setting> settings);
+        // The sections settings put such a material on, bits by their place in the mesh.
+        std::uint32_t SectionsPutIn(bool (*such)(const GameSection&), std::span<const ChampionLook::Setting> settings);
         void BindGameSection(const GameSection& game, std::size_t section, const MapLight::Light& light, std::span<const ChampionLook::Setting> settings);
         void RestoreLitInputs();
         static UINT StencilOf(UINT instance);

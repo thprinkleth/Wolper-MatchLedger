@@ -150,4 +150,39 @@ namespace MatchLedger::Ui::Detail {
         return moment;
     }
 
+    std::optional<IllusionEnd> EndOfIllusion(std::span<const PieceRecord> pieces, const PlayerStreams& ying, const PieceRecord& pet, float shatterSeconds, float clock) {
+        constexpr unsigned ShatterSlot = 16;
+        constexpr int Resonance = 16366; // Her talent with which any that dies goes off.
+        // How much sooner or later than its seconds after the use one was seen to go off.
+        constexpr float Sooner = 0.35f, Later = 0.1f;
+        const auto isDead = [](const PieceRecord& frame) { return (frame.flags & PieceDead) != 0; };
+        // With her talent Life Exchange it is another mode, which leaves them alone.
+        const auto isShatter = [](const AbilityRecord& use) { return use.code == static_cast<std::uint8_t>(EventCode::Start) && use.mode == 0; };
+
+        const PieceRecord* alive = &pet;
+        while (alive && isDead(*alive) && clock - alive->at < EffectsPlayOutWithin)
+            alive = Before(pieces, *alive);
+        if (!alive || isDead(*alive)) return std::nullopt;
+        const auto uses = Window(ying.abilities[static_cast<std::size_t>(AbilityIndex(ShatterSlot))].View(), alive->at - shatterSeconds - Later, clock);
+        if (!isDead(pet) && std::ranges::none_of(uses, isShatter)) return std::nullopt;
+
+        const PieceRecord* dead = alive;
+        while (dead && !isDead(*dead) && dead->at < clock + shatterSeconds + LongestStep)
+            dead = After(pieces, *dead);
+        if (!dead || !isDead(*dead)) return std::nullopt;
+
+        const auto held = HeldLoadouts(ying.loadout.View());
+        IllusionEnd end{.at = dead->at, .alive = alive, .goesOff = !held.empty() && held.back().talent == Resonance};
+        for (const AbilityRecord& use : uses) {
+            if (!isShatter(use) || use.at > dead->at) continue;
+            end.sentAt = use.at;
+            if (use.at + shatterSeconds - Sooner > dead->at) continue;
+            end.at = std::clamp(use.at + shatterSeconds, alive->at, dead->at);
+            end.goesOff = true;
+            break;
+        }
+
+        return end;
+    }
+
 } // namespace MatchLedger::Ui::Detail

@@ -3385,8 +3385,16 @@ namespace MatchLedger::Ui::Detail {
             if (const auto look = ChampionAssets::ReadDeployable(deployable))
                 for (const auto systems : look->AtEnd())
                     Effects::Request(systems, Ahead);
-        for (const auto& pet : state.pets)
-            if (const auto look = ChampionAssets::ReadPet(pet); look && look->champion) ChampionAssets::Request(std::array{ChampionAssets::Look{pet.id, pet.skin, 0, {}}});
+        for (const auto& pet : state.pets) {
+            const auto look = ChampionAssets::ReadPet(pet);
+            if (!look || !look->champion) continue;
+            ChampionAssets::Request(std::array{ChampionAssets::Look{pet.id, pet.skin, 0, {}}});
+            for (const auto* materials : {&look->seeThrough, &look->pulsing})
+                for (const std::string* material : {&materials->owner, &materials->friendly, &materials->enemy})
+                    ChampionAssets::RequestOverlay(*material);
+            for (const auto* systems : {&look->gone, &look->blast, &look->shatterTrail})
+                Effects::Request(*systems, Ahead);
+        }
         for (const auto& [away, player] : players) {
             auto look = LookOf(*player);
             const auto own = ChampionAssets::Read(look).model;

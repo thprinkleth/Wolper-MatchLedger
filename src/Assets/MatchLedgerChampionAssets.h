@@ -591,6 +591,16 @@ namespace MatchLedger::ChampionAssets {
         // and the effect groups its device puts on them for as long.
         std::vector<Effects::Placed> tether;
         std::vector<int> tetherGroups;
+        // An illusion of Ying's (TgPawn_Illusion): the see-through material a teammate's always wears (its Generic3 group),
+        // which any goes into as it dies, to fade away with `gone` over so many seconds (m_fTimedDestroyedFXDuration), 0 for
+        // any other pet.
+        OverlayMaterials seeThrough;
+        float fadeSeconds = 0;
+        // Her Shatter gives it another one (Generic2) and a trail for so many seconds (that device's Custom Value 1), and then
+        // it goes off in `blast`.
+        OverlayMaterials pulsing;
+        float shatterSeconds = 0;
+        std::vector<Effects::Placed> shatterTrail;
 
         // Nothing is known of some of the table's rows.
         bool Empty() const {

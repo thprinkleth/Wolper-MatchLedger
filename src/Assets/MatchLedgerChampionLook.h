@@ -49,6 +49,8 @@ namespace MatchLedger::ChampionLook {
         std::string name;                        // The last of its path, lowercase.
         int pixelShader = -1, vertexShader = -1; // In Look::pixelShaders and Look::vertexShaders. -1: none.
         Blend blend = Blend::Opaque;
+        // BLEND_SoftMasked: solid too, but the game outlines nothing in it.
+        bool softMasked = false;
         std::vector<std::array<float, 4>> constants; // Constant buffer 0 as the material leaves it, with no light, at time zero.
         // Where a draw writes its light: the colour in one register and the seven harmonics as MapLight packs them, or with
         // skyLight the sky light's upper and lower colours (MapLight::SkyLightOf) instead of the harmonics.
