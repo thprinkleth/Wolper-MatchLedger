@@ -2,13 +2,26 @@ Wolper Source-Available License
 
 Copyright (c) 2026 Shiro (https://github.com/thprinkleth). All rights reserved.
 
-This code is published so that people can read it. No other right is granted.
+This code is published so that people can read it and help improve it. No right
+is granted beyond those named here.
 
 You may view this code, and fork it on GitHub to the extent GitHub's Terms of
 Service allow. Installing and running the packages the copyright holder
 publishes is not restricted by this license.
 
-Without the copyright holder's prior written permission, you may not:
+Contributions are welcome, and you do not need to ask first. To prepare a
+contribution to the copyright holder's Wolper repositories, you may copy and
+modify this code, build and run it on your own computers, and publish your
+changed source in a public GitHub fork and in pull requests. This does not
+cover handing out builds or releasing your own version.
+
+By submitting a contribution, you confirm that you have the right to submit it.
+You keep your copyright in it, and you give the copyright holder a perpetual,
+worldwide, irrevocable, royalty-free right to use, modify, distribute,
+sublicense and relicense it, in source or compiled form.
+
+Except as allowed above, without the copyright holder's prior written
+permission, you may not:
 
 1. use this code or any part of it, in source or compiled form, in any
    software, product or service, including your own builds of it;
