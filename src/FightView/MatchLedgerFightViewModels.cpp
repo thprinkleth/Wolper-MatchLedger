@@ -248,9 +248,9 @@ namespace MatchLedger::FightView::Detail {
         return SUCCEEDED(device_->CreateShaderResourceView(buffer.Get(), &description, &view));
     }
 
-    bool Renderer::WritePalettes(std::uint32_t rows) {
+    bool Renderer::WritePalettes() {
         constexpr UINT BytesPerRow = sizeof(float) * 4;
-        if (!EnsureRowsBuffer(palettes_, paletteView_, paletteCapacity_, rows)) return false;
+        if (!EnsureRowsBuffer(palettes_, paletteView_, paletteCapacity_, paletteRows_)) return false;
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context_->Map(palettes_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
         for (const auto& posed : posed_)
@@ -259,12 +259,12 @@ namespace MatchLedger::FightView::Detail {
         return true;
     }
 
-    bool Renderer::PoseActors(std::span<const Actor> actors, std::uint32_t& rows) {
-        FightProbe::Timed fightProbePose(FightProbe::Current().pose);
+    void Renderer::PlaceActors(std::span<const Actor> actors) {
         posed_.resize(actors.size());
         modelInstances_.clear();
         weaponInstances_.clear();
-        bool palettesChanged = false;
+        std::uint32_t rows = 0;
+        palettesChanged_ = false;
         for (std::size_t i = 0; i < actors.size(); ++i) {
             PosedActor& posed = posed_[i];
             const Actor& actor = actors[i];
@@ -292,14 +292,12 @@ namespace MatchLedger::FightView::Detail {
                 const auto& clips = actor.clips ? *actor.clips : *model->clips;
                 posed.riderEntries = clips.palette.size();
                 posed.palette.resize(posed.riderEntries + (ridden ? ridden->clips->palette.size() : 0));
-                ChampionModel::PosePalette(clips, actor.pose, posed.palette.data());
-                if (ridden) ChampionModel::PosePalette(*ridden->clips, actor.mountPose, posed.palette.data() + posed.riderEntries);
                 if (ridden && ridden->seat >= 0) posed.seat = ChampionModel::JointPosition(*ridden->clips, actor.mountPose, ridden->seat);
-                palettesChanged = true;
+                posed.stale = palettesChanged_ = true;
             }
             if (posed.firstRow != rows) {
                 posed.firstRow = rows;
-                palettesChanged = true;
+                palettesChanged_ = true;
             }
             posed.outline = actor.outline;
             posed.ring = actor.ring;
@@ -330,16 +328,21 @@ namespace MatchLedger::FightView::Detail {
                 weaponInstances_.back().firstRow = posed.firstRow + static_cast<std::uint32_t>(model->clips->bodyEntries) * 3;
             }
         }
-        return palettesChanged;
+        paletteRows_ = rows;
     }
 
-    void Renderer::PrepareModels(std::span<const Actor> actors) {
-        std::uint32_t rows = 0;
-        const bool palettesChanged = PoseActors(actors, rows);
+    void Renderer::PoseActor(PosedActor& posed) {
+        if (!posed.gpu || !posed.stale) return;
+        posed.stale = false;
+        ChampionModel::PosePalette(posed.clips ? *posed.clips : *posed.model->clips, posed.pose, posed.palette.data());
+        if (posed.mount) ChampionModel::PosePalette(*posed.mount->clips, posed.mountPose, posed.palette.data() + posed.riderEntries);
+    }
+
+    void Renderer::UploadActors(std::span<const Actor> actors) {
         if (modelInstances_.empty()) return;
         const UINT bodyBytes = static_cast<UINT>(modelInstances_.size() * sizeof(ModelInstance)), weaponBytes = static_cast<UINT>(weaponInstances_.size() * sizeof(ModelInstance));
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if ((palettesChanged && !WritePalettes(rows)) || !EnsureDynamicBuffer(instances_, instanceCapacity_, bodyBytes + weaponBytes, D3D11_BIND_VERTEX_BUFFER) || FAILED(context_->Map(instances_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        if ((palettesChanged_ && !WritePalettes()) || !EnsureDynamicBuffer(instances_, instanceCapacity_, bodyBytes + weaponBytes, D3D11_BIND_VERTEX_BUFFER) || FAILED(context_->Map(instances_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
             // Everyone falls back to a capsule, and a later redraw starts afresh.
             posed_.clear();
             posed_.resize(actors.size());
@@ -1087,12 +1090,10 @@ namespace MatchLedger::FightView::Detail {
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
     }
 
-    // Poses and lights everyone and draws the shadow tiles, all before the picture is begun: a tile-based GPU writes the
-    // whole picture out and reads it back whenever another target is drawn into in the middle of it.
-    void Renderer::PrepareActors(std::span<const Actor> actors) {
+    // Lights everyone and draws the shadow tiles, all before the picture is begun: a tile-based GPU writes the whole picture
+    // out and reads it back whenever another target is drawn into in the middle of it. The crew's job poses them first.
+    void Renderer::PrepareActors(std::span<const Actor> actors, Crew::Job& posing) {
         modelDraws_ = modelTriangles_ = 0;
-        StageProbe::Mark(context_.Get(), "pose");
-        PrepareModels(actors);
         StageProbe::Mark(context_.Get(), "actor-light");
         actorLights_.resize(actors.size());
         for (std::size_t i = 0; i < actors.size(); ++i) {
@@ -1101,6 +1102,12 @@ namespace MatchLedger::FightView::Detail {
             if (actors[i].skyLight) KeepSkyLight(actorLights_[i]);
         }
 
+        StageProbe::Mark(context_.Get(), "pose");
+        {
+            FightProbe::Timed fightProbePose(FightProbe::Current().pose);
+            posing.FinishFirst();
+        }
+        UploadActors(actors);
         StageProbe::Mark(context_.Get(), "capsules");
         actorScratch_.clear();
         for (std::size_t i = 0; i < actors.size(); ++i)
@@ -1277,7 +1284,6 @@ namespace MatchLedger::FightView::Detail {
         propCapacity_ = 0;
         if (effects_) effects_->Forget();
         cpu->effectSystems.swap(effectSystems_);
-        effectFrame_.Clear();
         for (auto& [key, piece] : pieceMeshes_) {
             if (piece.mesh) cpu->objects.push_back(std::move(piece.mesh));
             retiring_.emplace_back(std::move(piece.vertices));

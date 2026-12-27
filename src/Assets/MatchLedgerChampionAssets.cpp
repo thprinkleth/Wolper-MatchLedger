@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -24,6 +25,7 @@
 #include "Assets/MatchLedgerChampionLook.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerGlb.h"
+#include "Support/MatchLedgerReadersMutex.h"
 #include "src/Game/ChampionNames.h"
 
 namespace MatchLedger::ChampionAssets {
@@ -285,7 +287,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             Loaded Read(const Look& look) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto entry = entries_.find(Normal(look));
                 return entry == entries_.end() ? Loaded{} : entry->second;
             }
@@ -308,40 +310,55 @@ namespace MatchLedger::ChampionAssets {
             // An ability device belongs to one champion, so the owner it was first asked with is its owner. Its shots are read
             // once for each pair of skins they are worn with.
             void RequestWeapons(std::span<const AbilityShots> devices, GameFiles::Priority priority, bool owned) {
+                const auto settled = [&](const AbilityShots& each) {
+                    const WeaponKey weapon{each.device, each.owner.skin, each.owner.weaponSkin};
+                    return IsRead(weapons_, weapon) && (priority == GameFiles::Priority::Idle || !weaponsAhead_.contains(weapon));
+                };
+                if (AllOf(devices, settled)) return;
                 std::scoped_lock lock(mutex_);
                 for (const auto& [device, owner] : devices) {
                     const WeaponKey weapon{device, owner.skin, owner.weaponSkin};
-                    const std::string key = weapon.Name();
                     const auto [entry, added] = weapons_.try_emplace(weapon);
                     if (added) {
-                        Post(key, [this, weapon, generation = generation_, owner = owned ? std::optional(owner) : std::nullopt](const Call& call) { LoadWeapon(call, weapon, generation, owner); }, priority, ReadingWeapons);
+                        if (priority == GameFiles::Priority::Idle) weaponsAhead_.insert(weapon);
+                        Post(weapon.Name(), [this, weapon, generation = generation_, owner = owned ? std::optional(owner) : std::nullopt](const Call& call) { LoadWeapon(call, weapon, generation, owner); }, priority, ReadingWeapons);
                         continue;
                     }
-                    // Read ahead of need and already read: its effects, which wait for an idle tool too, come forward instead.
-                    if (entry->second && priority != GameFiles::Priority::Idle && readAhead_.erase(Keyed(key))) {
+                    const bool wasAhead = priority != GameFiles::Priority::Idle && weaponsAhead_.erase(weapon);
+                    if (!entry->second) {
+                        BringForward(weapon.Name(), priority);
+                    } else if (wasAhead) {
+                        // Already read: its effects, which wait for an idle tool too, come forward instead.
                         for (const auto& mode : *entry->second)
                             RequestEffectsOf(mode, GameFiles::Priority::Normal);
-                        continue;
                     }
-                    BringForward(key, priority);
                 }
             }
+
             std::shared_ptr<const ShotStyle> ReadShot(int device, int mode, const Look& shooter, int projectile) {
                 static const auto unknown = std::make_shared<const ShotStyle>();
                 static const auto none = std::make_shared<const ShotStyle>(ShotStyle{ShotKind::None});
-                std::scoped_lock lock(mutex_);
                 const WeaponKey key{device, shooter.skin, shooter.weaponSkin, projectile};
-                const auto weapon = weapons_.find(key);
-                if (weapon == weapons_.end() && projectile) {
-                    weapons_.try_emplace(key);
-                    Post(key.Name(), [this, key, generation = generation_](const Call& call) { LoadWeapon(call, key, generation); }, GameFiles::Priority::Urgent, ReadingWeapons);
+                {
+                    std::shared_lock lock(mutex_);
+                    if (const auto weapon = weapons_.find(key); weapon != weapons_.end()) {
+                        const auto& modes = weapon->second;
+                        if (!modes) return unknown;
+                        return mode >= 0 && mode < static_cast<int>(modes->size()) ? std::shared_ptr<const ShotStyle>(modes, &(*modes)[static_cast<std::size_t>(mode)]) : none;
+                    }
                 }
-                if (weapon == weapons_.end() || !weapon->second) return unknown;
-                const auto& modes = weapon->second;
-                return mode >= 0 && mode < static_cast<int>(modes->size()) ? std::shared_ptr<const ShotStyle>(modes, &(*modes)[static_cast<std::size_t>(mode)]) : none;
+                if (projectile) {
+                    std::scoped_lock lock(mutex_);
+                    if (weapons_.try_emplace(key).second) Post(key.Name(), [this, key, generation = generation_](const Call& call) { LoadWeapon(call, key, generation); }, GameFiles::Priority::Urgent, ReadingWeapons);
+                }
+                return unknown;
             }
 
             FireMode ReadFireMode(int id) {
+                {
+                    std::shared_lock lock(mutex_);
+                    if (const auto known = fireModes_.find(id); known != fireModes_.end()) return known->second;
+                }
                 std::scoped_lock lock(mutex_);
                 const auto [entry, added] = fireModes_.try_emplace(id);
                 if (added)
@@ -363,20 +380,21 @@ namespace MatchLedger::ChampionAssets {
             }
 
             std::shared_ptr<const ProjectileMesh> ReadProjectile(int projectile, int assembly) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto found = projectiles_.find({projectile, assembly});
                 return found == projectiles_.end() ? nullptr : found->second;
             }
 
             std::shared_ptr<const ProjectileMesh> ReadChain(int assembly) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto found = chains_.find(assembly);
                 return found == chains_.end() ? nullptr : found->second;
             }
 
             void RequestPieces(std::span<const WornPiece> pieces, bool pets, GameFiles::Priority priority) {
-                std::scoped_lock lock(mutex_);
                 auto& known = pets ? pets_ : deployables_;
+                if (AllOf(pieces, [&known](const WornPiece& piece) { return piece.id <= 0 || IsRead(known, piece); })) return;
+                std::scoped_lock lock(mutex_);
                 for (const WornPiece& piece : pieces) {
                     if (piece.id <= 0) continue;
                     const auto [entry, added] = known.try_emplace(piece);
@@ -391,7 +409,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             std::shared_ptr<const PieceLook> ReadPiece(const WornPiece& piece, bool pets) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto& known = pets ? pets_ : deployables_;
                 const auto found = known.find(piece);
                 return found == known.end() ? nullptr : found->second;
@@ -405,26 +423,30 @@ namespace MatchLedger::ChampionAssets {
             }
 
             std::shared_ptr<const WallPillar> ReadWallPillar(int assembly, int skin) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto found = wallPillars_.find({assembly, skin});
                 return found == wallPillars_.end() ? nullptr : found->second;
             }
 
             void RequestHands(const Look& look, GameFiles::Priority priority) {
+                if (ReadHands(look).hands) return;
                 std::scoped_lock lock(mutex_);
                 Look normal = Normal(look);
+                const auto [known, added] = hands_.try_emplace(normal);
+                if (known->second.hands) return;
                 const std::string key = "hands " + Text(normal);
-                if (!hands_.try_emplace(normal).second) return BringForward(key, priority);
+                if (!added) return BringForward(key, priority);
                 Post(key, [this, normal = std::move(normal), generation = generation_](const Call& call) { LoadHands(call, normal, generation); }, priority, ReadingFirstPerson);
             }
 
             LoadedHands ReadHands(const Look& look) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto entry = hands_.find(Normal(look));
                 return entry == hands_.end() ? LoadedHands{} : entry->second;
             }
 
             void RequestAbilityEffects(const Look& look, GameFiles::Priority priority) {
+                if (ReadAbilityEffects(look)) return;
                 std::scoped_lock lock(mutex_);
                 Look normal = Normal(look);
                 const auto [known, added] = abilityEffects_.try_emplace(normal);
@@ -435,12 +457,13 @@ namespace MatchLedger::ChampionAssets {
             }
 
             std::shared_ptr<const AbilityEffects> ReadAbilityEffects(const Look& look) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto found = abilityEffects_.find(Normal(look));
                 return found == abilityEffects_.end() ? nullptr : found->second;
             }
 
             void RequestDeviceViews(std::span<const int> devices, GameFiles::Priority priority) {
+                if (AllOf(devices, [this](int device) { return device <= 0 || IsRead(views_, device); })) return;
                 std::scoped_lock lock(mutex_);
                 for (const int device : devices) {
                     if (device <= 0) continue;
@@ -474,12 +497,13 @@ namespace MatchLedger::ChampionAssets {
 
             std::shared_ptr<const DeviceView> ReadDeviceView(int device) {
                 static const auto unknown = std::make_shared<const DeviceView>();
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto view = views_.find(device);
                 return view == views_.end() || !view->second ? unknown : view->second;
             }
 
             void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority) {
+                if (AllOf(groups, [this](int group) { return group <= 0 || IsRead(statusLooks_, group); })) return;
                 std::scoped_lock lock(mutex_);
                 for (const int group : groups) {
                     if (group <= 0) continue;
@@ -514,51 +538,69 @@ namespace MatchLedger::ChampionAssets {
                 return found == statusLooks_.end() ? nullptr : found->second;
             }
 
+            // Null once released.
+            std::shared_ptr<const StatusLooks> SizedLooks(int group, float characterSize) {
+                std::scoped_lock lock(mutex_);
+                const auto looks = LooksOfStatus(group);
+                if (!looks) return nullptr;
+                auto& sized = sizedStatusLooks_[{group, characterSize}];
+                if (!sized) {
+                    const auto resized = std::make_shared<StatusLooks>(*looks);
+                    const Effects::Parameter size{"charactersize", characterSize};
+                    const auto resize = [&size](StatusLook& look) {
+                        for (auto& system : look.systems)
+                            system.placed.system = Effects::Intern(system.name, {&size, 1});
+                    };
+                    resize(resized->plain);
+                    for (auto& [skin, look] : resized->bySkin)
+                        resize(look);
+                    sized = resized;
+                }
+                return sized;
+            }
+
             std::shared_ptr<const StatusLook> ReadStatusLook(int group, float characterSize, const Look& causer) {
                 static const auto unknown = std::make_shared<const StatusLook>();
-                std::scoped_lock lock(mutex_);
-                auto looks = LooksOfStatus(group);
-                if (!looks) return unknown;
-                if (characterSize != 1) {
-                    auto& sized = sizedStatusLooks_[{group, characterSize}];
-                    if (!sized) {
-                        const auto resized = std::make_shared<StatusLooks>(*looks);
-                        const Effects::Parameter size{"charactersize", characterSize};
-                        const auto resize = [&size](StatusLook& look) {
-                            for (auto& system : look.systems)
-                                system.placed.system = Effects::Intern(system.name, {&size, 1});
-                        };
-                        resize(resized->plain);
-                        for (auto& [skin, look] : resized->bySkin)
-                            resize(look);
-                        sized = resized;
+                std::shared_ptr<const StatusLooks> looks;
+                {
+                    std::shared_lock lock(mutex_);
+                    looks = LooksOfStatus(group);
+                    if (!looks) return unknown;
+                    if (characterSize != 1) {
+                        const auto sized = sizedStatusLooks_.find({group, characterSize});
+                        looks = sized == sizedStatusLooks_.end() ? nullptr : sized->second;
                     }
-                    looks = sized;
                 }
+                if (!looks) looks = SizedLooks(group, characterSize);
+                if (!looks) return unknown;
                 for (const int skin : {causer.weaponSkin, causer.skin})
                     if (const auto swapped = looks->bySkin.find(skin); skin > 0 && swapped != looks->bySkin.end()) return {looks, &swapped->second};
                 return {looks, &looks->plain};
             }
 
             bool SeenThroughWalls(int group) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto looks = LooksOfStatus(group);
                 return looks && looks->plain.seenThroughWalls;
             }
 
             bool ForcesThirdPerson(int group) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto looks = LooksOfStatus(group);
                 return looks && looks->plain.forcesThirdPerson;
             }
 
             StatusKind KindOfStatus(int group) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto looks = LooksOfStatus(group);
                 return looks ? StatusKind{looks->plain.behavior, looks->plain.cutsHealing, looks->plain.locks, looks->plain.resistsControl} : StatusKind{};
             }
 
             void RequestOverlay(const std::string& material) {
+                {
+                    std::shared_lock lock(mutex_);
+                    if (overlays_.contains(material)) return;
+                }
                 std::scoped_lock lock(mutex_);
                 AskOverlay(material);
             }
@@ -590,7 +632,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             OverlayLook ReadOverlay(const std::string& material) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto look = overlays_.find(material);
                 return look == overlays_.end() ? OverlayLook{} : look->second;
             }
@@ -645,15 +687,16 @@ namespace MatchLedger::ChampionAssets {
             }
 
             std::shared_ptr<const CameraShakes> ReadCameraShakes() {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 return shakes_;
             }
 
             void RequestEmote(const Look& look, int emote, GameFiles::Priority priority) {
+                if (emote <= 0 || ReadEmote(look, emote)) return;
                 std::scoped_lock lock(mutex_);
                 Look normal = Normal(look);
                 const auto entry = entries_.find(normal);
-                if (emote <= 0 || entry == entries_.end() || !entry->second.model || !wornBodies_.contains(normal)) return;
+                if (entry == entries_.end() || !entry->second.model || !wornBodies_.contains(normal)) return;
                 const auto [known, added] = emotes_.try_emplace({normal, emote});
                 if (known->second) return;
                 const std::string key = "emote " + Text(normal) + " " + std::to_string(emote);
@@ -662,7 +705,7 @@ namespace MatchLedger::ChampionAssets {
             }
 
             std::shared_ptr<const Emote> ReadEmote(const Look& look, int emote) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto found = emotes_.find({Normal(look), emote});
                 return found == emotes_.end() ? nullptr : found->second;
             }
@@ -684,17 +727,20 @@ namespace MatchLedger::ChampionAssets {
             }
 
             void RequestMount(const Look& look, int mountSkin, GameFiles::Priority priority) {
+                if (ReadMount(look, mountSkin)) return;
                 std::scoped_lock lock(mutex_);
                 Look normal = Normal(look);
                 const auto entry = entries_.find(normal);
                 if (entry == entries_.end() || !entry->second.model || !wornBodies_.contains(normal)) return;
+                const auto [known, added] = mounts_.try_emplace({normal, mountSkin});
+                if (known->second) return;
                 const std::string key = "mount " + Text(normal) + " " + std::to_string(mountSkin);
-                if (!mounts_.try_emplace({normal, mountSkin}).second) return BringForward(key, priority);
+                if (!added) return BringForward(key, priority);
                 Post(key, [this, normal = std::move(normal), mountSkin, generation = generation_](const Call& call) { LoadMount(call, normal, mountSkin, generation); }, priority, ReadingMounts);
             }
 
             std::shared_ptr<const Mount> ReadMount(const Look& look, int mountSkin) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto found = mounts_.find({Normal(look), mountSkin});
                 return found == mounts_.end() ? nullptr : found->second;
             }
@@ -755,6 +801,7 @@ namespace MatchLedger::ChampionAssets {
                     retired->handClips.swap(handClips_);
                     retired->views.swap(views_);
                     fireModes_.clear();
+                    weaponsAhead_.clear();
                     {
                         std::scoped_lock reads(readsMutex_);
                         retired->trees.swap(trees_);
@@ -778,6 +825,20 @@ namespace MatchLedger::ChampionAssets {
             }
 
         private:
+            // Every picture asks for all it shows, most of it read long ago. That is told with the lock only shared, as an ask
+            // that takes it alone holds up every thread at work on the picture.
+            template<typename Asked, typename Settled>
+            bool AllOf(std::span<const Asked> asked, const Settled& settled) {
+                std::shared_lock lock(mutex_);
+                return std::ranges::all_of(asked, settled);
+            }
+
+            template<typename Key, typename Part>
+            static bool IsRead(const std::map<Key, std::shared_ptr<const Part>>& known, const Key& key) {
+                const auto found = known.find(key);
+                return found != known.end() && found->second;
+            }
+
             static Look Normal(const Look& look) {
                 if (look.champion == AssemblyMarker) return look;
                 return look.profile > 0 ? Look{look.profile, look.skin, look.weaponSkin, {}, look.lobby, look.inPieces} : Look{0, 0, 0, look.champion, look.lobby};
@@ -1383,7 +1444,7 @@ namespace MatchLedger::ChampionAssets {
                 if (std::any_of(modes->begin(), modes->end(), [](const ShotStyle& mode) { return mode.pellets > 1; })) Pellets::ReadRandoms(GameExecutable());
                 std::scoped_lock lock(mutex_);
                 if (generation != generation_) return;
-                const auto effectsPriority = readAhead_.contains(Keyed(weapon.Name())) ? GameFiles::Priority::Idle : GameFiles::Priority::Normal;
+                const auto effectsPriority = weaponsAhead_.contains(weapon) ? GameFiles::Priority::Idle : GameFiles::Priority::Normal;
                 for (const auto& mode : *modes) {
                     if (const std::pair projectile{mode.projectile, mode.projectileAssembly}; mode.projectile && projectiles_.try_emplace(projectile).second) GameFiles::Run([this, projectile, generation](const Call& call) { LoadProjectile(call, projectile, generation); }, GameFiles::Priority::Normal, ReadingWeapons);
                     if (mode.chain && chains_.try_emplace(mode.chain).second) GameFiles::Run([this, chain = mode.chain, generation](const Call& call) { LoadChain(call, chain, generation); }, GameFiles::Priority::Normal, ReadingWeapons);
@@ -2681,12 +2742,13 @@ namespace MatchLedger::ChampionAssets {
                 return baked;
             }
 
-            std::mutex mutex_;
+            ReadersMutex mutex_;
             std::map<Look, Loaded> entries_;
             std::map<Found, std::shared_ptr<const ChampionModel::Body>> bodies_; // Weapons too.
             std::map<std::pair<Found, std::optional<Found>>, std::shared_ptr<const ChampionModel::Clips>> clips_;
             std::map<WeaponKey, std::shared_ptr<const std::vector<ShotStyle>>> weapons_; // Null while being read.
-            std::set<std::string> readAhead_;                                            // Keys of reads asked for only ahead of need, and of weapons whose effects wait too.
+            std::set<std::string> readAhead_; // Keys of reads asked for only ahead of need.
+            std::set<WeaponKey> weaponsAhead_; // Those of weapons, whose effects wait too.
             std::map<Look, LoadedHands> hands_;
             std::map<Look, std::shared_ptr<const AbilityEffects>> abilityEffects_; // Null while being read.
             std::map<int, std::shared_ptr<const StatusLooks>> statusLooks_;                        // Null while being read.

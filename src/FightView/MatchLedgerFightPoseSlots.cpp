@@ -57,12 +57,12 @@ namespace MatchLedger::FightPose::Detail {
         return on;
     }
 
-    bool SlotNode::Starts(const FlashRecord& record, int child) const {
+    bool SlotNode::Starts(const FlashRecord& record, std::uint8_t played, int child) const {
         const auto& [play, equip, pawnEvent] = slots_[child];
         if (!play || record.player != doings_.slot) return false;
         if (pawnEvent) return record.code == pawnEvent;
         if (child == static_cast<int>(TreeSlot::Reload)) return Is(record, EventCode::Reload);
-        if (EquipPlayed(tree_, doings_, record) != equip) return false;
+        if (played != equip) return false;
         if (play->startsOnFire) return IsFire(record) && !(doings_.ownGame && LetGoByStart(record, doings_.flash));
         if (play->startsOnAim && Is(record, EventCode::Targeting)) return AimedUseAt(doings_, equip, record.at).aimed == record.at;
         if (child == static_cast<int>(TreeSlot::Fire) && Is(record, EventCode::Start) && !tree_.PlaysShot(record.value)) return false;
@@ -94,7 +94,7 @@ namespace MatchLedger::FightPose::Detail {
         const auto events = Window(doings_.flash, started - SameMoment, until);
         auto from = std::find_if(events.begin(), events.end(), [started](const FlashRecord& record) { return record.at >= started + SameMoment; });
         for (auto each = from; each != events.begin();)
-            if (Starts(*--each, child)) {
+            if (--each; Starts(*each, EquipPlayed(tree_, doings_, *each), child)) {
                 from = each + 1;
                 break;
             }
@@ -102,9 +102,11 @@ namespace MatchLedger::FightPose::Detail {
         const auto takes = [&](float at, int other) { return other != child && SameNode(child, other) && !(at + SameMoment <= left && LeavesAlone(other, child)); };
         Takeover taker;
         if (const float drawn = doings_.drawn; slots_[Draw].play && drawn >= started + SameMoment && drawn <= until && takes(drawn, Draw)) taker = {drawn, Draw};
-        for (; from != events.end() && from->at < taker.at; ++from)
+        for (; from != events.end() && from->at < taker.at; ++from) {
+            const std::uint8_t played = EquipPlayed(tree_, doings_, *from);
             for (int other = 1; other < Children; ++other)
-                if (Starts(*from, other) && takes(from->at, other)) return {from->at, other};
+                if (Starts(*from, played, other) && takes(from->at, other)) return {from->at, other};
+        }
         return taker;
     }
 

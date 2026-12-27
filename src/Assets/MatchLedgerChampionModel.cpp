@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <numbers>
 #include <set>
 #include <stdexcept>
@@ -1106,25 +1107,50 @@ namespace MatchLedger::ChampionModel {
             Sample local[MaxJoints];
         };
 
-        struct KeptPoses {
-            static constexpr std::size_t Count = 8;
-            KeptPose kept[Count];
-            std::size_t next = 0;
+        template<std::size_t Count>
+        class KeptPoses {
+        public:
+            std::shared_ptr<const KeptPose> Find(const Clips& clips, const Pose& pose) const {
+                for (const auto& kept : kept_)
+                    if (kept && kept->clips == &clips && kept->values == clips.values.data() && kept->pose == pose) return kept;
+                return nullptr;
+            }
+
+            void Keep(std::shared_ptr<const KeptPose> pose) {
+                kept_[next_] = std::move(pose);
+                next_ = (next_ + 1) % Count;
+            }
+
+        private:
+            std::array<std::shared_ptr<const KeptPose>, Count> kept_;
+            std::size_t next_ = 0;
         };
 
         // Valid until the next call on this thread; null with no usable layer.
         const Sample* KeptLocalPose(const Clips& clips, const Pose& pose) {
-            thread_local std::unique_ptr<KeptPoses> poses;
-            if (!poses) poses = std::make_unique<KeptPoses>();
-            for (const KeptPose& kept : poses->kept)
-                if (kept.clips == &clips && kept.values == clips.values.data() && kept.pose == pose) return kept.started ? kept.local : nullptr;
-            KeptPose& kept = poses->kept[poses->next];
-            poses->next = (poses->next + 1) % KeptPoses::Count;
-            kept.clips = &clips;
-            kept.values = clips.values.data();
-            kept.pose = pose;
-            kept.started = LocalPose(clips, pose, kept.local);
-            return kept.started ? kept.local : nullptr;
+            // What one thread posed another hangs things on and draws. Each has its latest at hand without the lock.
+            static std::mutex mutex;
+            static KeptPoses<32> ofAll;
+            thread_local KeptPoses<8> own;
+            auto kept = own.Find(clips, pose);
+            if (!kept) {
+                {
+                    std::scoped_lock lock(mutex);
+                    kept = ofAll.Find(clips, pose);
+                }
+                if (!kept) {
+                    auto made = std::make_shared<KeptPose>();
+                    made->clips = &clips;
+                    made->values = clips.values.data();
+                    made->pose = pose;
+                    made->started = LocalPose(clips, pose, made->local);
+                    kept = std::move(made);
+                    std::scoped_lock lock(mutex);
+                    ofAll.Keep(kept);
+                }
+                own.Keep(kept);
+            }
+            return kept->started ? kept->local : nullptr;
         }
     } // namespace
 

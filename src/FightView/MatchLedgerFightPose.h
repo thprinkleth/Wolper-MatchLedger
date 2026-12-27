@@ -322,8 +322,9 @@ namespace MatchLedger::FightPose {
     // its own. None when it didn't between the two. A clip that the earlier look lacks, or had further on, started between.
     std::optional<float> PlayedPast(std::span<const ClipShown> before, const ClipShown& now, float length, float at, float seconds);
     // How the camera animations the hands' clips start (ChampionAssets::CameraKick) turn the view at a moment, as the game
-    // turns its own player's alone: Kinessa's scoped shot, Lian's reload. The aim stays where it was.
-    RecoilTurn KickAt(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time);
+    // turns its own player's alone: Kinessa's scoped shot, Lian's reload. The aim stays where it was. `plays` are its
+    // HandPlays.
+    RecoilTurn KickAt(const ChampionAssets::Hands& hands, std::span<const ClipPlay> plays, double time);
     // What the camera animation of a posture the player is in or just left (ChampionAssets::PostureCamera) does to their own
     // view: a stun tips it down and lowers the eye. Degrees, and units ahead, right and up in the view's frame.
     struct PostureView {

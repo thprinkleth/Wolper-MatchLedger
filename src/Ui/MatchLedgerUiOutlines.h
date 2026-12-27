@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mutex>
 #include <optional>
 
 #include "Ui/MatchLedgerUiFightScene.h"
@@ -70,6 +71,7 @@ namespace MatchLedger::Ui::Detail {
 
         const Snapshot& s_;
         BarFades& fades_;
+        std::mutex mutex_; // Over the fades: the crew asks for several outlines at once.
         Position eye_;
         double clock_ = 0;
         int watching_ = 0;

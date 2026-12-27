@@ -299,6 +299,10 @@ namespace MatchLedger::FightView {
     // Materials that move with the time, as water and glows do, show the clock's moment in seconds.
     Frame Draw(const std::string& map, double clock, const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, ImVec2 size, ImU32 background, const Hands* hands = nullptr, std::span<const Sight> sights = {}, std::span<const PointLight> lights = {},
                std::span<const PointState> points = {}, std::span<const MoverState> movers = {});
+    // Draws the solid map of the picture that the next Draw is given, while the crew still works out the rest of it. Draw
+    // starts over where it is given another clock, view or background. Presentation thread. Nothing in a browser, where
+    // the shadows' pass would break the map's in two.
+    void DrawMapAhead(const std::string& map, double clock, const Camera& camera, ImU32 background, std::span<const PointState> points, std::span<const MoverState> movers);
     // Whether the map left a player asked about in a Sight in view, head or chest, in the newest picture the graphics card has
     // answered for. That is a frame or a few behind, and false until an answer comes. Nothing ever waits for one. Presentation thread.
     bool CanBeSeen(int player);

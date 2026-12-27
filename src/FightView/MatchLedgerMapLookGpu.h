@@ -13,8 +13,13 @@
 #include <span>
 #include <utility>
 #include <vector>
+#include "FightView/MatchLedgerD3D11Util.h"
 #include "FightView/MatchLedgerMapLight.h"
 #include "FightView/MatchLedgerMapLook.h"
+
+namespace MatchLedger {
+    class Frustum;
+}
 
 // Draws a MapLook scene with the game's own shaders, fog and tone, on the presentation thread.
 // Everything is created a little at a time, so that showing it never stalls a frame.
@@ -24,6 +29,7 @@ namespace MatchLedger::MapLookGpu {
         float worldToClip[4][4]{};
         std::array<float, 3> eye{}, rayForward{}, rayRight{}, rayUp{};
         float nearPlane = 0, farPlane = 0;
+        bool operator==(const View&) const = default;
     };
 
     struct Targets {
@@ -65,18 +71,20 @@ namespace MatchLedger::MapLookGpu {
         // Drivers finish a shader on its first draw, which for all of them at once is a long frame.
         // Draws a few, out of sight, on the caller's own bindings: three, then more while the time lasts, as ones the
         // driver kept from an earlier run take it next to none. True once all have been drawn.
-        // Into a target of the format that Draw's will have.
+        // Into a target of the format that DrawSolid's will have.
         bool WarmSomeShaders(std::chrono::steady_clock::duration budget, DXGI_FORMAT format);
-        // Draws the map and its fog into cleared targets, as linear light that the caller finishes with Lookup once all
-        // else is drawn. Binds whatever it needs, so the caller's own bindings have to be set again.
+        // DrawSolid draws the solid map into cleared targets and DrawRest its fog and what of it is see-through, as linear
+        // light that the caller finishes with Lookup once all else is drawn. Both bind whatever they need, so the caller's
+        // own bindings have to be set again. DrawRest takes the view and targets of the DrawSolid before it.
         // Materials that move with the time show these seconds on the replay's clock.
-        // onSolid draws what lies on the solid map, under its fog and what of it is see-through, into the targets bound then.
-        void Draw(const View& view, const Targets& targets, float seconds, const std::function<void()>& onSolid = {});
-        // How the next Draw recolours the meshes of each point given, and those of any other as nobody's.
+        void DrawSolid(const View& view, const Targets& targets, float seconds);
+        // onSolid draws what lies on the solid map, under its fog, into the targets bound then.
+        void DrawRest(const View& view, const Targets& targets, const std::function<void()>& onSolid);
+        // How the next DrawSolid recolours the meshes of each point given, and those of any other as nobody's.
         void ShowCaptures(std::span<const CaptureState> states);
-        // The team the next Draw's team-coloured meshes are seen by, 0 for the colours the map gives them.
+        // The team the next DrawSolid's team-coloured meshes are seen by, 0 for the colours the map gives them.
         void ShowTo(int viewersTeam);
-        // Where the next Draw puts each mover given; any other stands where its level puts it.
+        // Where the next DrawSolid puts each mover given; any other stands where its level puts it.
         void ShowMovers(std::span<const MoverState> states);
         // Lights what has nothing baked into it (Light::Place) by the light of its middle, in game units. Black until then.
         void LightPlaces(const std::function<MapLight::Light(const std::array<float, 3>&)>& lightAt);
@@ -149,16 +157,10 @@ namespace MatchLedger::MapLookGpu {
             bool hidden = false;
         };
 
-        // What's bound, so that a redraw of thousands of draws sets each thing only when it changes.
+        // What the draw before left bound.
         struct Bound {
+            D3D11Util::DrawBinder binder;
             const Shading* shading = nullptr;
-            ID3D11PixelShader* pixel = nullptr;
-            ID3D11VertexShader* vertex = nullptr;
-            ID3D11Buffer* constants = nullptr;
-            ID3D11Buffer* moved = nullptr;
-            int rasterizer = -1;
-            std::array<SrvPtr, TextureSlots> views{};
-            std::array<ID3D11SamplerState*, SamplerSlots> samplers{};
         };
 
         bool CreateFixedObjects(const MapLook::Scene& scene);
@@ -174,6 +176,8 @@ namespace MatchLedger::MapLookGpu {
         ID3D11SamplerState* SamplerFor(const MapLook::Scene& scene, int texture) const;
         void BuildLookup();
         bool EnsureFrameDepth(UINT width, UINT height);
+        void BindScene(const Targets& targets);
+        [[nodiscard]] bool InView(const Item& item, const Frustum& frustum) const;
         void DrawItem(const Item& item, Bound& bound);
         void DrawScreen(ID3D11PixelShader* pixel);
         void WriteMovers();

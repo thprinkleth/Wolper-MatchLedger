@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 
 #include "FightView/MatchLedgerFrustum.h"
 #include "Product/MatchLedgerRuntime.h"
@@ -202,6 +203,20 @@ namespace MatchLedger::FightView {
                 view.nearPlane = eye.nearPlane;
                 view.farPlane = eye.farPlane;
                 view.seconds = static_cast<float>(clock);
+                return view;
+            }
+
+            MapLookGpu::View LookView(const Camera& camera, float aspect) {
+                const EyeFrame frame = FrameOf(camera, LookFarPlane);
+                const auto toArray = [](Float3 v) { return std::array<float, 3>{v.x, v.y, v.z}; };
+                MapLookGpu::View view;
+                std::memcpy(view.worldToClip, WorldToClip(frame, aspect).m, sizeof(view.worldToClip));
+                view.eye = toArray(frame.eye);
+                view.rayForward = toArray(frame.back * -1);
+                view.rayRight = toArray(frame.right * (1 / frame.scale));
+                view.rayUp = toArray(frame.up * (1 / (frame.scale * aspect)));
+                view.nearPlane = frame.nearPlane;
+                view.farPlane = frame.farPlane;
                 return view;
             }
 
@@ -481,6 +496,7 @@ namespace MatchLedger::FightView {
             sunsSeen_.clear();
             litPlaces_.clear();
             lookLit_ = false;
+            solidAhead_.reset();
             dirty_ = true;
         }
 
@@ -672,6 +688,7 @@ namespace MatchLedger::FightView {
             lookStage_ = Starting;
             if (look_) look_->HandOverObjects(retiring_);
             look_.reset();
+            solidAhead_.reset();
             decals_.Forget();
             MapLook::Release();
             ForgetOwnBindings();
@@ -1195,6 +1212,7 @@ namespace MatchLedger::FightView {
         }
 
         void Renderer::RetireTargets() {
+            solidAhead_.reset();
             const auto retire = [this](auto&... objects) { (retiring_.emplace_back(std::move(objects)), ...); };
             retire(shown_, multisampled_, behind_, shownView_, pictureView_, depthReadView_, stencilReadView_, behindView_, behindLinearView_, floatCopyView_, frameDepthView_);
             retire(shownTarget_, drawTarget_, linearTarget_, floatCopyTarget_, frameDepthTarget_, depthView_, depthReadOnlyView_);
@@ -1216,29 +1234,18 @@ namespace MatchLedger::FightView {
             const EyeFrame eye = FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane);
             const float aspect = static_cast<float>(width) / static_cast<float>(height);
             const bool drawsHands = hands && camera.firstPerson;
-            Crew::Job simulation = SimulateEffects(eye, effects, aspect, drawsHands);
-            PrepareActors(actors);
-            StageProbe::Mark(context_.Get(), "clear");
-            const auto channel = [&](int shift) {
-                const float encoded = static_cast<float>((background >> shift) & 0xff) / 255;
-                return pastWhite_ ? std::pow((encoded + 0.055f) / 1.055f, 2.4f) : encoded;
-            };
-            const float clear[4] = {channel(0), channel(8), channel(16), 1};
-            context_->ClearRenderTargetView(drawTarget_.Get(), clear);
-            context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
+            PlaceActors(actors);
+            Crew::Job simulation = PoseAndSimulate(eye, effects, aspect, drawsHands);
+            PrepareActors(actors, simulation);
             StageProbe::Mark(context_.Get(), "map");
             if (showingLook_) {
-                captureStates_.clear();
-                for (const PointState& point : points)
-                    captureStates_.push_back({{static_cast<float>(point.where.x), static_cast<float>(point.where.y), static_cast<float>(point.where.z)}, point.status, point.percent});
-                look_->ShowCaptures(captureStates_);
-                look_->ShowTo(camera.viewersTeam);
-                moverStates_.clear();
-                for (const MoverState& mover : movers)
-                    moverStates_.push_back({mover.level, mover.exportIndex, mover.hidden, mover.moved});
-                look_->ShowMovers(moverStates_);
-                DrawLook(camera, effects, aspect, width, height);
+                const SolidMap solid{LookView(camera, aspect), clock_, camera.viewersTeam, background};
+                if (dirty_ || solidAhead_ != solid) DrawSolidMap(solid, points, movers);
+                DrawLookOver(solid.view, eye, aspect);
+            } else {
+                Clear(background);
             }
+            solidAhead_.reset();
 
             context_->OMSetRenderTargets(1, drawTarget_.GetAddressOf(), depthView_.Get());
             viewport_ = {0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
@@ -1285,6 +1292,7 @@ namespace MatchLedger::FightView {
             if (camera.darkness.density > 0) DrawDarkness(camera.darkness);
             UnbindLitInputs();
             simulation.Finish();
+            if (!simulated_.empty()) EffectsRenderer().Upload(effectShares_);
             DrawEffects(eye, width, height, EffectPass::World);
             StageProbe::Mark(context_.Get(), "outlines");
             DrawOutlines();
@@ -1605,28 +1613,56 @@ namespace MatchLedger::FightView {
             return true;
         }
 
-        void Renderer::DrawLook(const Camera& camera, std::span<const Effects::Placement> effects, float aspect, int width, int height) {
+        void Renderer::Clear(ImU32 background) {
+            const auto channel = [&](int shift) {
+                const float encoded = static_cast<float>((background >> shift) & 0xff) / 255;
+                return pastWhite_ ? std::pow((encoded + 0.055f) / 1.055f, 2.4f) : encoded;
+            };
+            const float clear[4] = {channel(0), channel(8), channel(16), 1};
+            context_->ClearRenderTargetView(drawTarget_.Get(), clear);
+            context_->ClearDepthStencilView(depthView_.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1, 0);
+        }
+
+        MapLookGpu::Targets Renderer::LookTargets() const {
+            return {linearTarget_.Get(), depthView_.Get(), depthReadView_.Get(), static_cast<UINT>(width_), static_cast<UINT>(height_)};
+        }
+
+        void Renderer::DrawMapAhead(const std::string& map, double clock, const Camera& camera, ImU32 background, std::span<const PointState> points, std::span<const MoverState> movers) {
+            if (!showingLook_ || map != requestedMap_ || !shownView_) return;
+            const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
+            const SolidMap solid{LookView(camera, aspect), clock, camera.viewersTeam, background};
+            // Draw may well keep the picture it has.
+            if (clock == clock_ && solid.view == LookView(lastCamera_, aspect)) return;
+            ComPtr<ID3DDeviceContextState> saved;
+            context_->SwapDeviceContextState(state_.Get(), &saved);
+            DrawSolidMap(solid, points, movers);
+            context_->SwapDeviceContextState(saved.Get(), nullptr);
+            solidAhead_ = solid;
+        }
+
+        void Renderer::DrawSolidMap(const SolidMap& solid, std::span<const PointState> points, std::span<const MoverState> movers) {
             if (!lookLit_) {
                 lookLit_ = true;
                 look_->LightPlaces([this](const std::array<float, 3>& at) { return LightAt({at[0], at[1], at[2]}, MapLight::Receiver::Placed); });
             }
 
-            const EyeFrame frame = FrameOf(camera, LookFarPlane);
-            const auto toArray = [](Float3 v) { return std::array<float, 3>{v.x, v.y, v.z}; };
-            const auto scaled = [](Float3 v, float by) { return Float3{v.x * by, v.y * by, v.z * by}; };
-            MapLookGpu::View view;
-            std::memcpy(view.worldToClip, WorldToClip(frame, aspect).m, sizeof(view.worldToClip));
-            view.eye = toArray(frame.eye);
-            view.rayForward = toArray(scaled(frame.back, -1));
-            view.rayRight = toArray(scaled(frame.right, 1 / frame.scale));
-            view.rayUp = toArray(scaled(frame.up, 1 / (frame.scale * aspect)));
-            view.nearPlane = frame.nearPlane;
-            view.farPlane = frame.farPlane;
-            const auto seconds = static_cast<float>(clock_);
-            const auto marks = appliedQuality_.dynamicDecals || appliedQuality_.dropShadows ? decals_.Lay(effects) : std::span<const Decals::Mark>();
+            captureStates_.clear();
+            for (const PointState& point : points)
+                captureStates_.push_back({{static_cast<float>(point.where.x), static_cast<float>(point.where.y), static_cast<float>(point.where.z)}, point.status, point.percent});
+            look_->ShowCaptures(captureStates_);
+            look_->ShowTo(solid.viewersTeam);
+            moverStates_.clear();
+            for (const MoverState& mover : movers)
+                moverStates_.push_back({mover.level, mover.exportIndex, mover.hidden, mover.moved});
+            look_->ShowMovers(moverStates_);
+            Clear(solid.background);
+            look_->DrawSolid(solid.view, LookTargets(), static_cast<float>(solid.clock));
+        }
+
+        void Renderer::DrawLookOver(const MapLookGpu::View& view, const EyeFrame& eye, float aspect) {
             std::function<void()> drawDecals;
-            if (!marks.empty()) drawDecals = [&] { EffectsRenderer().DrawDecals(marks, EffectsView(frame, aspect, clock_), EffectsTargets(width, height)); };
-            look_->Draw(view, {linearTarget_.Get(), depthView_.Get(), depthReadView_.Get(), static_cast<UINT>(width), static_cast<UINT>(height)}, seconds, drawDecals);
+            if (!decalMarks_.empty()) drawDecals = [&] { EffectsRenderer().DrawDecals(decalMarks_, EffectsView(eye, aspect, clock_), EffectsTargets(width_, height_)); };
+            look_->DrawRest(view, LookTargets(), drawDecals);
         }
 
         void Renderer::AskSights(std::span<const Sight> sights) {
@@ -1913,40 +1949,76 @@ namespace MatchLedger::FightView {
             context_->RSSetState(raster_.Get());
         }
 
-        Crew::Job Renderer::SimulateEffects(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, bool drawsHands) {
+        Crew::Job Renderer::PoseAndSimulate(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, bool drawsHands) {
             effectsLoading_ = 0;
             simulated_.clear();
-            for (Effects::Frame& frame : handFrames_)
-                frame.Clear();
+            for (EffectsGpu::Share& share : effectShares_)
+                share.Clear();
             for (const auto& placement : effects) {
                 const EffectPass pass = placement.foreground ? EffectPass::Lens : placement.onHands ? EffectPass::Hands : EffectPass::World;
                 if (pass == EffectPass::Hands && !drawsHands) continue;
                 auto loaded = Effects::Read(placement.system);
                 if (loaded.status == Effects::Status::Loading) ++effectsLoading_;
-                // Decals went onto the map with it (DrawLook).
+                // Decals went onto the map with it (DrawLookOver).
                 if (loaded.system && !loaded.system->decal) simulated_.push_back({&placement, std::move(loaded.system), pass});
             }
+
+            // Bursts just begun take the longest, and one begun last would be waited for.
+            constexpr float JustBegun = 2;
+            simulationOrder_.resize(simulated_.size());
+            std::iota(simulationOrder_.begin(), simulationOrder_.end(), 0u);
+            std::ranges::partition(simulationOrder_, [this](std::uint32_t index) { return simulated_[index].placement->age < JustBegun; });
 
             // The frame's eye is in the map's metres.
             const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
             // The game's test has no near plane (FSceneView::Initialize).
-            const Frustum frustum(EffectsView(eye, aspect, clock_).worldToClip, false);
-            return Crew::Job(simulated_.size(), [this, seenFrom, frustum](std::size_t index, std::size_t hand) {
-                SimulatedEffect& effect = simulated_[index];
+            const EffectsGpu::View view = EffectsView(eye, aspect, clock_);
+            const Frustum frustum(view.worldToClip, false);
+            decalMarks_ = {};
+            const std::size_t lays = showingLook_ && (appliedQuality_.dynamicDecals || appliedQuality_.dropShadows) ? 1 : 0, early = lays + posed_.size();
+            const auto work = [this, lays, early, effects, seenFrom, view, frustum](std::size_t index, std::size_t hand) {
+                if (index < lays) {
+                    decalMarks_ = decals_.Lay(effects);
+                    return;
+                }
+                if (index < early) return PoseActor(posed_[index - lays]);
+                SimulatedEffect& effect = simulated_[simulationOrder_[index - early]];
                 if (effect.pass == EffectPass::World) {
                     const auto bounds = Effects::BoundsOf(*effect.system, *effect.placement);
                     if (bounds && !frustum.Sees(Math::ToMap({bounds->center.x, bounds->center.y, bounds->center.z}), Math::ToMap({bounds->half.x, bounds->half.y, bounds->half.z}))) return;
                 }
-                effect.frame = &handFrames_[hand];
-                effect.begin = effect.frame->End();
-                Effects::Simulate(*effect.system, *effect.placement, &seenFrom, handFrames_[hand]);
-                effect.end = effect.frame->End();
-            });
+                EffectsGpu::Share& share = effectShares_[hand];
+                auto& batches = share.frame.batches;
+                effect.share = &share;
+                effect.firstBatch = static_cast<std::uint32_t>(batches.size());
+                Effects::Simulate(*effect.system, *effect.placement, &seenFrom, share.frame, &keptParticles_);
+                effect.endBatch = static_cast<std::uint32_t>(batches.size());
+                const auto& look = effect.system->look;
+                if (look && std::ranges::any_of(look->shadings, [](const EffectLook::Shading& shading) { return shading.ambientRegister >= 0; })) {
+                    const auto ambient = AmbientAt(effect.placement->at);
+                    for (Effects::Batch& batch : std::span(batches).subspan(effect.firstBatch))
+                        batch.ambient = ambient;
+                }
+                // The passes differ in their near and far planes alone, which nothing prepared goes by.
+                EffectsGpu::Prepare(share, view, linearTarget_ != nullptr);
+            };
+            return Crew::Job(early + simulated_.size(), work, early);
+        }
+
+        std::array<float, 3> Renderer::AmbientAt(const Effects::Vec3& at) const {
+            // A lit material takes one colour for all the light around it: the sky's average and half the main light, as a
+            // surface facing it at an angle gets.
+            constexpr float SkyAverage = 0.886228f, MainShare = 0.5f;
+            const MapLight::Light light = light_ ? light_->At({at.x, at.y, at.z}, MapLight::Receiver::Placed) : MapLight::Plain();
+            std::array<float, 3> ambient{};
+            for (std::size_t c = 0; c < 3; ++c)
+                ambient[c] = light.harmonics[0][c] * SkyAverage + light.color[c] * MainShare;
+            return ambient;
         }
 
         void Renderer::DrawEffects(const EyeFrame& scene, int width, int height, EffectPass pass) {
             StageProbe::Mark(context_.Get(), "effects-simulate");
-            effectFrame_.Clear();
+            effectBatches_.clear();
             if (pass == EffectPass::World) effectSystems_.clear();
 
             EyeFrame eye = scene;
@@ -1965,24 +2037,12 @@ namespace MatchLedger::FightView {
             bool readsPicture = false;
             for (SimulatedEffect& effect : simulated_) {
                 if (effect.pass != pass) continue;
-                const std::size_t before = effectFrame_.batches.size();
-                if (effect.frame) effectFrame_.Append(*effect.frame, effect.begin, effect.end);
-                if (effectFrame_.batches.size() > before) {
-                    // A lit material takes one colour for all the light around it: the sky's average and half the main light,
-                    // as a surface facing it at an angle gets.
-                    constexpr float SkyAverage = 0.886228f, MainShare = 0.5f;
-                    const auto& at = effect.placement->at;
-                    const MapLight::Light light = LightAt({at.x, at.y, at.z}, MapLight::Receiver::Placed, false);
-                    std::array<float, 3> ambient{};
-                    for (std::size_t c = 0; c < 3; ++c)
-                        ambient[c] = light.harmonics[0][c] * SkyAverage + light.color[c] * MainShare;
-                    for (std::size_t batch = before; batch < effectFrame_.batches.size(); ++batch)
-                        effectFrame_.batches[batch].ambient = ambient;
-                    if (const auto& look = effect.system->look; look) readsPicture = readsPicture || std::any_of(look->shadings.begin(), look->shadings.end(), [](const EffectLook::Shading& shading) { return shading.sceneColorSlot != 0; });
-                }
+                for (std::uint32_t batch = effect.firstBatch; batch < effect.endBatch; ++batch)
+                    effectBatches_.push_back({effect.share, batch});
+                if (const auto& look = effect.system->look; look && effect.firstBatch < effect.endBatch) readsPicture = readsPicture || std::any_of(look->shadings.begin(), look->shadings.end(), [](const EffectLook::Shading& shading) { return shading.sceneColorSlot != 0; });
                 if (std::find(effectSystems_.begin(), effectSystems_.end(), effect.system) == effectSystems_.end()) effectSystems_.push_back(std::move(effect.system));
             }
-            if (effectFrame_.batches.empty()) return;
+            if (effectBatches_.empty()) return;
             StageProbe::Mark(context_.Get(), "effects-draw");
             EffectsGpu::Targets targets = EffectsTargets(width, height);
             targets.overScene = pass == EffectPass::Lens;
@@ -1991,7 +2051,7 @@ namespace MatchLedger::FightView {
                 targets.sceneColor = behindLinearView_.Get();
             }
             EffectsGpu::Renderer& renderer = EffectsRenderer();
-            renderer.Draw(effectFrame_, effectSystems_, view, targets);
+            renderer.Draw(effectBatches_, effectSystems_, view, targets);
             modelDraws_ += renderer.DrawsLastTime();
             modelTriangles_ += renderer.QuadsLastTime() * 2;
         }
@@ -2003,6 +2063,7 @@ namespace MatchLedger::FightView {
 
         void Renderer::ReleaseMap() {
             requestedMap_.clear();
+            keptParticles_.Clear();
             if (plainStarted_) ForgetPlain();
             if (lookStarted_) ForgetLook();
             RetireTargets();
@@ -2058,6 +2119,12 @@ namespace MatchLedger::FightView {
     Frame Draw(const std::string& map, double clock, const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, ImVec2 size, ImU32 background, const Hands* hands, std::span<const Sight> sights, std::span<const PointLight> lights,
                std::span<const PointState> points, std::span<const MoverState> movers) {
         return Instance().Draw(map, clock, camera, actors, shots, pieces, bubbles, effects, size, background, hands, sights, lights, points, movers);
+    }
+
+    void DrawMapAhead(const std::string& map, double clock, const Camera& camera, ImU32 background, std::span<const PointState> points, std::span<const MoverState> movers) {
+#ifdef _WIN32
+        Instance().DrawMapAhead(map, clock, camera, background, points, movers);
+#endif
     }
 
     bool CanBeSeen(int player) {

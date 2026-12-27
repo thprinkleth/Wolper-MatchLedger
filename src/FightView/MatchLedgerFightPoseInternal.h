@@ -431,7 +431,8 @@ namespace MatchLedger::FightPose::Detail {
             std::uint8_t pawnEvent = 0; // As ChampionMoves::DeviceSlot's.
         };
 
-        bool Starts(const FlashRecord& record, int child) const;
+        // `played`: the record's EquipPlayed.
+        bool Starts(const FlashRecord& record, std::uint8_t played, int child) const;
         unsigned NodesOf(int child) const;
         bool SameNode(int child, int other) const;
         bool LeavesAlone(int child, int other) const;

@@ -114,15 +114,15 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // Adds one of the camera's systems, and lets it be drawn over the world and the first-person weapon.
-        void AddToLens(const Effects::Placed& placed, float age, float activeFor, float told, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier* carrier = nullptr) {
+        void AddToLens(const Effects::Placed& placed, float age, float activeFor, float told, std::uint32_t seed, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr) {
             const auto loaded = Effects::Read(placed.system);
             if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&placed, 1), GameFiles::Priority::Urgent);
             if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
             const auto [at, forward] = LensPlace(picture.camera);
-            const std::size_t before = picture.effects.size();
-            AddEffects(std::span(&placed, 1), {at, forward}, age, activeFor, told, seed, Effects::Relation::Owner, picture.effects, carrier);
-            for (std::size_t added = before; added < picture.effects.size(); ++added)
-                picture.effects[added].foreground = true;
+            const std::size_t before = out.size();
+            AddEffects(std::span(&placed, 1), {at, forward}, age, activeFor, told, seed, Effects::Relation::Owner, out, carrier);
+            for (std::size_t added = before; added < out.size(); ++added)
+                out[added].foreground = true;
         }
 
         // Every tenth of a second the game's camera looks at how much its player was healed since, and that is what it shows
@@ -199,14 +199,14 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // The red that reaches in from the edges below half health (TgEmitter_CameraEffect_LowHealth), pulsing by the clock.
-        void PlaceLowHealth(std::span<const VitalsRecord> vitals, std::span<const HealingShown> healing, FightPicture& picture, bool mayLoad) {
+        void PlaceLowHealth(std::span<const VitalsRecord> vitals, std::span<const HealingShown> healing, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
             const auto clock = static_cast<float>(picture.clock);
-            if (const float redness = RednessAt(vitals, healing, clock); redness > 0) AddToLens(LowHealthSystem(), clock, UntilItGoes, redness, 0, picture, mayLoad);
+            if (const float redness = RednessAt(vitals, healing, clock); redness > 0) AddToLens(LowHealthSystem(), clock, UntilItGoes, redness, 0, picture, mayLoad, out);
         }
 
         // The crosses that drift over the view of whoever is healed (TgEmitter_CameraEffect_Heal), one effect for heals that
         // show without a break.
-        void PlaceHealing(std::span<const HealingShown> healing, std::uint32_t seed, FightPicture& picture, bool mayLoad) {
+        void PlaceHealing(std::span<const HealingShown> healing, std::uint32_t seed, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
             constexpr float PlayedOutWithin = 1, FullAt = 100, CriticalAt = 200;
             const auto clock = static_cast<float>(picture.clock);
             const int now = HealingShown::TenthAt(clock);
@@ -229,7 +229,7 @@ namespace MatchLedger::Ui::Detail {
                 const auto systems = HealingSystems();
                 const Effects::Placed& placed = most >= CriticalAt ? systems.back() : systems[static_cast<std::size_t>(step - 1)];
                 // All its particles are as opaque as what shows now makes them, those of heals gone by too.
-                AddToLens(placed, clock - first->Begins(), ends - first->Begins(), shownNow, seed ^ static_cast<std::uint32_t>(first->tenth) * 40503u, picture, mayLoad);
+                AddToLens(placed, clock - first->Begins(), ends - first->Begins(), shownNow, seed ^ static_cast<std::uint32_t>(first->tenth) * 40503u, picture, mayLoad, out);
             }
         }
 
@@ -306,20 +306,11 @@ namespace MatchLedger::Ui::Detail {
             return {StartsFrom * radius * (FirstTimes + closed * closed * (1 - FirstTimes)), Densest * thickness * thickness};
         }
 
-        // The fog hides effects by how far off each is, not by what stands behind it.
-        void DarkenEffects(const FightView::Camera& camera, std::vector<Effects::Placement>& effects) {
-            const Position eye = FightView::EyeOf(camera);
-            for (Effects::Placement& each : effects) {
-                if (each.foreground || each.onHands) continue;
-                const Position at = each.flight ? ShotFlight::StateAt(*each.flight, each.flightFrom + each.age).at : Position{each.at.x, each.at.y, each.at.z};
-                const auto distance = static_cast<float>(std::hypot(at.x - eye.x, at.y - eye.y, at.z - eye.z));
-                each.fade *= std::exp(-camera.darkness.density * (std::max)(distance - camera.darkness.from, 0.0f));
-            }
-        }
-
         // What the effect groups on the player show in front of their camera of their own, and what the camera shows for the
         // statuses they are: by their pawn's word, or in older recordings by the groups' kind.
-        void PlaceStatuses(const Snapshot& s, const Player& player, const PlayerStreams& own, std::uint32_t seed, FightPicture& picture, bool mayLoad, Carrier& carrier) {
+        // Returns the fog on them.
+        FightView::Darkness PlaceStatuses(const Snapshot& s, const Player& player, const PlayerStreams& own, std::uint32_t seed, const FightPicture& picture, bool mayLoad, Carrier& carrier, std::vector<Effects::Placement>& out) {
+            FightView::Darkness darkness;
             const auto clock = static_cast<float>(picture.clock);
             std::vector<StatusShown> shown;
             auto [spans, changes] = StatusesOn(s, player, own, clock);
@@ -331,34 +322,35 @@ namespace MatchLedger::Ui::Detail {
             const auto body = ShownBodyAt(*carrier.track, clock, true);
             for (std::size_t each = 0; each < spans.size(); ++each) {
                 const StatusSpan& span = spans[each];
-                if (const FightView::Darkness dark = DarknessOf(span, clock); dark.density > 0) picture.camera.darkness = dark;
+                if (const FightView::Darkness dark = DarknessOf(span, clock); dark.density > 0) darkness = dark;
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
                 const auto look = ChampionAssets::ReadStatusLook(span.entry.group, size, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));
                 for (const Effects::Placed& placed : look->onScreen)
-                    AddToLens(placed, clock - span.start, span.lasted, 1, seed ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u, picture, mayLoad, &carrier);
+                    AddToLens(placed, clock - span.start, span.lasted, 1, seed ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u, picture, mayLoad, out, &carrier);
                 for (std::size_t system = 0; body && system < look->systems.size(); ++system)
-                    if (look->systems[system].OnPawn()) PlaceStatus(look->systems[system], span, each < listed ? changes : std::span<const float>(), {EffectVector(body->at), Facing(body->yaw, 0)}, nullptr, seed ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(system), Effects::Relation::Owner, clock, mayLoad, carrier, picture.effects);
+                    if (look->systems[system].OnPawn()) PlaceStatus(look->systems[system], span, each < listed ? changes : std::span<const float>(), {EffectVector(body->at), Facing(body->yaw, 0)}, nullptr, seed ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(system), Effects::Relation::Owner, clock, mayLoad, carrier, out);
                 if (each < listed) AddGroupStatuses(*look, span.start, span.start + span.lasted, shown);
             }
 
             if (const PlayerStateRecord* state = LastAt(own.state.View(), clock); state && state->conditions & ConditionsKept) shown = ConditionsShown(own.state.View(), shown, clock);
             for (const StatusShown& status : shown)
-                AddToLens(status.placed, clock - status.start, status.until - status.start, 1, seed ^ static_cast<std::uint32_t>(status.start * 100) * 40503u, picture, mayLoad, &carrier);
+                AddToLens(status.placed, clock - status.start, status.until - status.start, 1, seed ^ static_cast<std::uint32_t>(status.start * 100) * 40503u, picture, mayLoad, out, &carrier);
+            return darkness;
         }
 
         // The flash as a portal puts the player out (TgEmitter_CameraEffect_Teleport).
-        void PlacePortalFlash(const Snapshot& s, int slot, std::uint32_t seed, FightPicture& picture, bool mayLoad) {
+        void PlacePortalFlash(const Snapshot& s, int slot, std::uint32_t seed, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
             constexpr std::uint8_t OutOfPortal = 9;
             constexpr float PlayedOutWithin = 1;
             static const Effects::Placed flash{Effects::Intern("FX_Generic_Combat.Particles.FX_Gen_Cbt_Teleported_A_CAM"), 1};
             const auto clock = static_cast<float>(picture.clock);
             for (const FlashRecord& event : Window(s.streams->Flash().View(), clock - PlayedOutWithin, clock)) {
                 if (event.player != slot || static_cast<EventCode>(event.code) != EventCode::SpecialEffect || event.slot != OutOfPortal) continue;
-                AddToLens(flash, clock - event.at, UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(event.at * 100) * 40503u, picture, mayLoad);
+                AddToLens(flash, clock - event.at, UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(event.at * 100) * 40503u, picture, mayLoad, out);
             }
         }
 
-        void PlaceHitMarks(const Snapshot& s, int slot, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
+        void PlaceHitMarks(const Snapshot& s, int slot, const std::map<int, FightPose::Track>& tracks, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
             constexpr float DegreesToRadians = 0.017453292f;
             constexpr float HitDistance = 500, HitLookBack = 10, HitLifeSpan = 10, PeakHalfLife = 1.5f, SumHalfLife = 0.6f, DecayStep = 0.07f, SumShare = 0.4f, PerPoint = 0.00125f, Unfelt = 0.15f;
             constexpr float CritSumShare = 0.2f, CritAt = 1000;
@@ -421,30 +413,41 @@ namespace MatchLedger::Ui::Detail {
                 const auto loaded = Effects::Read(placed.system);
                 const float age = clock - side.hitAt;
                 if (loaded.system && Effects::Over(*loaded.system, age, HitLifeSpan)) continue;
-                const std::size_t before = picture.effects.size();
-                AddEffects(std::span(&placed, 1), {at, forward, up}, age, HitLifeSpan, 1, side.seed, Effects::Relation::Owner, picture.effects);
-                for (auto added = picture.effects.begin() + static_cast<std::ptrdiff_t>(before); added != picture.effects.end(); ++added)
+                const std::size_t before = out.size();
+                AddEffects(std::span(&placed, 1), {at, forward, up}, age, HitLifeSpan, 1, side.seed, Effects::Relation::Owner, out);
+                for (auto added = out.begin() + static_cast<std::ptrdiff_t>(before); added != out.end(); ++added)
                     added->foreground = true;
             }
         }
     } // namespace
 
-    void PlaceScreenEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad) {
+    void DarkenEffects(const FightView::Camera& camera, std::vector<Effects::Placement>& effects) {
+        const Position eye = FightView::EyeOf(camera);
+        for (Effects::Placement& each : effects) {
+            if (each.foreground || each.onHands) continue;
+            const Position at = each.flight ? ShotFlight::StateAt(*each.flight, each.flightFrom + each.age).at : Position{each.at.x, each.at.y, each.at.z};
+            const auto distance = static_cast<float>(std::hypot(at.x - eye.x, at.y - eye.y, at.z - eye.z));
+            each.fade *= std::exp(-camera.darkness.density * (std::max)(distance - camera.darkness.from, 0.0f));
+        }
+    }
+
+    FightView::Darkness PlaceScreenEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
+        FightView::Darkness darkness;
         const int slot = s.streams ? SlotOfPlayer(s, player.id) : -1;
         const auto track = tracks.find(player.id);
-        if (slot < 0 || track == tracks.end()) return;
+        if (slot < 0 || track == tracks.end()) return darkness;
         const PlayerStreams& own = s.streams->Of(slot);
         const auto healing = HealingOf(s, slot);
         const auto seed = static_cast<std::uint32_t>(player.id) * 2654435761u;
         if (picture.lensShown) {
             Carrier carrier{&track->second, static_cast<float>(picture.clock)};
-            PlaceStatuses(s, player, own, seed, picture, mayLoad, carrier);
-            PlaceHealing(healing, seed, picture, mayLoad);
-            PlacePortalFlash(s, slot, seed, picture, mayLoad);
-            if (picture.camera.darkness.density > 0) DarkenEffects(picture.camera, picture.effects);
+            darkness = PlaceStatuses(s, player, own, seed, picture, mayLoad, carrier, out);
+            PlaceHealing(healing, seed, picture, mayLoad, out);
+            PlacePortalFlash(s, slot, seed, picture, mayLoad, out);
         }
-        PlaceLowHealth(own.vitals.View(), healing, picture, mayLoad);
-        PlaceHitMarks(s, slot, tracks, picture, mayLoad);
+        PlaceLowHealth(own.vitals.View(), healing, picture, mayLoad, out);
+        PlaceHitMarks(s, slot, tracks, picture, mayLoad, out);
+        return darkness;
     }
 
     std::optional<int> HitSideOf(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int slot, const CombatRecord& record) {

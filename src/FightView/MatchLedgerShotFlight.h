@@ -189,7 +189,10 @@ namespace MatchLedger::ShotFlight {
         // nodes first. The visitor lowers `nearest` as it finds hits.
         template<typename Visit>
         void Walk(const float (&origin)[3], const float (&direction)[3], const float (&reach)[3], const float& nearest, Visit&& visit) const;
+        std::optional<Hit> FindTrace(const Position& from, const Position& to, Stops what) const;
+        std::optional<Hit> FindSweep(const Position& from, const Position& to, const std::array<double, 3>& halfSizes) const;
 
+        std::uint64_t id_; // No other map's, by which answers are kept.
         std::vector<Node> nodes_;
         std::vector<Triangle> triangles_;
     };

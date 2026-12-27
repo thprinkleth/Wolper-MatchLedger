@@ -68,34 +68,47 @@ namespace MatchLedger::Effects::Detail {
     inline Vec3 VectorAt(const Curve& curve, float time, Vec3 otherwise, const Numbers& numbers = Middle) {
         if (!curve.Present()) return otherwise;
         float out[3]{};
-        curve.At(time, numbers, out);
+        if (curve.Constant())
+            std::copy(curve.values.begin(), curve.values.end(), out);
+        else
+            curve.At(time, numbers, out);
         return curve.width == 3 ? Vec3{out[0], out[1], out[2]} : Vec3{out[0], out[0], out[0]};
     }
 
     inline float FloatAt(const Curve& curve, float time, float otherwise, const Numbers& numbers = Middle) {
         if (!curve.Present()) return otherwise;
+        if (curve.Constant()) return curve.values.front();
         float out[3]{};
         curve.At(time, numbers, out);
         return out[0];
     }
 
-    // As the engine's rotation matrix turns a vector (FRotationMatrix): roll about x, then pitch, which lifts x toward
+    // Turns vectors as the engine's rotation matrix does (FRotationMatrix): roll about x, then pitch, which lifts x toward
     // z, then yaw. Turns of roll, pitch and yaw in x, y and z.
-    inline Vec3 Turn(Vec3 v, Vec3 turns) {
-        const float rx = turns.x * Tau;
-        const float ry = turns.y * Tau;
-        const float rz = turns.z * Tau;
-        const float cr = std::cos(rx);
-        const float sr = std::sin(rx);
-        const float cp = std::cos(ry);
-        const float sp = std::sin(ry);
-        const float cy = std::cos(rz);
-        const float sy = std::sin(rz);
-        const Vec3 x{cp * cy, cp * sy, sp};
-        const Vec3 y{sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp};
-        const Vec3 z{-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp};
-        return x * v.x + y * v.y + z * v.z;
-    }
+    class Turn {
+    public:
+        explicit Turn(Vec3 turns) {
+            const float rx = turns.x * Tau;
+            const float ry = turns.y * Tau;
+            const float rz = turns.z * Tau;
+            const float cr = std::cos(rx);
+            const float sr = std::sin(rx);
+            const float cp = std::cos(ry);
+            const float sp = std::sin(ry);
+            const float cy = std::cos(rz);
+            const float sy = std::sin(rz);
+            x_ = {cp * cy, cp * sy, sp};
+            y_ = {sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp};
+            z_ = {-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp};
+        }
+
+        Vec3 operator()(Vec3 v) const {
+            return x_ * v.x + y_ * v.y + z_ * v.z;
+        }
+
+    private:
+        Vec3 x_, y_, z_;
+    };
 
     struct Files {
         std::string package; // The system's own.

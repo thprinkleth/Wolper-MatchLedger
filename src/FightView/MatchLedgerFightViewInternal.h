@@ -349,6 +349,7 @@ namespace MatchLedger::FightView::Detail {
     public:
         Frame Draw(const std::string& map, double clock, const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, ImVec2 size, ImU32 background, const Hands* hands, std::span<const Sight> sights, std::span<const PointLight> lights,
                    std::span<const PointState> points, std::span<const MoverState> movers);
+        void DrawMapAhead(const std::string& map, double clock, const Camera& camera, ImU32 background, std::span<const PointState> points, std::span<const MoverState> movers);
         void KeepReady(Readied wanted);
         void UploadAhead(std::span<const std::shared_ptr<const ChampionModel::Body>> bodies);
         bool CanBeSeen(int player) const;
@@ -428,6 +429,7 @@ namespace MatchLedger::FightView::Detail {
             ChampionModel::Pose mountPose;
             // The rider's palette, then the mount's.
             std::vector<ChampionModel::JointRows> palette;
+            bool stale = false; // The palette is still another pose's.
             std::size_t riderEntries = 0;
             std::array<float, 3> seat{};
             std::uint32_t firstRow = 0;
@@ -505,7 +507,20 @@ namespace MatchLedger::FightView::Detail {
         ID3D11ShaderResourceView* FinishedView() const;
         bool SetModelsApart(int width, int height);
         bool Desaturate(float amount, int width, int height);
-        void DrawLook(const Camera& camera, std::span<const Effects::Placement> effects, float aspect, int width, int height);
+        // What the solid map of a picture goes by, besides the states of its points and movers at that clock.
+        struct SolidMap {
+            MapLookGpu::View view;
+            double clock = 0;
+            int viewersTeam = 0;
+            ImU32 background = 0;
+            bool operator==(const SolidMap&) const = default;
+        };
+
+        void Clear(ImU32 background);
+        [[nodiscard]] MapLookGpu::Targets LookTargets() const;
+        void DrawSolidMap(const SolidMap& solid, std::span<const PointState> points, std::span<const MoverState> movers);
+        // The decals on it, its fog and what of it is see-through.
+        void DrawLookOver(const MapLookGpu::View& view, const EyeFrame& eye, float aspect);
         void UploadModels(std::span<const Actor> actors, const Hands* hands);
         bool UploadBody(const std::shared_ptr<const ChampionModel::Body>& mesh, std::chrono::steady_clock::time_point started);
         void AdoptMadeBody(GpuBody& gpu);
@@ -515,9 +530,11 @@ namespace MatchLedger::FightView::Detail {
         bool EnsureDynamicBuffer(ComPtr<ID3D11Buffer>& buffer, UINT& capacity, UINT bytes, UINT bindFlags);
         bool WriteActorVertices();
         bool EnsureRowsBuffer(ComPtr<ID3D11Buffer>& buffer, ComPtr<ID3D11ShaderResourceView>& view, UINT& capacity, std::uint32_t rows);
-        bool WritePalettes(std::uint32_t rows);
-        bool PoseActors(std::span<const Actor> actors, std::uint32_t& rows);
-        void PrepareModels(std::span<const Actor> actors);
+        bool WritePalettes();
+        // Which model each actor draws and where. The palettes that changed are left to PoseActor, which any thread may call.
+        void PlaceActors(std::span<const Actor> actors);
+        static void PoseActor(PosedActor& posed);
+        void UploadActors(std::span<const Actor> actors);
         void BindModel(const GpuBody& gpu, ID3D11Buffer* instances);
         void DrawCapsules();
         void DrawRings();
@@ -581,7 +598,7 @@ namespace MatchLedger::FightView::Detail {
         void DrawShadowTiles(std::span<const Actor> actors);
         void DrawShadows();
         void DrawDarkness(const Darkness& darkness);
-        void PrepareActors(std::span<const Actor> actors);
+        void PrepareActors(std::span<const Actor> actors, Crew::Job& posing);
         void DrawActors(std::span<const Actor> actors, std::span<const PointLight> lights);
         void AskSights(std::span<const Sight> sights);
         ComPtr<ID3D11Query> TakeSightQuery();
@@ -602,8 +619,11 @@ namespace MatchLedger::FightView::Detail {
         EffectsGpu::Targets EffectsTargets(int width, int height) const;
         // Before the depth is cleared, for the effects over the view that read it.
         void KeepSceneDepth(std::span<const Effects::Placement> effects, int width, int height);
-        // Starts working out what the picture's effects show, for DrawEffects once the job is finished. The effects must stay until then.
-        [[nodiscard]] Crew::Job SimulateEffects(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, bool drawsHands);
+        // Starts laying the decals and posing the actors placed, which the job does first, and working out what the picture's
+        // effects show, for DrawEffects once it is finished. The effects must stay until then.
+        [[nodiscard]] Crew::Job PoseAndSimulate(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, bool drawsHands);
+        // The light an effect's lit materials take. Any thread.
+        std::array<float, 3> AmbientAt(const Effects::Vec3& at) const;
         void DrawEffects(const EyeFrame& scene, int width, int height, EffectPass pass);
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
@@ -652,18 +672,21 @@ namespace MatchLedger::FightView::Detail {
         UINT propCapacity_ = 0;
         std::unique_ptr<EffectsGpu::Renderer> effects_;
         Decals::Layer decals_;
-        // What an effect of this picture shows: a stretch of the frame of the hand that worked it out, none when out of view.
+        std::span<const Decals::Mark> decalMarks_; // Of the picture being drawn.
+        // What an effect of this picture shows: batches in the share of the hand that worked it out, none when out of view.
         struct SimulatedEffect {
             const Effects::Placement* placement = nullptr;
             std::shared_ptr<const Effects::System> system;
             EffectPass pass = EffectPass::World;
-            Effects::Frame* frame = nullptr;
-            Effects::Frame::Extent begin, end;
+            const EffectsGpu::Share* share = nullptr;
+            std::uint32_t firstBatch = 0, endBatch = 0;
         };
 
         std::vector<SimulatedEffect> simulated_;
-        std::array<Effects::Frame, Crew::MostHands> handFrames_;
-        Effects::Frame effectFrame_;
+        std::vector<std::uint32_t> simulationOrder_;
+        Effects::KeptParticles keptParticles_;
+        std::array<EffectsGpu::Share, Crew::MostHands> effectShares_;
+        std::vector<EffectsGpu::BatchAt> effectBatches_; // Of the pass being drawn.
         std::vector<std::shared_ptr<const Effects::System>> effectSystems_;
         std::vector<Effects::Placement> lastEffects_;
         // How many effects had no system yet at the last redraw.
@@ -774,6 +797,7 @@ namespace MatchLedger::FightView::Detail {
         std::vector<MapLookGpu::CaptureState> captureStates_;
         std::vector<MoverState> lastMovers_;
         std::vector<MapLookGpu::MoverState> moverStates_;
+        std::optional<SolidMap> solidAhead_; // In the targets already (DrawMapAhead).
         D3D11_VIEWPORT viewport_{};
         ComPtr<ID3D11BlendState> blend_;
         // Everything draws its light into multisampled_ as the game does before its last pass, linear light through linearTarget_
@@ -820,6 +844,8 @@ namespace MatchLedger::FightView::Detail {
         std::vector<ChampionModel::JointRows> handPalette_;
         std::map<const ChampionModel::Body*, GpuBody> bodies_;
         std::vector<PosedActor> posed_;
+        bool palettesChanged_ = false;  // Since they were last written.
+        std::uint32_t paletteRows_ = 0; // Of all of them.
         std::vector<ModelInstance> modelInstances_, weaponInstances_;
         Camera lastCamera_;
         bool outlines_ = true;   // Camera::outlines of the picture being drawn.

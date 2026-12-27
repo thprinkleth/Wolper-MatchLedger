@@ -124,6 +124,7 @@ namespace MatchLedger::Ui::Detail {
     }
 
     float Outlines::ShareOf(Outlined kind, int id, bool shows, float fadeSeconds) {
+        std::scoped_lock lock(mutex_);
         const auto [entry, first] = fades_.outlines.try_emplace({kind, id});
         BarFades::OutlineFade& fade = entry->second;
         fade.picture = fades_.picture;

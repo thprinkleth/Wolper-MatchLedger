@@ -2517,6 +2517,48 @@ namespace MatchLedger::Ui::Detail {
         return player.team == (std::max)(viewersTeam, 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
     }
 
+    namespace {
+        const ObjectiveRecord* PointsAt(const Snapshot& s, float clock) {
+            const auto* objective = HasObjective(s) ? LastAt(s.streams->Objective().View(), clock) : nullptr;
+            return objective && objective->attackers == Playback::NoTeam ? objective : nullptr;
+        }
+
+        // As FightView::PointState has it.
+        int PointStatus(const CapturePointRecord& point, int viewersTeam) {
+            const bool held = point.status == Playback::PointActive && (point.controlling == 1 || point.controlling == 2);
+            return !held ? 0 : point.controlling == (std::max)(viewersTeam, 0) ? 1 : 2;
+        }
+    } // namespace
+
+    void TakeMapState(const Snapshot& s, FightPicture& picture, int viewersTeam, bool mayLoad) {
+        if (!s.streams) return;
+        const auto clock = static_cast<float>(picture.clock);
+        // Each point's state for the meshes on it the game recolours (TgChaosCapturePoint.Tick).
+        if (const auto* objective = PointsAt(s, clock)) {
+            if (mayLoad) ObjectiveMap::Request(s.map);
+            const auto map = ObjectiveMap::Get(s.map);
+            const std::size_t recorded = (std::min)(static_cast<std::size_t>(objective->pointCount), std::size(objective->points));
+            // Points are matched by their place in each list, which only a single point makes certain.
+            for (std::size_t index = 0; map && index < recorded && recorded == map->points.size(); ++index) {
+                const CapturePointRecord& point = objective->points[index];
+                const auto& at = map->points[index].at;
+                const int status = PointStatus(point, viewersTeam);
+                picture.points.push_back({{at[0], at[1], at[2]}, status, status > 0 ? (std::max)(Playback::CaptureShareOf(*objective, point.controlling), 0.0f) : 0.0f});
+            }
+        }
+
+        // The gates, doors and targets the map's script has moved or hidden by now.
+        if (mayLoad) MapScript::Request(s.map);
+        if (const auto script = MapScript::Get(s.map); script && !script->Empty()) {
+            static std::vector<MapScript::Pose> poses;
+            MapScript::PosesAt(*script, ScriptPlayed(s, script), clock, poses);
+            for (const MapScript::Pose& pose : poses) {
+                const MapScript::Actor& actor = script->actors[static_cast<std::size_t>(pose.actor)];
+                picture.movers.push_back({actor.level, actor.exportIndex, pose.hidden, pose.moved});
+            }
+        }
+    }
+
     void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<FightView::Actor>& posed, std::vector<ChampionAssets::Look>& notLoaded) {
         // A frame comes every half second, so frames further apart than this aren't one stretch of a moving deployable.
         constexpr float LongestStep = 0.75f, EndsBeforeFrame = 0.25f, BubbleRadius = 95, BubbleOverHead = 1.3f;
@@ -3587,41 +3629,26 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        // Each point's state for the meshes on it the game recolours (TgChaosCapturePoint.Tick): the team holding an active
-        // point, from the viewer's side as relationOf takes it, and that team's share of the capture. An active point also
-        // wears the game's ring effect (ATgObjective::TickSpecial), from when that began: neutral while nobody holds it,
-        // defend while the viewer's side does and attack while the other side does. One about to open wears a warning.
-        if (const auto* objective = HasObjective(s) ? LastAt(s.streams->Objective().View(), clock) : nullptr; objective && objective->attackers == Playback::NoTeam) {
-            if (mayLoad) ObjectiveMap::Request(s.map);
-            const auto map = ObjectiveMap::Get(s.map);
-            const std::size_t recorded = (std::min)(static_cast<std::size_t>(objective->pointCount), std::size(objective->points));
-            const int ownTeam = viewersTeam >= 0 ? viewersTeam : 0;
-            const auto statusOf = [ownTeam](const CapturePointRecord& point) {
-                const bool held = point.status == Playback::PointActive && (point.controlling == 1 || point.controlling == 2);
-                return !held ? 0 : point.controlling == ownTeam ? 1 : 2;
-            };
-
+        // An active point wears the game's ring effect (ATgObjective::TickSpecial), from when that began: neutral while nobody
+        // holds it, defend while the viewer's side does and attack while the other side does. One about to open wears a warning.
+        if (const auto* objective = PointsAt(s, clock)) {
             static const std::array<Effects::Placed, 4> Rings = {{
                 {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Neutral_Active_A"), 1},
                 {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Defend_Active_A"), 1},
                 {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Attack_Active_A"), 1},
                 {Effects::Intern("FX_NPC_CapturePoint.Particles.FX_Warning_Active_A"), 1},
             }};
-            const auto ringOf = [&statusOf](const CapturePointRecord& point) -> const Effects::Placed* {
+            const auto ringOf = [viewersTeam](const CapturePointRecord& point) -> const Effects::Placed* {
                 if (point.status == Playback::PointUnlocking) return &Rings[3];
-                return point.status == Playback::PointActive ? &Rings[static_cast<std::size_t>(statusOf(point))] : nullptr;
+                return point.status == Playback::PointActive ? &Rings[static_cast<std::size_t>(PointStatus(point, viewersTeam))] : nullptr;
             };
 
             const auto records = s.streams->Objective().View();
-            // Points are matched by their place in each list, which only a single point makes certain.
-            for (std::size_t index = 0; map && index < recorded && recorded == map->points.size(); ++index) {
+            for (std::size_t index = 0; index < picture.points.size(); ++index) {
                 const CapturePointRecord& point = objective->points[index];
-                const auto& at = map->points[index].at;
-                const int status = statusOf(point);
-                const bool held = status > 0;
-                picture.points.push_back({{at[0], at[1], at[2]}, status, held ? (std::max)(Playback::CaptureShareOf(*objective, point.controlling), 0.0f) : 0.0f});
+                const auto& [at, status, share] = picture.points[index];
                 constexpr float MarkOverPoint = 100; // TgChaosCapturePoint.m_vIndicatorOffset.
-                if (picture.watching && point.status != 0) picture.objectiveMarks.push_back({{at[0], at[1], at[2] + MarkOverPoint}, status});
+                if (picture.watching && point.status != 0) picture.objectiveMarks.push_back({{at.x, at.y, at.z + MarkOverPoint}, status});
                 const Effects::Placed* ring = ringOf(point);
                 if (!ring) continue;
                 float since = objective->at;
@@ -3629,18 +3656,7 @@ namespace MatchLedger::Ui::Detail {
                     since = (record - 1)->at;
                 if (mayLoad) Effects::Request(std::span(ring, 1));
                 // At the point itself, which stands about 150 units over its floor: the systems' own offsets bring them down to it.
-                AddEffects(std::span(ring, 1), {{at[0], at[1], at[2]}}, clock - since, UntilItGoes, 1, static_cast<std::uint32_t>(index) * 2654435761u, held ? relationOf(point.controlling, NoStreamPlayer) : Effects::Relation::Friendly, picture.effects);
-            }
-        }
-
-        // The gates, doors and targets the map's script has moved or hidden by now.
-        if (mayLoad) MapScript::Request(s.map);
-        if (const auto script = MapScript::Get(s.map); script && !script->Empty()) {
-            static std::vector<MapScript::Pose> poses;
-            MapScript::PosesAt(*script, ScriptPlayed(s, script), clock, poses);
-            for (const MapScript::Pose& pose : poses) {
-                const MapScript::Actor& actor = script->actors[static_cast<std::size_t>(pose.actor)];
-                picture.movers.push_back({actor.level, actor.exportIndex, pose.hidden, pose.moved});
+                AddEffects(std::span(ring, 1), {EffectVector(at)}, clock - since, UntilItGoes, 1, static_cast<std::uint32_t>(index) * 2654435761u, status > 0 ? relationOf(point.controlling, NoStreamPlayer) : Effects::Relation::Friendly, picture.effects);
             }
         }
 

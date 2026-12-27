@@ -69,7 +69,6 @@ namespace MatchLedger::Ui::Detail {
     };
 
     struct FightWalker {
-        std::vector<Position> trail;
         Position at;
         float yaw = 0, pitch = 0;
         // Their point, or the one after it, may be of a pawn they possess (FightPose::MayBePossessed).
@@ -698,7 +697,8 @@ namespace MatchLedger::Ui::Detail {
     };
     std::optional<RecordedView> RecordedViewAt(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock);
     std::optional<FightView::Camera> OwnEyesCamera(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const Player& player, double clock);
-    FightPicture TakePicture(const Snapshot& s, const Fight& fight, BarFades& fades, const FightView::Camera& camera, double clock, int watching, bool mayLoad, int sideOf = 0, float handsLowered = 0);
+    // One that is drawn next has its map drawn while the crew does the rest (FightView::DrawMapAhead).
+    FightPicture TakePicture(const Snapshot& s, const Fight& fight, BarFades& fades, const FightView::Camera& camera, double clock, int watching, bool mayLoad, int sideOf = 0, float handsLowered = 0, bool drawnNext = false);
     void TakeFightPicture(const Snapshot& s, const Fight& fight);
     ScopeView ScopeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
     int ClipAt(const Snapshot& s, const Player& player, double clock);
@@ -849,6 +849,8 @@ namespace MatchLedger::Ui::Detail {
     // run out (UTgSpecialFx::Activate).
     void PlaceStatus(const ChampionAssets::StatusLook::System& shown, StatusSpan span, std::span<const float> changes, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, float clock, bool mayLoad, Carrier& carrier, std::vector<Effects::Placement>& out);
     class Outlines;
+    // Its points and movers, which TakePieces goes by.
+    void TakeMapState(const Snapshot& s, FightPicture& picture, int viewersTeam, bool mayLoad);
     // Bodies are everyone drawn as one, and what is posed besides them goes to `posed`.
     void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<FightView::Actor>& posed, std::vector<ChampionAssets::Look>& notLoaded);
     // What shows on one body, which may be one of the dead (DeadBodies): what their abilities, statuses and clips put there.

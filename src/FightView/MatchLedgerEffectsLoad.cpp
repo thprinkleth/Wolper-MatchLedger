@@ -649,10 +649,10 @@ namespace MatchLedger::Effects::Detail {
                     try {
                         Mesh mesh = BakeMesh(bytes->second, system.images);
                         if (degrees != Vec3{}) {
-                            const Vec3 turns{degrees.z / 360, degrees.x / 360, degrees.y / 360};
+                            const Turn turn({degrees.z / 360, degrees.x / 360, degrees.y / 360});
                             for (auto& vertex : mesh.vertices) {
-                                const Vec3 at = Turn({vertex.position[0], vertex.position[1], vertex.position[2]}, turns);
-                                const Vec3 normal = Turn({static_cast<float>(vertex.normal[0]), static_cast<float>(vertex.normal[1]), static_cast<float>(vertex.normal[2])}, turns);
+                                const Vec3 at = turn({vertex.position[0], vertex.position[1], vertex.position[2]});
+                                const Vec3 normal = turn({static_cast<float>(vertex.normal[0]), static_cast<float>(vertex.normal[1]), static_cast<float>(vertex.normal[2])});
                                 const float places[3] = {at.x, at.y, at.z}, normals[3] = {normal.x, normal.y, normal.z};
                                 for (int axis = 0; axis < 3; ++axis) {
                                     vertex.position[axis] = places[axis];

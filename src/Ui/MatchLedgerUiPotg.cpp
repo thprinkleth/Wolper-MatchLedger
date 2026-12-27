@@ -1938,7 +1938,7 @@ namespace MatchLedger::Ui::Detail {
             return true;
         }
 
-        fightPicture = TakePicture(s, fight, fightBarFades, fightCamera, fightClock, fightWatching, fightPictureShows, 0, HandsLoweredAt(shot->hud));
+        fightPicture = TakePicture(s, fight, fightBarFades, fightCamera, fightClock, fightWatching, fightPictureShows, 0, HandsLoweredAt(shot->hud), true);
         fightPicture.hudShown = shot->hud;
         return true;
     }
@@ -2096,7 +2096,7 @@ namespace MatchLedger::Ui::Detail {
                 potg.picture = DirectedPicture(s, fight, potg.barFades, *shot, clock, play.player, tracks, potg.pictureShows);
             } else {
                 const float hud = shot ? shot->hud : 1;
-                potg.picture = TakePicture(s, fight, potg.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud));
+                potg.picture = TakePicture(s, fight, potg.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud), true);
                 potg.picture.hudShown = hud;
             }
         }

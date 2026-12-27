@@ -70,9 +70,10 @@ Before writing any helper in an anonymous namespace, check the shared utilities 
 - Win32 RAII file handle, `ReadWholeFile`, atomic temp-file replace -> `Support/MatchLedgerFileUtil.h`
 - DLL-pinned background worker thread -> `Support/MatchLedgerWorker.h`
 - Work of one picture shared out over several threads -> `Support/MatchLedgerCrew.h`
+- Lock over what those threads read all the time and seldom write -> `Support/MatchLedgerReadersMutex.h`
 - UpkTool/MCTS JSON queries (`Ask`, `IntOf`, `FloatOf`, `TextOf`, `RowOf`, `RowsOf`, `OpenTables`, `FindObject`, `ExtractExport`, JSON property helpers) -> `Support/MatchLedgerUpkQuery.h`
 - Shared material/shader binding and blend helpers -> `Assets/MatchLedgerMaterialUtil.h`
-- Shared D3D11 sampler sets, immutable/dynamic buffers, `StoredImage` SRV upload, blend states, global constants -> `FightView/MatchLedgerD3D11Util.h`
+- Shared D3D11 sampler sets, immutable/dynamic buffers, `StoredImage` SRV upload, blend states, global constants, `DrawBinder` (skips binds already made) -> `FightView/MatchLedgerD3D11Util.h`
 - Shared SWF bit/tag reading -> `Hud/MatchLedgerSwfBits.h`
 
 ## Kept loads

@@ -34,10 +34,6 @@ namespace MatchLedger::Ui::Detail {
                 const auto* bar = BarOfPlayer(bars, id);
                 // In 3D an opponent's icon follows their bar, so it shows only where their model could be seen.
                 if (headHeight > 0 && bar && !bar->throughWalls && bar->shown <= 0.5f) continue;
-                std::vector<ImVec2> trail;
-                for (const auto& point : walker.trail)
-                    if (const auto spot = screen(point)) trail.push_back(*spot);
-                if (trail.size() >= 2) draw->AddPolyline(trail.data(), static_cast<int>(trail.size()), UiColor::ScaleAlpha(teamColor(KnownPlayer(s, id)), alpha * 0.6f), ImDrawFlags_None, 2);
                 const float raise = headHeight > 0 ? std::round(font * 1.25f) * 0.5f + 2 : 0;
                 if (const auto spot = screen({walker.at.x, walker.at.y, walker.at.z + headHeight})) standing[id] = {spot->x, spot->y - raise};
                 if (const auto anchor = bar && bar->shown > 0.5f && !throughEyes ? screen(bar->anchor) : std::nullopt) {

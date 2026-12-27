@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <vector>
 #include "Support/MatchLedgerImage.h"
 #include "ext/imgui/imgui.h"
@@ -27,6 +29,125 @@ namespace MatchLedger::D3D11Util {
         return reinterpret_cast<ImTextureID>(view);
 #endif
     }
+
+    // Binds what a pass's draws need and skips what is bound already, as most of the calls would be. A new one knows of
+    // nothing bound, so a pass starts over with one after anything else has used the context.
+    class DrawBinder {
+    public:
+        static constexpr std::size_t ViewSlots = 32, SamplerSlots = 16;
+
+        explicit DrawBinder(ID3D11DeviceContext* context = nullptr) : context_(context) {}
+
+        void Shaders(ID3D11VertexShader* vertex, ID3D11InputLayout* layout, ID3D11PixelShader* pixel) {
+            if (Changes(vertex_, vertex)) context_->VSSetShader(vertex, nullptr, 0);
+            if (Changes(layout_, layout)) context_->IASetInputLayout(layout);
+            if (Changes(pixel_, pixel)) context_->PSSetShader(pixel, nullptr, 0);
+        }
+
+        void VertexConstants(UINT slot, ID3D11Buffer* buffer) {
+            if (Changes(vertexConstants_[slot], buffer)) context_->VSSetConstantBuffers(slot, 1, &buffer);
+        }
+
+        void PixelConstants(UINT slot, ID3D11Buffer* buffer) {
+            if (Changes(pixelConstants_[slot], buffer)) context_->PSSetConstantBuffers(slot, 1, &buffer);
+        }
+
+#ifdef _WIN32
+        // A part of a buffer, in registers.
+        void PixelConstants(UINT slot, ID3D11DeviceContext1* context, ID3D11Buffer* buffer, UINT first, UINT count) {
+            pixelConstants_[slot].reset();
+            context->PSSetConstantBuffers1(slot, 1, &buffer, &first, &count);
+        }
+#endif
+
+        // A second buffer holds the instances.
+        void Vertices(ID3D11Buffer* vertices, UINT stride, ID3D11Buffer* instances = nullptr, UINT instanceStride = 0) {
+            const bool changed = Changes(vertices_, vertices), instancesChanged = instances && Changes(instances_, instances);
+            if (!changed && !instancesChanged) return;
+            ID3D11Buffer* const buffers[2] = {vertices, instances};
+            const UINT strides[2] = {stride, instanceStride}, offsets[2] = {0, 0};
+            context_->IASetVertexBuffers(0, instances ? 2 : 1, buffers, strides, offsets);
+        }
+
+        void Indices(ID3D11Buffer* indices) {
+            if (Changes(indices_, indices)) context_->IASetIndexBuffer(indices, DXGI_FORMAT_R32_UINT, 0);
+        }
+
+        void Rasterizer(ID3D11RasterizerState* state) {
+            if (Changes(rasterizer_, state)) context_->RSSetState(state);
+        }
+
+        void Depth(ID3D11DepthStencilState* state) {
+            if (Changes(depth_, state)) context_->OMSetDepthStencilState(state, 0);
+        }
+
+        void Blend(ID3D11BlendState* state) {
+            if (Changes(blend_, state)) context_->OMSetBlendState(state, nullptr, 0xffffffff);
+        }
+
+        // Pixel shader views and samplers, bound together by Textures.
+        void View(std::size_t slot, ID3D11ShaderResourceView* view) {
+            views_.Want(slot, view);
+        }
+
+        void Sampler(std::size_t slot, ID3D11SamplerState* sampler) {
+            samplers_.Want(slot, sampler);
+        }
+
+        void Textures() {
+            views_.Bind([this](UINT first, UINT count, ID3D11ShaderResourceView* const* views) { context_->PSSetShaderResources(first, count, views); });
+            samplers_.Bind([this](UINT first, UINT count, ID3D11SamplerState* const* samplers) { context_->PSSetSamplers(first, count, samplers); });
+        }
+
+    private:
+        // Empty until something is bound through this.
+        template<class Object>
+        using Known = std::optional<Object*>;
+
+        template<class Object>
+        static bool Changes(Known<Object>& known, Object* wanted) {
+            if (known == wanted) return false;
+            known = wanted;
+            return true;
+        }
+
+        template<class Object, std::size_t Count>
+        class Slots {
+        public:
+            void Want(std::size_t slot, Object* object) {
+                if (objects_[slot] == object) return;
+                objects_[slot] = object;
+                changed_ |= 1u << slot;
+            }
+
+            // Neighbours in one call.
+            template<class Set>
+            void Bind(Set&& set) {
+                while (changed_) {
+                    const auto first = static_cast<UINT>(std::countr_zero(changed_));
+                    set(first, static_cast<UINT>(std::countr_one(changed_ >> first)), objects_.data() + first);
+                    changed_ &= changed_ + (1u << first);
+                }
+            }
+
+        private:
+            static_assert(Count <= 32);
+            std::array<Object*, Count> objects_{};
+            std::uint32_t changed_ = 0;
+        };
+
+        ID3D11DeviceContext* context_;
+        Known<ID3D11VertexShader> vertex_;
+        Known<ID3D11InputLayout> layout_;
+        Known<ID3D11PixelShader> pixel_;
+        std::array<Known<ID3D11Buffer>, 3> vertexConstants_, pixelConstants_;
+        Known<ID3D11Buffer> vertices_, instances_, indices_;
+        Known<ID3D11RasterizerState> rasterizer_;
+        Known<ID3D11DepthStencilState> depth_;
+        Known<ID3D11BlendState> blend_;
+        Slots<ID3D11ShaderResourceView, ViewSlots> views_;
+        Slots<ID3D11SamplerState, SamplerSlots> samplers_;
+    };
 
     // For a target about to be drawn over whole, whose old contents the GPU would otherwise load first.
     inline void Discard(ID3D11DeviceContext* context, ID3D11View* view) {

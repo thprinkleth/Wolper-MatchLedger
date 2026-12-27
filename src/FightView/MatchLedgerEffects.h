@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -141,6 +142,11 @@ namespace MatchLedger::Effects {
         std::uint8_t lock = 0; // Which axes of a random one go together, as the engine writes it (FRawDistribution::Type).
         bool Present() const {
             return !values.empty();
+        }
+
+        // The same at any time and for any numbers.
+        bool Constant() const {
+            return op == 1 && values.size() == width;
         }
 
         // Values to an entry.
@@ -758,6 +764,13 @@ namespace MatchLedger::Effects {
         Vec3 velocity;
     };
 
+    // How a particle sets off: where its emitter's modules put it, what pulls it, and its random numbers from there on.
+    struct Start {
+        Motion motion;
+        Vec3 pull;
+        std::uint32_t random = 0;
+    };
+
     // A particle an emitter has made.
     struct Birth {
         std::uint32_t index = 0; // Tells it from the emitter's others, the same at every moment.
@@ -770,6 +783,7 @@ namespace MatchLedger::Effects {
         // Its meetings with the map, in Frame::Made::meetings, and the seconds into its life at which one of them ends it.
         std::uint32_t firstMeeting = 0, meetings = 0;
         std::optional<float> ends;
+        std::optional<Start> start; // Of one that KeptParticles holds.
 
         float DiesAt() const {
             return born + ends.value_or(life);
@@ -806,6 +820,7 @@ namespace MatchLedger::Effects {
         // The particles of each emitter of the effect being worked out, for those that have been asked for.
         struct Made {
             bool known = false;
+            bool full = false; // There may have been more of them, of which the newest are here.
             std::vector<Birth> births;
             std::vector<Meeting> meetings;
         };
@@ -827,17 +842,6 @@ namespace MatchLedger::Effects {
             points.clear();
             meshes.clear();
         }
-
-        struct Extent {
-            std::size_t batches = 0, sprites = 0, points = 0, meshes = 0;
-        };
-
-        [[nodiscard]] Extent End() const {
-            return {batches.size(), sprites.size(), points.size(), meshes.size()};
-        }
-
-        // Adds what another frame holds from one end of it to a later one.
-        void Append(const Frame& from, const Extent& begin, const Extent& end);
     };
 
     struct Eye {
@@ -845,9 +849,38 @@ namespace MatchLedger::Effects {
         Vec3 ahead{1, 0, 0};
     };
 
+    // The particles of effects that stay where they are, made a moment ahead for the pictures to come. Several threads may
+    // use it at once.
+    class KeptParticles {
+    public:
+        struct Kept {
+            std::atomic<bool> taken = false;
+            const System* system = nullptr;
+            Placement placement;
+            const ShotFlight::Collision* world = nullptr;
+            std::uint64_t meeting = 0; // The emitters whose particles met it, a bit each.
+            float from = 0, until = 0; // The ages that `made` holds for.
+            bool cantKeep = false;     // An effect whose particles have to be made anew each time.
+            std::vector<Frame::Made> made;
+        };
+
+        struct GiveBack {
+            void operator()(Kept* kept) const {
+                kept->taken.store(false, std::memory_order_release);
+            }
+        };
+
+        // An effect's place in here for as long as it is held; none for one that moves, or while another has it.
+        std::unique_ptr<Kept, GiveBack> Take(const System& system, const Placement& placement);
+        void Clear();
+
+    private:
+        std::vector<Kept> kept_ = std::vector<Kept>(2048);
+    };
+
     // Adds what the effect shows at its age to an eye there, or without one all it has, turned to nothing and meeting no map.
     // The system must stay alive while the frame is used.
-    void Simulate(const System& system, const Placement& placement, const Eye* eye, Frame& frame);
+    void Simulate(const System& system, const Placement& placement, const Eye* eye, Frame& frame, KeptParticles* kept = nullptr);
 
     // A box along the world's axes.
     struct Bounds {

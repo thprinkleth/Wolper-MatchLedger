@@ -20,8 +20,10 @@ namespace MatchLedger::Ui::Detail {
     std::pair<Effects::Vec3, Effects::Vec3> LensPlace(const FightView::Camera& camera);
 
     // What the game's camera (TgPlayerCamera) lays over the view of whoever it goes with: the red of low health, where hits
-    // come from and, through their eyes, healing and the effects of statuses.
-    void PlaceScreenEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, FightPicture& picture, bool mayLoad);
+    // come from and, through their eyes, healing and the effects of statuses. Returns the fog that blinds them.
+    FightView::Darkness PlaceScreenEffects(const Snapshot& s, const Player& player, const std::map<int, FightPose::Track>& tracks, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out);
+    // The camera's fog hides effects by how far off each is, not by what stands behind it.
+    void DarkenEffects(const FightView::Camera& camera, std::vector<Effects::Placement>& effects);
     // The systems of low health, healing and the statuses, which any match can show.
     std::span<const Effects::Placed> CommonScreenEffects();
 

@@ -1,6 +1,8 @@
 #include "FightView/MatchLedgerShotFlight.h"
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cfloat>
 #include <cmath>
 #include <map>
@@ -803,7 +805,43 @@ namespace MatchLedger::ShotFlight {
         return StateOnLeg(current, since - current.start);
     }
 
-    Collision::Collision(std::vector<std::array<float, 9>> input, std::span<const std::uint32_t> stops) {
+    namespace {
+        std::uint64_t NextCollision() {
+            static std::atomic<std::uint64_t> last = 0;
+            return ++last;
+        }
+
+        // What a map was asked along a way, as most of what a picture asks the ones before it asked as well: for particles
+        // that lie still, shadows and the dead.
+        struct Asked {
+            std::uint64_t collision = 0; // 0: nothing yet.
+            Position from, to;
+            std::array<double, 3> halfSizes{};
+            std::uint32_t stops = 0;
+
+            bool operator==(const Asked&) const = default;
+        };
+
+        template<class Find>
+        std::optional<Collision::Hit> KeptHit(const Asked& asked, const Find& find) {
+            struct Answer {
+                Asked asked;
+                std::optional<Collision::Hit> hit;
+            };
+            constexpr std::size_t Kept = 1024;
+            thread_local std::vector<Answer> answers(Kept);
+            std::uint64_t hash = asked.stops;
+            for (const double each : {asked.from.x, asked.from.y, asked.from.z, asked.to.x, asked.to.y, asked.to.z}) {
+                hash = (hash ^ std::bit_cast<std::uint64_t>(each)) * 0x9e3779b97f4a7c15u;
+                hash ^= hash >> 32;
+            }
+            Answer& answer = answers[hash % Kept];
+            if (answer.asked != asked) answer = {asked, find()};
+            return answer.hit;
+        }
+    } // namespace
+
+    Collision::Collision(std::vector<std::array<float, 9>> input, std::span<const std::uint32_t> stops) : id_(NextCollision()) {
         constexpr std::uint32_t LeafSize = 4;
         const std::size_t count = input.size();
         std::vector<std::uint32_t> order(count);
@@ -915,6 +953,10 @@ namespace MatchLedger::ShotFlight {
     }
 
     std::optional<Collision::Hit> Collision::Trace(const Position& from, const Position& to, Stops what) const {
+        return KeptHit({id_, from, to, {}, what}, [&] { return FindTrace(from, to, what); });
+    }
+
+    std::optional<Collision::Hit> Collision::FindTrace(const Position& from, const Position& to, Stops what) const {
         const float origin[3] = {static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)};
         const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
         float nearest = 1;
@@ -953,6 +995,10 @@ namespace MatchLedger::ShotFlight {
     }
 
     std::optional<Collision::Hit> Collision::SweepBox(const Position& from, const Position& to, const std::array<double, 3>& halfSizes) const {
+        return KeptHit({id_, from, to, halfSizes}, [&] { return FindSweep(from, to, halfSizes); });
+    }
+
+    std::optional<Collision::Hit> Collision::FindSweep(const Position& from, const Position& to, const std::array<double, 3>& halfSizes) const {
         const float origin[3] = {static_cast<float>(from.x), static_cast<float>(from.y), static_cast<float>(from.z)};
         const float direction[3] = {static_cast<float>(to.x - from.x), static_cast<float>(to.y - from.y), static_cast<float>(to.z - from.z)};
         const float grown[3] = {static_cast<float>(halfSizes[0]), static_cast<float>(halfSizes[1]), static_cast<float>(halfSizes[2])};

@@ -637,11 +637,9 @@ namespace MatchLedger::FightPose {
         return reached >= play.from ? std::optional(reached) : std::nullopt;
     }
 
-    RecoilTurn KickAt(const ChampionAssets::Hands& hands, const Track& track, const Doings& doings, double time) {
+    RecoilTurn KickAt(const ChampionAssets::Hands& hands, std::span<const ClipPlay> plays, double time) {
         RecoilTurn turn;
-        if (hands.kicks.empty()) return turn;
         const auto clock = static_cast<float>(time);
-        const auto plays = HandPlays(hands, track, doings, time);
         // The camera shake modifier adds up every shake it plays, so kicks from shots close together stack.
         const auto add = [&](const ChampionAssets::CameraKick& kick, float since, float rate) {
             const float played = since * kick.rate * rate, length = (kick.turns.size() - 1) / ChampionAssets::KickSamplesPerSecond;

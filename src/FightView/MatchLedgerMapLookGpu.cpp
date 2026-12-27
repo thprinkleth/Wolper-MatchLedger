@@ -4,7 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
-#include "FightView/MatchLedgerD3D11Util.h"
+#include <tuple>
 #include "FightView/MatchLedgerFrustum.h"
 #include "Support/MatchLedgerStageProbe.h"
 
@@ -56,6 +56,22 @@ namespace MatchLedger::MapLookGpu {
         }
 
         constexpr std::array<float, 12> Unmoved{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+
+        FogConstants FogFrom(const MapLook::Fog& fog, float eyeHeight) {
+            FogConstants out{};
+            // No fog: none at the eye, and a falloff that can't divide by zero.
+            out.fogParameters[1] = out.fogParameters[2] = 1;
+            if (!fog.present) return out;
+            out.fogParameters[0] = fog.density * std::pow(2.0f, std::clamp(-fog.falloff * (eyeHeight - fog.height), -125.0f, 126.0f));
+            out.fogParameters[1] = fog.falloff;
+            out.fogParameters[2] = fog.lightExponent;
+            out.fogParameters[3] = fog.startDistance;
+            std::copy(fog.oppositeColor.begin(), fog.oppositeColor.end(), out.oppositeColor);
+            out.oppositeColor[3] = fog.leastScene;
+            std::copy(fog.lightColor.begin(), fog.lightColor.end(), out.lightColor);
+            std::copy(fog.lightDirection.begin(), fog.lightDirection.end(), out.lightDirection);
+            return out;
+        }
     } // namespace
 
     bool FillBuffer(ID3D11Device* device, ID3D11DeviceContext* context, const void* data, std::size_t bytes, UINT bindFlags, ComPtr<ID3D11Buffer>& buffer, std::size_t& done) {
@@ -453,10 +469,22 @@ namespace MatchLedger::MapLookGpu {
         for (const MapLook::Mover& mover : scene.movers)
             movers_.push_back({mover, D3D11Util::CreateConstantBuffer(device_.Get(), sizeof(Unmoved), Unmoved.data())});
 
-        items_.reserve(scene.draws.size());
+        // They come solid first and in the order of their shaders; the solid ones go on by all else a draw binds.
+        std::vector<MapLook::Draw> draws = scene.draws;
+        const auto materialOf = [&scene](const MapLook::Draw& draw) -> const MapLook::Material& { return scene.materials[static_cast<std::size_t>(draw.material)]; };
+        const auto blended = std::ranges::find_if(draws, [&](const MapLook::Draw& draw) { return materialOf(draw).blend > MapLook::Blend::Masked; });
+        std::stable_sort(draws.begin(), blended, [&](const MapLook::Draw& a, const MapLook::Draw& b) {
+            const auto order = [&](const MapLook::Draw& draw) {
+                const MapLook::Material& material = materialOf(draw);
+                return std::tie(material.blend, material.pixelShader, material.vertexShader, draw.flipped, material.twoSided, draw.material, draw.lightMap);
+            };
+            return order(a) < order(b);
+        });
+
+        items_.reserve(draws.size());
         firstBlended_ = 0;
-        for (const MapLook::Draw& draw : scene.draws) {
-            const MapLook::Material& material = scene.materials[static_cast<std::size_t>(draw.material)];
+        for (const MapLook::Draw& draw : draws) {
+            const MapLook::Material& material = materialOf(draw);
             Item item;
             item.firstIndex = draw.firstIndex;
             item.indexCount = draw.indexCount;
@@ -522,7 +550,7 @@ namespace MatchLedger::MapLookGpu {
         context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
         context_->OMSetRenderTargets(1, warmTarget_.GetAddressOf(), warmDepth_.Get());
         context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
-        Bound bound;
+        Bound bound{D3D11Util::DrawBinder(context_)};
         const auto until = Clock::now() + budget;
         do {
             for (std::size_t i = 0; i < ShadersAtATime && warmedItems_ < toWarm_.size(); ++i) {
@@ -662,66 +690,34 @@ namespace MatchLedger::MapLookGpu {
 
     void Renderer::DrawItem(const Item& item, Bound& bound) {
         const Shading& shading = shadings_[static_cast<std::size_t>(item.shading)];
+        D3D11Util::DrawBinder& binder = bound.binder;
         if (bound.shading != &shading) {
             bound.shading = &shading;
-            if (bound.pixel != shading.pixel) {
-                bound.pixel = shading.pixel;
-                context_->PSSetShader(shading.pixel, nullptr, 0);
+            binder.Shaders(shading.vertex, shading.layout, shading.pixel);
+            for (std::uint32_t used = shading.usedViews; used; used &= used - 1) {
+                const auto slot = static_cast<std::size_t>(std::countr_zero(used));
+                binder.View(slot, shading.views[slot]);
             }
-            if (bound.vertex != shading.vertex) {
-                bound.vertex = shading.vertex;
-                context_->VSSetShader(shading.vertex, nullptr, 0);
-                context_->IASetInputLayout(shading.layout);
-            }
-            for (std::uint32_t used = shading.usedViews; used;) {
-                const unsigned long slot = static_cast<unsigned long>(std::countr_zero(used));
-                used &= used - 1;
-                if (bound.views[slot] == shading.views[slot]) continue;
-                bound.views[slot] = shading.views[slot];
-                context_->PSSetShaderResources(slot, 1, &shading.views[slot]);
-            }
-            if (shading.readsFrameDepth && bound.views[1] != frameDepth_.Get()) {
-                bound.views[1] = frameDepth_.Get();
-                context_->PSSetShaderResources(1, 1, frameDepth_.GetAddressOf());
-            }
-            for (std::uint32_t used = shading.usedSamplers; used;) {
-                const unsigned long slot = static_cast<unsigned long>(std::countr_zero(used));
-                used &= used - 1;
-                if (bound.samplers[slot] == shading.samplers[slot]) continue;
-                bound.samplers[slot] = shading.samplers[slot];
-                context_->PSSetSamplers(slot, 1, &shading.samplers[slot]);
+            if (shading.readsFrameDepth) binder.View(1, frameDepth_.Get());
+            for (std::uint32_t used = shading.usedSamplers; used; used &= used - 1) {
+                const auto slot = static_cast<std::size_t>(std::countr_zero(used));
+                binder.Sampler(slot, shading.samplers[slot]);
             }
         }
         if (shading.lightMapSlot >= 0) {
             for (std::size_t page = 0; page < 2; ++page) {
                 const std::size_t slot = static_cast<std::size_t>(shading.lightMapSlot) + page;
                 const SrvPtr view = item.lightMaps[page] ? item.lightMaps[page] : page == 0 ? grey_.Get() : nullptr;
-                if (view && slot < TextureSlots && bound.views[slot] != view) {
-                    bound.views[slot] = view;
-                    context_->PSSetShaderResources(static_cast<UINT>(slot), 1, &view);
-                }
+                if (view && slot < TextureSlots) binder.View(slot, view);
                 const std::size_t samplerSlot = static_cast<std::size_t>(shading.lightMapSampler) + page;
-                if (item.lightSamplers[page] && shading.lightMapSampler >= 0 && samplerSlot < SamplerSlots && bound.samplers[samplerSlot] != item.lightSamplers[page]) {
-                    bound.samplers[samplerSlot] = item.lightSamplers[page];
-                    context_->PSSetSamplers(static_cast<UINT>(samplerSlot), 1, &item.lightSamplers[page]);
-                }
+                if (item.lightSamplers[page] && shading.lightMapSampler >= 0 && samplerSlot < SamplerSlots) binder.Sampler(samplerSlot, item.lightSamplers[page]);
             }
         }
-        if (item.constants && bound.constants != item.constants) {
-            bound.constants = item.constants;
-            context_->PSSetConstantBuffers(0, 1, &item.constants);
-        }
-        ID3D11Buffer* moved = item.mover >= 0 ? movers_[static_cast<std::size_t>(item.mover)].buffer.Get() : still_.Get();
-        if (bound.moved != moved) {
-            bound.moved = moved;
-            context_->VSSetConstantBuffers(1, 1, &moved);
-        }
-        if (item.place) context_->VSSetConstantBuffers(2, 1, item.place.GetAddressOf());
-        if (bound.rasterizer != item.rasterizer) {
-            bound.rasterizer = item.rasterizer;
-            context_->RSSetState(rasterizers_[static_cast<std::size_t>(item.rasterizer)].Get());
-        }
-
+        binder.Textures();
+        if (item.constants) binder.PixelConstants(0, item.constants);
+        binder.VertexConstants(1, item.mover >= 0 ? movers_[static_cast<std::size_t>(item.mover)].buffer.Get() : still_.Get());
+        if (item.place) binder.VertexConstants(2, item.place.Get());
+        binder.Rasterizer(rasterizers_[static_cast<std::size_t>(item.rasterizer)].Get());
         context_->DrawIndexed(item.indexCount, item.firstIndex, item.baseVertex);
         ++drawn_;
     }
@@ -745,7 +741,24 @@ namespace MatchLedger::MapLookGpu {
         return true;
     }
 
-    void Renderer::Draw(const View& view, const Targets& targets, float seconds, const std::function<void()>& onSolid) {
+    void Renderer::BindScene(const Targets& targets) {
+        const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(targets.width), static_cast<float>(targets.height), 0, 1};
+        context_->RSSetViewports(1, &viewport);
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const UINT stride = sizeof(MapLook::Vertex), offset = 0;
+        context_->IASetVertexBuffers(0, 1, vertices_.GetAddressOf(), &stride, &offset);
+        context_->IASetIndexBuffer(indices_.Get(), DXGI_FORMAT_R32_UINT, 0);
+        context_->VSSetConstantBuffers(0, 1, camera_.GetAddressOf());
+        context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
+    }
+
+    bool Renderer::InView(const Item& item, const Frustum& frustum) const {
+        if (item.mover >= 0 && movers_[static_cast<std::size_t>(item.mover)].hidden) return false;
+        const auto center = CenterOf(item);
+        return frustum.Sees({center[0], center[1], center[2]}, item.radius);
+    }
+
+    void Renderer::DrawSolid(const View& view, const Targets& targets, float seconds) {
         if (!lookupBuilt_) BuildLookup();
         seconds_ = seconds;
         eye_ = {view.eye[0] * 100, view.eye[2] * 100, view.eye[1] * 100};
@@ -754,20 +767,7 @@ namespace MatchLedger::MapLookGpu {
         std::memcpy(camera.worldToClip, view.worldToClip, sizeof(camera.worldToClip));
         std::copy(eye_.begin(), eye_.end(), camera.eyeInGameUnits);
         camera.eyeInGameUnits[3] = 1;
-        // No fog: none at the eye, and a falloff that can't divide by zero.
-        camera.fog.fogParameters[1] = camera.fog.fogParameters[2] = 1;
-        if (fog_.present) {
-            const float aboveFog = camera.eyeInGameUnits[2] - fog_.height;
-            camera.fog.fogParameters[0] = fog_.density * std::pow(2.0f, std::clamp(-fog_.falloff * aboveFog, -125.0f, 126.0f));
-            camera.fog.fogParameters[1] = fog_.falloff;
-            camera.fog.fogParameters[2] = fog_.lightExponent;
-            camera.fog.fogParameters[3] = fog_.startDistance;
-            std::copy(fog_.oppositeColor.begin(), fog_.oppositeColor.end(), camera.fog.oppositeColor);
-            camera.fog.oppositeColor[3] = fog_.leastScene;
-            std::copy(fog_.lightColor.begin(), fog_.lightColor.end(), camera.fog.lightColor);
-            std::copy(fog_.lightDirection.begin(), fog_.lightDirection.end(), camera.fog.lightDirection);
-        }
-
+        camera.fog = FogFrom(fog_, eye_[2]);
         context_->UpdateSubresource(camera_.Get(), 0, nullptr, &camera, 0, 0);
 
         MapLook::GlobalConstants globals{};
@@ -779,43 +779,30 @@ namespace MatchLedger::MapLookGpu {
         context_->UpdateSubresource(globals_.Get(), 0, nullptr, globals.data(), 0, 0);
 
         WriteMovers();
-        const auto inView = [this, frustum = Frustum(view.worldToClip)](const Item& item) {
-            if (item.mover >= 0 && movers_[static_cast<std::size_t>(item.mover)].hidden) return false;
-            const auto center = CenterOf(item);
-            return frustum.Sees({center[0], center[1], center[2]}, item.radius);
-        };
-
-        const auto bindScene = [this] {
-            context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            const UINT stride = sizeof(MapLook::Vertex), offset = 0;
-            context_->IASetVertexBuffers(0, 1, vertices_.GetAddressOf(), &stride, &offset);
-            context_->IASetIndexBuffer(indices_.Get(), DXGI_FORMAT_R32_UINT, 0);
-            context_->VSSetConstantBuffers(0, 1, camera_.GetAddressOf());
-            context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
-        };
-
-        const D3D11_VIEWPORT viewport{0, 0, static_cast<float>(targets.width), static_cast<float>(targets.height), 0, 1};
-        context_->RSSetViewports(1, &viewport);
-        bindScene();
+        BindScene(targets);
         context_->OMSetRenderTargets(1, &targets.linear, targets.depth);
         context_->OMSetDepthStencilState(depthWrite_.Get(), 0);
         context_->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 
         drawn_ = 0;
-        Bound bound;
+        const Frustum frustum(view.worldToClip);
+        Bound bound{D3D11Util::DrawBinder(context_)};
         StageProbe::Mark(context_, "look-solid");
         for (std::size_t i = 0; i < firstBlended_; ++i) {
-            if (!inView(items_[i])) continue;
+            if (!InView(items_[i], frustum)) continue;
             WriteLive(items_[i]);
             DrawItem(items_[i], bound);
         }
+    }
+
+    void Renderer::DrawRest(const View& view, const Targets& targets, const std::function<void()>& onSolid) {
         if (onSolid) {
             StageProbe::Mark(context_, "look-decals");
             onSolid();
-            bindScene();
         }
 
         StageProbe::Mark(context_, "look-fog");
+        BindScene(targets);
         D3D11_SHADER_RESOURCE_VIEW_DESC depthDesc{};
         targets.depthView->GetDesc(&depthDesc);
         const bool multisampled = depthDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMS;
@@ -844,7 +831,7 @@ namespace MatchLedger::MapLookGpu {
             effect.depthToView[0] = view.nearPlane * view.farPlane;
             effect.depthToView[1] = view.farPlane;
             effect.depthToView[2] = view.farPlane - view.nearPlane;
-            effect.fog = camera.fog;
+            effect.fog = FogFrom(fog_, eye_[2]);
             context_->UpdateSubresource(effect_.Get(), 0, nullptr, &effect, 0, 0);
             // Reading the depth just copied leaves the picture's own bound, so what's see-through follows in the same pass.
             const bool readsCopy = frameDepthWanted && !multisampled;
@@ -857,14 +844,14 @@ namespace MatchLedger::MapLookGpu {
 
         const SrvPtr noView = nullptr;
         context_->PSSetShaderResources(0, 1, &noView);
-        bound = {};
 
         StageProbe::Mark(context_, "look-blended");
+        const Frustum frustum(view.worldToClip);
         // Back to front by each placement's middle, which is all the game sorts by as well.
         blendedOrder_.clear();
         for (std::size_t i = firstBlended_; i < items_.size(); ++i) {
             const Item& item = items_[i];
-            if (!inView(item)) continue;
+            if (!InView(item, frustum)) continue;
             const auto center = CenterOf(item);
             const float x = center[0] - view.eye[0], y = center[1] - view.eye[1], z = center[2] - view.eye[2];
             blendedOrder_.emplace_back(x * x + y * y + z * z, &item);
@@ -874,13 +861,9 @@ namespace MatchLedger::MapLookGpu {
         if (!blendedOrder_.empty()) {
             context_->OMSetRenderTargets(1, &targets.linear, targets.depth);
             context_->OMSetDepthStencilState(depthRead_.Get(), 0);
-            ID3D11BlendState* blend = nullptr;
+            Bound bound{D3D11Util::DrawBinder(context_)};
             for (const auto& [distance, item] : blendedOrder_) {
-                ID3D11BlendState* wanted = shadings_[static_cast<std::size_t>(item->shading)].blend;
-                if (wanted != blend || blend == nullptr) {
-                    blend = wanted;
-                    context_->OMSetBlendState(blend, nullptr, 0xffffffff);
-                }
+                bound.binder.Blend(shadings_[static_cast<std::size_t>(item->shading)].blend);
                 WriteLive(*item);
                 DrawItem(*item, bound);
             }

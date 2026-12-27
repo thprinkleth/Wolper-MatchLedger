@@ -28,19 +28,20 @@ namespace MatchLedger::EffectsGpu {
         const bool inCopy = targets.picture && targets.floatCopy && targets.floatCopyView;
         if (inCopy) CopyUnderDecals(targets.picture, targets.floatCopy, targets.depth);
         context_->OMSetRenderTargets(1, inCopy ? &targets.floatCopy : &targets.linear, targets.depth);
-        context_->OMSetDepthStencilState(testOnly_.Get(), 0);
         context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        binder_ = D3D11Util::DrawBinder(context_.Get());
+        binder_.Depth(testOnly_.Get());
+        binder_.Vertices(decalVertices_.Get(), sizeof(EffectLook::ParticleVertex));
 
         // Marks that follow each other and look the same are one draw, as the bullet holes of a burst do.
         const Decals::Mark* first = nullptr;
+        const MadeSystem* made = nullptr; // Of the first.
         std::uint32_t start = 0, vertices = 0;
         const auto drawLast = [&] {
             if (!first) return;
             const EffectLook::Material& material = first->system->look->materials[static_cast<std::size_t>(first->material)];
-            if (!BindShading(*first->system, material, material.shadings[static_cast<std::size_t>(EffectLook::Factory::Decal)]) || !BindConstants(decalConstants_)) return;
-            const UINT stride = sizeof(EffectLook::ParticleVertex), offset = 0;
-            context_->IASetVertexBuffers(0, 1, decalVertices_.GetAddressOf(), &stride, &offset);
-            context_->RSSetState(material.twoSided ? bothSides_.Get() : frontOnly_.Get());
+            if (!BindShading(*made, material, material.shadings[static_cast<std::size_t>(EffectLook::Factory::Decal)]) || !BindConstants(decalConstants_)) return;
+            binder_.Rasterizer(material.twoSided ? bothSides_.Get() : frontOnly_.Get());
             context_->Draw(vertices, start);
         };
 
@@ -48,7 +49,8 @@ namespace MatchLedger::EffectsGpu {
         decalParameters_.under = nullptr;
         for (const SeenDecal& seen : decalsSeen_) {
             const Decals::Mark& mark = *seen.mark;
-            if (!Made(mark.system)) continue;
+            const MadeSystem* own = Made(mark.system);
+            if (!own) continue;
             const auto count = static_cast<std::uint32_t>(mark.vertices.size());
             const EffectLook::Material& material = mark.system->look->materials[static_cast<std::size_t>(mark.material)];
             const EffectLook::Shading& shading = mark.system->look->shadings[static_cast<std::size_t>(material.shadings[static_cast<std::size_t>(EffectLook::Factory::Decal)])];
@@ -59,6 +61,7 @@ namespace MatchLedger::EffectsGpu {
             }
             drawLast();
             first = &mark;
+            made = own;
             start = seen.firstVertex;
             vertices = count;
             std::swap(constantScratch_, decalConstants_);
@@ -93,15 +96,18 @@ namespace MatchLedger::EffectsGpu {
         }
         if (!decalVertices_) return false;
 
+        newDecalVertices_.clear();
         for (SeenDecal& seen : decalsSeen_) {
-            const auto [start, added] = decalStarts_.try_emplace(seen.mark->cut, decalsHeld_);
+            const auto [start, added] = decalStarts_.try_emplace(seen.mark->cut, decalsHeld_ + static_cast<std::uint32_t>(newDecalVertices_.size()));
             seen.firstVertex = start->second;
-            if (!added) continue;
-            const auto count = static_cast<std::uint32_t>(seen.mark->vertices.size());
-            const D3D11_BOX box{decalsHeld_ * Stride, 0, 0, (decalsHeld_ + count) * Stride, 1, 1};
-            context_->UpdateSubresource(decalVertices_.Get(), 0, &box, seen.mark->vertices.data(), 0, 0);
-            decalsHeld_ += count;
+            if (added) newDecalVertices_.insert(newDecalVertices_.end(), seen.mark->vertices.begin(), seen.mark->vertices.end());
         }
+        if (newDecalVertices_.empty()) return true;
+
+        const std::uint32_t held = decalsHeld_ + static_cast<std::uint32_t>(newDecalVertices_.size());
+        const D3D11_BOX box{decalsHeld_ * Stride, 0, 0, held * Stride, 1, 1};
+        context_->UpdateSubresource(decalVertices_.Get(), 0, &box, newDecalVertices_.data(), 0, 0);
+        decalsHeld_ = held;
         return true;
     }
 

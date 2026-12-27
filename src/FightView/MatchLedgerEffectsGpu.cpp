@@ -23,6 +23,11 @@ namespace MatchLedger::EffectsGpu {
         constexpr UINT TextureSlots = 16, SamplerSlots = 16;
         static_assert(Effects::ImageSize == 1u << (MipLevels - 1));
 
+        // A part of a buffer that is bound as constants starts and ends on a multiple of 16 registers.
+        constexpr std::size_t Padded(std::size_t registers) {
+            return (registers + 15) & ~std::size_t{15};
+        }
+
         const char ShaderSource[] = R"(
 // The fight view's own, of which this is the start.
 cbuffer Scene : register(b0) {
@@ -350,7 +355,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         return true;
     }
 
-    bool Renderer::Made(const std::shared_ptr<const Effects::System>& system) {
+    Renderer::MadeSystem* Renderer::Made(const std::shared_ptr<const Effects::System>& system) {
         auto& made = made_[system.get()];
         if (!made) {
             made = std::make_shared<MadeSystem>(system);
@@ -363,7 +368,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
                 });
             }
         }
-        return made->done.load(std::memory_order_acquire);
+        return made->done.load(std::memory_order_acquire) ? made.get() : nullptr;
     }
 
     Renderer::MadeSystem* Renderer::MadeOf(const Effects::System& system) const {
@@ -409,7 +414,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         if (!vertexShader(QuadVs, quadVs_) || !vertexShader(MeshVs, meshVs_) || !vertexShader(ScreenVs, screenVs_) || !vertexShader(DecalVs, decalVs_) || !pixelShader(QuadPs, quadPs_) || !pixelShader(MeshPs, meshPs_) || !pixelShader(DepthPs, depthPs_) || !pixelShader(DepthMsPs, depthMsPs_) || !pixelShader(CopyPs, copyPs_) || !pixelShader(CopyMsPs, copyMsPs_) ||
             !pixelShader(QuadLinearPs, quadLinearPs_) || !pixelShader(MeshLinearPs, meshLinearPs_))
             return false;
-        static_assert(sizeof(Vertex) == 40 && sizeof(MeshInstance) == 64 && sizeof(MapScene::Vertex) == 24 && sizeof(EffectLook::MeshInstance) == 48);
+        static_assert(sizeof(Share::PlainVertex) == 40 && sizeof(MeshInstance) == 64 && sizeof(MapScene::Vertex) == 24 && sizeof(EffectLook::MeshInstance) == 48);
         const D3D11_INPUT_ELEMENT_DESC quad[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
                                                  {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
                                                  {"COLOR", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -474,6 +479,10 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const D3D11_SUBRESOURCE_DATA farData{&farthest, 4, 4};
         ComPtr<ID3D11Texture2D> texture;
         if (FAILED(device_->CreateTexture2D(&stand, &farData, &texture)) || FAILED(device_->CreateShaderResourceView(texture.Get(), nullptr, &farDepth_))) return false;
+#ifdef _WIN32
+        D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+        if (SUCCEEDED(device_->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.ConstantBufferOffsetting) context_.As(&offsetting_);
+#endif
         ready_ = true;
         return true;
     }
@@ -496,16 +505,17 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         gameInstances_.Reset();
         decalVertices_.Reset();
         constants_.Reset();
-        quadCapacity_ = gameCapacity_ = indexCapacity_ = instanceCapacity_ = gameInstanceCapacity_ = constantsCapacity_ = 0;
+        shareConstants_.Reset();
+        quadCapacity_ = gameCapacity_ = indexCapacity_ = instanceCapacity_ = gameInstanceCapacity_ = constantsCapacity_ = shareConstantsCapacity_ = 0;
         decalCapacity_ = decalsHeld_ = 0;
         decalStarts_.clear();
     }
 
-    int Renderer::SliceOf(const std::shared_ptr<const Effects::System>& system, int image) {
-        if (image < 0 || static_cast<std::size_t>(image) >= system->images.size()) return -1;
-        const auto key = std::pair(system.get(), image);
+    int Renderer::SliceOf(MadeSystem& made, int image) {
+        if (image < 0 || static_cast<std::size_t>(image) >= made.system->images.size()) return -1;
+        const auto key = std::pair(made.system.get(), image);
         if (const auto known = sliceOf_.find(key); known != sliceOf_.end()) return known->second;
-        const Image& source = system->images[image];
+        const Image& source = made.system->images[image];
         int slice = -1;
         if (source.mips.size() == MipLevels && slices_ < MostSlices) {
             if (slices_ == sliceCapacity_) {
@@ -533,8 +543,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             }
             slice = static_cast<int>(slices_++);
             // A copy the GPU makes from the image made with the system's objects; the bytes themselves only without one.
-            MadeSystem* made = MadeOf(*system);
-            ComPtr<ID3D11Texture2D> copied = made ? std::move(made->images[static_cast<std::size_t>(image)]) : nullptr;
+            const ComPtr<ID3D11Texture2D> copied = std::move(made.images[static_cast<std::size_t>(image)]);
             for (UINT mip = 0; mip < MipLevels; ++mip) {
                 const UINT into = D3D11CalcSubresource(mip, static_cast<UINT>(slice), MipLevels);
                 if (copied) {
@@ -549,154 +558,332 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         return slice;
     }
 
-    const Renderer::GpuMesh* Renderer::MeshOf(const std::shared_ptr<const Effects::System>& system, int mesh) {
-        const MadeSystem* made = MadeOf(*system);
-        const GpuMesh* gpu = made && mesh >= 0 && static_cast<std::size_t>(mesh) < made->meshes.size() ? &made->meshes[static_cast<std::size_t>(mesh)] : nullptr;
+    const Renderer::GpuMesh* Renderer::MeshOf(const MadeSystem& made, int mesh) const {
+        const GpuMesh* gpu = mesh >= 0 && static_cast<std::size_t>(mesh) < made.meshes.size() ? &made.meshes[static_cast<std::size_t>(mesh)] : nullptr;
         return gpu && gpu->indices ? gpu : nullptr;
     }
 
-    std::uint32_t Renderer::LookOf(const std::shared_ptr<const Effects::System>& system, const Effects::Emitter& emitter, bool strip) {
-        const Effects::Material& material = system->materials[static_cast<std::size_t>(emitter.material)];
-        const int slice = SliceOf(system, material.image);
-        return (slice < 0 ? Procedural : static_cast<std::uint32_t>(slice)) | (material.blend == Effects::Blend::Additive ? AdditiveBit : 0) | (strip ? StripBit : 0) | (material.mirrored ? MirrorBit : 0);
+    void Share::Clear() {
+        frame.Clear();
+        drawn.clear();
+        game.clear();
+        plain.clear();
+        constants.clear();
     }
 
-    int Renderer::GameShading(const Effects::System& system, int material, EffectLook::Factory factory) const {
-        return ShadingOf(system, material, factory);
-    }
+    namespace {
+        void AddSprite(Share& share, const Effects::Sprite& sprite, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, bool game) {
+            const Point eye{view.eye[0], view.eye[1], view.eye[2]}, cameraRight{view.right[0], view.right[1], view.right[2]}, cameraUp{view.up[0], view.up[1], view.up[2]};
+            const Point center = ToMap(sprite.at);
+            const float halfWidth = sprite.width * MetresPerUnit * 0.5f, halfHeight = sprite.height * MetresPerUnit * 0.5f;
+            if (halfWidth == 0 || halfHeight == 0) return;
 
-    void Renderer::AddSprite(const Effects::Sprite& sprite, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, bool game) {
-        const Point eye{view.eye[0], view.eye[1], view.eye[2]}, cameraRight{view.right[0], view.right[1], view.right[2]}, cameraUp{view.up[0], view.up[1], view.up[2]};
-        const Point center = ToMap(sprite.at);
-        const float halfWidth = sprite.width * MetresPerUnit * 0.5f, halfHeight = sprite.height * MetresPerUnit * 0.5f;
-        if (halfWidth == 0 || halfHeight == 0) return;
-
-        // As the game's vertex shader stands one. It makes no length under a tenth a whole one: what has hardly moved since the
-        // last frame is that much shorter, and what is seen nearly end on narrower.
-        const auto normalized = [](Point v) { return v * (1 / (std::max)(std::sqrt(Dot(v, v)), 0.1f)); };
-        const float c = std::cos(sprite.rotation), s = std::sin(sprite.rotation);
-        Point right, up;
-        switch (sprite.facing) {
-            case Effects::Facing::Velocity:
-            case Effects::Facing::LockedRoll: {
-                const Point toEye = Normal(eye - center, cameraRight);
-                if (sprite.facing == Effects::Facing::LockedRoll && sprite.lockUp != Effects::Vec3{}) {
-                    right = Direction(sprite.lockUp);
-                    up = normalized(Cross(toEye, right));
+            // As the game's vertex shader stands one. It makes no length under a tenth a whole one: what has hardly moved since the
+            // last frame is that much shorter, and what is seen nearly end on narrower.
+            const auto normalized = [](Point v) { return v * (1 / (std::max)(std::sqrt(Dot(v, v)), 0.1f)); };
+            const float c = std::cos(sprite.rotation), s = std::sin(sprite.rotation);
+            Point right, up;
+            switch (sprite.facing) {
+                case Effects::Facing::Velocity:
+                case Effects::Facing::LockedRoll: {
+                    const Point toEye = Normal(eye - center, cameraRight);
+                    if (sprite.facing == Effects::Facing::LockedRoll && sprite.lockUp != Effects::Vec3{}) {
+                        right = Direction(sprite.lockUp);
+                        up = normalized(Cross(toEye, right));
+                        break;
+                    }
+                    up = sprite.facing == Effects::Facing::Velocity ? normalized(Direction(sprite.step)) : Direction(sprite.lockRight) * -1.0f;
+                    right = normalized(Cross(up, toEye));
                     break;
                 }
-                up = sprite.facing == Effects::Facing::Velocity ? normalized(Direction(sprite.step)) : Direction(sprite.lockRight) * -1.0f;
-                right = normalized(Cross(up, toEye));
-                break;
+                case Effects::Facing::LockedFacing: {
+                    const Point lockUp = Direction(sprite.lockUp), lockRight = Direction(sprite.lockRight);
+                    right = lockRight * s - lockUp * c;
+                    up = (lockRight * c + lockUp * s) * -1.0f;
+                    break;
+                }
+                default:
+                    right = cameraRight * c - cameraUp * s;
+                    up = cameraUp * c + cameraRight * s;
+                    break;
             }
-            case Effects::Facing::LockedFacing: {
-                const Point lockUp = Direction(sprite.lockUp), lockRight = Direction(sprite.lockRight);
-                right = lockRight * s - lockUp * c;
-                up = (lockRight * c + lockUp * s) * -1.0f;
-                break;
+
+            const int framesX = emitter.framesX, framesY = emitter.framesY;
+            const float du = 1.0f / framesX, dv = 1.0f / framesY;
+            const float u0 = static_cast<float>(sprite.frame % framesX) * du, v0 = static_cast<float>(sprite.frame / framesX % framesY) * dv;
+            const Point corners[4] = {center - right * halfWidth + up * halfHeight, center + right * halfWidth + up * halfHeight, center - right * halfWidth - up * halfHeight, center + right * halfWidth - up * halfHeight};
+            const float across = emitter.onlyFramesCorner ? 0.0f : 1.0f;
+            const float cornerU[4] = {0, across, 0, across}, cornerV[4] = {0, 0, across, across};
+            if (game) {
+                const float u1 = static_cast<float>(sprite.nextFrame % framesX) * du, v1 = static_cast<float>(sprite.nextFrame / framesX % framesY) * dv;
+                for (int k = 0; k < 4; ++k) {
+                    EffectLook::ParticleVertex out{};
+                    ToEngine(corners[k], out.position);
+                    out.uv[0] = u0 + cornerU[k] * du;
+                    out.uv[1] = v0 + cornerV[k] * dv;
+                    out.uv[2] = u1 + cornerU[k] * du;
+                    out.uv[3] = v1 + cornerV[k] * dv;
+                    std::copy(sprite.color.begin(), sprite.color.end(), out.color);
+                    std::copy(sprite.dynamic.begin(), sprite.dynamic.end(), out.dynamic);
+                    AxisToEngine(right, out.right);
+                    AxisToEngine(up, out.up);
+                    out.frameBlend = sprite.frameBlend;
+                    share.game.push_back(out);
+                }
+                return;
             }
-            default:
-                right = cameraRight * c - cameraUp * s;
-                up = cameraUp * c + cameraRight * s;
-                break;
+
+            const auto color = Effects::FallbackColor(system, emitter, sprite.color);
+            if (color[3] <= 0.002f) return;
+            const std::uint16_t halves[4] = {Half(color[0]), Half(color[1]), Half(color[2]), Half(color[3])};
+            for (int k = 0; k < 4; ++k)
+                share.plain.push_back({{corners[k].x, corners[k].y, corners[k].z}, {u0 + cornerU[k] * du, v0 + cornerV[k] * dv}, {halves[0], halves[1], halves[2], halves[3]}, look, {cornerU[k] * 2 - 1, 1 - cornerV[k] * 2}});
         }
 
-        const int framesX = emitter.framesX, framesY = emitter.framesY;
-        const float du = 1.0f / framesX, dv = 1.0f / framesY;
-        const float u0 = static_cast<float>(sprite.frame % framesX) * du, v0 = static_cast<float>(sprite.frame / framesX % framesY) * dv;
-        const Point corners[4] = {center - right * halfWidth + up * halfHeight, center + right * halfWidth + up * halfHeight, center - right * halfWidth - up * halfHeight, center + right * halfWidth - up * halfHeight};
-        const float across = emitter.onlyFramesCorner ? 0.0f : 1.0f;
-        const float cornerU[4] = {0, across, 0, across}, cornerV[4] = {0, 0, across, across};
-        if (game) {
-            const float u1 = static_cast<float>(sprite.nextFrame % framesX) * du, v1 = static_cast<float>(sprite.nextFrame / framesX % framesY) * dv;
-            for (int k = 0; k < 4; ++k) {
-                EffectLook::ParticleVertex out{};
-                ToEngine(corners[k], out.position);
-                out.uv[0] = u0 + cornerU[k] * du;
-                out.uv[1] = v0 + cornerV[k] * dv;
-                out.uv[2] = u1 + cornerU[k] * du;
-                out.uv[3] = v1 + cornerV[k] * dv;
-                std::copy(sprite.color.begin(), sprite.color.end(), out.color);
-                std::copy(sprite.dynamic.begin(), sprite.dynamic.end(), out.dynamic);
-                AxisToEngine(right, out.right);
-                AxisToEngine(up, out.up);
-                out.frameBlend = sprite.frameBlend;
-                game_.push_back(out);
+        // One strip turned about its length by `turn` radians from facing the eye.
+        void AddSheet(Share& share, std::span<const Effects::StripPoint> points, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, float turn, bool game) {
+            const Point eye{view.eye[0], view.eye[1], view.eye[2]};
+            const float turnCos = std::cos(turn), turnSin = std::sin(turn);
+            const bool beam = emitter.kind == Effects::Kind::Beam;
+            // A beam in one piece faces the eye as its source does, as the engine's does: a flat strip, not one twisting
+            // between its ends, which close to the eye fanned out into a curve.
+            const bool onePiece = beam && points.size() == 2;
+            const auto sideAt = [&](std::size_t i) {
+                if (points[i].up != Effects::Vec3{}) return Direction(points[i].up) * (points[i].halfWidth * MetresPerUnit);
+                const Point at = ToMap(points[onePiece ? 0 : i].at);
+                const Point before = ToMap(points[i == 0 ? 0 : i - 1].at), after = ToMap(points[(std::min)(i + 1, points.size() - 1)].at);
+                const Point along = Normal(after - before, {1, 0, 0});
+                // The top of a beam's image is on the other side of its way than that of a trail's, and only a trail gets narrower
+                // as it runs toward the eye.
+                const Point facing = beam ? Normal(Cross(along, at - eye), {0, 1, 0}) : Cross(along, Normal(eye - at, {0, 1, 0}));
+                const Point turned = facing * turnCos + Cross(along, facing) * turnSin;
+                return turned * (points[i].halfWidth * MetresPerUnit);
+            };
+
+            Point side = sideAt(0);
+            for (std::size_t i = 0; i + 1 < points.size(); ++i) {
+                const Point nextSide = sideAt(i + 1);
+                const Point a = ToMap(points[i].at), b = ToMap(points[i + 1].at);
+                const Point along = Normal(b - a, {1, 0, 0});
+                if (game) {
+                    const auto vertex = [&](Point at, const Effects::StripPoint& point, Point across, float v) {
+                        EffectLook::ParticleVertex out{};
+                        ToEngine(at, out.position);
+                        out.uv[0] = out.uv[2] = point.u;
+                        out.uv[1] = out.uv[3] = v;
+                        std::copy(point.color.begin(), point.color.end(), out.color);
+                        std::copy(point.dynamic.begin(), point.dynamic.end(), out.dynamic);
+                        AxisToEngine(along, out.right);
+                        AxisToEngine(Normal(across, {0, 1, 0}), out.up);
+                        share.game.push_back(out);
+                    };
+                    vertex(a + side, points[i], side, 0);
+                    vertex(b + nextSide, points[i + 1], nextSide, 0);
+                    vertex(a - side, points[i], side, 1);
+                    vertex(b - nextSide, points[i + 1], nextSide, 1);
+                } else {
+                    const auto vertex = [&](Point at, const Effects::StripPoint& point, float v) {
+                        const auto color = Effects::FallbackColor(system, emitter, point.color);
+                        share.plain.push_back({{at.x, at.y, at.z}, {point.u, v}, {Half(color[0]), Half(color[1]), Half(color[2]), Half(color[3])}, look, {0, 0}});
+                    };
+                    vertex(a + side, points[i], 0);
+                    vertex(b + nextSide, points[i + 1], 0);
+                    vertex(a - side, points[i], 1);
+                    vertex(b - nextSide, points[i + 1], 1);
+                }
+                side = nextSide;
             }
-            return;
         }
 
-        const auto color = Effects::FallbackColor(system, emitter, sprite.color);
-        if (color[3] <= 0.002f) return;
-        const std::uint16_t halves[4] = {Half(color[0]), Half(color[1]), Half(color[2]), Half(color[3])};
-        for (int k = 0; k < 4; ++k)
-            scratch_.push_back({{corners[k].x, corners[k].y, corners[k].z}, {u0 + cornerU[k] * du, v0 + cornerV[k] * dv}, {halves[0], halves[1], halves[2], halves[3]}, look, {cornerU[k] * 2 - 1, 1 - cornerV[k] * 2}});
+        const EffectLook::Material& LookMaterialOf(const Effects::System& system, int material) {
+            return system.look->materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)];
+        }
+
+        // Widens what a batch can cover of the view by a point.
+        void Cover(Share::Drawn& drawn, const View& view, Point at) {
+            const auto clip = [&view, at](int row) { return view.worldToClip[row][0] * at.x + view.worldToClip[row][1] * at.y + view.worldToClip[row][2] * at.z + view.worldToClip[row][3]; };
+            const float deep = clip(3);
+            // Behind the eye, where the edges through it wrap round the screen.
+            if (deep <= 0.001f) {
+                drawn.wraps = true;
+                return;
+            }
+            for (int axis = 0; axis < 2; ++axis) {
+                const float onView = std::clamp(clip(axis) / deep, -2.0f, 2.0f);
+                drawn.low[axis] = (std::min)(drawn.low[axis], onView);
+                drawn.high[axis] = (std::max)(drawn.high[axis], onView);
+            }
+        }
+
+        void AddConstants(Share& share, const Effects::System& system, int material, const EffectLook::Shading& shading, const Effects::Batch& batch, const View& view, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic) {
+            auto& block = share.block;
+            EffectLook::Constants(LookMaterialOf(system, material), shading, view.seconds, meshColor, meshDynamic, share.parameters, block);
+            if (shading.ambientRegister >= 0 && static_cast<std::size_t>(shading.ambientRegister) < block.size()) block[static_cast<std::size_t>(shading.ambientRegister)] = {batch.ambient[0], batch.ambient[1], batch.ambient[2], 0};
+            if (shading.macroScalesRegister >= 0) {
+                const auto [place, scales] = MacroOf(batch, view);
+                block[static_cast<std::size_t>(shading.screenPlaceRegister)] = place;
+                block[static_cast<std::size_t>(shading.macroScalesRegister)] = scales;
+            }
+            share.constants.insert(share.constants.end(), block.begin(), block.end());
+            share.constants.resize(Padded(share.constants.size()));
+        }
+
+        void PrepareMeshes(Share& share, const Effects::System& system, const Effects::Batch& batch, const View& view, bool game, Share::Drawn& drawn) {
+            const Effects::Emitter& emitter = system.emitters[static_cast<std::size_t>(batch.emitter)];
+            if (emitter.mesh < 0 || static_cast<std::size_t>(emitter.mesh) >= system.meshes.size()) return;
+            const Effects::Mesh& mesh = system.meshes[static_cast<std::size_t>(emitter.mesh)];
+            const auto particles = std::span(share.frame.meshes).subspan(batch.first, batch.count);
+            for (const Effects::MeshParticle& particle : particles) {
+                const auto& rows = particle.transform;
+                float stretch = 0;
+                for (int row = 0; row < 3; ++row)
+                    for (int column = 0; column < 3; ++column)
+                        stretch += rows[row][column] * rows[row][column];
+                const float reach = mesh.radius * std::sqrt(stretch) * MetresPerUnit;
+                const Point center = Math::ToMap({rows[0][3], rows[1][3], rows[2][3]});
+                for (int corner = 0; corner < 8; ++corner)
+                    Cover(drawn, view, center + Point{corner & 1 ? reach : -reach, corner & 2 ? reach : -reach, corner & 4 ? reach : -reach});
+            }
+
+            // The game's when any of its sections is.
+            for (std::size_t s = 0; game && s < mesh.sections.size(); ++s) {
+                const int material = emitter.sectionMaterials[s];
+                const int shading = ShadingOf(system, material, EffectLook::Factory::Mesh);
+                if (shading < 0) continue;
+                const EffectLook::Shading& own = system.look->shadings[static_cast<std::size_t>(shading)];
+                drawn.game = true;
+                (IsSolid(LookMaterialOf(system, material).blend) ? drawn.solid : drawn.blended) = true;
+                drawn.readsDepth = drawn.readsDepth || own.readsFrameDepth;
+                if (own.Constant()) continue;
+                if (own.moving.empty()) {
+                    AddConstants(share, system, material, own, batch, view, nullptr, nullptr);
+                    continue;
+                }
+                // Without dynamic parameters of its own, a mesh particle leaves the material's default.
+                for (const Effects::MeshParticle& particle : particles)
+                    AddConstants(share, system, material, own, batch, view, &particle.color, emitter.dynamic ? &particle.dynamic : nullptr);
+            }
+            if (drawn.game) return;
+
+            const Effects::Material* material = emitter.material < 0 ? nullptr : &system.materials[static_cast<std::size_t>(emitter.material)];
+            const bool blends = material && material->described && material->blend != Effects::Blend::Opaque && material->blend != Effects::Blend::Masked;
+            (blends ? drawn.blended : drawn.solid) = true;
+        }
+
+        void PrepareQuads(Share& share, const Effects::System& system, const Effects::Batch& batch, const View& view, bool game, Share::Drawn& drawn) {
+            const Effects::Emitter& emitter = system.emitters[static_cast<std::size_t>(batch.emitter)];
+            drawn.shading = game ? ShadingOf(system, emitter.material, emitter.factory) : -1;
+            drawn.game = drawn.shading >= 0;
+            if (!drawn.game && (emitter.material < 0 || !system.materials[static_cast<std::size_t>(emitter.material)].described)) return;
+
+            const bool strip = emitter.kind == Effects::Kind::Ribbon || emitter.kind == Effects::Kind::Beam;
+            std::uint32_t look = 0;
+            if (!drawn.game) {
+                const Effects::Material& material = system.materials[static_cast<std::size_t>(emitter.material)];
+                look = (material.blend == Effects::Blend::Additive ? AdditiveBit : 0) | (strip ? StripBit : 0) | (material.mirrored ? MirrorBit : 0);
+            }
+
+            const auto vertices = [&share, &drawn] { return static_cast<std::uint32_t>(drawn.game ? share.game.size() : share.plain.size()); };
+            drawn.firstVertex = vertices();
+            if (strip) {
+                // A beam's further sheets turn about its length from the one facing the eye, evenly through half a turn.
+                const int sheets = emitter.kind == Effects::Kind::Beam ? emitter.sheets : 1;
+                for (int sheet = 0; sheet < sheets; ++sheet)
+                    AddSheet(share, std::span(share.frame.points).subspan(batch.first, batch.count), system, emitter, look, view, 3.14159265f * static_cast<float>(sheet) / static_cast<float>(sheets), drawn.game);
+            } else {
+                for (const auto& sprite : std::span(share.frame.sprites).subspan(batch.first, batch.count))
+                    AddSprite(share, sprite, system, emitter, look, view, drawn.game);
+            }
+            drawn.vertices = vertices() - drawn.firstVertex;
+            if (!drawn.vertices) return;
+
+            if (!drawn.game) {
+                for (const Share::PlainVertex& vertex : std::span(share.plain).subspan(drawn.firstVertex))
+                    Cover(drawn, view, {vertex.position[0], vertex.position[1], vertex.position[2]});
+                return;
+            }
+            for (const EffectLook::ParticleVertex& vertex : std::span(share.game).subspan(drawn.firstVertex))
+                Cover(drawn, view, Math::ToMap({vertex.position[0], vertex.position[1], vertex.position[2]}));
+            const EffectLook::Shading& own = system.look->shadings[static_cast<std::size_t>(drawn.shading)];
+            drawn.readsDepth = own.readsFrameDepth;
+            if (!own.Constant()) AddConstants(share, system, emitter.material, own, batch, view, nullptr, nullptr);
+        }
+    } // namespace
+
+    void Prepare(Share& share, const View& view, bool game) {
+        for (std::size_t i = share.drawn.size(); i < share.frame.batches.size(); ++i) {
+            const Effects::Batch& batch = share.frame.batches[i];
+            const Effects::System& system = *batch.system;
+            Share::Drawn& drawn = share.drawn.emplace_back();
+            drawn.firstConstants = static_cast<std::uint32_t>(share.constants.size());
+            if (system.emitters[static_cast<std::size_t>(batch.emitter)].kind == Effects::Kind::Mesh) {
+                PrepareMeshes(share, system, batch, view, game, drawn);
+            } else {
+                PrepareQuads(share, system, batch, view, game, drawn);
+            }
+        }
     }
 
-    void Renderer::AddStrip(std::span<const Effects::StripPoint> points, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, bool game) {
-        // A beam's further sheets turn about its length from the one facing the eye, evenly through half a turn.
-        const int sheets = emitter.kind == Effects::Kind::Beam ? emitter.sheets : 1;
-        for (int sheet = 0; sheet < sheets; ++sheet)
-            AddSheet(points, system, emitter, look, view, 3.14159265f * static_cast<float>(sheet) / static_cast<float>(sheets), game);
-    }
+    void Renderer::Upload(std::span<Share> shares) {
+        constexpr UINT GameStride = sizeof(EffectLook::ParticleVertex), PlainStride = sizeof(Share::PlainVertex);
+        std::uint32_t game = 0, plain = 0, instances = 0, constants = 0;
+        for (Share& share : shares) {
+            share.gameStart = game;
+            share.plainStart = plain;
+            share.instancesStart = instances;
+            share.constantsStart = constants;
+            game += static_cast<std::uint32_t>(share.game.size());
+            plain += static_cast<std::uint32_t>(share.plain.size());
+            instances += static_cast<std::uint32_t>(share.frame.meshes.size());
+            constants += static_cast<std::uint32_t>(share.constants.size());
+            if (share.plain.empty()) continue;
+            for (std::size_t i = 0; i < share.drawn.size(); ++i) {
+                Share::Drawn& drawn = share.drawn[i];
+                if (drawn.game || !drawn.vertices) continue;
+                const Effects::System& system = *share.frame.batches[i].system;
+                const auto& emitter = system.emitters[static_cast<std::size_t>(share.frame.batches[i].emitter)];
+                MadeSystem* made = MadeOf(system);
+                const int slice = made ? SliceOf(*made, system.materials[static_cast<std::size_t>(emitter.material)].image) : -1;
+                for (Share::PlainVertex& vertex : std::span(share.plain).subspan(drawn.firstVertex, drawn.vertices))
+                    vertex.look |= slice < 0 ? Procedural : static_cast<std::uint32_t>(slice);
+                // Its image isn't there yet, though it may be by the draw.
+                if (!made) drawn.vertices = 0;
+            }
+        }
 
-    void Renderer::AddSheet(std::span<const Effects::StripPoint> points, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, float turn, bool game) {
-        const Point eye{view.eye[0], view.eye[1], view.eye[2]};
-        const float turnCos = std::cos(turn), turnSin = std::sin(turn);
-        const bool beam = emitter.kind == Effects::Kind::Beam;
-        // A beam in one piece faces the eye as its source does, as the engine's does: a flat strip, not one twisting
-        // between its ends, which close to the eye fanned out into a curve.
-        const bool onePiece = beam && points.size() == 2;
-        const auto sideAt = [&](std::size_t i) {
-            if (points[i].up != Effects::Vec3{}) return Direction(points[i].up) * (points[i].halfWidth * MetresPerUnit);
-            const Point at = ToMap(points[onePiece ? 0 : i].at);
-            const Point before = ToMap(points[i == 0 ? 0 : i - 1].at), after = ToMap(points[(std::min)(i + 1, points.size() - 1)].at);
-            const Point along = Normal(after - before, {1, 0, 0});
-            // The top of a beam's image is on the other side of its way than that of a trail's, and only a trail gets narrower
-            // as it runs toward the eye.
-            const Point facing = beam ? Normal(Cross(along, at - eye), {0, 1, 0}) : Cross(along, Normal(eye - at, {0, 1, 0}));
-            const Point turned = facing * turnCos + Cross(along, facing) * turnSin;
-            return turned * (points[i].halfWidth * MetresPerUnit);
+        const auto write = [&](ComPtr<ID3D11Buffer>& buffer, UINT& capacity, std::uint32_t count, UINT stride, UINT bind, auto&& copy) {
+            if (!count) return true;
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (!D3D11Util::EnsureDynamicBuffer(device_.Get(), buffer, capacity, std::size_t{count} * stride, bind) || FAILED(context_->Map(buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+            auto* out = static_cast<std::byte*>(mapped.pData);
+            for (const Share& share : shares)
+                out += copy(share, out);
+            context_->Unmap(buffer.Get(), 0);
+            return true;
+        };
+        const auto whole = [](const auto& from, std::byte* out) {
+            const std::size_t bytes = std::span(from).size_bytes();
+            std::memcpy(out, from.data(), bytes);
+            return bytes;
+        };
+        const auto transforms = [](const Share& share, std::byte* out) {
+            for (const Effects::MeshParticle& particle : share.frame.meshes) {
+                std::memcpy(out, particle.transform, sizeof(EffectLook::MeshInstance));
+                out += sizeof(EffectLook::MeshInstance);
+            }
+            return share.frame.meshes.size() * sizeof(EffectLook::MeshInstance);
         };
 
-        Point side = sideAt(0);
-        for (std::size_t i = 0; i + 1 < points.size(); ++i) {
-            const Point nextSide = sideAt(i + 1);
-            const Point a = ToMap(points[i].at), b = ToMap(points[i + 1].at);
-            const Point along = Normal(b - a, {1, 0, 0});
-            if (game) {
-                const auto vertex = [&](Point at, const Effects::StripPoint& point, Point across, float v) {
-                    EffectLook::ParticleVertex out{};
-                    ToEngine(at, out.position);
-                    out.uv[0] = out.uv[2] = point.u;
-                    out.uv[1] = out.uv[3] = v;
-                    std::copy(point.color.begin(), point.color.end(), out.color);
-                    std::copy(point.dynamic.begin(), point.dynamic.end(), out.dynamic);
-                    AxisToEngine(along, out.right);
-                    AxisToEngine(Normal(across, {0, 1, 0}), out.up);
-                    game_.push_back(out);
-                };
-                vertex(a + side, points[i], side, 0);
-                vertex(b + nextSide, points[i + 1], nextSide, 0);
-                vertex(a - side, points[i], side, 1);
-                vertex(b - nextSide, points[i + 1], nextSide, 1);
-            } else {
-                const auto vertex = [&](Point at, const Effects::StripPoint& point, float v) {
-                    const auto color = Effects::FallbackColor(system, emitter, point.color);
-                    scratch_.push_back({{at.x, at.y, at.z}, {point.u, v}, {Half(color[0]), Half(color[1]), Half(color[2]), Half(color[3])}, look, {0, 0}});
-                };
-                vertex(a + side, points[i], 0);
-                vertex(b + nextSide, points[i + 1], 0);
-                vertex(a - side, points[i], 1);
-                vertex(b - nextSide, points[i + 1], 1);
-            }
-            side = nextSide;
-        }
+        quadsUploaded_ = EnsureQuadIndices((std::max)(game, plain) / 4) && write(gameVertices_, gameCapacity_, game, GameStride, D3D11_BIND_VERTEX_BUFFER, [&whole](const Share& share, std::byte* out) { return whole(share.game, out); }) && write(quadVertices_, quadCapacity_, plain, PlainStride, D3D11_BIND_VERTEX_BUFFER, [&whole](const Share& share, std::byte* out) { return whole(share.plain, out); });
+        meshesUploaded_ = write(gameInstances_, gameInstanceCapacity_, instances, sizeof(EffectLook::MeshInstance), D3D11_BIND_VERTEX_BUFFER, transforms);
+#ifdef _WIN32
+        constantsUploaded_ = offsetting_ && write(shareConstants_, shareConstantsCapacity_, constants, sizeof(std::array<float, 4>), D3D11_BIND_CONSTANT_BUFFER, [&whole](const Share& share, std::byte* out) { return whole(share.constants, out); });
+#endif
     }
 
-    bool Renderer::Upload(const std::vector<Vertex>& plain, const std::vector<EffectLook::ParticleVertex>& game) {
-        const auto quads = static_cast<UINT>((std::max)(plain.size(), game.size()) / 4);
-        if (quads > MostQuads) return false;
+    bool Renderer::EnsureQuadIndices(std::size_t needed) {
+        if (needed > MostQuads) return false;
+        const auto quads = static_cast<UINT>(needed);
         if (quads > indexCapacity_) {
             const UINT capacity = (std::min)(MostQuads, (std::max)(quads * 2, 1024u));
             std::vector<std::uint32_t> indices(capacity * 6);
@@ -715,7 +902,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             if (FAILED(device_->CreateBuffer(&description, &contents, &quadIndices_))) return false;
             indexCapacity_ = capacity;
         }
-        return D3D11Util::WriteDynamicBuffer(device_.Get(), context_.Get(), quadVertices_, quadCapacity_, plain.data(), plain.size() * sizeof(Vertex), D3D11_BIND_VERTEX_BUFFER) && D3D11Util::WriteDynamicBuffer(device_.Get(), context_.Get(), gameVertices_, gameCapacity_, game.data(), game.size() * sizeof(EffectLook::ParticleVertex), D3D11_BIND_VERTEX_BUFFER);
+        return true;
     }
 
     void Renderer::UseTarget(bool linear) {
@@ -725,75 +912,71 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         context_->OMSetRenderTargets(1, linear ? &targets_->linear : &targets_->encoded, targets_->depth);
     }
 
-    void Renderer::DrawPlainQuads(std::uint32_t first, std::uint32_t count) {
+    void Renderer::DrawPlainQuads(std::uint32_t firstVertex, std::uint32_t vertices) {
         UseTarget(false);
-        ID3D11ShaderResourceView* nothing = nullptr;
-        const UINT stride = sizeof(Vertex), offset = 0;
-        context_->IASetInputLayout(quadLayout_.Get());
-        context_->IASetVertexBuffers(0, 1, quadVertices_.GetAddressOf(), &stride, &offset);
-        context_->IASetIndexBuffer(quadIndices_.Get(), DXGI_FORMAT_R32_UINT, 0);
-        context_->VSSetShader(quadVs_.Get(), nullptr, 0);
-        context_->VSSetConstantBuffers(0, 1, callerCamera_.GetAddressOf());
-        context_->PSSetShader(floatCopy_ ? quadLinearPs_.Get() : quadPs_.Get(), nullptr, 0);
-        context_->PSSetShaderResources(0, 1, arrayView_ ? arrayView_.GetAddressOf() : &nothing);
-        context_->PSSetSamplers(0, 1, sampler_.GetAddressOf());
-        context_->RSSetState(callerRaster_.Get());
-        context_->OMSetDepthStencilState(testOnly_.Get(), 0);
-        context_->OMSetBlendState(premultiplied_.Get(), nullptr, 0xffffffff);
-        context_->DrawIndexed(count * 6, 0, static_cast<INT>(first * 4));
-        quads_ += count;
+        binder_.Shaders(quadVs_.Get(), quadLayout_.Get(), floatCopy_ ? quadLinearPs_.Get() : quadPs_.Get());
+        binder_.Vertices(quadVertices_.Get(), sizeof(Share::PlainVertex));
+        binder_.Indices(quadIndices_.Get());
+        binder_.VertexConstants(0, callerCamera_.Get());
+        binder_.View(0, arrayView_.Get());
+        binder_.Sampler(0, sampler_.Get());
+        binder_.Textures();
+        binder_.Rasterizer(callerRaster_.Get());
+        binder_.Depth(testOnly_.Get());
+        binder_.Blend(premultiplied_.Get());
+        context_->DrawIndexed(vertices / 4 * 6, 0, static_cast<INT>(firstVertex));
+        quads_ += vertices / 4;
         ++draws_;
     }
 
-    void Renderer::DrawMeshes(const Effects::Frame& frame, const Effects::Batch& batch, const std::shared_ptr<const Effects::System>& system, const View& view, bool solid) {
-        const Effects::Emitter& emitter = system->emitters[static_cast<std::size_t>(batch.emitter)];
-        const Effects::Mesh& mesh = system->meshes[static_cast<std::size_t>(emitter.mesh)];
-        const bool described = emitter.material >= 0 && system->materials[static_cast<std::size_t>(emitter.material)].described;
+    void Renderer::DrawMeshes(const Seen& seen, bool solid) {
+        const Effects::System& system = *seen.made->system;
+        const Effects::Emitter& emitter = seen.Emitter();
+        const Effects::Mesh& mesh = system.meshes[static_cast<std::size_t>(emitter.mesh)];
+        const bool described = emitter.material >= 0 && system.materials[static_cast<std::size_t>(emitter.material)].described;
         if (!described && mesh.image < 0) return;
-        const GpuMesh* gpu = MeshOf(system, emitter.mesh);
-        if (!gpu || !batch.count) return;
+        const GpuMesh* gpu = MeshOf(*seen.made, emitter.mesh);
+        const auto particles = seen.Meshes();
+        if (!gpu || particles.empty()) return;
         UseTarget(false);
         std::uint32_t look = 0;
         if (described) {
-            const auto& material = system->materials[static_cast<std::size_t>(emitter.material)];
-            const int slice = SliceOf(system, material.image >= 0 ? material.image : mesh.image);
+            const auto& material = system.materials[static_cast<std::size_t>(emitter.material)];
+            const int slice = SliceOf(*seen.made, material.image >= 0 ? material.image : mesh.image);
             look = (slice < 0 ? Procedural : static_cast<std::uint32_t>(slice)) | (material.blend == Effects::Blend::Additive ? AdditiveBit : 0) | (solid ? SolidBit : 0) | (material.mirrored ? MirrorBit : 0);
         } else {
-            const int slice = SliceOf(system, mesh.image);
+            const int slice = SliceOf(*seen.made, mesh.image);
             look = (slice < 0 ? Procedural : static_cast<std::uint32_t>(slice)) | SolidBit;
         }
 
-        const UINT bytes = batch.count * sizeof(MeshInstance);
+        const auto instances = static_cast<UINT>(particles.size());
+        const UINT bytes = instances * sizeof(MeshInstance);
         if (!D3D11Util::EnsureDynamicBuffer(device_.Get(), meshInstances_, instanceCapacity_, bytes, D3D11_BIND_VERTEX_BUFFER)) return;
         // Each mesh batch is drawn from the start of the buffer: the discard gives every draw its own copy.
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context_->Map(meshInstances_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
         auto* out = static_cast<MeshInstance*>(mapped.pData);
-        for (const auto& particle : std::span(frame.meshes).subspan(batch.first, batch.count)) {
+        for (const auto& particle : particles) {
             std::memcpy(out->rows, particle.transform, sizeof(out->rows));
-            const auto color = Effects::FallbackColor(*system, emitter, particle.color);
+            const auto color = Effects::FallbackColor(system, emitter, particle.color);
             std::copy(color.begin(), color.end(), out->color);
             ++out;
         }
 
         context_->Unmap(meshInstances_.Get(), 0);
         context_->UpdateSubresource(look_.Get(), 0, nullptr, &look, 0, 0);
-        const UINT strides[2] = {sizeof(MapScene::Vertex), sizeof(MeshInstance)}, offsets[2] = {0, 0};
-        ID3D11Buffer* const buffers[2] = {gpu->vertices.Get(), meshInstances_.Get()};
-        ID3D11ShaderResourceView* const images = arrayView_.Get();
-        context_->IASetInputLayout(meshLayout_.Get());
-        context_->IASetVertexBuffers(0, 2, buffers, strides, offsets);
-        context_->IASetIndexBuffer(gpu->indices.Get(), DXGI_FORMAT_R32_UINT, 0);
-        context_->VSSetShader(meshVs_.Get(), nullptr, 0);
-        context_->VSSetConstantBuffers(0, 1, callerCamera_.GetAddressOf());
-        context_->PSSetShader(floatCopy_ ? meshLinearPs_.Get() : meshPs_.Get(), nullptr, 0);
-        context_->PSSetConstantBuffers(1, 1, look_.GetAddressOf());
-        context_->PSSetShaderResources(0, 1, &images);
-        context_->PSSetSamplers(0, 1, sampler_.GetAddressOf());
-        context_->RSSetState(callerRaster_.Get());
-        context_->OMSetDepthStencilState(solid ? testAndWrite_.Get() : testOnly_.Get(), 0);
-        context_->OMSetBlendState(solid ? solid_.Get() : premultiplied_.Get(), nullptr, 0xffffffff);
-        context_->DrawIndexedInstanced(gpu->indexCount, batch.count, 0, 0, 0);
+        binder_.Shaders(meshVs_.Get(), meshLayout_.Get(), floatCopy_ ? meshLinearPs_.Get() : meshPs_.Get());
+        binder_.Vertices(gpu->vertices.Get(), sizeof(MapScene::Vertex), meshInstances_.Get(), sizeof(MeshInstance));
+        binder_.Indices(gpu->indices.Get());
+        binder_.VertexConstants(0, callerCamera_.Get());
+        binder_.PixelConstants(1, look_.Get());
+        binder_.View(0, arrayView_.Get());
+        binder_.Sampler(0, sampler_.Get());
+        binder_.Textures();
+        binder_.Rasterizer(callerRaster_.Get());
+        binder_.Depth(solid ? testAndWrite_.Get() : testOnly_.Get());
+        binder_.Blend(solid ? solid_.Get() : premultiplied_.Get());
+        context_->DrawIndexedInstanced(gpu->indexCount, instances, 0, 0, 0);
         ++draws_;
     }
 
@@ -802,42 +985,36 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         return D3D11Util::SamplerFor(samplers_, image->addressU, image->addressV);
     }
 
-    bool Renderer::BindGame(const Effects::System& system, int material, int shading, const Effects::Batch& batch, const View& view, const std::array<float, 4>* meshColor, const std::array<float, 4>* meshDynamic) {
-        const EffectLook::Shading& own = system.look->shadings[static_cast<std::size_t>(shading)];
-        const EffectLook::Material& lookMaterial = system.look->materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)];
-        if (!BindShading(system, lookMaterial, shading)) return false;
+    bool Renderer::BindConstantsOf(const MadeSystem& made, int shading, const Share& share, std::size_t first) {
+        const EffectLook::Shading& own = made.system->look->shadings[static_cast<std::size_t>(shading)];
         if (own.Constant()) {
-            const ComPtr<ID3D11Buffer>& constants = MadeOf(system)->constants[static_cast<std::size_t>(shading)];
+            const ComPtr<ID3D11Buffer>& constants = made.constants[static_cast<std::size_t>(shading)];
             if (!own.constants.empty() && !constants) return false;
-            context_->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+            binder_.PixelConstants(0, constants.Get());
             return true;
         }
-        EffectLook::Constants(lookMaterial, own, view.seconds, meshColor, meshDynamic, parameterScratch_, constantScratch_);
-        if (own.ambientRegister >= 0 && static_cast<std::size_t>(own.ambientRegister) < constantScratch_.size()) constantScratch_[static_cast<std::size_t>(own.ambientRegister)] = {batch.ambient[0], batch.ambient[1], batch.ambient[2], 0};
-        if (own.macroScalesRegister >= 0) {
-            const auto [place, scales] = MacroOf(batch, view);
-            constantScratch_[static_cast<std::size_t>(own.screenPlaceRegister)] = place;
-            constantScratch_[static_cast<std::size_t>(own.macroScalesRegister)] = scales;
+#ifdef _WIN32
+        if (constantsUploaded_) {
+            binder_.PixelConstants(0, offsetting_.Get(), shareConstants_.Get(), static_cast<UINT>(share.constantsStart + first), static_cast<UINT>(Padded(own.constants.size())));
+            return true;
         }
-        return BindConstants(constantScratch_);
+#endif
+        return BindConstants(std::span(share.constants).subspan(first, own.constants.size()));
     }
 
-    bool Renderer::BindConstants(const std::vector<std::array<float, 4>>& constants) {
-        if (!D3D11Util::WriteDynamicBuffer(device_.Get(), context_.Get(), constants_, constantsCapacity_, constants.data(), constants.size() * sizeof(constants[0]), D3D11_BIND_CONSTANT_BUFFER, 4096)) return false;
-        context_->PSSetConstantBuffers(0, 1, constants_.GetAddressOf());
+    bool Renderer::BindConstants(std::span<const std::array<float, 4>> constants) {
+        if (!D3D11Util::WriteDynamicBuffer(device_.Get(), context_.Get(), constants_, constantsCapacity_, constants.data(), constants.size_bytes(), D3D11_BIND_CONSTANT_BUFFER, 4096)) return false;
+        binder_.PixelConstants(0, constants_.Get());
         return true;
     }
 
-    bool Renderer::BindShading(const Effects::System& system, const EffectLook::Material& lookMaterial, int shading) {
-        const EffectLook::Look& look = *system.look;
+    bool Renderer::BindShading(const MadeSystem& gpu, const EffectLook::Material& lookMaterial, int shading) {
+        const EffectLook::Look& look = *gpu.system->look;
         const EffectLook::Shading& own = look.shadings[static_cast<std::size_t>(shading)];
-        const MadeSystem* made = MadeOf(system);
-        if (!made) return false;
-        const MadeSystem& gpu = *made;
         const auto pixel = static_cast<std::size_t>(own.pixelShader), vertex = static_cast<std::size_t>(own.vertexShader);
         if (!gpu.pixel[pixel] || !gpu.vertex[vertex] || !gpu.layouts[vertex]) return false;
 
-        std::uint32_t claimedSamplers = 0;
+        std::uint32_t claimed = 0; // Samplers.
         for (const auto& slot : own.textures) {
             if (slot.slot >= TextureSlots || slot.sampler >= SamplerSlots) continue;
             ID3D11ShaderResourceView* view = grey_.Get();
@@ -851,149 +1028,97 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
                     image = nullptr;
                 }
             }
-            context_->PSSetShaderResources(slot.slot, 1, &view);
-            ID3D11SamplerState* sampler = SamplerFor(image);
-            context_->PSSetSamplers(slot.sampler, 1, &sampler);
-            claimedSamplers |= 1u << slot.sampler;
+            binder_.View(slot.slot, view);
+            binder_.Sampler(slot.sampler, SamplerFor(image));
+            claimed |= 1u << slot.sampler;
         }
 
         // The declared samplers no texture claims are those of what is behind, when the shader reads it.
-        for (std::uint32_t slot = 0; slot < SamplerSlots; ++slot) {
-            if (!((own.samplers >> slot) & 1) || ((claimedSamplers >> slot) & 1)) continue;
-            ID3D11SamplerState* sampler = own.readsFrameDepth || own.sceneColorSlot ? pointClamp_.Get() : samplers_[0].Get();
-            context_->PSSetSamplers(slot, 1, &sampler);
-        }
-        if (own.readsFrameDepth) {
-            ID3D11ShaderResourceView* depth = depthForFrame_ ? depthForFrame_ : farDepth_.Get();
-            context_->PSSetShaderResources(1, 1, &depth);
-        }
-        if (own.sceneColorSlot) {
-            ID3D11ShaderResourceView* color = targets_ && targets_->sceneColor ? targets_->sceneColor : grey_.Get();
-            context_->PSSetShaderResources(own.sceneColorSlot, 1, &color);
-        }
-        if (own.readsGlobals) context_->PSSetConstantBuffers(2, 1, globals_.GetAddressOf());
-
-        context_->IASetInputLayout(gpu.layouts[vertex].Get());
-        context_->VSSetShader(gpu.vertex[vertex].Get(), nullptr, 0);
-        context_->VSSetConstantBuffers(0, 1, camera_.GetAddressOf());
-        context_->PSSetShader(gpu.pixel[pixel].Get(), nullptr, 0);
+        for (std::uint32_t slot = 0; slot < SamplerSlots; ++slot)
+            if ((own.samplers & ~claimed) >> slot & 1) binder_.Sampler(slot, own.readsFrameDepth || own.sceneColorSlot ? pointClamp_.Get() : samplers_[0].Get());
+        if (own.readsFrameDepth) binder_.View(1, depthForFrame_ ? depthForFrame_ : farDepth_.Get());
+        if (own.sceneColorSlot) binder_.View(own.sceneColorSlot, targets_ && targets_->sceneColor ? targets_->sceneColor : grey_.Get());
+        binder_.Textures();
+        if (own.readsGlobals) binder_.PixelConstants(2, globals_.Get());
+        binder_.Shaders(gpu.vertex[vertex].Get(), gpu.layouts[vertex].Get(), gpu.pixel[pixel].Get());
+        binder_.VertexConstants(0, camera_.Get());
         switch (lookMaterial.blend) {
             case EffectLook::Blend::Translucent:
-                context_->OMSetBlendState(translucent_.Get(), nullptr, 0xffffffff);
+                binder_.Blend(translucent_.Get());
                 break;
             case EffectLook::Blend::Additive:
-                context_->OMSetBlendState(additive_.Get(), nullptr, 0xffffffff);
+                binder_.Blend(additive_.Get());
                 break;
             case EffectLook::Blend::Modulate:
-                context_->OMSetBlendState(modulate_.Get(), nullptr, 0xffffffff);
+                binder_.Blend(modulate_.Get());
                 break;
             default:
-                context_->OMSetBlendState(solid_.Get(), nullptr, 0xffffffff);
+                binder_.Blend(solid_.Get());
                 break;
         }
         return true;
     }
 
-    void Renderer::DrawGameQuads(const Step& step, const Effects::Batch& batch, const View& view) {
+    void Renderer::DrawGameQuads(const Seen& seen) {
         UseTarget(true);
-        if (!BindGame(*step.system, step.material, step.shading, batch, view, nullptr, nullptr)) return;
-        const UINT stride = sizeof(EffectLook::ParticleVertex), offset = 0;
-        context_->IASetVertexBuffers(0, 1, gameVertices_.GetAddressOf(), &stride, &offset);
-        context_->IASetIndexBuffer(quadIndices_.Get(), DXGI_FORMAT_R32_UINT, 0);
-        context_->RSSetState(bothSides_.Get());
-        const auto& lookMaterial = step.system->look->materials[static_cast<std::size_t>(step.system->materials[static_cast<std::size_t>(step.material)].look)];
-        context_->OMSetDepthStencilState(lookMaterial.ignoresDepth ? depthOff_.Get() : testOnly_.Get(), 0);
-        context_->DrawIndexed(step.count * 6, 0, static_cast<INT>(step.first * 4));
-        quads_ += step.count;
+        const Share::Drawn& drawn = *seen.drawn;
+        const EffectLook::Material& lookMaterial = LookMaterialOf(*seen.made->system, seen.Emitter().material);
+        if (!BindShading(*seen.made, lookMaterial, drawn.shading) || !BindConstantsOf(*seen.made, drawn.shading, *seen.share, drawn.firstConstants)) return;
+        binder_.Vertices(gameVertices_.Get(), sizeof(EffectLook::ParticleVertex));
+        binder_.Indices(quadIndices_.Get());
+        binder_.Rasterizer(bothSides_.Get());
+        binder_.Depth(lookMaterial.ignoresDepth ? depthOff_.Get() : testOnly_.Get());
+        context_->DrawIndexed(drawn.vertices / 4 * 6, 0, static_cast<INT>(seen.share->gameStart + drawn.firstVertex));
+        quads_ += drawn.vertices / 4;
         ++draws_;
     }
 
-    void Renderer::DrawGameMeshes(const Effects::Frame& frame, const Effects::Batch& batch, const std::shared_ptr<const Effects::System>& system, const View& view, bool solid) {
-        const Effects::Emitter& emitter = system->emitters[static_cast<std::size_t>(batch.emitter)];
-        const Effects::Mesh& mesh = system->meshes[static_cast<std::size_t>(emitter.mesh)];
-        const GpuMesh* gpu = MeshOf(system, emitter.mesh);
-        if (!gpu || !batch.count) return;
-        const UINT bytes = batch.count * sizeof(EffectLook::MeshInstance);
-        if (!D3D11Util::EnsureDynamicBuffer(device_.Get(), gameInstances_, gameInstanceCapacity_, bytes, D3D11_BIND_VERTEX_BUFFER)) return;
-        const auto particles = std::span(frame.meshes).subspan(batch.first, batch.count);
-        bool written = false;
+    void Renderer::DrawGameMeshes(const Seen& seen, bool solid) {
+        const Effects::System& system = *seen.made->system;
+        const Effects::Emitter& emitter = seen.Emitter();
+        const Effects::Mesh& mesh = system.meshes[static_cast<std::size_t>(emitter.mesh)];
+        const GpuMesh* gpu = MeshOf(*seen.made, emitter.mesh);
+        const UINT instances = seen.batch->count;
+        if (!gpu || !instances) return;
+        const UINT firstInstance = seen.share->instancesStart + seen.batch->first;
+        std::size_t constants = seen.drawn->firstConstants;
         UseTarget(true);
         for (std::size_t s = 0; s < mesh.sections.size(); ++s) {
             const int material = emitter.sectionMaterials[s];
-            const int shading = GameShading(*system, material, EffectLook::Factory::Mesh);
+            const int shading = ShadingOf(system, material, EffectLook::Factory::Mesh);
             if (shading < 0) continue;
-            const auto& lookMaterial = system->look->materials[static_cast<std::size_t>(system->materials[static_cast<std::size_t>(material)].look)];
-            if (IsSolid(lookMaterial.blend) != solid) continue;
-            if (!written) {
-                D3D11_MAPPED_SUBRESOURCE mapped{};
-                if (FAILED(context_->Map(gameInstances_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
-                auto* out = static_cast<EffectLook::MeshInstance*>(mapped.pData);
-                for (const auto& particle : particles)
-                    std::memcpy((out++)->rows, particle.transform, sizeof(particle.transform));
-                context_->Unmap(gameInstances_.Get(), 0);
-                written = true;
-            }
+            const EffectLook::Shading& own = system.look->shadings[static_cast<std::size_t>(shading)];
+            const bool perParticle = !own.moving.empty();
+            const UINT draws = perParticle ? instances : 1;
+            const std::size_t prepared = constants, each = Padded(own.constants.size());
+            if (!own.Constant()) constants += draws * each;
+            const auto& lookMaterial = LookMaterialOf(system, material);
+            if (IsSolid(lookMaterial.blend) != solid || !BindShading(*seen.made, lookMaterial, shading)) continue;
             const auto& section = mesh.sections[s];
-            const bool perParticle = !system->look->shadings[static_cast<std::size_t>(shading)].moving.empty();
-            const UINT strides[2] = {sizeof(MapScene::Vertex), sizeof(EffectLook::MeshInstance)}, offsets[2] = {0, 0};
-            ID3D11Buffer* const buffers[2] = {gpu->vertices.Get(), gameInstances_.Get()};
-            for (UINT i = 0; i < (perParticle ? batch.count : 1u); ++i) {
-                // Without dynamic parameters of its own, a mesh particle leaves the material's default.
-                if (!BindGame(*system, material, shading, batch, view, perParticle ? &particles[i].color : nullptr, perParticle && emitter.dynamic ? &particles[i].dynamic : nullptr)) break;
-                context_->IASetVertexBuffers(0, 2, buffers, strides, offsets);
-                context_->IASetIndexBuffer(gpu->indices.Get(), DXGI_FORMAT_R32_UINT, 0);
-                context_->RSSetState(lookMaterial.twoSided ? bothSides_.Get() : frontOnly_.Get());
-                context_->OMSetDepthStencilState(solid ? testAndWrite_.Get() : lookMaterial.ignoresDepth ? depthOff_.Get() : testOnly_.Get(), 0);
-                context_->DrawIndexedInstanced(section.count, perParticle ? 1 : batch.count, section.first, 0, perParticle ? i : 0);
+            binder_.Vertices(gpu->vertices.Get(), sizeof(MapScene::Vertex), gameInstances_.Get(), sizeof(EffectLook::MeshInstance));
+            binder_.Indices(gpu->indices.Get());
+            binder_.Rasterizer(lookMaterial.twoSided ? bothSides_.Get() : frontOnly_.Get());
+            binder_.Depth(solid ? testAndWrite_.Get() : lookMaterial.ignoresDepth ? depthOff_.Get() : testOnly_.Get());
+            for (UINT i = 0; i < draws; ++i) {
+                if (!BindConstantsOf(*seen.made, shading, *seen.share, prepared + i * each)) break;
+                context_->DrawIndexedInstanced(section.count, perParticle ? 1 : instances, section.first, 0, firstInstance + i);
                 ++draws_;
             }
         }
     }
 
-    D3D11_RECT Renderer::Reach(const Effects::Frame& frame, const View& view, const Targets& targets) const {
+    D3D11_RECT Renderer::Reach(std::span<const Seen> batches, const Targets& targets) {
         const LONG width = static_cast<LONG>(targets.width), height = static_cast<LONG>(targets.height);
-        const D3D11_RECT whole{0, 0, width, height};
         float low[2] = {1, 1}, high[2] = {-1, -1};
-        bool any = false;
-        // False once a point is behind the eye, where the edges through it wrap round the screen.
-        const auto add = [&](Point at) {
-            const float in[4] = {at.x, at.y, at.z, 1};
-            float clip[4]{};
-            for (int row = 0; row < 4; ++row)
-                for (int column = 0; column < 4; ++column)
-                    clip[row] += view.worldToClip[row][column] * in[column];
-            if (clip[3] <= 0.001f) return false;
+        for (const Seen& seen : batches) {
+            const Share::Drawn& drawn = *seen.drawn;
+            if (drawn.wraps) return {0, 0, width, height};
             for (int axis = 0; axis < 2; ++axis) {
-                const float onView = std::clamp(clip[axis] / clip[3], -2.0f, 2.0f);
-                low[axis] = (std::min)(low[axis], onView);
-                high[axis] = (std::max)(high[axis], onView);
-            }
-            any = true;
-            return true;
-        };
-
-        for (const Vertex& vertex : scratch_)
-            if (!add({vertex.position[0], vertex.position[1], vertex.position[2]})) return whole;
-        for (const EffectLook::ParticleVertex& vertex : game_)
-            if (!add(Math::ToMap({vertex.position[0], vertex.position[1], vertex.position[2]}))) return whole;
-        for (const Effects::Batch& batch : frame.batches) {
-            if (!batch.system) continue;
-            const auto& emitter = batch.system->emitters[static_cast<std::size_t>(batch.emitter)];
-            if (emitter.kind != Effects::Kind::Mesh || emitter.mesh < 0 || static_cast<std::size_t>(emitter.mesh) >= batch.system->meshes.size()) continue;
-            const float radius = batch.system->meshes[static_cast<std::size_t>(emitter.mesh)].radius;
-            for (const Effects::MeshParticle& particle : std::span(frame.meshes).subspan(batch.first, batch.count)) {
-                const auto& rows = particle.transform;
-                float stretch = 0;
-                for (int row = 0; row < 3; ++row)
-                    for (int column = 0; column < 3; ++column)
-                        stretch += rows[row][column] * rows[row][column];
-                const float reach = radius * std::sqrt(stretch) * MetresPerUnit;
-                const Point center = Math::ToMap({rows[0][3], rows[1][3], rows[2][3]});
-                for (int corner = 0; corner < 8; ++corner)
-                    if (!add(center + Point{corner & 1 ? reach : -reach, corner & 2 ? reach : -reach, corner & 4 ? reach : -reach})) return whole;
+                low[axis] = (std::min)(low[axis], drawn.low[axis]);
+                high[axis] = (std::max)(high[axis], drawn.high[axis]);
             }
         }
-        if (!any) return {};
+        if (low[0] > high[0]) return {};
 
         const auto across = [width](float x) { return std::clamp(static_cast<LONG>(std::floor((x * 0.5f + 0.5f) * static_cast<float>(width))), LONG{0}, width); };
         const auto down = [height](float y) { return std::clamp(static_cast<LONG>(std::floor((0.5f - y * 0.5f) * static_cast<float>(height))), LONG{0}, height); };
@@ -1080,23 +1205,30 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         if (Ready()) ResolveFrameDepth(targets, {0, 0, static_cast<LONG>(targets.width), static_cast<LONG>(targets.height)});
     }
 
-    void Renderer::Draw(const Effects::Frame& frame, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets) {
+    void Renderer::Draw(std::span<const BatchAt> batches, std::span<const std::shared_ptr<const Effects::System>> systems, const View& view, const Targets& targets) {
         quads_ = 0;
         draws_ = 0;
-        if (frame.batches.empty()) return;
+        if (batches.empty()) return;
         if (!Ready()) {
             drawOwed_ = true;
             return;
         }
         whole_.clear();
         for (const auto& system : systems)
-            if (Made(system)) whole_.push_back(system);
-        // A batch of a system whose objects aren't whole yet has none.
-        const auto holderOf = [this](const Effects::System* raw) -> const std::shared_ptr<const Effects::System>* {
-            for (const auto& system : whole_)
-                if (system.get() == raw) return &system;
-            return nullptr;
-        };
+            if (MadeSystem* made = Made(system)) whole_.push_back(made);
+
+        const Point eye{view.eye[0], view.eye[1], view.eye[2]};
+        seen_.clear();
+        for (std::uint32_t order = 0; order < batches.size(); ++order) {
+            const auto& [share, index] = batches[order];
+            const Effects::Batch& batch = share->frame.batches[index];
+            const auto made = std::ranges::find_if(whole_, [&batch](const MadeSystem* each) { return each->system.get() == batch.system; });
+            if (made == whole_.end()) continue;
+            const Point away = ToMap(batch.origin) - eye;
+            seen_.push_back({Dot(away, away), order, share, &batch, &share->drawn[index], *made});
+        }
+        // Farthest first, as the game sorts its translucent components.
+        std::ranges::sort(seen_, [](const Seen& a, const Seen& b) { return a.distance != b.distance ? a.distance > b.distance : a.order < b.order; });
 
         targets_ = &targets;
         boundTarget_ = -1;
@@ -1109,103 +1241,12 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         const bool game = targets.linear != nullptr;
         SetCamera(view, 0);
 
-        const Point eye{view.eye[0], view.eye[1], view.eye[2]};
-        order_.resize(frame.batches.size());
-        for (std::size_t i = 0; i < order_.size(); ++i)
-            order_[i] = i;
-        // Farthest first, as the game sorts its translucent components.
-        std::vector<float> distance(frame.batches.size());
-        for (std::size_t i = 0; i < distance.size(); ++i) {
-            const Point d = ToMap(frame.batches[i].origin) - eye;
-            distance[i] = Dot(d, d);
-        }
-
-        std::stable_sort(order_.begin(), order_.end(), [&distance](std::size_t a, std::size_t b) { return distance[a] > distance[b]; });
-
-        // A mesh batch is the game's when any of its sections is, and solid as its first such section or its plain material.
-        const auto meshIsGame = [&](const Effects::System& system, const Effects::Emitter& emitter) {
-            if (!game) return false;
-            for (const int material : emitter.sectionMaterials)
-                if (GameShading(system, material, EffectLook::Factory::Mesh) >= 0) return true;
-            return false;
-        };
-
-        const auto plainSolid = [](const Effects::System& system, const Effects::Emitter& emitter) {
-            if (emitter.material < 0 || !system.materials[static_cast<std::size_t>(emitter.material)].described) return true;
-            const auto blend = system.materials[static_cast<std::size_t>(emitter.material)].blend;
-            return blend == Effects::Blend::Opaque || blend == Effects::Blend::Masked;
-        };
-
-        const auto gameHasSolid = [&](const Effects::System& system, const Effects::Emitter& emitter, bool solid) {
-            for (const int material : emitter.sectionMaterials) {
-                const int shading = GameShading(system, material, EffectLook::Factory::Mesh);
-                if (shading >= 0 && IsSolid(system.look->materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)].blend) == solid) return true;
-            }
-            return false;
-        };
-
-        scratch_.clear();
-        game_.clear();
-        steps_.clear();
-        bool depthWanted = false;
-        for (const std::size_t index : order_) {
-            const auto& batch = frame.batches[index];
-            const auto* holder = holderOf(batch.system);
-            if (!holder) continue;
-            const auto& system = **holder;
-            const auto& emitter = system.emitters[static_cast<std::size_t>(batch.emitter)];
-            if (emitter.kind == Effects::Kind::Mesh) {
-                if (meshIsGame(system, emitter)) {
-                    if (gameHasSolid(system, emitter, false)) steps_.push_back({Step::What::GameMeshes, index});
-                    for (const int material : emitter.sectionMaterials)
-                        if (const int shading = GameShading(system, material, EffectLook::Factory::Mesh); shading >= 0) depthWanted = depthWanted || system.look->shadings[static_cast<std::size_t>(shading)].readsFrameDepth;
-                } else if (!plainSolid(system, emitter)) {
-                    steps_.push_back({Step::What::PlainMeshes, index});
-                }
-                continue;
-            }
-            const bool strip = emitter.kind == Effects::Kind::Ribbon || emitter.kind == Effects::Kind::Beam;
-            const int shading = game ? GameShading(system, emitter.material, emitter.factory) : -1;
-            if (shading >= 0) {
-                const auto quads = [this] { return static_cast<std::uint32_t>(game_.size() / 4); };
-                const auto first = quads();
-                if (strip) {
-                    AddStrip(std::span(frame.points).subspan(batch.first, batch.count), system, emitter, 0, view, true);
-                } else {
-                    for (const auto& sprite : std::span(frame.sprites).subspan(batch.first, batch.count))
-                        AddSprite(sprite, system, emitter, 0, view, true);
-                }
-                if (quads() > first) steps_.push_back({Step::What::GameQuads, index, first, quads() - first, &system, shading, emitter.material});
-                depthWanted = depthWanted || system.look->shadings[static_cast<std::size_t>(shading)].readsFrameDepth;
-                continue;
-            }
-            if (emitter.material < 0 || !system.materials[static_cast<std::size_t>(emitter.material)].described) continue;
-            const std::uint32_t look = LookOf(*holder, emitter, strip);
-            const auto first = static_cast<std::uint32_t>(scratch_.size() / 4);
-            if (strip) {
-                AddStrip(std::span(frame.points).subspan(batch.first, batch.count), system, emitter, look, view, false);
-            } else {
-                for (const auto& sprite : std::span(frame.sprites).subspan(batch.first, batch.count))
-                    AddSprite(sprite, system, emitter, look, view, false);
-            }
-            const auto count = static_cast<std::uint32_t>(scratch_.size() / 4) - first;
-            if (!count) continue;
-            if (!steps_.empty() && steps_.back().what == Step::What::PlainQuads && steps_.back().first + steps_.back().count == first) {
-                steps_.back().count += count;
-            } else {
-                steps_.push_back({Step::What::PlainQuads, index, first, count});
-            }
-        }
-        if (!Upload(scratch_, game_)) {
-            scratch_.clear();
-            game_.clear();
-            std::erase_if(steps_, [](const Step& step) { return step.what == Step::What::PlainQuads || step.what == Step::What::GameQuads; });
-        }
+        const bool depthWanted = std::ranges::any_of(seen_, [](const Seen& seen) { return seen.drawn->readsDepth; });
 
         StageProbe::Mark(context_.Get(), "effects-copy");
         depthForFrame_ = nullptr;
         // Every pass over the whole picture keeps to what the effects can cover: the float copy is read nowhere else.
-        const D3D11_RECT within = Reach(frame, view, targets);
+        const D3D11_RECT within = Reach(seen_, targets);
         const bool onScreen = within.left < within.right && within.top < within.bottom;
         // The game blends its effects in a range that goes past white and stops at white only after: a flame's colour is
         // many times white at a fraction of full opacity. Blended into the picture itself, each would stop at white first.
@@ -1219,38 +1260,25 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
         StageProbe::Mark(context_.Get(), "effects-blend");
+        const auto drawMeshes = [this](const Seen& seen, bool solid) {
+            if (!seen.drawn->game) return DrawMeshes(seen, solid);
+            if (meshesUploaded_) DrawGameMeshes(seen, solid);
+        };
         // Solid meshes first, writing depth so that the glows around them fall behind or in front as they should.
-        for (const std::size_t index : order_) {
-            const auto& batch = frame.batches[index];
-            const auto* holder = holderOf(batch.system);
-            if (!holder) continue;
-            const auto& emitter = batch.system->emitters[static_cast<std::size_t>(batch.emitter)];
-            if (emitter.kind != Effects::Kind::Mesh) continue;
-            if (meshIsGame(**holder, emitter)) {
-                if (gameHasSolid(**holder, emitter, true)) DrawGameMeshes(frame, batch, *holder, view, true);
-            } else if (plainSolid(**holder, emitter)) {
-                DrawMeshes(frame, batch, *holder, view, true);
-            }
-        }
+        binder_ = D3D11Util::DrawBinder(context_.Get());
+        for (const Seen& seen : seen_)
+            if (seen.drawn->solid) drawMeshes(seen, true);
 
         // After the solid meshes, as the game's depth holds them: Betty's bag outline shows only where the scene behind its
         // shell is farther than the bag inside it.
         if (!targets.overScene) depthForFrame_ = resolveDepth();
-        for (const Step& step : steps_) {
-            const auto& batch = frame.batches[step.batch];
-            switch (step.what) {
-                case Step::What::PlainQuads:
-                    DrawPlainQuads(step.first, step.count);
-                    break;
-                case Step::What::GameQuads:
-                    DrawGameQuads(step, batch, view);
-                    break;
-                case Step::What::PlainMeshes:
-                    DrawMeshes(frame, batch, *holderOf(batch.system), view, false);
-                    break;
-                case Step::What::GameMeshes:
-                    DrawGameMeshes(frame, batch, *holderOf(batch.system), view, false);
-                    break;
+        binder_ = D3D11Util::DrawBinder(context_.Get());
+        for (const Seen& seen : seen_) {
+            const Share::Drawn& drawn = *seen.drawn;
+            if (drawn.blended) {
+                drawMeshes(seen, false);
+            } else if (drawn.vertices && quadsUploaded_) {
+                drawn.game ? DrawGameQuads(seen) : DrawPlainQuads(seen.share->plainStart + drawn.firstVertex, drawn.vertices);
             }
         }
 

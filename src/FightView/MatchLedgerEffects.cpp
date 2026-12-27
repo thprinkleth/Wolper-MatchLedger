@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "Assets/MatchLedgerBaked.h"
+#include "Support/MatchLedgerReadersMutex.h"
 #include "Support/MatchLedgerText.h"
 
 namespace MatchLedger::Effects {
@@ -38,19 +40,25 @@ namespace MatchLedger::Effects {
         class Service {
         public:
             SystemId Intern(const std::string& name) {
+                const std::string lowered = Lower(name);
+                {
+                    std::shared_lock lock(mutex_);
+                    if (const auto known = ids_.find(lowered); known != ids_.end()) return known->second;
+                }
                 std::scoped_lock lock(mutex_);
-                const auto [entry, added] = ids_.try_emplace(Lower(name), static_cast<SystemId>(names_.size() + 1));
+                const auto [entry, added] = ids_.try_emplace(lowered, static_cast<SystemId>(names_.size() + 1));
                 if (added) names_.push_back(entry->first);
                 return entry->second;
             }
 
             std::optional<std::string> NameOf(SystemId id) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 if (id <= 0 || static_cast<std::size_t>(id) > names_.size()) return std::nullopt;
                 return names_[id - 1];
             }
 
             void Request(SystemId id, GameFiles::Priority priority) {
+                if (Read(id).status != Status::Loading) return;
                 std::scoped_lock lock(mutex_);
                 if (id <= 0 || static_cast<std::size_t>(id) > names_.size()) return;
                 const std::string key = "effect " + std::to_string(generation_) + " " + std::to_string(id);
@@ -72,7 +80,7 @@ namespace MatchLedger::Effects {
             }
 
             Loaded Read(SystemId id) {
-                std::scoped_lock lock(mutex_);
+                std::shared_lock lock(mutex_);
                 const auto found = entries_.find(id);
                 return found == entries_.end() ? Loaded{} : found->second;
             }
@@ -172,7 +180,7 @@ namespace MatchLedger::Effects {
                 Publish(id, generation, nullptr);
             }
 
-            std::mutex mutex_;
+            ReadersMutex mutex_;
             std::unordered_map<std::string, SystemId> ids_;
             std::vector<std::string> names_;
             std::map<SystemId, Loaded> entries_;
