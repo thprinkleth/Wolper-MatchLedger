@@ -115,14 +115,14 @@ namespace MatchLedger::Ui::Detail {
                 const std::array<int, Mount> usual{table.weapon, table.altFire, table.ultimate, table.q, table.f};
                 for (std::size_t square = 0; square < devices_.size(); ++square) {
                     devices_[square] = known[square] ? known[square] : usual[square];
-                    views_[square] = ChampionAssets::ReadDeviceView(devices_[square]);
+                    views_[square] = *ChampionAssets::ReadDeviceView(devices_[square]);
                 }
                 ChampionAssets::RequestDeviceViews(devices_);
                 if (const auto* loadout = LastAt(streams.loadout.View(), acting); loadout && loadout->talent) {
                     ChampionAssets::RequestDeviceViews({&loadout->talent, 1});
-                    const DeviceView talent = ChampionAssets::ReadDeviceView(loadout->talent);
-                    const auto device = std::ranges::find(devices_, talent.setsCostOf);
-                    if (talent.setsCostOf && device != devices_.end()) views_[static_cast<std::size_t>(device - devices_.begin())].manaCost = talent.manaCost;
+                    const auto talent = ChampionAssets::ReadDeviceView(loadout->talent);
+                    const auto device = std::ranges::find(devices_, talent->setsCostOf);
+                    if (talent->setsCostOf && device != devices_.end()) views_[static_cast<std::size_t>(device - devices_.begin())].manaCost = talent->manaCost;
                 }
                 views_[Weapon].inHand = views_[OtherWeapon].inHand = true;
                 events_ = Window(doings.flash, acting - LongestUse, acting);

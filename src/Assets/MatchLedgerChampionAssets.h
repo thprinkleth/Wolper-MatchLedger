@@ -830,7 +830,8 @@ namespace MatchLedger::ChampionAssets {
 
     // Ahead of any models waiting, like shot styles, unless read ahead of need.
     void RequestDeviceViews(std::span<const int> devices, GameFiles::Priority priority = GameFiles::Priority::Urgent);
-    DeviceView ReadDeviceView(int device);
+    // Never null: an unknown one until it is read.
+    std::shared_ptr<const DeviceView> ReadDeviceView(int device);
 
     // A dance as one champion's model plays it: the clip set its emote item names (DATA_SET_DEVICES.OWNER_ANIMSET_RES_ID),
     // baked for that model's body and weapon so that a pose of these clips fills the model's palette. -1 where there is none.
@@ -1133,8 +1134,9 @@ namespace MatchLedger::ChampionAssets {
     // Behind anything the tool is doing. Asking again only brings one read ahead of need forward.
     void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority = GameFiles::Priority::Normal);
     // At a champion's AbilityEffects::effectSize, which the systems' CharacterSize parameter takes, and as it shows of someone
-    // who wears the look's skins, which can swap the effect for one of their own (DATA_SET_SKIN_FX_XREF).
-    StatusLook ReadStatusLook(int group, float characterSize = 1, const Look& causer = {});
+    // who wears the look's skins, which can swap the effect for one of their own (DATA_SET_SKIN_FX_XREF). Never null: an
+    // unknown one until it is read.
+    std::shared_ptr<const StatusLook> ReadStatusLook(int group, float characterSize = 1, const Look& causer = {});
     // StatusLook::seenThroughWalls and StatusLook::forcesThirdPerson alone.
     bool SeenThroughWalls(int group);
     bool ForcesThirdPerson(int group);

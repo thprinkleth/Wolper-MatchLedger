@@ -106,10 +106,10 @@ namespace MatchLedger::Ui::Detail {
             const bool covered = skinned && !(own && own->diesPlainly);
 
             const auto reason = ReasonOf(s.streams->Of(slot).state.View(), kill.at);
-            if (reason ? *reason == DeathReason::Eaten || *reason == DeathReason::Devoured : view.eats) {
+            if (reason ? *reason == DeathReason::Eaten || *reason == DeathReason::Devoured : view->eats) {
                 fall.death = FightPose::Death::Eaten;
                 fall.hiddenAt = fall.killedAt;
-            } else if (reason ? *reason == DeathReason::Executed : view.executes && !skinned) {
+            } else if (reason ? *reason == DeathReason::Executed : view->executes && !skinned) {
                 fall.death = FightPose::Death::Executed;
             } else if (reason ? *reason == DeathReason::Frozen : FrozenAt(s, slot, kill.at - ListsLead, mayLoad)) {
                 fall.death = FightPose::Death::Shattered;

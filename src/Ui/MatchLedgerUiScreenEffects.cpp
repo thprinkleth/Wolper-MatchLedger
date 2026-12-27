@@ -334,11 +334,11 @@ namespace MatchLedger::Ui::Detail {
                 if (const FightView::Darkness dark = DarknessOf(span, clock); dark.density > 0) picture.camera.darkness = dark;
                 if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
                 const auto look = ChampionAssets::ReadStatusLook(span.entry.group, size, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));
-                for (const Effects::Placed& placed : look.onScreen)
+                for (const Effects::Placed& placed : look->onScreen)
                     AddToLens(placed, clock - span.start, span.lasted, 1, seed ^ static_cast<std::uint32_t>(span.entry.group) ^ 0x5000u, picture, mayLoad, &carrier);
-                for (std::size_t system = 0; body && system < look.systems.size(); ++system)
-                    if (look.systems[system].OnPawn()) PlaceStatus(look.systems[system], span, each < listed ? changes : std::span<const float>(), {EffectVector(body->at), Facing(body->yaw, 0)}, nullptr, seed ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(system), Effects::Relation::Owner, picture, mayLoad, carrier);
-                if (each < listed) AddGroupStatuses(look, span.start, span.start + span.lasted, shown);
+                for (std::size_t system = 0; body && system < look->systems.size(); ++system)
+                    if (look->systems[system].OnPawn()) PlaceStatus(look->systems[system], span, each < listed ? changes : std::span<const float>(), {EffectVector(body->at), Facing(body->yaw, 0)}, nullptr, seed ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(system), Effects::Relation::Owner, clock, mayLoad, carrier, picture.effects);
+                if (each < listed) AddGroupStatuses(*look, span.start, span.start + span.lasted, shown);
             }
 
             if (const PlayerStateRecord* state = LastAt(own.state.View(), clock); state && state->conditions & ConditionsKept) shown = ConditionsShown(own.state.View(), shown, clock);

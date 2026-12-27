@@ -671,9 +671,14 @@ namespace MatchLedger::Ui::Detail {
     // A clip played once and then another looped, or without one the first's end held. Empty without either (-1).
     ChampionModel::Pose IntroThenLoop(const ChampionModel::Clips& clips, int intro, int loop, float age);
     std::optional<Position> KeptSocket(const SocketKey& key, bool keep, const std::function<std::optional<Position>()>& work);
+    // As FightPose::Choose, with the player's DoingsOf or DoingsOfDead and their ActionsLead. One picture asks for a body at
+    // the same moment several times, to draw it and for what hangs on its sockets: each stand is kept until the next picture.
+    const FightPose::Stand& StandInPicture(const ChampionAssets::Model& model, const FightPose::Track& track, const FightPose::Doings& doings, int player, double time, float yaw, float pitch, const ChampionAssets::Emote* emote, double lead);
     Effects::Vec3 EffectVector(const Position& p);
     bool PlaceSystems(std::span<const Effects::Placed> systems, Effects::Placement placement, std::vector<Effects::Placement>& out);
     ChampionAssets::Look LookOf(const Player& player);
+    // To whose view it is. With no team to go by, as in a replay's free camera, the first team is taken as the viewer's.
+    Effects::Relation RelationTo(const Player& player, int watching, int viewersTeam);
     // A deployable as its owner's skins dress it. The stamp left where someone was killed is an item of its killer's own.
     ChampionAssets::WornPiece WornDeployable(int type, const Player* owner);
     int PlayerOfSlot(const Snapshot& s, std::uint8_t slot);
@@ -842,10 +847,14 @@ namespace MatchLedger::Ui::Detail {
     void AddHitStatuses(const Snapshot& s, const Player& player, float clock, std::vector<StatusSpan>& spans);
     // With each change of a player's statuses the game starts what those still there show on the body anew, wherever it has
     // run out (UTgSpecialFx::Activate).
-    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, StatusSpan span, std::span<const float> changes, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier);
+    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, StatusSpan span, std::span<const float> changes, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, float clock, bool mayLoad, Carrier& carrier, std::vector<Effects::Placement>& out);
     class Outlines;
-    // The dead are DeadBodies.
-    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded);
+    // Bodies are everyone drawn as one, and what is posed besides them goes to `posed`.
+    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<FightView::Actor>& posed, std::vector<ChampionAssets::Look>& notLoaded);
+    // What shows on one body, which may be one of the dead (DeadBodies): what their abilities, statuses and clips put there.
+    // Of the picture it changes only what lies over that body and, on the watched player's, over their hands, so that several
+    // threads can each do one.
+    void PlaceWorn(const Snapshot& s, int id, const FightWalker& walker, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, bool mayLoad, std::vector<Effects::Placement>& out);
     float RespawnIn(const Snapshot& s, const Player& player, double clock);
     SoundPlayer::Listener ListenerOf(const FightView::Camera& camera);
     SoundPlayer::Listener ListenerOf(const FightPicture& picture);

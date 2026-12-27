@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 namespace MatchLedger::Ui::Detail {
@@ -170,7 +171,9 @@ namespace MatchLedger::Ui::Detail {
             std::weak_ptr<const Streams> streams;
             OwnDoings doings;
         };
+        static std::mutex mutex;
         static Kept kept;
+        std::scoped_lock lock(mutex);
         if (kept.streams.lock() != s.streams) kept = {s.streams, Moved(*streams, s.streams->OwnFlash(static_cast<std::size_t>(slot)), static_cast<std::uint8_t>(slot), actions, static_cast<float>(ActionsLead(s, id)))};
         return &kept.doings;
     }

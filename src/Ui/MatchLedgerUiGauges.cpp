@@ -160,7 +160,7 @@ namespace MatchLedger::Ui::Detail {
             if (const auto* use = LastAt(UsesOf(streams, equip), at)) device = use->device;
             if (device <= 0) return {};
             if (mayLoad) ChampionAssets::RequestDeviceViews({&device, 1});
-            return ChampionAssets::ReadDeviceView(device);
+            return *ChampionAssets::ReadDeviceView(device);
         }
 
         // The share of their most mana that comes back in a second, with their cards and talent.
@@ -172,9 +172,9 @@ namespace MatchLedger::Ui::Detail {
             if (mayLoad) ChampionAssets::RequestDeviceViews({&loadout->talent, 1});
             float refill = 1, most = 1;
             const auto add = [&](int device, int levels) {
-                const DeviceView view = ChampionAssets::ReadDeviceView(device);
-                refill += view.manaRefill * static_cast<float>(levels) / 100;
-                most += view.mostMana * static_cast<float>(levels) / 100;
+                const auto view = ChampionAssets::ReadDeviceView(device);
+                refill += view->manaRefill * static_cast<float>(levels) / 100;
+                most += view->mostMana * static_cast<float>(levels) / 100;
             };
             for (std::size_t card = 0; card < std::size(loadout->cards); ++card)
                 add(loadout->cards[card], loadout->cardLevels[card]);
@@ -514,7 +514,7 @@ namespace MatchLedger::Ui::Detail {
             if (!state || magazine <= 0) return std::nullopt;
             const auto doings = DoingsOf(s, player.id);
             const auto share = [magazine](int rounds) { return static_cast<float>(rounds) / static_cast<float>(magazine); };
-            const float left = share(FightPose::AmmoAt(doings, acting, magazine, ChampionAssets::ReadDeviceView(weapon).modeAmmo).value_or(state->ammo));
+            const float left = share(FightPose::AmmoAt(doings, acting, magazine, ChampionAssets::ReadDeviceView(weapon)->modeAmmo).value_or(state->ammo));
 
             GaugeView gauge{art};
             float shown = 1;

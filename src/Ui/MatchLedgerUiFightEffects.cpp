@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <ranges>
@@ -146,19 +147,19 @@ namespace MatchLedger::Ui::Detail {
         if (!alt) return {};
         if (mayLoad) ChampionAssets::RequestDeviceViews({&alt->device, 1});
         const auto view = ChampionAssets::ReadDeviceView(alt->device);
-        if (view.overlay) HudArt::RequestMovieArt(*view.overlay);
+        if (view->overlay) HudArt::RequestMovieArt(*view->overlay);
         const auto ids = s.streams->PlayerIds();
         const auto slot = std::find(ids.begin(), ids.end(), player.id);
         const auto flash = s.streams->Flash().View();
         const auto flashPlayer = static_cast<std::uint8_t>(slot - ids.begin());
-        if (view.scopeFieldOfView > 0 && !view.overlay) {
-            const float share = slot == ids.end() ? 0 : SightShare(flash, flashPlayer, view.sightIn, view.sightOut, at);
+        if (view->scopeFieldOfView > 0 && !view->overlay) {
+            const float share = slot == ids.end() ? 0 : SightShare(flash, flashPlayer, view->sightIn, view->sightOut, at);
             if (share <= 0) return {};
-            return {view.scopeFieldOfView, std::nullopt, share, view.sightLens ? view.sightLens->At(share) : 0.0f};
+            return {view->scopeFieldOfView, std::nullopt, share, view->sightLens ? view->sightLens->At(share) : 0.0f};
         }
         // A scope is up from its Fire to its ToggleOff. Its uses can't tell: a press back in within 0.2 s, as quick hops in and
         // out of Kinessa's scope are, joins two uses into one.
-        const bool sniper = view.overlay == MovieArt::Art::SniperScope;
+        const bool sniper = view->overlay == MovieArt::Art::SniperScope;
         float fired = 0, closed = -1;
         if (const auto press = slot == ids.end() ? std::nullopt : SightPressAt(flash, flashPlayer, at)) {
             if (at < press->fired || at >= press->off + (sniper ? SniperMarks::ClosingSeconds : 0)) return {};
@@ -175,14 +176,14 @@ namespace MatchLedger::Ui::Detail {
             int weapon = WeaponAt(streams->shots.View(), at);
             if (!weapon) weapon = HudArt::DevicesOf(player.profile).weapon;
             if (mayLoad) ChampionAssets::RequestDeviceViews({&weapon, 1});
-            scope.sniper = SniperMarksAt(flash, flashPlayer, fired, ChampionAssets::ReadDeviceView(weapon).scopeChargeSeconds, at);
+            scope.sniper = SniperMarksAt(flash, flashPlayer, fired, ChampionAssets::ReadDeviceView(weapon)->scopeChargeSeconds, at);
             scope.sniper->closed = closed;
             if (closed >= 0) return scope;
         }
 
         // While the device is being read, a recorded zoom still narrows the view.
-        scope.fieldOfView = view.scopeFieldOfView > 0 ? view.scopeFieldOfView : sniper || !view.known ? RecordedZoom(streams->meters.View(), at) : 0;
-        scope.overlay = view.overlay;
+        scope.fieldOfView = view->scopeFieldOfView > 0 ? view->scopeFieldOfView : sniper || !view->known ? RecordedZoom(streams->meters.View(), at) : 0;
+        scope.overlay = view->overlay;
         return scope;
     }
 
@@ -478,7 +479,7 @@ namespace MatchLedger::Ui::Detail {
         if (device <= 0) return;
         if (mayLoad) ChampionAssets::RequestDeviceViews({&device, 1});
         const auto view = ChampionAssets::ReadDeviceView(device);
-        const auto overlay = view.overlay;
+        const auto overlay = view->overlay;
         if (overlay != MovieArt::Art::Binoculars && overlay != MovieArt::Art::SevenUlt) return;
         HudArt::RequestMovieArt(*overlay);
         const auto fired = FiredAt(ult, clock);
@@ -491,7 +492,7 @@ namespace MatchLedger::Ui::Detail {
         const FightPose::Track* ownTrack = own != tracks.end() ? &own->second : nullptr;
         if (overlay == MovieArt::Art::Binoculars && fired) {
             picture.binoculars = BinocularsAt(s, player, ownTrack, opponents, eyes, *fired, clock);
-            if (view.sightOut > 0) picture.binoculars->timeLeft = std::clamp(1 - (clock - *fired) / view.sightOut, 0.0f, 1.0f);
+            if (view->sightOut > 0) picture.binoculars->timeLeft = std::clamp(1 - (clock - *fired) / view->sightOut, 0.0f, 1.0f);
         }
         if (overlay == MovieArt::Art::SevenUlt) picture.seven = SevenAt(*streams, ownTrack, opponents, device, fired, clock);
     }
@@ -661,7 +662,9 @@ namespace MatchLedger::Ui::Detail {
             std::size_t kicks = 0, actions = 0, flash = 0, scores = 0;
             double lead = 0;
         };
+        static std::mutex mutex;
         static Kept kept;
+        std::scoped_lock lock(mutex);
         if (kept.streams == s.streams.get() && kept.id == id && kept.kicks == kicks.size() && kept.actions == actions.size() && kept.flash == flash.size() && kept.scores == scores.size()) return kept.lead;
 
         std::vector<float> starts, fires;
@@ -721,7 +724,7 @@ namespace MatchLedger::Ui::Detail {
                 double clock = 0;
                 Drawn drawn;
             };
-            static Kept kept;
+            thread_local Kept kept;
             const PlayerStreams* streams = s.streams ? s.StreamsOf(id) : nullptr;
             if (!streams) return {};
             if (kept.streams == s.streams.get() && kept.id == id && kept.clock == clock) return kept.drawn;
@@ -752,7 +755,7 @@ namespace MatchLedger::Ui::Detail {
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;
-            const auto firing = ChampionAssets::ReadDeviceView(last->device).whileFiring;
+            const auto firing = ChampionAssets::ReadDeviceView(last->device)->whileFiring;
             if (!firing.toggles) continue;
             doings.togglingEquips |= std::uint64_t{1} << ChampionMoves::AbilityEquipSlotOf[ability];
             doings.toggleSeconds = firing.toggleSeconds;
@@ -772,14 +775,14 @@ namespace MatchLedger::Ui::Detail {
             if (!last) continue;
             if (mayLoad) ChampionAssets::RequestDeviceViews({&last->device, 1});
             const auto device = ChampionAssets::ReadDeviceView(last->device);
-            const auto& firing = device.whileFiring;
+            const auto& firing = device->whileFiring;
             if (firing.eyeShift == 0 && firing.fieldOfView == 0) continue;
             const auto use = FightPose::LatestUse(doings, ability, at);
             if (!use || at < use->start) continue;
             const float held = (std::min)(at, use->end) - use->start, after = (std::max)(0.0f, at - use->end);
             // In the eyes the shift eases and stays above the pawn's middle. For a camera on its way out it is there at once, but
             // counts only by how near to the eyes the camera still is, as in the dashes of two filmed matches.
-            const float shift = device.thirdPerson ? firing.eyeShift * (std::max)(0.0f, 1 - held / device.cameraWay.out) : (std::max)(firing.eyeShift * (1 - std::exp(-EyeRate * held)), -eyeHeight);
+            const float shift = device->thirdPerson ? firing.eyeShift * (std::max)(0.0f, 1 - held / device->cameraWay.out) : (std::max)(firing.eyeShift * (1 - std::exp(-EyeRate * held)), -eyeHeight);
             view.eyeShift += shift * std::exp(-EyeRate * after);
             const float blend = (std::min)(1.0f, held / CameraBlend) * (1 - (std::min)(1.0f, after / CameraBlend));
             view.fieldOfView += firing.fieldOfView * blend;
@@ -843,16 +846,16 @@ namespace MatchLedger::Ui::Detail {
                     if (mayLoad) ChampionAssets::RequestDeviceViews({&last->device, 1});
                     if (const auto use = FightPose::LatestUse(doings, ability, clock); use && clock < use->end + (std::max)(doings.lead, ChampionAssets::DeviceView::CameraWay::LongestPast)) {
                         const auto view = ChampionAssets::ReadDeviceView(last->device);
-                        auto way = view.cameraWay;
+                        auto way = view->cameraWay;
                         if (clock >= use->end) way.distance = 1; // Its own distance ends with it.
-                        if (OutsideForUse(view, doings, ability, *use, clock)) return {Outside::Other, way};
+                        if (OutsideForUse(*view, doings, ability, *use, clock)) return {Outside::Other, way};
                     }
                 }
                 const auto next = std::upper_bound(stream.begin(), stream.end(), clock, [](float at, const AbilityRecord& record) { return at < record.at; });
                 if (next != stream.end() && next->code == static_cast<std::uint8_t>(EventCode::Start) && (next->flags & AbilityActive)) {
                     if (mayLoad) ChampionAssets::RequestDeviceViews({&next->device, 1});
                     const auto view = ChampionAssets::ReadDeviceView(next->device);
-                    if (view.setupTime > 0 && (view.thirdPersonWhileAiming || view.thirdPerson) && clock >= next->at - view.setupTime) return {Outside::Other, view.cameraWay};
+                    if (view->setupTime > 0 && (view->thirdPersonWhileAiming || view->thirdPerson) && clock >= next->at - view->setupTime) return {Outside::Other, view->cameraWay};
                 }
             }
             return {};
@@ -1505,6 +1508,24 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
+        // What pictures keep for each body, looked up by several threads at once. A value itself is only ever used by the
+        // thread that works on its player.
+        template<class Key, class Value>
+        class KeptByKey {
+        public:
+            std::shared_ptr<Value> Of(const Key& key, std::size_t most) {
+                std::scoped_lock lock(mutex_);
+                if (values_.size() >= most) values_.clear();
+                auto& value = values_[key];
+                if (!value) value = std::make_shared<Value>();
+                return value;
+            }
+
+        private:
+            std::mutex mutex_;
+            std::map<Key, std::shared_ptr<Value>> values_;
+        };
+
         // The way a socket that now stands at `now` went, in steps short enough for a swing. Each step is posed once and kept:
         // that takes microseconds, and every picture asks for all of them.
         std::shared_ptr<const Effects::Way> SocketWayOf(const Carrier& carrier, const ChampionAssets::MeshSocket& socket, const Effects::Stand& now, float reach) {
@@ -1520,11 +1541,11 @@ namespace MatchLedger::Ui::Detail {
                 }
             };
             // Another match's track may lie where a closed one's did, but doesn't begin at the same moment.
-            static std::map<std::tuple<const ChampionAssets::MeshSocket*, const TrackRecord*, float>, Steps> sockets;
+            static KeptByKey<std::tuple<const ChampionAssets::MeshSocket*, const TrackRecord*, float>, Steps> sockets;
 
             const auto last = static_cast<long long>(std::floor(carrier.clock / Step)), first = WayBegins(carrier.clock, reach, Step, CountedEvery);
-            if (sockets.size() >= MostSockets) sockets.clear();
-            Steps& kept = sockets[{&socket, carrier.track->points.data(), carrier.track->points.front().at}];
+            const auto own = sockets.Of({&socket, carrier.track->points.data(), carrier.track->points.front().at}, MostSockets);
+            Steps& kept = *own;
             if (last < kept.first || first > kept.End()) kept = {last, {}};
             const auto posed = [&](long long step) { return carrier.socketAt(socket, Step * static_cast<float>(step)); };
             auto way = WayThrough(carrier.clock, reach, Step, CountedEvery, now, [&](long long step) {
@@ -1584,10 +1605,15 @@ namespace MatchLedger::Ui::Detail {
         // it lasts places it there.
         std::optional<Effects::Stand> KeptStand(const SocketKey& key, const std::function<std::optional<Effects::Stand>()>& work) {
             constexpr std::size_t MostKept = 1024;
+            static std::mutex mutex;
             static std::map<SocketKey, std::optional<Effects::Stand>> kept;
+            std::unique_lock lock(mutex);
             if (const auto known = kept.find(key); known != kept.end()) return known->second;
+            lock.unlock();
+            const auto stand = work();
+            lock.lock();
             if (kept.size() >= MostKept) kept.clear();
-            return kept.emplace(key, work()).first->second;
+            return kept.emplace(key, stand).first->second;
         }
 
         // The clips a body showed at a moment: a dance's while it danced, else its model's own.
@@ -1621,7 +1647,7 @@ namespace MatchLedger::Ui::Detail {
                 int awaited = 0; // As BodyClips::awaited, of any step.
             };
             // Another match's track may lie where a closed one's did, but doesn't begin at the same moment.
-            static std::map<std::tuple<const ChampionAssets::Model*, const TrackRecord*, float, double>, Kept> bodies;
+            static KeptByKey<std::tuple<const ChampionAssets::Model*, const TrackRecord*, float, double>, Kept> bodies;
 
             const auto momentOf = [](long long step) { return Step * static_cast<float>(step); };
             const auto add = [&model](const BodyClips& before, const BodyClips& after, long long step, float moment, float seconds, auto& starts) {
@@ -1636,8 +1662,8 @@ namespace MatchLedger::Ui::Detail {
                     }
             };
 
-            if (bodies.size() >= MostBodies) bodies.clear();
-            Kept& kept = bodies[{model.get(), track.points.data(), track.points.front().at, track.fall ? track.fall->killedAt : 0}];
+            const auto own = bodies.Of({model.get(), track.points.data(), track.points.front().at, track.fall ? track.fall->killedAt : 0}, MostBodies);
+            Kept& kept = *own;
             const auto step = static_cast<long long>(std::floor(clock / Step));
             const bool fresh = !kept.model || (kept.awaited && ChampionAssets::ReadEmote(look, kept.awaited));
             if (fresh || step < kept.last || step > kept.last + StartsEarlier) {
@@ -1774,6 +1800,8 @@ namespace MatchLedger::Ui::Detail {
             const auto numberOf = [](const EffectRecord& each) { return static_cast<std::uint32_t>(each.extra) >> 28; };
             const auto number = numberOf(entry);
             if (number == 0) return nullptr;
+            static std::mutex mutex;
+            std::scoped_lock lock(mutex);
             const bool known = foundIn.lock() == s.streams;
             std::size_t entries = 0;
             if (!known || !players[number])
@@ -1988,9 +2016,9 @@ namespace MatchLedger::Ui::Detail {
         for (const ShotRecord& shot : Window(own.shots.View(), clock - OnceFor - EffectsPlayOutWithin, clock)) {
             if (shot.slot <= WeaponSlot || (shot.flags & ShotRepeat)) continue;
             const auto view = ChampionAssets::ReadDeviceView(shot.device);
-            if (!view.known) ChampionAssets::RequestDeviceViews({&shot.device, 1});
-            if (shot.mode >= view.firedGroups.size()) continue;
-            for (const int group : view.firedGroups[shot.mode]) {
+            if (!view->known) ChampionAssets::RequestDeviceViews({&shot.device, 1});
+            if (shot.mode >= view->firedGroups.size()) continue;
+            for (const int group : view->firedGroups[shot.mode]) {
                 EffectRecord entry{};
                 entry.group = group;
                 entry.extra = EffectFromFriend;
@@ -2035,15 +2063,15 @@ namespace MatchLedger::Ui::Detail {
         }
     } // namespace
 
-    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, StatusSpan span, std::span<const float> changes, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, FightPicture& picture, bool mayLoad, Carrier& carrier) {
+    void PlaceStatus(const ChampionAssets::StatusLook::System& shown, StatusSpan span, std::span<const float> changes, const Effects::Stand& stand, const ChampionAssets::MeshSocket* socket, std::uint32_t seed, Effects::Relation relation, float clock, bool mayLoad, Carrier& carrier, std::vector<Effects::Placement>& out) {
         const auto loaded = Effects::Read(shown.placed.system);
         if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&shown.placed, 1));
-        if (const float again = loaded.system ? LastStart(*loaded.system, span, changes, static_cast<float>(picture.clock)) : span.start; again > span.start) {
+        if (const float again = loaded.system ? LastStart(*loaded.system, span, changes, clock) : span.start; again > span.start) {
             seed ^= static_cast<std::uint32_t>((again - span.start) * 1000) * 2246822519u;
             if (span.lasted < UntilItGoes) span.lasted -= again - span.start;
             span.start = again;
         }
-        const float since = static_cast<float>(picture.clock) - span.start;
+        const float since = clock - span.start;
         if (span.lasted < UntilItGoes && (!loaded.system || Effects::Over(*loaded.system, since, span.lasted))) return;
         // A status shows the side of whoever caused it (UTgSpecialFx::GetLocalPlayerPSCChannels).
         if (!(span.entry.extra & EffectFromFriend)) {
@@ -2054,7 +2082,7 @@ namespace MatchLedger::Ui::Detail {
                 relation = Relation::Enemy;
             }
         }
-        AddEffects(std::span(&shown.placed, 1), stand, since, span.lasted, 1, seed, relation, picture.effects, &carrier, socket);
+        AddEffects(std::span(&shown.placed, 1), stand, since, span.lasted, 1, seed, relation, out, &carrier, socket);
     }
 
     namespace {
@@ -2064,34 +2092,31 @@ namespace MatchLedger::Ui::Detail {
         };
 
         struct Healed {
+            std::weak_ptr<const Streams> foundIn;
+            std::size_t read = 0;
             std::vector<float> at;
             std::vector<HealGlow> glows;
         };
 
         // When a player glows from being healed, worked out once and carried on while a recording grows: for a second from
-        // each heal, one that falls into the glow of the last keeping it up (TgPawn.PlayHeal3P).
-        const Healed& HealedOf(const Snapshot& s, int slot) {
+        // each heal, one that falls into the glow of the last keeping it up (TgPawn.PlayHeal3P). Asked for one slot by one
+        // thread at a time.
+        const Healed& HealedOf(const Snapshot& s, std::size_t slot) {
             constexpr float GlowsFor = 1;
             // The wells heal once a second, give or take a tick of the server.
             constexpr float Tick = 0.05f;
-            static std::weak_ptr<const Streams> foundIn;
-            static std::size_t read = 0;
-            static std::map<int, Healed> healed;
+            static std::array<Healed, StreamPlayers> healed;
+            Healed& own = healed[slot];
             const auto combat = s.streams->Combat().View();
-            if (foundIn.lock() != s.streams || read > combat.size()) {
-                foundIn = s.streams;
-                read = 0;
-                healed.clear();
-            }
-            for (; read < combat.size(); ++read) {
-                const CombatRecord& record = combat[read];
-                if (record.code != static_cast<std::uint8_t>(EventCode::Healed) || record.target == NoStreamPlayer) continue;
-                auto& own = healed[record.target];
+            if (own.foundIn.lock() != s.streams || own.read > combat.size()) own = {s.streams};
+            for (; own.read < combat.size(); ++own.read) {
+                const CombatRecord& record = combat[own.read];
+                if (record.code != static_cast<std::uint8_t>(EventCode::Healed) || record.target != slot) continue;
                 own.at.push_back(record.at);
                 if (own.glows.empty() || record.at > own.glows.back().until + Tick) own.glows.push_back({record.at});
                 own.glows.back().until = record.at + GlowsFor;
             }
-            return healed[slot];
+            return own;
         }
 
         // When a glow of the watched player's own began to them: a heal shows round them only if it comes while the camera is
@@ -2114,10 +2139,10 @@ namespace MatchLedger::Ui::Detail {
             return first != healed.at.end() && *first <= clock && *first < glow.until ? *first : FLT_MAX;
         }
 
-        void PlaceHealGlow(const Snapshot& s, int id, const FightPose::Doings& doings, const Effects::Placed& glow, Effects::Vec3 at, Effects::Vec3 forward, float clock, bool mayLoad, Effects::Relation relation, Carrier& carrier, FightPicture& picture) {
+        void PlaceHealGlow(const Snapshot& s, int id, const FightPose::Doings& doings, const Effects::Placed& glow, Effects::Vec3 at, Effects::Vec3 forward, float clock, bool mayLoad, Effects::Relation relation, Carrier& carrier, const FightPicture& picture, std::vector<Effects::Placement>& out) {
             const int slot = SlotOfPlayer(s, id);
             if (slot < 0 || !glow.system) return;
-            const Healed& healed = HealedOf(s, slot);
+            const Healed& healed = HealedOf(s, static_cast<std::size_t>(slot));
             const auto& glows = healed.glows;
             auto shown = std::upper_bound(glows.begin(), glows.end(), clock, [](float moment, const HealGlow& each) { return moment < each.since; });
             for (; shown != glows.begin() && std::prev(shown)->until + EffectsPlayOutWithin > clock; --shown) {
@@ -2127,7 +2152,7 @@ namespace MatchLedger::Ui::Detail {
                 if (loaded.system && Effects::Over(*loaded.system, clock - each.since, each.until - each.since)) continue;
                 const float since = id == picture.watching ? SeenToGlowSince(s, id, doings, healed, each, picture.heldOut, clock) : each.since;
                 if (since == FLT_MAX) continue;
-                AddEffects(std::span(&glow, 1), {at, forward}, clock - since, each.until - since, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(since * 1000) ^ 0x7800u, relation, picture.effects, &carrier);
+                AddEffects(std::span(&glow, 1), {at, forward}, clock - since, each.until - since, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(since * 1000) ^ 0x7800u, relation, out, &carrier);
             }
         }
 
@@ -2453,7 +2478,7 @@ namespace MatchLedger::Ui::Detail {
             if (!model || !model->clips || !body) return {};
             const auto socket = model->sockets.find(on.socket);
             if (socket == model->sockets.end()) return {};
-            const auto stand = FightPose::Choose(*model, track, DoingsOf(s, player.id), player.id, shownAt, body->yaw, body->pitch, nullptr, ActionsLead(s, player.id));
+            const auto& stand = StandInPicture(*model, track, DoingsOf(s, player.id), player.id, shownAt, body->yaw, body->pitch, nullptr, ActionsLead(s, player.id));
             const auto placed = stand.pose.count ? SocketOnModel(*model, *model->clips, stand.pose, body->at, stand.yaw, socket->second) : std::nullopt;
             if (!placed) return {};
             const Math::Vec3 ahead{placed->forward.x, placed->forward.y, placed->forward.z};
@@ -2487,7 +2512,12 @@ namespace MatchLedger::Ui::Detail {
         }
     }
 
-    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<ChampionAssets::Look>& notLoaded) {
+    Effects::Relation RelationTo(const Player& player, int watching, int viewersTeam) {
+        if (player.id == watching) return Effects::Relation::Owner;
+        return player.team == (std::max)(viewersTeam, 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
+    }
+
+    void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<FightView::Actor>& posed, std::vector<ChampionAssets::Look>& notLoaded) {
         // A frame comes every half second, so frames further apart than this aren't one stretch of a moving deployable.
         constexpr float LongestStep = 0.75f, EndsBeforeFrame = 0.25f, BubbleRadius = 95, BubbleOverHead = 1.3f;
         constexpr double UnitsPerMetre = 100;
@@ -3004,7 +3034,7 @@ namespace MatchLedger::Ui::Detail {
             FightPose::AddClipSettings(loaded.model->clipSettings, played, actor.settings.body, actor.settings.weapon, &actor.overlay.settings);
             // Its effect material, not the mesh's own solid one, is all the game shows of it.
             const bool inItsOwn = !look.overlay.Any();
-            if (inItsOwn || actor.overlay.Any()) picture.actors.push_back(std::move(actor));
+            if (inItsOwn || actor.overlay.Any()) posed.push_back(std::move(actor));
             return inItsOwn;
         };
 
@@ -3300,7 +3330,7 @@ namespace MatchLedger::Ui::Detail {
                 FightView::Actor actor{{entry.x, entry.y, entry.z}, static_cast<float>(at.yaw), 0, color, LookOf(*owner), {}, outline};
                 actor.pose = IdlePose(actor.look, clock - life.born);
                 if (ChampionAssets::Read(actor.look).status == ChampionAssets::Status::Loading) notLoaded.push_back(actor.look);
-                picture.actors.push_back(std::move(actor));
+                posed.push_back(std::move(actor));
                 return;
             }
 
@@ -3498,7 +3528,7 @@ namespace MatchLedger::Ui::Detail {
                 if (ChampionAssets::Read(petLook).status == ChampionAssets::Status::Loading) notLoaded.push_back(petLook);
                 if (!moment.wispSince || clock >= moment.arrives) {
                     if (dropShadows && model && !gone) PlaceDropShadow(moment.where, moment.where.z - model->Feet(), mayLoad, picture.effects);
-                    picture.actors.push_back(std::move(actor));
+                    posed.push_back(std::move(actor));
                 }
                 continue;
             }
@@ -3542,7 +3572,7 @@ namespace MatchLedger::Ui::Detail {
                     cart.outline = outlines.OfPayload(payload->attackers);
                     cart.ring = false;
                     cart.skyLight = true;
-                    picture.actors.push_back(std::move(cart));
+                    posed.push_back(std::move(cart));
                 } else {
                     FightView::Piece cart{body, nullptr, {place.at[0], place.at[1], place.at[2]}, yaw + meshYaw, 0, 0, look ? look->scale : 1.0f, TeamColorOf(s, payload->attackers, viewersTeam)};
                     cart.outline = outlines.OfPayload(payload->attackers);
@@ -3614,16 +3644,6 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        // Everyone drawn as a body, the watched player too while the camera stands behind them, as for Androxus's Reversal.
-        std::map<int, FightWalker> bodies = picture.walkers;
-        if (picture.watching && picture.outsideEyes) {
-            const auto self = std::find_if(picture.actors.begin(), picture.actors.end(), [&picture](const FightView::Actor& actor) { return actor.player == picture.watching; });
-            if (self != picture.actors.end()) bodies.emplace(picture.watching, FightWalker{{}, self->where, self->yaw, self->pitch});
-        }
-
-        // An effect on the watched player shows its owner's side, whoever put it there (UTgSpecialFx::IsLocal).
-        const auto relationTo = [&](const Player& player) { return player.id == picture.watching ? Effects::Relation::Owner : relationOf(player.team, NoStreamPlayer); };
-
         // Whatever shield a player holds, from their vitals: Torvald's, a heal's overshield, their own, fading with what is left.
         for (const auto& [id, walker] : bodies) {
             const PlayerStreams* own = s.StreamsOf(id);
@@ -3641,374 +3661,371 @@ namespace MatchLedger::Ui::Detail {
             const VitalsRecord* first = vitals;
             while (first != all.data() && (first - 1)->shield && (first - 1)->health)
                 --first;
-            if (effects && AddEffects(std::span(&effects->shielded, 1), {EffectVector(walker.at)}, clock - first->at, UntilItGoes, left, static_cast<std::uint32_t>(id) * 2654435761u, relationTo(player), picture.effects)) continue;
+            if (effects && AddEffects(std::span(&effects->shielded, 1), {EffectVector(walker.at)}, clock - first->at, UntilItGoes, left, static_cast<std::uint32_t>(id) * 2654435761u, RelationTo(player, picture.watching, viewersTeam), picture.effects)) continue;
             const auto model = ChampionAssets::Read(look).model;
             const float radius = (std::max)(BubbleRadius, model && model->halfHeight > 0 ? model->halfHeight * BubbleOverHead : 0.0f);
             picture.bubbles.push_back({walker.at, radius, ViewTeamColor(s, player, viewersTeam), left});
-        }
-
-        // The dead still wear what outlasts them, and what ended with them plays out.
-        std::map<int, FightWalker> wearers = bodies;
-        for (const FightView::Actor& actor : picture.actors)
-            if (dead.contains(actor.player)) wearers.emplace(actor.player, FightWalker{{}, actor.where, actor.yaw});
-
-        // What the game hangs on a champion while an ability is in use, as it starts and as it stops: Vatu's ultimate aura,
-        // Androxus's Reversal, Makoa's shell, Khan's shield tethers. On the socket's joint of the champion as drawn in this
-        // picture, turning with it; about the recorded centre while the model isn't posed or lacks the joint.
-        constexpr float TypicalHalfHeight = 55;
-        for (const auto& [id, walker] : wearers) {
-            const Player& player = KnownPlayer(s, id);
-            const auto look = LookOf(player);
-            if (mayLoad) ChampionAssets::RequestAbilityEffects(look);
-            const auto effects = ChampionAssets::ReadAbilityEffects(look);
-            const auto fallen = dead.find(id);
-            const bool died = fallen != dead.end();
-            const auto lives = tracks.find(id);
-            const FightPose::Track* ownTrack = died ? &fallen->second : lives != tracks.end() ? &lives->second : nullptr;
-            const auto doings = died ? DoingsOfDead(s, *ownTrack) : DoingsOf(s, id);
-            const auto covered = died && ownTrack->fall->death == FightPose::Death::Covered ? ChampionAssets::ReadAbilityEffects(LookOf(KnownPlayer(s, ownTrack->fall->killer))) : nullptr;
-            const float coveredAt = covered ? static_cast<float>(ownTrack->fall->LandsAt()) : FLT_MAX;
-            const auto relation = relationTo(player);
-            // Their uses and shots at acting; where they stood, what hit them and what is on them at the clock.
-            const auto lead = static_cast<float>(ActionsLead(s, id));
-            const float acting = clock + lead;
-            const auto model = ChampionAssets::Read(look).model;
-            const float half = model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight;
-            const Effects::Vec3 forward = Facing(walker.yaw, 0), right{-forward.y, forward.x, 0};
-            const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.pose.count; });
-            const FightView::Actor* body = model && drawn != picture.actors.end() ? &*drawn : nullptr;
-            // The dance going on at a moment, once its clips are read.
-            const auto danceAt = [&](float moment) {
-                const auto dance = FightPose::EmoteAt(doings, moment + lead);
-                return dance && dance->emote ? ChampionAssets::ReadEmote(look, dance->emote) : nullptr;
-            };
-            const auto ownMount = ChampionAssets::ReadMount(look, player.mountSkin);
-            const auto socketAt = [&](const ChampionAssets::MeshSocket& socket, float moment) -> std::optional<Effects::Stand> {
-                const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
-                if (!stood) return std::nullopt;
-                if (const auto riding = ownMount ? FightPose::Ride(*ownMount, *ownTrack, moment) : std::nullopt) return SocketOnRider(*ownMount, riding->rider, riding->mount, stood->at, riding->yaw, model->Feet(), socket);
-                const auto dance = danceAt(moment);
-                const auto stand = FightPose::Choose(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, dance.get(), lead);
-                const auto& clips = stand.danced ? *dance->clips : stand.inUltimateForm ? *model->ultimateForm->clips : *model->clips;
-                return stand.pose.count ? SocketOnModel(*model, clips, stand.pose, stood->at, stand.yaw, socket) : std::nullopt;
-            };
-            const float shownAt = id == picture.watching ? clock : clock - static_cast<float>(picture.othersEarlier);
-            Carrier carrier{ownTrack, shownAt};
-            if (carrier.track && body) carrier.socketAt = socketAt;
-            carrier.socketsHidden = id == picture.watching && picture.ownSocketsHidden;
-            const auto onSocket = [&](const ChampionAssets::MeshSocket& socket) -> std::optional<Effects::Stand> {
-                if (!body) return std::nullopt;
-                if (body->mount) return SocketOnRider(*body->mount, body->pose, body->mountPose, body->where, body->yaw, model->Feet(), socket);
-                return SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, socket);
-            };
-
-            const auto guessedAt = [&](ChampionAssets::Socket socket) {
-                float ahead = 0, side = 0, up = 0;
-                switch (socket) {
-                    case ChampionAssets::Socket::Feet:
-                        up = -half;
-                        break;
-                    case ChampionAssets::Socket::Head:
-                        up = half * 0.8f;
-                        break;
-                    case ChampionAssets::Socket::Back:
-                        ahead = -half * 0.3f, up = half * 0.3f;
-                        break;
-                    case ChampionAssets::Socket::LeftHand:
-                        ahead = half * 0.45f, side = -half * 0.35f, up = half * 0.1f;
-                        break;
-                    case ChampionAssets::Socket::RightHand:
-                        ahead = half * 0.45f, side = half * 0.35f, up = half * 0.1f;
-                        break;
-                    case ChampionAssets::Socket::Centre:
-                        break;
-                }
-                return Effects::Stand{{static_cast<float>(walker.at.x) + forward.x * ahead + right.x * side, static_cast<float>(walker.at.y) + forward.y * ahead + right.y * side, static_cast<float>(walker.at.z) + up}, forward};
-            };
-
-            // Where an effect hangs, and the socket if it is one's place.
-            const auto hangs = [&](const ChampionAssets::MeshSocket& socket, ChampionAssets::Socket otherwise) -> std::pair<Effects::Stand, const ChampionAssets::MeshSocket*> {
-                if (const auto placed = onSocket(socket)) return {*placed, &socket};
-                return {guessedAt(otherwise), nullptr};
-            };
-
-            // A beam, as Seris's heal or Vora's latch, reaches what endOf finds from where it starts, and isn't drawn without it.
-            const auto placeEffect = [&](const ChampionAssets::AbilityEffect& effect, float age, float activeFor, std::uint32_t seed, std::optional<Effects::Vec3> beamEnd, const auto& endOf) {
-                const auto loaded = Effects::Read(effect.placed.system);
-                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
-                const auto [stand, socket] = hangs(effect.onMesh, effect.socket);
-                if (!beamEnd && loaded.system && Effects::ReachesTarget(*loaded.system)) {
-                    beamEnd = endOf(stand.at);
-                    if (!beamEnd) return;
-                }
-                const std::size_t placed = picture.effects.size();
-                AddEffects(std::span(&effect.placed, 1), stand, age, activeFor, 1, seed, relation, picture.effects, &carrier, socket);
-                if (picture.effects.size() == placed) return;
-                if (beamEnd) picture.effects.back().target = *beamEnd;
-            };
-
-            // Spawned where they stood, along their aim as the ability started or fired its shot, its beam the reach along it.
-            const auto placeAimed = [&](const ChampionAssets::AbilityEffect& effect, std::size_t ability, const FightPose::Use& use, std::uint32_t seed) {
-                float at = use.start;
-                if (effect.when == ChampionAssets::AbilityEffect::When::Fire) {
-                    const auto shots = Window(doings.shots, use.start, acting);
-                    const auto shot = std::find_if(shots.rbegin(), shots.rend(), [ability](const ShotRecord& each) { return each.slot == ChampionMoves::AbilityEquipSlotOf[ability]; });
-                    if (shot == shots.rend() || shot->at > use.end) return;
-                    at = shot->at;
-                }
-                const auto loaded = Effects::Read(effect.placed.system);
-                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                if (loaded.system && Effects::Over(*loaded.system, acting - at, Effects::PlaysOut)) return;
-                const auto aiming = ownTrack ? AimingBodyAt(*ownTrack, at) : std::nullopt;
-                if (!aiming) return;
-                const Effects::Vec3 from{static_cast<float>(aiming->at.x), static_cast<float>(aiming->at.y), static_cast<float>(aiming->at.z)}, aim = Facing(aiming->yaw, aiming->pitch);
-                const std::size_t placed = picture.effects.size();
-                AddEffects(std::span(&effect.placed, 1), {from, aim}, acting - at, Effects::PlaysOut, 1, seed, relation, picture.effects);
-                if (picture.effects.size() > placed) picture.effects.back().target = {from.x + aim.x * effect.aimedReach, from.y + aim.y * effect.aimedReach, from.z + aim.z * effect.aimedReach};
-            };
-
-            // A material over the whole of them in place of their own, in the version this viewer sees: an effect's on them, as
-            // Mal'Damba's Slither, or an ability's while it fires, as Grohk's Ghost Walk.
-            const auto overlaidWith = [&](const ChampionAssets::OverlayMaterials& materials, float age) {
-                const std::string& material = materials.For(relation);
-                if (material.empty()) return;
-                if (mayLoad) ChampionAssets::RequestOverlay(material);
-                const auto overlay = ChampionAssets::ReadOverlay(material);
-                if (!overlay.known) return;
-                const bool drawable = overlay.look && !overlay.look->materials.empty() && overlay.look->materials[0].pixelShader >= 0;
-                const FightView::Overlay laid{drawable ? overlay.look : nullptr, overlay.glow, static_cast<float>(clock), age};
-                for (auto& actor : picture.actors)
-                    if (actor.player == id && actor.stealth.look == FightView::StealthLook::None) actor.overlay = laid;
-                // Their own arms and weapon through their own eyes too.
-                if (id == picture.watching && picture.hands && picture.hands->stealth.look == FightView::StealthLook::None) picture.hands->overlay = laid;
-            };
-
-            for (std::size_t ability = 0; effects && ability < effects->bySlot.size(); ++ability) {
-                const auto& list = effects->bySlot[ability];
-                const auto& stream = doings.abilities[ability];
-                if (list.empty() || stream.empty()) continue;
-                const auto use = FightPose::LatestUse(doings, ability, acting);
-                if (!use) continue;
-                if (use->start <= acting && acting < use->end) overlaidWith(effects->overlays[ability], acting - use->start);
-                for (std::size_t each = 0; each < list.size(); ++each) {
-                    const auto& effect = list[each];
-                    if (effect.aimedReach > 0) {
-                        placeAimed(effect, ability, *use, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ static_cast<std::uint32_t>(ability * 16 + each));
-                        continue;
-                    }
-                    float age = acting - use->start, activeFor = Effects::PlaysOut;
-                    if (effect.when == ChampionAssets::AbilityEffect::When::While) activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - use->start;
-                    if (effect.when == ChampionAssets::AbilityEffect::When::Fire || effect.when == ChampionAssets::AbilityEffect::When::Firing) {
-                        const float fired = FightPose::FirstFireOf(stream, *use, acting);
-                        if (fired == FLT_MAX) continue;
-                        age = acting - fired;
-                        if (effect.when == ChampionAssets::AbilityEffect::When::Firing) activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - fired;
-                    }
-                    if (effect.when == ChampionAssets::AbilityEffect::When::Stop) {
-                        if (use->end == FLT_MAX || acting < use->end) continue;
-                        age = acting - use->end;
-                    }
-                    std::optional<Effects::Vec3> beamEnd;
-                    if (effect.when == ChampionAssets::AbilityEffect::When::Teleport) {
-                        const auto teleport = TeleportOf(s, id, ability, *use, acting);
-                        if (!teleport) continue;
-                        age = acting - teleport->at;
-                        beamEnd = teleport->from;
-                    }
-                    if (effect.ofShots && ShotsShow(doings, look, false, ChampionMoves::AbilityEquipSlotOf[ability], use->start, (std::min)(acting, use->end), *effect.ofShots)) continue;
-                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ static_cast<std::uint32_t>(ability * 16 + each);
-                    placeEffect(effect, age, activeFor, seed, beamEnd, [&](const Effects::Vec3& where) { return TetherEndOf(s, player, ability, effect, *use, acting, where, bodies); });
-                }
-            }
-
-            // What the devices their abilities fire show, by those devices' own ring events: Nyx's chains, Makoa's smash
-            // building up, Imani's flame cannon.
-            static const std::map<std::uint8_t, ChampionAssets::SupportDevice> NoSupport;
-            for (const auto& entry : effects ? effects->support : NoSupport) {
-                const auto& support = entry.second;
-                const auto use = support.effects.empty() ? std::nullopt : FightPose::SupportUseOf(doings, entry.first, acting);
-                if (!use) continue;
-                for (std::size_t each = 0; each < support.effects.size(); ++each) {
-                    const auto& effect = support.effects[each];
-                    const float gunFired = effect.gun ? use->gunFired[(effect.gun - 1u) % use->gunFired.size()] : -1;
-                    const auto span = !effect.gun ? SpanOf(effect.when, *use, support.chargeSeconds, acting) : gunFired >= 0 ? std::optional(EffectSpan{gunFired}) : std::nullopt;
-                    if (!span) continue;
-                    if (effect.ofShots && ShotsShow(doings, look, false, entry.first, use->start, (std::min)(acting, use->end), *effect.ofShots)) continue;
-                    // Nyx's chains go the mode's range along where she aimed as she fired, from where she stood
-                    // (TgDeviceForm_NyxMovementSubdevice.Fire).
-                    const auto aimedEnd = [&](const Effects::Vec3&) -> std::optional<Effects::Vec3> {
-                        const float range = use->mode < support.ranges.size() ? support.ranges[use->mode] : 0;
-                        const auto fired = range > 0 && use->lastFire >= 0 && ownTrack ? AimingBodyAt(*ownTrack, use->lastFire) : std::nullopt;
-                        if (!fired) return std::nullopt;
-                        const auto aim = Facing(fired->yaw, fired->pitch);
-                        return Effects::Vec3{static_cast<float>(fired->at.x) + aim.x * range, static_cast<float>(fired->at.y) + aim.y * range, static_cast<float>(fired->at.z) + aim.z * range};
-                    };
-                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span->since * 1000) ^ static_cast<std::uint32_t>(0x6000 + entry.first * 16 + each);
-                    placeEffect(effect, acting - span->since, span->activeFor, seed, std::nullopt, aimedEnd);
-                }
-            }
-
-            // What they show the same at any moment: until they die, as the ring around Grover that his healing reaches, or always.
-            const auto placeWorn = [&](const std::vector<ChampionAssets::AbilityEffect>& list, float until) {
-                for (std::size_t each = 0; each < list.size(); ++each) {
-                    const auto& effect = list[each];
-                    const auto loaded = Effects::Read(effect.placed.system);
-                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                    if (loaded.system && Effects::Over(*loaded.system, clock, until)) continue;
-                    const auto [stand, socket] = hangs(effect.onMesh, effect.socket);
-                    AddEffects(std::span(&effect.placed, 1), stand, clock, until, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x1000 + each), relation, picture.effects, &carrier, socket);
-                }
-            };
-            if (effects) {
-                placeWorn(effects->alive, died ? static_cast<float>(ownTrack->fall->killedAt) : UntilItGoes);
-                // A kill's own effect takes the place of these (ATgPawn::AttachDeathAnimationFX).
-                placeWorn(effects->always, covered ? coveredAt : UntilItGoes);
-            }
-
-            // What they play when hurt, never on whoever's view this is, as the game shows no player their own.
-            if (effects && !effects->takeHit.empty() && id != picture.watching)
-                for (const float at : TakeHitsShown(s, id, clock)) {
-                    for (std::size_t each = 0; each < effects->takeHit.size(); ++each) {
-                        const auto& effect = effects->takeHit[each];
-                        const auto loaded = Effects::Read(effect.placed.system);
-                        if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                        if (loaded.system && Effects::Over(*loaded.system, clock - at, Effects::PlaysOut)) continue;
-                        const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(at * 1000) ^ static_cast<std::uint32_t>(0x5000 + each);
-                        const auto [stand, socket] = hangs(effect.onMesh, effect.socket);
-                        AddEffects(std::span(&effect.placed, 1), stand, clock - at, Effects::PlaysOut, 1, seed, relation, picture.effects, &carrier, socket);
-                    }
-                }
-            if (effects) PlaceHealGlow(s, id, doings, effects->healed, EffectVector(walker.at), forward, clock, mayLoad, relation, carrier, picture);
-            if (effects && !died && !effects->talentMarkers.empty()) PlaceTalentMarker(s, id, *effects, doings, tracks, acting, mayLoad, relation, picture.effects);
-            // The weapon's glow rides its socket, and nowhere while the model isn't posed: a guess beside the body would float.
-            for (std::size_t each = 0; effects && each < effects->held.size(); ++each) {
-                const auto& effect = effects->held[each];
-                if (mayLoad && Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                const auto since = HeldShowsSince(effect.heldWhen, doings, acting);
-                const auto placed = since ? onSocket(effect.onMesh) : std::nullopt;
-                if (!placed) continue;
-                const auto& clips = body->clips ? *body->clips : *model->clips;
-                if (ChampionModel::Hidden(clips, body->pose, clips.FindJoint(effect.onMesh.joint))) continue;
-                AddEffects(std::span(&effect.placed, 1), *placed, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relation, picture.effects, &carrier, &effect.onMesh);
-            }
-
-            // What the clips it shows start, its dance's too: on its sockets as it stands now, or where they stood when the
-            // notify went off for one left unattached.
-            if (body && !body->mount && ownTrack) {
-                const auto clipsAt = [&](float moment) {
-                    BodyClips clips;
-                    const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
-                    if (!stood || FightPose::MountedSince(*ownTrack, moment)) return clips;
-                    clips.dance = danceAt(moment);
-                    const auto stand = FightPose::Choose(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, clips.dance.get(), lead);
-                    if (!stand.danced) {
-                        const auto unread = clips.dance ? std::nullopt : FightPose::EmoteAt(doings, moment + lead);
-                        clips.awaited = unread ? unread->emote : 0;
-                        clips.dance = nullptr;
-                    }
-                    if (!stand.inUltimateForm) clips.shown = FightPose::ClipsShown(stand.pose, stand.danced ? nullptr : &model->moves);
-                    return clips;
-                };
-                // How far back something the clips started may still show. A dance's effects aren't looked through for that.
-                const auto reach = [&] {
-                    constexpr float Every = 0.5f;
-                    const auto events = Window(doings.flash, shownAt - EffectsPlayOutWithin, acting);
-                    if (body->clips || std::ranges::any_of(events, [&](const FlashRecord& event) { return event.player == doings.slot && event.slot == FightPose::EmoteSlot; })) return EffectsPlayOutWithin;
-                    float longest = 0;
-                    for (const auto& effect : model->clipEffects) {
-                        const auto system = Effects::Read(effect.effect.placed.system).system;
-                        while (longest < EffectsPlayOutWithin && (!system || !Effects::Over(*system, longest, Effects::PlaysOut)))
-                            longest += Every;
-                    }
-                    return longest;
-                };
-                BodyClips now;
-                if (body->clips) now.dance = danceAt(shownAt);
-                if (!body->clips || (now.dance && now.dance->clips == body->clips)) now.shown = FightPose::ClipsShown(body->pose, body->clips ? nullptr : &model->moves);
-                EachClipStart(model, look, *ownTrack, shownAt, now, clipsAt, reach, [&](const ClipStart& start) {
-                    const auto& effect = *start.effect;
-                    const auto socket = model->sockets.find(effect.effect.socket);
-                    if (socket == model->sockets.end()) return;
-                    const auto loaded = Effects::Read(effect.effect.placed.system);
-                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
-                    // The game leaves one to run out by itself, whatever they play by then. What never would stops with its clip here.
-                    const float activeFor = !loaded.system || Effects::RunsOut(*loaded.system) ? Effects::PlaysOut : start.until == FLT_MAX ? UntilItGoes : start.until - start.at;
-                    if (loaded.system && Effects::Over(*loaded.system, shownAt - start.at, activeFor)) return;
-                    const auto placed = effect.attached ? onSocket(socket->second) : KeptStand({model.get(), ownTrack->points.data(), start.at, 0.0f, effect.effect.socket}, [&] { return socketAt(socket->second, start.at); });
-                    if (placed) AddEffects(std::span(&effect.effect.placed, 1), *placed, shownAt - start.at, activeFor, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ start.seed, relation, picture.effects, effect.attached ? &carrier : nullptr, &socket->second);
-                });
-            }
-            if (body && body->mount && ownTrack) {
-                PlaceMountEffects(*body, *model, *ownTrack, id, shownAt, mayLoad, relation, picture.effects);
-                if (const auto since = effects ? FightPose::MountedSince(*ownTrack, shownAt) : std::nullopt) {
-                    const auto loaded = Effects::Read(effects->mounted.system);
-                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effects->mounted, 1));
-                    if (loaded.system && !Effects::Over(*loaded.system, shownAt - *since, Effects::PlaysOut)) AddEffects(std::span(&effects->mounted, 1), {EffectVector(walker.at), forward}, shownAt - *since, Effects::PlaysOut, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*since * 1000) ^ 0x6700u, relation, picture.effects, &carrier);
-                }
-            }
-            // What the effects on them show while they last, from the recorded list: stuns, burning, curses, marks, glows,
-            // at the champion's own size once that is read.
-            const PlayerStreams* own = s.StreamsOf(id);
-            if (!own || !effects) continue;
-            const auto show = [&](const StatusSpan& span, std::span<const float> changes) {
-                if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
-                const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));
-                if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status.overlay, clock - span.start);
-                for (std::size_t each = 0; each < status.systems.size(); ++each) {
-                    const auto& system = status.systems[each];
-                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(each);
-                    // On the joint the champion's assemblies put its origin on, turning with it, as the game attaches it.
-                    auto origin = effects->origins.find(system.origin);
-                    if (origin == effects->origins.end()) origin = effects->origins.find(system.instead);
-                    const auto placed = origin != effects->origins.end() ? onSocket(origin->second) : std::nullopt;
-                    PlaceStatus(system, span, changes, placed ? *placed : guessedAt(system.socket), placed ? &origin->second : nullptr, seed, relation, picture, mayLoad, carrier);
-                }
-            };
-            // Through their own eyes nobody saw their statuses from outside, so none of those plays out over their body.
-            if (!died || id != picture.watching) {
-                const StatusList on = StatusesOn(s, player, *own, clock);
-                for (const StatusSpan& span : on.spans)
-                    show(span, on.changes);
-                std::vector<StatusSpan> once;
-                AddFiredStatuses(*own, clock, once);
-                AddHitStatuses(s, player, clock, once);
-                for (const StatusSpan& span : once)
-                    show(span, {});
-                // One sheen at a time (ATgPawn::HandleBodyOverlaySwap).
-                const TrackRecord* stands = body && ownTrack && !died ? FightPose::PointAt(*ownTrack, shownAt) : nullptr;
-                if (stands && !((stands->flags >> TrackPolymorphShift) & TrackPolymorphMask)) {
-                    const bool resists = effects->showsControlImmunity && std::ranges::any_of(on.spans, [clock](const StatusSpan& span) { return clock < span.start + span.lasted && ChampionAssets::KindOfStatus(span.entry.group).resistsControl; });
-                    const VitalsRecord* vitals = Playback::HealthAt(own->vitals.View(), clock);
-                    const float left = resists ? 1 : vitals && vitals->maxShield ? (std::min)(static_cast<float>(vitals->shield) / vitals->maxShield, 1.0f) : 0;
-                    if (const float strength = effects->ultimateSheen.material.empty() ? 0 : UltimateSheenStrength(effects->ultimateSheen, doings.abilities.back(), acting); strength > 0) {
-                        const auto look = ChampionAssets::ReadOverlay(effects->ultimateSheen.material).look;
-                        drawn->sheen = {look, look, strength, "alpha"};
-                    } else if (left > 0) {
-                        // The game makes a body before it knows whose it is, so an opponent's keeps the colours of a friend.
-                        // Ruckus's alone gets its materials anew later (TgPawn_Ruckus.InstanceBodyMaterials).
-                        const auto& sheen = resists ? ControlImmunitySheen : ShieldSheen;
-                        const std::string& onWeapon = sheen.For(relation);
-                        const std::string& onBody = player.champion == "Ruckus" ? onWeapon : sheen.everyone;
-                        drawn->sheen = {ChampionAssets::ReadOverlay(onBody).look, ChampionAssets::ReadOverlay(onWeapon).look, left};
-                    }
-                }
-            }
-
-            // What their killer's weapon skin lays over them, over anything else.
-            if (!covered || shownAt < coveredAt) continue;
-            overlaidWith(covered->kill.overlay, shownAt - coveredAt);
-            const auto centre = effects->origins.find("fxorigin_cog");
-            const auto placed = centre != effects->origins.end() ? onSocket(centre->second) : std::nullopt;
-            const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(coveredAt * 1000) ^ 0x7000u;
-            if (mayLoad) Effects::Request(covered->kill.systems);
-            AddEffects(covered->kill.systems, placed ? *placed : guessedAt(ChampionAssets::Socket::Centre), shownAt - coveredAt, Effects::PlaysOut, 1, seed, relation, picture.effects, &carrier, placed ? &centre->second : nullptr);
         }
 
         FindLockedHeads(s, tracks, bodies, picture, clock);
         FindTargetMarks(s, tracks, bodies, picture, clock);
         if (!askedDeployables.empty()) ChampionAssets::RequestDeployables(askedDeployables);
         if (!askedPets.empty()) ChampionAssets::RequestPets(askedPets);
+    }
+
+    // What the game hangs on a champion while an ability is in use, as it starts and as it stops: Vatu's ultimate aura,
+    // Androxus's Reversal, Makoa's shell, Khan's shield tethers. On the socket's joint of the champion as drawn in this
+    // picture, turning with it; about the recorded centre while the model isn't posed or lacks the joint.
+    void PlaceWorn(const Snapshot& s, int id, const FightWalker& walker, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, bool mayLoad, std::vector<Effects::Placement>& out) {
+        constexpr float TypicalHalfHeight = 55;
+        const auto clock = static_cast<float>(picture.clock);
+        const Player& player = KnownPlayer(s, id);
+        const auto look = LookOf(player);
+        if (mayLoad) ChampionAssets::RequestAbilityEffects(look);
+        const auto effects = ChampionAssets::ReadAbilityEffects(look);
+        const auto fallen = dead.find(id);
+        const bool died = fallen != dead.end();
+        const auto lives = tracks.find(id);
+        const FightPose::Track* ownTrack = died ? &fallen->second : lives != tracks.end() ? &lives->second : nullptr;
+        const auto doings = died ? DoingsOfDead(s, *ownTrack) : DoingsOf(s, id);
+        const auto covered = died && ownTrack->fall->death == FightPose::Death::Covered ? ChampionAssets::ReadAbilityEffects(LookOf(KnownPlayer(s, ownTrack->fall->killer))) : nullptr;
+        const float coveredAt = covered ? static_cast<float>(ownTrack->fall->LandsAt()) : FLT_MAX;
+        // An effect on the watched player shows its owner's side, whoever put it there (UTgSpecialFx::IsLocal).
+        const auto relation = RelationTo(player, picture.watching, viewersTeam);
+        // Their uses and shots at acting; where they stood, what hit them and what is on them at the clock.
+        const auto lead = static_cast<float>(ActionsLead(s, id));
+        const float acting = clock + lead;
+        const auto model = ChampionAssets::Read(look).model;
+        const float half = model && model->halfHeight > 0 ? model->halfHeight : TypicalHalfHeight;
+        const Effects::Vec3 forward = Facing(walker.yaw, 0), right{-forward.y, forward.x, 0};
+        const auto drawn = std::find_if(picture.actors.begin(), picture.actors.end(), [id](const FightView::Actor& actor) { return actor.player == id && actor.pose.count; });
+        const FightView::Actor* body = model && drawn != picture.actors.end() ? &*drawn : nullptr;
+        // The dance going on at a moment, once its clips are read.
+        const auto danceAt = [&](float moment) {
+            const auto dance = FightPose::EmoteAt(doings, moment + lead);
+            return dance && dance->emote ? ChampionAssets::ReadEmote(look, dance->emote) : nullptr;
+        };
+        const auto ownMount = ChampionAssets::ReadMount(look, player.mountSkin);
+        const auto socketAt = [&](const ChampionAssets::MeshSocket& socket, float moment) -> std::optional<Effects::Stand> {
+            const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
+            if (!stood) return std::nullopt;
+            if (const auto riding = ownMount ? FightPose::Ride(*ownMount, *ownTrack, moment) : std::nullopt) return SocketOnRider(*ownMount, riding->rider, riding->mount, stood->at, riding->yaw, model->Feet(), socket);
+            const auto dance = danceAt(moment);
+            const auto& stand = StandInPicture(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, dance.get(), lead);
+            const auto& clips = stand.danced ? *dance->clips : stand.inUltimateForm ? *model->ultimateForm->clips : *model->clips;
+            return stand.pose.count ? SocketOnModel(*model, clips, stand.pose, stood->at, stand.yaw, socket) : std::nullopt;
+        };
+        const float shownAt = id == picture.watching ? clock : clock - static_cast<float>(picture.othersEarlier);
+        Carrier carrier{ownTrack, shownAt};
+        if (carrier.track && body) carrier.socketAt = socketAt;
+        carrier.socketsHidden = id == picture.watching && picture.ownSocketsHidden;
+        const auto onSocket = [&](const ChampionAssets::MeshSocket& socket) -> std::optional<Effects::Stand> {
+            if (!body) return std::nullopt;
+            if (body->mount) return SocketOnRider(*body->mount, body->pose, body->mountPose, body->where, body->yaw, model->Feet(), socket);
+            return SocketOnModel(*model, body->clips ? *body->clips : *model->clips, body->pose, body->where, body->yaw, socket);
+        };
+
+        const auto guessedAt = [&](ChampionAssets::Socket socket) {
+            float ahead = 0, side = 0, up = 0;
+            switch (socket) {
+                case ChampionAssets::Socket::Feet:
+                    up = -half;
+                    break;
+                case ChampionAssets::Socket::Head:
+                    up = half * 0.8f;
+                    break;
+                case ChampionAssets::Socket::Back:
+                    ahead = -half * 0.3f, up = half * 0.3f;
+                    break;
+                case ChampionAssets::Socket::LeftHand:
+                    ahead = half * 0.45f, side = -half * 0.35f, up = half * 0.1f;
+                    break;
+                case ChampionAssets::Socket::RightHand:
+                    ahead = half * 0.45f, side = half * 0.35f, up = half * 0.1f;
+                    break;
+                case ChampionAssets::Socket::Centre:
+                    break;
+            }
+            return Effects::Stand{{static_cast<float>(walker.at.x) + forward.x * ahead + right.x * side, static_cast<float>(walker.at.y) + forward.y * ahead + right.y * side, static_cast<float>(walker.at.z) + up}, forward};
+        };
+
+        // Where an effect hangs, and the socket if it is one's place.
+        const auto hangs = [&](const ChampionAssets::MeshSocket& socket, ChampionAssets::Socket otherwise) -> std::pair<Effects::Stand, const ChampionAssets::MeshSocket*> {
+            if (const auto placed = onSocket(socket)) return {*placed, &socket};
+            return {guessedAt(otherwise), nullptr};
+        };
+
+        // A beam, as Seris's heal or Vora's latch, reaches what endOf finds from where it starts, and isn't drawn without it.
+        const auto placeEffect = [&](const ChampionAssets::AbilityEffect& effect, float age, float activeFor, std::uint32_t seed, std::optional<Effects::Vec3> beamEnd, const auto& endOf) {
+            const auto loaded = Effects::Read(effect.placed.system);
+            if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+            if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
+            const auto [stand, socket] = hangs(effect.onMesh, effect.socket);
+            if (!beamEnd && loaded.system && Effects::ReachesTarget(*loaded.system)) {
+                beamEnd = endOf(stand.at);
+                if (!beamEnd) return;
+            }
+            const std::size_t placed = out.size();
+            AddEffects(std::span(&effect.placed, 1), stand, age, activeFor, 1, seed, relation, out, &carrier, socket);
+            if (out.size() == placed) return;
+            if (beamEnd) out.back().target = *beamEnd;
+        };
+
+        // Spawned where they stood, along their aim as the ability started or fired its shot, its beam the reach along it.
+        const auto placeAimed = [&](const ChampionAssets::AbilityEffect& effect, std::size_t ability, const FightPose::Use& use, std::uint32_t seed) {
+            float at = use.start;
+            if (effect.when == ChampionAssets::AbilityEffect::When::Fire) {
+                const auto shots = Window(doings.shots, use.start, acting);
+                const auto shot = std::find_if(shots.rbegin(), shots.rend(), [ability](const ShotRecord& each) { return each.slot == ChampionMoves::AbilityEquipSlotOf[ability]; });
+                if (shot == shots.rend() || shot->at > use.end) return;
+                at = shot->at;
+            }
+            const auto loaded = Effects::Read(effect.placed.system);
+            if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+            if (loaded.system && Effects::Over(*loaded.system, acting - at, Effects::PlaysOut)) return;
+            const auto aiming = ownTrack ? AimingBodyAt(*ownTrack, at) : std::nullopt;
+            if (!aiming) return;
+            const Effects::Vec3 from{static_cast<float>(aiming->at.x), static_cast<float>(aiming->at.y), static_cast<float>(aiming->at.z)}, aim = Facing(aiming->yaw, aiming->pitch);
+            const std::size_t placed = out.size();
+            AddEffects(std::span(&effect.placed, 1), {from, aim}, acting - at, Effects::PlaysOut, 1, seed, relation, out);
+            if (out.size() > placed) out.back().target = {from.x + aim.x * effect.aimedReach, from.y + aim.y * effect.aimedReach, from.z + aim.z * effect.aimedReach};
+        };
+
+        // A material over the whole of them in place of their own, in the version this viewer sees: an effect's on them, as
+        // Mal'Damba's Slither, or an ability's while it fires, as Grohk's Ghost Walk.
+        const auto overlaidWith = [&](const ChampionAssets::OverlayMaterials& materials, float age) {
+            const std::string& material = materials.For(relation);
+            if (material.empty()) return;
+            if (mayLoad) ChampionAssets::RequestOverlay(material);
+            const auto overlay = ChampionAssets::ReadOverlay(material);
+            if (!overlay.known) return;
+            const bool drawable = overlay.look && !overlay.look->materials.empty() && overlay.look->materials[0].pixelShader >= 0;
+            const FightView::Overlay laid{drawable ? overlay.look : nullptr, overlay.glow, static_cast<float>(clock), age};
+            for (auto& actor : picture.actors)
+                if (actor.player == id && actor.stealth.look == FightView::StealthLook::None) actor.overlay = laid;
+            // Their own arms and weapon through their own eyes too.
+            if (id == picture.watching && picture.hands && picture.hands->stealth.look == FightView::StealthLook::None) picture.hands->overlay = laid;
+        };
+
+        for (std::size_t ability = 0; effects && ability < effects->bySlot.size(); ++ability) {
+            const auto& list = effects->bySlot[ability];
+            const auto& stream = doings.abilities[ability];
+            if (list.empty() || stream.empty()) continue;
+            const auto use = FightPose::LatestUse(doings, ability, acting);
+            if (!use) continue;
+            if (use->start <= acting && acting < use->end) overlaidWith(effects->overlays[ability], acting - use->start);
+            for (std::size_t each = 0; each < list.size(); ++each) {
+                const auto& effect = list[each];
+                if (effect.aimedReach > 0) {
+                    placeAimed(effect, ability, *use, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ static_cast<std::uint32_t>(ability * 16 + each));
+                    continue;
+                }
+                float age = acting - use->start, activeFor = Effects::PlaysOut;
+                if (effect.when == ChampionAssets::AbilityEffect::When::While) activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - use->start;
+                if (effect.when == ChampionAssets::AbilityEffect::When::Fire || effect.when == ChampionAssets::AbilityEffect::When::Firing) {
+                    const float fired = FightPose::FirstFireOf(stream, *use, acting);
+                    if (fired == FLT_MAX) continue;
+                    age = acting - fired;
+                    if (effect.when == ChampionAssets::AbilityEffect::When::Firing) activeFor = use->end == FLT_MAX ? UntilItGoes : use->end - fired;
+                }
+                if (effect.when == ChampionAssets::AbilityEffect::When::Stop) {
+                    if (use->end == FLT_MAX || acting < use->end) continue;
+                    age = acting - use->end;
+                }
+                std::optional<Effects::Vec3> beamEnd;
+                if (effect.when == ChampionAssets::AbilityEffect::When::Teleport) {
+                    const auto teleport = TeleportOf(s, id, ability, *use, acting);
+                    if (!teleport) continue;
+                    age = acting - teleport->at;
+                    beamEnd = teleport->from;
+                }
+                if (effect.ofShots && ShotsShow(doings, look, false, ChampionMoves::AbilityEquipSlotOf[ability], use->start, (std::min)(acting, use->end), *effect.ofShots)) continue;
+                const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(use->start * 1000) ^ static_cast<std::uint32_t>(ability * 16 + each);
+                placeEffect(effect, age, activeFor, seed, beamEnd, [&](const Effects::Vec3& where) { return TetherEndOf(s, player, ability, effect, *use, acting, where, bodies); });
+            }
+        }
+
+        // What the devices their abilities fire show, by those devices' own ring events: Nyx's chains, Makoa's smash
+        // building up, Imani's flame cannon.
+        static const std::map<std::uint8_t, ChampionAssets::SupportDevice> NoSupport;
+        for (const auto& entry : effects ? effects->support : NoSupport) {
+            const auto& support = entry.second;
+            const auto use = support.effects.empty() ? std::nullopt : FightPose::SupportUseOf(doings, entry.first, acting);
+            if (!use) continue;
+            for (std::size_t each = 0; each < support.effects.size(); ++each) {
+                const auto& effect = support.effects[each];
+                const float gunFired = effect.gun ? use->gunFired[(effect.gun - 1u) % use->gunFired.size()] : -1;
+                const auto span = !effect.gun ? SpanOf(effect.when, *use, support.chargeSeconds, acting) : gunFired >= 0 ? std::optional(EffectSpan{gunFired}) : std::nullopt;
+                if (!span) continue;
+                if (effect.ofShots && ShotsShow(doings, look, false, entry.first, use->start, (std::min)(acting, use->end), *effect.ofShots)) continue;
+                // Nyx's chains go the mode's range along where she aimed as she fired, from where she stood
+                // (TgDeviceForm_NyxMovementSubdevice.Fire).
+                const auto aimedEnd = [&](const Effects::Vec3&) -> std::optional<Effects::Vec3> {
+                    const float range = use->mode < support.ranges.size() ? support.ranges[use->mode] : 0;
+                    const auto fired = range > 0 && use->lastFire >= 0 && ownTrack ? AimingBodyAt(*ownTrack, use->lastFire) : std::nullopt;
+                    if (!fired) return std::nullopt;
+                    const auto aim = Facing(fired->yaw, fired->pitch);
+                    return Effects::Vec3{static_cast<float>(fired->at.x) + aim.x * range, static_cast<float>(fired->at.y) + aim.y * range, static_cast<float>(fired->at.z) + aim.z * range};
+                };
+                const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span->since * 1000) ^ static_cast<std::uint32_t>(0x6000 + entry.first * 16 + each);
+                placeEffect(effect, acting - span->since, span->activeFor, seed, std::nullopt, aimedEnd);
+            }
+        }
+
+        // What they show the same at any moment: until they die, as the ring around Grover that his healing reaches, or always.
+        const auto placeWorn = [&](const std::vector<ChampionAssets::AbilityEffect>& list, float until) {
+            for (std::size_t each = 0; each < list.size(); ++each) {
+                const auto& effect = list[each];
+                const auto loaded = Effects::Read(effect.placed.system);
+                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                if (loaded.system && Effects::Over(*loaded.system, clock, until)) continue;
+                const auto [stand, socket] = hangs(effect.onMesh, effect.socket);
+                AddEffects(std::span(&effect.placed, 1), stand, clock, until, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x1000 + each), relation, out, &carrier, socket);
+            }
+        };
+        if (effects) {
+            placeWorn(effects->alive, died ? static_cast<float>(ownTrack->fall->killedAt) : UntilItGoes);
+            // A kill's own effect takes the place of these (ATgPawn::AttachDeathAnimationFX).
+            placeWorn(effects->always, covered ? coveredAt : UntilItGoes);
+        }
+
+        // What they play when hurt, never on whoever's view this is, as the game shows no player their own.
+        if (effects && !effects->takeHit.empty() && id != picture.watching)
+            for (const float at : TakeHitsShown(s, id, clock)) {
+                for (std::size_t each = 0; each < effects->takeHit.size(); ++each) {
+                    const auto& effect = effects->takeHit[each];
+                    const auto loaded = Effects::Read(effect.placed.system);
+                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                    if (loaded.system && Effects::Over(*loaded.system, clock - at, Effects::PlaysOut)) continue;
+                    const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(at * 1000) ^ static_cast<std::uint32_t>(0x5000 + each);
+                    const auto [stand, socket] = hangs(effect.onMesh, effect.socket);
+                    AddEffects(std::span(&effect.placed, 1), stand, clock - at, Effects::PlaysOut, 1, seed, relation, out, &carrier, socket);
+                }
+            }
+        if (effects) PlaceHealGlow(s, id, doings, effects->healed, EffectVector(walker.at), forward, clock, mayLoad, relation, carrier, picture, out);
+        if (effects && !died && !effects->talentMarkers.empty()) PlaceTalentMarker(s, id, *effects, doings, tracks, acting, mayLoad, relation, out);
+        // The weapon's glow rides its socket, and nowhere while the model isn't posed: a guess beside the body would float.
+        for (std::size_t each = 0; effects && each < effects->held.size(); ++each) {
+            const auto& effect = effects->held[each];
+            if (mayLoad && Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+            const auto since = HeldShowsSince(effect.heldWhen, doings, acting);
+            const auto placed = since ? onSocket(effect.onMesh) : std::nullopt;
+            if (!placed) continue;
+            const auto& clips = body->clips ? *body->clips : *model->clips;
+            if (ChampionModel::Hidden(clips, body->pose, clips.FindJoint(effect.onMesh.joint))) continue;
+            AddEffects(std::span(&effect.placed, 1), *placed, acting - *since, UntilItGoes, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(0x3000 + each), relation, out, &carrier, &effect.onMesh);
+        }
+
+        // What the clips it shows start, its dance's too: on its sockets as it stands now, or where they stood when the
+        // notify went off for one left unattached.
+        if (body && !body->mount && ownTrack) {
+            const auto clipsAt = [&](float moment) {
+                BodyClips clips;
+                const auto stood = ShownBodyAt(*ownTrack, moment, id == picture.watching);
+                if (!stood || FightPose::MountedSince(*ownTrack, moment)) return clips;
+                clips.dance = danceAt(moment);
+                const auto& stand = StandInPicture(*model, *ownTrack, doings, id, moment, stood->yaw, stood->pitch, clips.dance.get(), lead);
+                if (!stand.danced) {
+                    const auto unread = clips.dance ? std::nullopt : FightPose::EmoteAt(doings, moment + lead);
+                    clips.awaited = unread ? unread->emote : 0;
+                    clips.dance = nullptr;
+                }
+                if (!stand.inUltimateForm) clips.shown = FightPose::ClipsShown(stand.pose, stand.danced ? nullptr : &model->moves);
+                return clips;
+            };
+            // How far back something the clips started may still show. A dance's effects aren't looked through for that.
+            const auto reach = [&] {
+                constexpr float Every = 0.5f;
+                const auto events = Window(doings.flash, shownAt - EffectsPlayOutWithin, acting);
+                if (body->clips || std::ranges::any_of(events, [&](const FlashRecord& event) { return event.player == doings.slot && event.slot == FightPose::EmoteSlot; })) return EffectsPlayOutWithin;
+                float longest = 0;
+                for (const auto& effect : model->clipEffects) {
+                    const auto system = Effects::Read(effect.effect.placed.system).system;
+                    while (longest < EffectsPlayOutWithin && (!system || !Effects::Over(*system, longest, Effects::PlaysOut)))
+                        longest += Every;
+                }
+                return longest;
+            };
+            BodyClips now;
+            if (body->clips) now.dance = danceAt(shownAt);
+            if (!body->clips || (now.dance && now.dance->clips == body->clips)) now.shown = FightPose::ClipsShown(body->pose, body->clips ? nullptr : &model->moves);
+            EachClipStart(model, look, *ownTrack, shownAt, now, clipsAt, reach, [&](const ClipStart& start) {
+                const auto& effect = *start.effect;
+                const auto socket = model->sockets.find(effect.effect.socket);
+                if (socket == model->sockets.end()) return;
+                const auto loaded = Effects::Read(effect.effect.placed.system);
+                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
+                // The game leaves one to run out by itself, whatever they play by then. What never would stops with its clip here.
+                const float activeFor = !loaded.system || Effects::RunsOut(*loaded.system) ? Effects::PlaysOut : start.until == FLT_MAX ? UntilItGoes : start.until - start.at;
+                if (loaded.system && Effects::Over(*loaded.system, shownAt - start.at, activeFor)) return;
+                const auto placed = effect.attached ? onSocket(socket->second) : KeptStand({model.get(), ownTrack->points.data(), start.at, 0.0f, effect.effect.socket}, [&] { return socketAt(socket->second, start.at); });
+                if (placed) AddEffects(std::span(&effect.effect.placed, 1), *placed, shownAt - start.at, activeFor, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ start.seed, relation, out, effect.attached ? &carrier : nullptr, &socket->second);
+            });
+        }
+        if (body && body->mount && ownTrack) {
+            PlaceMountEffects(*body, *model, *ownTrack, id, shownAt, mayLoad, relation, out);
+            if (const auto since = effects ? FightPose::MountedSince(*ownTrack, shownAt) : std::nullopt) {
+                const auto loaded = Effects::Read(effects->mounted.system);
+                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effects->mounted, 1));
+                if (loaded.system && !Effects::Over(*loaded.system, shownAt - *since, Effects::PlaysOut)) AddEffects(std::span(&effects->mounted, 1), {EffectVector(walker.at), forward}, shownAt - *since, Effects::PlaysOut, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(*since * 1000) ^ 0x6700u, relation, out, &carrier);
+            }
+        }
+        // What the effects on them show while they last, from the recorded list: stuns, burning, curses, marks, glows,
+        // at the champion's own size once that is read.
+        const PlayerStreams* own = s.StreamsOf(id);
+        if (!own || !effects) return;
+        const auto show = [&](const StatusSpan& span, std::span<const float> changes) {
+            if (mayLoad) ChampionAssets::RequestStatusLooks({&span.entry.group, 1});
+            const auto status = ChampionAssets::ReadStatusLook(span.entry.group, effects->effectSize, span.causer ? LookOf(*span.causer) : CauserLook(s, player, span.entry));
+            if (span.start <= clock && clock < span.start + span.lasted) overlaidWith(status->overlay, clock - span.start);
+            for (std::size_t each = 0; each < status->systems.size(); ++each) {
+                const auto& system = status->systems[each];
+                const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(span.entry.group) * 40503u ^ static_cast<std::uint32_t>(each);
+                // On the joint the champion's assemblies put its origin on, turning with it, as the game attaches it.
+                auto origin = effects->origins.find(system.origin);
+                if (origin == effects->origins.end()) origin = effects->origins.find(system.instead);
+                const auto placed = origin != effects->origins.end() ? onSocket(origin->second) : std::nullopt;
+                PlaceStatus(system, span, changes, placed ? *placed : guessedAt(system.socket), placed ? &origin->second : nullptr, seed, relation, clock, mayLoad, carrier, out);
+            }
+        };
+        // Through their own eyes nobody saw their statuses from outside, so none of those plays out over their body.
+        if (!died || id != picture.watching) {
+            const StatusList on = StatusesOn(s, player, *own, clock);
+            for (const StatusSpan& span : on.spans)
+                show(span, on.changes);
+            std::vector<StatusSpan> once;
+            AddFiredStatuses(*own, clock, once);
+            AddHitStatuses(s, player, clock, once);
+            for (const StatusSpan& span : once)
+                show(span, {});
+            // One sheen at a time (ATgPawn::HandleBodyOverlaySwap).
+            const TrackRecord* stands = body && ownTrack && !died ? FightPose::PointAt(*ownTrack, shownAt) : nullptr;
+            if (stands && !((stands->flags >> TrackPolymorphShift) & TrackPolymorphMask)) {
+                const bool resists = effects->showsControlImmunity && std::ranges::any_of(on.spans, [clock](const StatusSpan& span) { return clock < span.start + span.lasted && ChampionAssets::KindOfStatus(span.entry.group).resistsControl; });
+                const VitalsRecord* vitals = Playback::HealthAt(own->vitals.View(), clock);
+                const float left = resists ? 1 : vitals && vitals->maxShield ? (std::min)(static_cast<float>(vitals->shield) / vitals->maxShield, 1.0f) : 0;
+                if (const float strength = effects->ultimateSheen.material.empty() ? 0 : UltimateSheenStrength(effects->ultimateSheen, doings.abilities.back(), acting); strength > 0) {
+                    const auto look = ChampionAssets::ReadOverlay(effects->ultimateSheen.material).look;
+                    drawn->sheen = {look, look, strength, "alpha"};
+                } else if (left > 0) {
+                    // The game makes a body before it knows whose it is, so an opponent's keeps the colours of a friend.
+                    // Ruckus's alone gets its materials anew later (TgPawn_Ruckus.InstanceBodyMaterials).
+                    const auto& sheen = resists ? ControlImmunitySheen : ShieldSheen;
+                    const std::string& onWeapon = sheen.For(relation);
+                    const std::string& onBody = player.champion == "Ruckus" ? onWeapon : sheen.everyone;
+                    drawn->sheen = {ChampionAssets::ReadOverlay(onBody).look, ChampionAssets::ReadOverlay(onWeapon).look, left};
+                }
+            }
+        }
+
+        // What their killer's weapon skin lays over them, over anything else.
+        if (!covered || shownAt < coveredAt) return;
+        overlaidWith(covered->kill.overlay, shownAt - coveredAt);
+        const auto centre = effects->origins.find("fxorigin_cog");
+        const auto placed = centre != effects->origins.end() ? onSocket(centre->second) : std::nullopt;
+        const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(coveredAt * 1000) ^ 0x7000u;
+        if (mayLoad) Effects::Request(covered->kill.systems);
+        AddEffects(covered->kill.systems, placed ? *placed : guessedAt(ChampionAssets::Socket::Centre), shownAt - coveredAt, Effects::PlaysOut, 1, seed, relation, out, &carrier, placed ? &centre->second : nullptr);
     }
 
     float RespawnIn(const Snapshot& s, const Player& player, double clock) {

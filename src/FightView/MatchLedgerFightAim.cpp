@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <numbers>
 #include <vector>
 
@@ -239,7 +240,9 @@ namespace MatchLedger::FightAim {
                 double scatter = 0;
             };
             constexpr std::size_t MostKnown = 256;
-            thread_local std::vector<Known> known;
+            static std::mutex mutex;
+            static std::vector<Known> known;
+            std::scoped_lock lock(mutex);
             const auto points = track.points;
             const auto shots = track.shots;
             const auto same = [&](const Known& each) { return each.points == points.data() && each.firstAt == points.front().at && each.shots == shots.data() && each.device == shot.device && each.mode == shot.mode; };

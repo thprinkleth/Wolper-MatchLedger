@@ -427,8 +427,10 @@ namespace MatchLedger::ChampionAssets {
             void RequestAbilityEffects(const Look& look, GameFiles::Priority priority) {
                 std::scoped_lock lock(mutex_);
                 Look normal = Normal(look);
+                const auto [known, added] = abilityEffects_.try_emplace(normal);
+                if (known->second) return;
                 const std::string key = "ability effects " + Text(normal);
-                if (!abilityEffects_.try_emplace(normal).second) return BringForward(key, priority);
+                if (!added) return BringForward(key, priority);
                 Post(key, [this, normal = std::move(normal), generation = generation_](const Call& call) { LoadAbilityEffects(call, normal, generation); }, priority, ReadingAbilities);
             }
 
@@ -442,8 +444,10 @@ namespace MatchLedger::ChampionAssets {
                 std::scoped_lock lock(mutex_);
                 for (const int device : devices) {
                     if (device <= 0) continue;
+                    const auto [known, added] = views_.try_emplace(device);
+                    if (known->second) continue;
                     const std::string key = "device view " + std::to_string(device);
-                    if (!views_.try_emplace(device).second) {
+                    if (!added) {
                         BringForward(key, priority);
                         continue;
                     }
@@ -462,15 +466,17 @@ namespace MatchLedger::ChampionAssets {
                                 }
                             });
                             std::scoped_lock lock(mutex_);
-                            if (generation == generation_) views_[device] = *view;
+                            if (generation == generation_) views_[device] = view;
                         },
                         priority, ReadingWeapons);
                 }
             }
-            DeviceView ReadDeviceView(int device) {
+
+            std::shared_ptr<const DeviceView> ReadDeviceView(int device) {
+                static const auto unknown = std::make_shared<const DeviceView>();
                 std::scoped_lock lock(mutex_);
                 const auto view = views_.find(device);
-                return view == views_.end() ? DeviceView{} : view->second;
+                return view == views_.end() || !view->second ? unknown : view->second;
             }
 
             void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority) {
@@ -478,7 +484,7 @@ namespace MatchLedger::ChampionAssets {
                 for (const int group : groups) {
                     if (group <= 0) continue;
                     const auto [look, added] = statusLooks_.try_emplace(group);
-                    if (look->second.plain.known) continue;
+                    if (look->second) continue;
                     const std::string key = "status look " + std::to_string(group);
                     if (!added) {
                         BringForward(key, priority);
@@ -496,52 +502,60 @@ namespace MatchLedger::ChampionAssets {
                                 read.plain.known = true;
                             });
                             std::scoped_lock lock(mutex_);
-                            if (generation == generation_) statusLooks_[group] = *look;
+                            if (generation == generation_) statusLooks_[group] = look;
                         },
                         priority, ReadingEffects);
                 }
             }
 
-            StatusLook ReadStatusLook(int group, float characterSize, const Look& causer) {
-                std::scoped_lock lock(mutex_);
+            // With mutex_ held. Null until read.
+            std::shared_ptr<const StatusLooks> LooksOfStatus(int group) const {
                 const auto found = statusLooks_.find(group);
-                if (found == statusLooks_.end() || !found->second.plain.known) return {};
-                const StatusLooks* looks = &found->second;
+                return found == statusLooks_.end() ? nullptr : found->second;
+            }
+
+            std::shared_ptr<const StatusLook> ReadStatusLook(int group, float characterSize, const Look& causer) {
+                static const auto unknown = std::make_shared<const StatusLook>();
+                std::scoped_lock lock(mutex_);
+                auto looks = LooksOfStatus(group);
+                if (!looks) return unknown;
                 if (characterSize != 1) {
-                    const auto [sized, added] = sizedStatusLooks_.try_emplace({group, characterSize}, *looks);
-                    if (added) {
+                    auto& sized = sizedStatusLooks_[{group, characterSize}];
+                    if (!sized) {
+                        const auto resized = std::make_shared<StatusLooks>(*looks);
                         const Effects::Parameter size{"charactersize", characterSize};
                         const auto resize = [&size](StatusLook& look) {
                             for (auto& system : look.systems)
                                 system.placed.system = Effects::Intern(system.name, {&size, 1});
                         };
-                        resize(sized->second.plain);
-                        for (auto& [skin, look] : sized->second.bySkin)
+                        resize(resized->plain);
+                        for (auto& [skin, look] : resized->bySkin)
                             resize(look);
+                        sized = resized;
                     }
-                    looks = &sized->second;
+                    looks = sized;
                 }
                 for (const int skin : {causer.weaponSkin, causer.skin})
-                    if (const auto swapped = looks->bySkin.find(skin); skin > 0 && swapped != looks->bySkin.end()) return swapped->second;
-                return looks->plain;
+                    if (const auto swapped = looks->bySkin.find(skin); skin > 0 && swapped != looks->bySkin.end()) return {looks, &swapped->second};
+                return {looks, &looks->plain};
             }
 
             bool SeenThroughWalls(int group) {
                 std::scoped_lock lock(mutex_);
-                const auto look = statusLooks_.find(group);
-                return look != statusLooks_.end() && look->second.plain.seenThroughWalls;
+                const auto looks = LooksOfStatus(group);
+                return looks && looks->plain.seenThroughWalls;
             }
 
             bool ForcesThirdPerson(int group) {
                 std::scoped_lock lock(mutex_);
-                const auto look = statusLooks_.find(group);
-                return look != statusLooks_.end() && look->second.plain.forcesThirdPerson;
+                const auto looks = LooksOfStatus(group);
+                return looks && looks->plain.forcesThirdPerson;
             }
 
             StatusKind KindOfStatus(int group) {
                 std::scoped_lock lock(mutex_);
-                const auto look = statusLooks_.find(group);
-                return look == statusLooks_.end() ? StatusKind{} : StatusKind{look->second.plain.behavior, look->second.plain.cutsHealing, look->second.plain.locks, look->second.plain.resistsControl};
+                const auto looks = LooksOfStatus(group);
+                return looks ? StatusKind{looks->plain.behavior, looks->plain.cutsHealing, looks->plain.locks, looks->plain.resistsControl} : StatusKind{};
             }
 
             void RequestOverlay(const std::string& material) {
@@ -640,8 +654,10 @@ namespace MatchLedger::ChampionAssets {
                 Look normal = Normal(look);
                 const auto entry = entries_.find(normal);
                 if (emote <= 0 || entry == entries_.end() || !entry->second.model || !wornBodies_.contains(normal)) return;
+                const auto [known, added] = emotes_.try_emplace({normal, emote});
+                if (known->second) return;
                 const std::string key = "emote " + Text(normal) + " " + std::to_string(emote);
-                if (!emotes_.try_emplace({normal, emote}).second) return BringForward(key, priority);
+                if (!added) return BringForward(key, priority);
                 Post(key, [this, normal = std::move(normal), emote, generation = generation_](const Call& call) { LoadEmote(call, normal, emote, generation); }, priority, ReadingEmotes);
             }
 
@@ -2673,8 +2689,8 @@ namespace MatchLedger::ChampionAssets {
             std::set<std::string> readAhead_;                                            // Keys of reads asked for only ahead of need, and of weapons whose effects wait too.
             std::map<Look, LoadedHands> hands_;
             std::map<Look, std::shared_ptr<const AbilityEffects>> abilityEffects_; // Null while being read.
-            std::map<int, StatusLooks> statusLooks_;
-            std::map<std::pair<int, float>, StatusLooks> sizedStatusLooks_; // By group and character size.
+            std::map<int, std::shared_ptr<const StatusLooks>> statusLooks_;                        // Null while being read.
+            std::map<std::pair<int, float>, std::shared_ptr<const StatusLooks>> sizedStatusLooks_; // By group and character size.
             std::map<std::string, OverlayLook> overlays_;                   // By material path.
             bool shakesAsked_ = false;
             std::shared_ptr<const CameraShakes> shakes_; // Null while being read.
@@ -2686,7 +2702,7 @@ namespace MatchLedger::ChampionAssets {
             // Apart from the third-person ones: the same file makes a finer mesh here.
             std::map<Found, std::shared_ptr<const ChampionModel::Body>> handBodies_;
             std::map<std::pair<Found, std::optional<Found>>, std::shared_ptr<const ChampionModel::Clips>> handClips_;
-            std::map<int, DeviceView> views_;   // By device, unknown while being read.
+            std::map<int, std::shared_ptr<const DeviceView>> views_; // By device, null while being read.
             std::map<int, FireMode> fireModes_; // By ID, unknown while being read.
             unsigned generation_ = 0;
             Limits limits_;
@@ -2790,7 +2806,7 @@ namespace MatchLedger::ChampionAssets {
         Instance().RequestDeviceViews(devices, priority);
     }
 
-    DeviceView ReadDeviceView(int device) {
+    std::shared_ptr<const DeviceView> ReadDeviceView(int device) {
         return Instance().ReadDeviceView(device);
     }
 
@@ -2798,7 +2814,7 @@ namespace MatchLedger::ChampionAssets {
         Instance().RequestStatusLooks(groups, priority);
     }
 
-    StatusLook ReadStatusLook(int group, float characterSize, const Look& causer) {
+    std::shared_ptr<const StatusLook> ReadStatusLook(int group, float characterSize, const Look& causer) {
         return Instance().ReadStatusLook(group, characterSize, causer);
     }
 
