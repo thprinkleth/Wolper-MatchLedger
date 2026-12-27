@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <ranges>
 
 #include "FightView/MatchLedgerShotFlight.h"
 
@@ -154,27 +155,20 @@ namespace MatchLedger::Ui::Detail {
         }
     } // namespace
 
-    std::map<int, FightPose::Track> DeadBodies(const Snapshot& s, const Fight& fight, double moment, int watching, double othersEarlier, bool mayLoad) {
+    std::optional<FightPose::Track> DeadBodyOf(const Snapshot& s, const Fight& fight, const Player& player, double shownAt, bool mayLoad) {
         // Twice the longest anyone has waited for their next life.
         constexpr double LongestWait = 60;
-        std::map<int, FightPose::Track> bodies;
-        if (!s.streams) return bodies;
-        for (auto kill = std::ranges::lower_bound(s.killLog, moment - LongestWait, {}, &KillEvent::at); kill != s.killLog.end() && kill->at <= moment; ++kill) {
-            const double shownAt = kill->victim == watching ? moment : moment - othersEarlier;
-            const Player* player = PlayerById(s, kill->victim);
-            const int slot = SlotOfPlayer(s, kill->victim);
-            if (!player || slot < 0 || kill->at > shownAt || HiddenWhileFightRuns(s, fight, *player)) continue;
-            if (BackAt(*player, s.streams->Of(slot), *kill) <= shownAt) continue;
-            if (auto body = BodyOf(s, *player, slot, *kill, mayLoad)) bodies.insert_or_assign(player->id, std::move(*body));
+        const int slot = s.streams ? SlotOfPlayer(s, player.id) : -1;
+        if (slot < 0 || HiddenWhileFightRuns(s, fight, player)) return std::nullopt;
+        const auto life = std::find_if(player.lives.rbegin(), player.lives.rend(), [shownAt](const Life& each) { return each.end <= shownAt; });
+        if (life != player.lives.rend() && life != player.lives.rbegin() && !life->killer && life.base()->start > shownAt)
+            if (auto body = BodyOffMap(s, player, slot, life->end)) return body;
+        const auto from = std::ranges::lower_bound(s.killLog, shownAt - LongestWait, {}, &KillEvent::at), until = std::ranges::upper_bound(from, s.killLog.end(), shownAt, {}, &KillEvent::at);
+        for (const KillEvent& kill : std::ranges::subrange(from, until) | std::views::reverse) {
+            if (kill.victim != player.id || BackAt(player, s.streams->Of(slot), kill) <= shownAt) continue;
+            if (auto body = BodyOf(s, player, slot, kill, mayLoad)) return body;
         }
-        for (const auto& [id, player] : s.players) {
-            const double shownAt = id == watching ? moment : moment - othersEarlier;
-            const auto life = std::find_if(player.lives.rbegin(), player.lives.rend(), [shownAt](const Life& each) { return each.end <= shownAt; });
-            const int slot = SlotOfPlayer(s, id);
-            if (life == player.lives.rend() || life == player.lives.rbegin() || life->killer || life.base()->start <= shownAt || slot < 0 || HiddenWhileFightRuns(s, fight, player)) continue;
-            if (auto body = BodyOffMap(s, player, slot, life->end)) bodies.insert_or_assign(id, std::move(*body));
-        }
-        return bodies;
+        return std::nullopt;
     }
 
     FightPose::Doings DoingsOfDead(const Snapshot& s, const FightPose::Track& body) {

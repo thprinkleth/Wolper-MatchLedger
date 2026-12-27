@@ -1091,7 +1091,7 @@ namespace MatchLedger::FightView::Detail {
     }
 
     // Lights everyone and draws the shadow tiles, all before the picture is begun: a tile-based GPU writes the whole picture
-    // out and reads it back whenever another target is drawn into in the middle of it. The crew's job poses them first.
+    // out and reads it back whenever another target is drawn into in the middle of it.
     void Renderer::PrepareActors(std::span<const Actor> actors, Crew::Job& posing) {
         modelDraws_ = modelTriangles_ = 0;
         StageProbe::Mark(context_.Get(), "actor-light");
@@ -1105,7 +1105,7 @@ namespace MatchLedger::FightView::Detail {
         StageProbe::Mark(context_.Get(), "pose");
         {
             FightProbe::Timed fightProbePose(FightProbe::Current().pose);
-            posing.FinishFirst();
+            posing.Finish();
         }
         UploadActors(actors);
         StageProbe::Mark(context_.Get(), "capsules");

@@ -31,6 +31,7 @@ namespace MatchLedger::EffectsGpu {
         float worldToClip[4][4];
         float nearPlane = 0, farPlane = 0;
         float seconds = 0; // The game's clock, which its materials take as their time.
+        bool operator==(const View&) const = default;
     };
 
     struct Targets {

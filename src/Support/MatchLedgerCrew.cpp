@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "Support/MatchLedgerWorker.h"
 
@@ -38,9 +39,17 @@ namespace MatchLedger::Crew {
             if (++done == count) done.notify_all();
         }
 
-        void Share(std::size_t hand) {
-            for (std::size_t index = next++; index < count; index = next++)
+        [[nodiscard]] bool Left() const {
+            return next < count;
+        }
+
+        template<typename Leave>
+        void Share(std::size_t hand, const Leave& leave) {
+            while (!leave()) {
+                const std::size_t index = next++;
+                if (index >= count) return;
                 Do(index, hand);
+            }
         }
 
         void FinishFirst() {
@@ -50,7 +59,7 @@ namespace MatchLedger::Crew {
         }
 
         void Finish() {
-            Share(0);
+            Share(0, [] { return false; });
             Await(done, count);
         }
 
@@ -80,10 +89,19 @@ namespace MatchLedger::Crew {
             static const std::size_t helpers = std::clamp<std::size_t>(std::thread::hardware_concurrency() / 2, 1, MostHands) - 1;
             {
                 std::scoped_lock lock(mutex_);
-                job_ = job;
+                std::erase_if(jobs_, [](const auto& each) { return !each->Left(); });
+                jobs_.push_back(job);
                 ++offers_;
                 for (std::size_t helper = 0; helper < helpers && helper < job->count; ++helper)
                     LaunchPinnedWorker(running_[helper], [this, helper] { Run(helper); }, NormalPriority);
+            }
+            WakeOne();
+        }
+
+        void Wake() {
+            {
+                std::scoped_lock lock(mutex_);
+                ++offers_;
             }
             WakeOne();
         }
@@ -94,20 +112,32 @@ namespace MatchLedger::Crew {
             if (asleep_) offered_.notify_one();
         }
 
+        // The latest is needed first: a job that waits was offered ahead of its time.
+        std::shared_ptr<State> Latest() const {
+            const auto job = std::find_if(jobs_.rbegin(), jobs_.rend(), [](const auto& each) { return each->Left(); });
+            return job == jobs_.rend() ? nullptr : *job;
+        }
+
         void Run(std::size_t helper) {
             constexpr auto Idle = std::chrono::seconds(5);
-            std::shared_ptr<State> last;
+            std::size_t taken = 0;
+            const auto newer = [&] { return offers_ != taken; };
             std::unique_lock lock(mutex_);
             ++asleep_;
-            while (offered_.wait_for(lock, Idle, [&] { return job_ != last; })) {
+            while (offered_.wait_for(lock, Idle, newer)) {
                 --asleep_;
-                last = job_;
-                const std::size_t taken = offers_;
-                lock.unlock();
-                WakeOne();
-                last->Share(helper + 1);
-                StayAwakeFor([&] { return offers_ != taken; });
-                lock.lock();
+                for (bool idle = false; !idle || newer();) {
+                    taken = offers_;
+                    const auto job = Latest();
+                    lock.unlock();
+                    WakeOne();
+                    if (job)
+                        job->Share(helper + 1, newer);
+                    else
+                        StayAwakeFor(newer);
+                    lock.lock();
+                    idle = !job;
+                }
                 ++asleep_;
             }
             --asleep_;
@@ -117,9 +147,13 @@ namespace MatchLedger::Crew {
         std::mutex mutex_;
         std::condition_variable offered_;
         std::atomic<std::size_t> offers_ = 0, asleep_ = 0;
-        std::shared_ptr<State> job_;
+        std::vector<std::shared_ptr<State>> jobs_;
         std::array<bool, MostHands - 1> running_{};
     };
+
+    void Job::Wake() {
+        Hands::Shared().Wake();
+    }
 
     Job::Job(std::size_t count, std::function<void(std::size_t, std::size_t)> work, std::size_t first) : state_(std::make_shared<State>(count, std::move(work), first)) {
         if (count) Hands::Shared().Offer(state_);

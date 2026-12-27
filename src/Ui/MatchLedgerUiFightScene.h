@@ -853,7 +853,7 @@ namespace MatchLedger::Ui::Detail {
     void TakeMapState(const Snapshot& s, FightPicture& picture, int viewersTeam, bool mayLoad);
     // Bodies are everyone drawn as one, and what is posed besides them goes to `posed`.
     void TakePieces(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, Outlines& outlines, bool mayLoad, std::vector<FightView::Actor>& posed, std::vector<ChampionAssets::Look>& notLoaded);
-    // What shows on one body, which may be one of the dead (DeadBodies): what their abilities, statuses and clips put there.
+    // What shows on one body, which may be one of the dead (DeadBodyOf): what their abilities, statuses and clips put there.
     // Of the picture it changes only what lies over that body and, on the watched player's, over their hands, so that several
     // threads can each do one.
     void PlaceWorn(const Snapshot& s, int id, const FightWalker& walker, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, bool mayLoad, std::vector<Effects::Placement>& out);

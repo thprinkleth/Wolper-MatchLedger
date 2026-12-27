@@ -24,6 +24,9 @@ namespace MatchLedger::Crew {
         // Does what nobody has begun, waits for the rest and throws what the work threw.
         void Finish();
 
+        // Has the crew's threads awake for the first job of a picture.
+        static void Wake();
+
     private:
         struct State;
         class Hands;

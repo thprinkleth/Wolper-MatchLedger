@@ -251,7 +251,10 @@ namespace MatchLedger::FightView {
             const bool sized = EnsureTargets(width, height);
             if (!sized && (!shownView_ || rehearsalInTarget_)) return frame;
             StageProbe::Mark(context_.Get(), "compare");
-            const bool shotsChanged = !std::equal(shots.begin(), shots.end(), lastShots_.begin(), lastShots_.end()) || !std::equal(effects.begin(), effects.end(), lastEffects_.begin(), lastEffects_.end()) || EffectsArrived(effects);
+            const bool effectsKept = std::ranges::equal(effects, lastEffects_);
+            // Those of a simulation started ahead are kept already, and no picture shows them yet.
+            const bool effectsChanged = !effectsKept || simulation_ || EffectsArrived(effects);
+            const bool shotsChanged = effectsChanged || !std::equal(shots.begin(), shots.end(), lastShots_.begin(), lastShots_.end());
             const bool handsChanged = hands ? !lastHands_ || !(*lastHands_ == *hands) : lastHands_.has_value();
             const bool sightsChanged = !std::equal(sights.begin(), sights.end(), lastSights_.begin(), lastSights_.end());
             const bool piecesChanged = !std::equal(pieces.begin(), pieces.end(), lastPieces_.begin(), lastPieces_.end()) || !std::equal(bubbles.begin(), bubbles.end(), lastBubbles_.begin(), lastBubbles_.end());
@@ -281,7 +284,7 @@ namespace MatchLedger::FightView {
                 lastBackground_ = background;
                 lastActors_.assign(actors.begin(), actors.end());
                 lastShots_.assign(shots.begin(), shots.end());
-                lastEffects_.assign(effects.begin(), effects.end());
+                if (!effectsKept) KeepEffects(effects);
                 lastHands_ = hands ? std::optional<Hands>(*hands) : std::nullopt;
                 lastSights_.assign(sights.begin(), sights.end());
                 lastPieces_.assign(pieces.begin(), pieces.end());
@@ -289,7 +292,7 @@ namespace MatchLedger::FightView {
                 lastLights_.assign(lights.begin(), lights.end());
                 lastPoints_.assign(points.begin(), points.end());
                 lastMovers_.assign(movers.begin(), movers.end());
-                Render(camera, actors, shots, pieces, bubbles, effects, hands, width, height, background, sights, lights, points, movers);
+                Render(camera, actors, shots, pieces, bubbles, lastEffects_, hands, width, height, background, sights, lights, points, movers);
                 dirty_ = rehearsalInTarget_ = false;
             }
 
@@ -497,6 +500,7 @@ namespace MatchLedger::FightView {
             litPlaces_.clear();
             lookLit_ = false;
             solidAhead_.reset();
+            simulation_.reset();
             dirty_ = true;
         }
 
@@ -1235,8 +1239,17 @@ namespace MatchLedger::FightView {
             const float aspect = static_cast<float>(width) / static_cast<float>(height);
             const bool drawsHands = hands && camera.firstPerson;
             PlaceActors(actors);
-            Crew::Job simulation = PoseAndSimulate(eye, effects, aspect, drawsHands);
-            PrepareActors(actors, simulation);
+            SimulateEffects(eye, effects, aspect, clock_, drawsHands);
+            decalMarks_ = {};
+            const std::size_t lays = showingLook_ && (appliedQuality_.dynamicDecals || appliedQuality_.dropShadows) ? 1 : 0;
+            Crew::Job posing(lays + posed_.size(), [&](std::size_t index, std::size_t) {
+                if (index < lays) {
+                    decalMarks_ = decals_.Lay(effects);
+                } else {
+                    PoseActor(posed_[index - lays]);
+                }
+            });
+            PrepareActors(actors, posing);
             StageProbe::Mark(context_.Get(), "map");
             if (showingLook_) {
                 const SolidMap solid{LookView(camera, aspect), clock_, camera.viewersTeam, background};
@@ -1291,7 +1304,8 @@ namespace MatchLedger::FightView {
             DrawSheens(actors);
             if (camera.darkness.density > 0) DrawDarkness(camera.darkness);
             UnbindLitInputs();
-            simulation.Finish();
+            simulation_->Finish();
+            simulation_.reset();
             if (!simulated_.empty()) EffectsRenderer().Upload(effectShares_);
             DrawEffects(eye, width, height, EffectPass::World);
             StageProbe::Mark(context_.Get(), "outlines");
@@ -1640,6 +1654,18 @@ namespace MatchLedger::FightView {
             solidAhead_ = solid;
         }
 
+        void Renderer::SimulateAhead(const std::string& map, double clock, const Camera& camera, std::span<const Effects::Placement> effects, bool hands) {
+            // Draw may well keep the picture it has.
+            if (map != requestedMap_ || !shownView_ || (clock == clock_ && camera == lastCamera_)) return;
+            KeepEffects(effects);
+            SimulateEffects(FrameOf(camera, showingLook_ ? LookFarPlane : FarPlane), lastEffects_, static_cast<float>(width_) / static_cast<float>(height_), clock, hands && camera.firstPerson);
+        }
+
+        void Renderer::KeepEffects(std::span<const Effects::Placement> effects) {
+            simulation_.reset();
+            lastEffects_.assign(effects.begin(), effects.end());
+        }
+
         void Renderer::DrawSolidMap(const SolidMap& solid, std::span<const PointState> points, std::span<const MoverState> movers) {
             if (!lookLit_) {
                 lookLit_ = true;
@@ -1949,7 +1975,12 @@ namespace MatchLedger::FightView {
             context_->RSSetState(raster_.Get());
         }
 
-        Crew::Job Renderer::PoseAndSimulate(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, bool drawsHands) {
+        void Renderer::SimulateEffects(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, double clock, bool drawsHands) {
+            const EffectsGpu::View view = EffectsView(eye, aspect, clock);
+            if (simulation_ && effects.data() == lastEffects_.data() && view == simulatedView_ && drawsHands == simulatedHands_) return;
+            simulation_.reset();
+            simulatedView_ = view;
+            simulatedHands_ = drawsHands;
             effectsLoading_ = 0;
             simulated_.clear();
             for (EffectsGpu::Share& share : effectShares_)
@@ -1972,17 +2003,9 @@ namespace MatchLedger::FightView {
             // The frame's eye is in the map's metres.
             const Effects::Eye seenFrom{{eye.eye.x / MetresPerUnit, eye.eye.z / MetresPerUnit, eye.eye.y / MetresPerUnit}, {-eye.back.x, -eye.back.z, -eye.back.y}};
             // The game's test has no near plane (FSceneView::Initialize).
-            const EffectsGpu::View view = EffectsView(eye, aspect, clock_);
             const Frustum frustum(view.worldToClip, false);
-            decalMarks_ = {};
-            const std::size_t lays = showingLook_ && (appliedQuality_.dynamicDecals || appliedQuality_.dropShadows) ? 1 : 0, early = lays + posed_.size();
-            const auto work = [this, lays, early, effects, seenFrom, view, frustum](std::size_t index, std::size_t hand) {
-                if (index < lays) {
-                    decalMarks_ = decals_.Lay(effects);
-                    return;
-                }
-                if (index < early) return PoseActor(posed_[index - lays]);
-                SimulatedEffect& effect = simulated_[simulationOrder_[index - early]];
+            simulation_ = std::make_unique<Crew::Job>(simulated_.size(), [this, seenFrom, view, frustum, light = light_, linear = linearTarget_ != nullptr](std::size_t index, std::size_t hand) {
+                SimulatedEffect& effect = simulated_[simulationOrder_[index]];
                 if (effect.pass == EffectPass::World) {
                     const auto bounds = Effects::BoundsOf(*effect.system, *effect.placement);
                     if (bounds && !frustum.Sees(Math::ToMap({bounds->center.x, bounds->center.y, bounds->center.z}), Math::ToMap({bounds->half.x, bounds->half.y, bounds->half.z}))) return;
@@ -1995,21 +2018,20 @@ namespace MatchLedger::FightView {
                 effect.endBatch = static_cast<std::uint32_t>(batches.size());
                 const auto& look = effect.system->look;
                 if (look && std::ranges::any_of(look->shadings, [](const EffectLook::Shading& shading) { return shading.ambientRegister >= 0; })) {
-                    const auto ambient = AmbientAt(effect.placement->at);
+                    const auto ambient = AmbientAt(light.get(), effect.placement->at);
                     for (Effects::Batch& batch : std::span(batches).subspan(effect.firstBatch))
                         batch.ambient = ambient;
                 }
                 // The passes differ in their near and far planes alone, which nothing prepared goes by.
-                EffectsGpu::Prepare(share, view, linearTarget_ != nullptr);
-            };
-            return Crew::Job(early + simulated_.size(), work, early);
+                EffectsGpu::Prepare(share, view, linear);
+            });
         }
 
-        std::array<float, 3> Renderer::AmbientAt(const Effects::Vec3& at) const {
+        std::array<float, 3> Renderer::AmbientAt(const MapLight::Field* field, const Effects::Vec3& at) {
             // A lit material takes one colour for all the light around it: the sky's average and half the main light, as a
             // surface facing it at an angle gets.
             constexpr float SkyAverage = 0.886228f, MainShare = 0.5f;
-            const MapLight::Light light = light_ ? light_->At({at.x, at.y, at.z}, MapLight::Receiver::Placed) : MapLight::Plain();
+            const MapLight::Light light = field ? field->At({at.x, at.y, at.z}, MapLight::Receiver::Placed) : MapLight::Plain();
             std::array<float, 3> ambient{};
             for (std::size_t c = 0; c < 3; ++c)
                 ambient[c] = light.harmonics[0][c] * SkyAverage + light.color[c] * MainShare;
@@ -2063,6 +2085,7 @@ namespace MatchLedger::FightView {
 
         void Renderer::ReleaseMap() {
             requestedMap_.clear();
+            simulation_.reset();
             keptParticles_.Clear();
             if (plainStarted_) ForgetPlain();
             if (lookStarted_) ForgetLook();
@@ -2125,6 +2148,10 @@ namespace MatchLedger::FightView {
 #ifdef _WIN32
         Instance().DrawMapAhead(map, clock, camera, background, points, movers);
 #endif
+    }
+
+    void SimulateAhead(const std::string& map, double clock, const Camera& camera, std::span<const Effects::Placement> effects, bool hands) {
+        Instance().SimulateAhead(map, clock, camera, effects, hands);
     }
 
     bool CanBeSeen(int player) {

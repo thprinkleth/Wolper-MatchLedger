@@ -350,6 +350,7 @@ namespace MatchLedger::FightView::Detail {
         Frame Draw(const std::string& map, double clock, const Camera& camera, std::span<const Actor> actors, std::span<const ShotShape> shots, std::span<const Piece> pieces, std::span<const Bubble> bubbles, std::span<const Effects::Placement> effects, ImVec2 size, ImU32 background, const Hands* hands, std::span<const Sight> sights, std::span<const PointLight> lights,
                    std::span<const PointState> points, std::span<const MoverState> movers);
         void DrawMapAhead(const std::string& map, double clock, const Camera& camera, ImU32 background, std::span<const PointState> points, std::span<const MoverState> movers);
+        void SimulateAhead(const std::string& map, double clock, const Camera& camera, std::span<const Effects::Placement> effects, bool hands);
         void KeepReady(Readied wanted);
         void UploadAhead(std::span<const std::shared_ptr<const ChampionModel::Body>> bodies);
         bool CanBeSeen(int player) const;
@@ -619,11 +620,11 @@ namespace MatchLedger::FightView::Detail {
         EffectsGpu::Targets EffectsTargets(int width, int height) const;
         // Before the depth is cleared, for the effects over the view that read it.
         void KeepSceneDepth(std::span<const Effects::Placement> effects, int width, int height);
-        // Starts laying the decals and posing the actors placed, which the job does first, and working out what the picture's
-        // effects show, for DrawEffects once it is finished. The effects must stay until then.
-        [[nodiscard]] Crew::Job PoseAndSimulate(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, bool drawsHands);
+        void KeepEffects(std::span<const Effects::Placement> effects);
+        // Starts simulation_, unless it is this picture's already. The effects must stay until it is done.
+        void SimulateEffects(const EyeFrame& eye, std::span<const Effects::Placement> effects, float aspect, double clock, bool drawsHands);
         // The light an effect's lit materials take. Any thread.
-        std::array<float, 3> AmbientAt(const Effects::Vec3& at) const;
+        static std::array<float, 3> AmbientAt(const MapLight::Field* field, const Effects::Vec3& at);
         void DrawEffects(const EyeFrame& scene, int width, int height, EffectPass pass);
         const GpuBody* WholeOnGpu(const std::shared_ptr<const ChampionModel::Body>& mesh) const;
         bool WriteHandPalette(const ChampionAssets::Hands& seen, const Hands& hands);
@@ -689,6 +690,10 @@ namespace MatchLedger::FightView::Detail {
         std::vector<EffectsGpu::BatchAt> effectBatches_; // Of the pass being drawn.
         std::vector<std::shared_ptr<const Effects::System>> effectSystems_;
         std::vector<Effects::Placement> lastEffects_;
+        EffectsGpu::View simulatedView_{};
+        bool simulatedHands_ = false;
+        // Works out what an undrawn picture's effects show. After all it writes to, which it is done with first.
+        std::unique_ptr<Crew::Job> simulation_;
         // How many effects had no system yet at the last redraw.
         std::size_t effectsLoading_ = 0;
 #ifndef _WIN32

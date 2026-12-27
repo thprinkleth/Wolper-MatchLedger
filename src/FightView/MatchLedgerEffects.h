@@ -849,10 +849,17 @@ namespace MatchLedger::Effects {
         Vec3 ahead{1, 0, 0};
     };
 
-    // The particles of effects that stay where they are, made a moment ahead for the pictures to come. Several threads may
-    // use it at once.
+    // The particles of effects that stay where they are, made a moment ahead for the pictures to come, and the meetings with
+    // the map of those that moving effects leave in the world. Several threads may use it at once.
     class KeptParticles {
     public:
+        // A particle that a moving effect left behind, with all its meetings.
+        struct Left {
+            std::uint32_t emitter = 0;
+            Birth birth;
+            std::vector<Meeting> meetings;
+        };
+
         struct Kept {
             std::atomic<bool> taken = false;
             const System* system = nullptr;
@@ -862,6 +869,7 @@ namespace MatchLedger::Effects {
             float from = 0, until = 0; // The ages that `made` holds for.
             bool cantKeep = false;     // An effect whose particles have to be made anew each time.
             std::vector<Frame::Made> made;
+            std::vector<Left> left, leftBefore; // Of this picture and of the one before.
         };
 
         struct GiveBack {
@@ -870,7 +878,7 @@ namespace MatchLedger::Effects {
             }
         };
 
-        // An effect's place in here for as long as it is held; none for one that moves, or while another has it.
+        // An effect's place in here for as long as it is held; none while another has it, or for one that moves and meets no map.
         std::unique_ptr<Kept, GiveBack> Take(const System& system, const Placement& placement);
         void Clear();
 

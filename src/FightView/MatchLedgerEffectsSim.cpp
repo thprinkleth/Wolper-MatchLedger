@@ -231,6 +231,7 @@ namespace MatchLedger::Effects {
             // What a unit of a sprite's, ribbon's or beam's size comes to in the world: the size of the axes, times the effect's
             // own once more through a lens, whichever way the particle faces.
             Vec3 scale;
+            KeptParticles::Kept* leaving = nullptr; // Of an effect that moves, for the particles it leaves behind.
 
             Frame::Made& MadeBy(std::uint32_t emitter) const {
                 return (*made)[emitter];
@@ -814,17 +815,17 @@ namespace MatchLedger::Effects {
             return meeting;
         }
 
-        // Follows a particle up to now and keeps its meetings with the map, as the engine finds them each frame
-        // (UParticleModuleCollision::Update): by a ray from it that reaches ahead by a share of its size. In pieces of its life,
-        // so the same at every moment it is asked.
-        void MeetMap(const Instance& instance, const ShotFlight::Collision& world, Birth& birth) {
+        // Follows a particle up to a moment of its effect and keeps its meetings with the map, as the engine finds them each
+        // frame (UParticleModuleCollision::Update): by a ray from it that reaches ahead by a share of its size. In pieces of its
+        // life, so the same at every moment it is asked.
+        void MeetMap(const Instance& instance, const ShotFlight::Collision& world, Birth& birth, float followedUntil) {
             constexpr int BentPieces = 8, MostPieces = 16, Halvings = 8;
             constexpr float Level = 0.9f;
             const Emitter& emitter = instance.emitter;
             const Emitter::Collision& collision = emitter.collision;
             const Scene& scene = instance.scene;
             const float life = (std::min)(birth.life, EndlessLife);
-            const float until = (std::min)(scene.madeUntil - birth.born, life);
+            const float until = (std::min)(followedUntil - birth.born, life);
             if (until <= collision.delay) return;
             const bool pullTurns = emitter.localSpace && std::any_of(emitter.accelerations.begin(), emitter.accelerations.end(), [](const Emitter::Acceleration& each) { return each.inWorld; });
             if (!pullTurns) birth.start = StartOf(instance, birth, scene.At(birth.born), birth.born, RandomOf(instance, birth));
@@ -884,6 +885,32 @@ namespace MatchLedger::Effects {
                 }
                 start = met.at;
             }
+        }
+
+        // MeetMap for a particle of an effect that moves. Once it is left in the world it flies by how it set off alone, so
+        // that it is followed once, for all of its life.
+        void MeetMapOnce(const Instance& instance, const ShotFlight::Collision& world, Birth& birth) {
+            const Emitter& emitter = instance.emitter;
+            KeptParticles::Kept* const kept = instance.scene.leaving;
+            if (!kept || emitter.localSpace || emitter.onSocket || emitter.directLocation.Present() || !emitter.attractors.empty()) return MeetMap(instance, world, birth, instance.scene.madeUntil);
+
+            const Start start = StartOf(instance, birth, instance.scene.At(birth.born), birth.born, RandomOf(instance, birth));
+            // Rounding has it set off a little apart in each picture, and so does the last step of the way that its effect went.
+            const auto alike = [](Vec3 a, Vec3 b) { return Length(a - b) < 0.05f; };
+            const auto known = std::ranges::find_if(kept->leftBefore, [&](const KeptParticles::Left& each) { return each.emitter == instance.index && each.birth.index == birth.index && each.birth.born == birth.born && alike(each.birth.start->motion.at, start.motion.at) && alike(each.birth.start->motion.velocity, start.motion.velocity); });
+            std::vector<Meeting>& meetings = instance.scene.MadeBy(instance.index).meetings;
+            const auto first = static_cast<std::uint32_t>(meetings.size());
+            if (known != kept->leftBefore.end()) {
+                birth = known->birth;
+                birth.firstMeeting = first;
+                meetings.insert(meetings.end(), known->meetings.begin(), known->meetings.end());
+                kept->left.push_back(std::move(*known));
+                return;
+            }
+
+            birth.start = start;
+            MeetMap(instance, world, birth, Never);
+            kept->left.push_back({instance.index, birth, {meetings.begin() + first, meetings.end()}});
         }
 
         // When something that events tell of happened to a particle, and where it was then and how fast it went, as the engine
@@ -1290,8 +1317,12 @@ namespace MatchLedger::Effects {
             if (instance.emitter.follows >= 0) FollowLeaders(instance, made.births);
             if (const auto* world = CollidesWith(instance))
                 for (Birth& birth : made.births)
-                    if (birth.leader < 0) MeetMap(instance, *world, birth);
+                    if (birth.leader < 0) MeetMapOnce(instance, *world, birth);
             return made.births;
+        }
+
+        bool Moves(const Placement& placement) {
+            return placement.flight || placement.carriedBy || placement.targetBy;
         }
 
         // Which of an effect's emitters have their particles meet the map, a bit each.
@@ -1350,6 +1381,20 @@ namespace MatchLedger::Effects {
             if (!kept.cantKeep && (now < kept.from || now > kept.until)) kept.cantKeep = !MakeAhead(scene, kept);
             scene.made = kept.cantKeep ? &scene.frame.made : &kept.made;
             scene.madeUntil = kept.cantKeep ? now : kept.until;
+        }
+
+        // Has an effect that moves find what the picture before knew of the particles it left behind.
+        void TakeLeft(Scene& scene, const Placement& given, KeptParticles::Kept& kept) {
+            kept.leftBefore.swap(kept.left);
+            kept.left.clear();
+            scene.leaving = &kept;
+            const Placement& before = kept.placement;
+            if (kept.system == &scene.system && kept.world == scene.world && before.seed == given.seed && before.scale == given.scale && before.stretch == given.stretch && before.lens == given.lens) return;
+            kept.leftBefore.clear();
+            kept.system = &scene.system;
+            kept.world = scene.world;
+            kept.placement = given;
+            kept.until = -Never;
         }
 
         // ---- Beams ----
@@ -1772,7 +1817,7 @@ namespace MatchLedger::Effects {
     }
 
     std::unique_ptr<KeptParticles::Kept, KeptParticles::GiveBack> KeptParticles::Take(const System& system, const Placement& placement) {
-        if (placement.flight || placement.carriedBy || placement.targetBy) return nullptr;
+        if (Moves(placement) && !system.collides) return nullptr;
         Kept& kept = kept_[Hash(placement.seed ^ Hash(static_cast<std::uint32_t>(placement.system))) % kept_.size()];
         return std::unique_ptr<Kept, GiveBack>(kept.taken.exchange(true, std::memory_order_acquire) ? nullptr : &kept);
     }
@@ -1806,7 +1851,7 @@ namespace MatchLedger::Effects {
         for (Frame::Made& made : frame.made)
             made.known = false;
         const auto holding = kept ? kept->Take(system, given) : nullptr;
-        if (holding) TakeKept(scene, given, *holding);
+        if (holding) (Moves(given) ? TakeLeft : TakeKept)(scene, given, *holding);
 
         for (std::size_t e = 0; e < system.emitters.size(); ++e) {
             const Instance instance = InstanceOf(scene, e);

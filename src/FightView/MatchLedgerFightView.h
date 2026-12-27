@@ -303,6 +303,9 @@ namespace MatchLedger::FightView {
     // starts over where it is given another clock, view or background. Presentation thread. Nothing in a browser, where
     // the shadows' pass would break the map's in two.
     void DrawMapAhead(const std::string& map, double clock, const Camera& camera, ImU32 background, std::span<const PointState> points, std::span<const MoverState> movers);
+    // Has the crew work out what the effects of the picture that the next Draw is given show. Draw starts over where it is
+    // given others or another view. Presentation thread.
+    void SimulateAhead(const std::string& map, double clock, const Camera& camera, std::span<const Effects::Placement> effects, bool hands);
     // Whether the map left a player asked about in a Sight in view, head or chest, in the newest picture the graphics card has
     // answered for. That is a frame or a few behind, and false until an answer comes. Nothing ever waits for one. Presentation thread.
     bool CanBeSeen(int player);
