@@ -329,7 +329,9 @@ namespace MatchLedger::Ui {
             return false;
         }
 
-        const Snapshot* s = archived ? archived.get() : hasLive ? live.get() : nullptr;
+        // Held for the frame: the header's buttons replace the archived match while the header still draws it.
+        const std::shared_ptr<const Snapshot> match = archived ? archived : hasLive ? live : nullptr;
+        const Snapshot* s = match.get();
         shownMatch = s;
         // A saved match's plays are worked out on the worker too, so that opening one never stalls a frame.
         if (archived) PlayOfTheGame::Request(archived);
