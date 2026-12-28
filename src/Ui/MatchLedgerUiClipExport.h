@@ -77,9 +77,10 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     // A clip is being made. What the button that opens the sheet says meanwhile, as "Exporting 40%".
     bool Working();
     const char* WorkingLabel();
-    // The overlay has to draw for the clip alone: one is being made and no match played holds it up.
+    // The overlay has to draw for the clip alone: one is being made and no match played holds it up, or the player is
+    // told what became of it.
     bool WantsFrames();
-    // Each frame the overlay draws while Working: the clip's next pictures.
+    // Each frame the overlay draws: the clip's next pictures, or the notice that it was saved.
     void Step();
 #else
     inline bool Offered() {

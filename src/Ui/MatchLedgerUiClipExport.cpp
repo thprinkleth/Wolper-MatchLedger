@@ -15,6 +15,7 @@
 #include <ctime>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <system_error>
@@ -29,12 +30,15 @@
 #include "FightView/MatchLedgerKillcamLayer.h"
 #include "Product/MatchLedgerQuality.h"
 #include "Product/MatchLedgerRuntime.h"
+#include "Support/MatchLedgerDesktopNotice.h"
 #include "Support/MatchLedgerVideoFile.h"
 #include "Support/MatchLedgerVideoFrames.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
+#include "src/Hooks/HookRuntime.h"
 #include "src/Overlay/SetupSheet.h"
 #include "src/Overlay/UiFeedback.h"
 #include "src/Runtime/ProductExtension.h"
+#include "src/State/OverlayState.h"
 
 namespace MatchLedger::Ui::Detail::ClipExport {
 
@@ -83,6 +87,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         struct Clip {
             Stage stage = Stage::Idle;
             bool sheetOpen = false;
+            // The last of the interface's frames that had the sheet on it.
+            int sheetFrame = -1;
             std::shared_ptr<const Snapshot> match;
             Fight fight;
             std::vector<FightEvent> events;
@@ -160,9 +166,19 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             FightView::Camera camera;
         };
 
+        // What became of a clip whose sheet the player didn't have open, shown over the game for a while.
+        struct Notice {
+            std::string title;
+            std::string text;
+            // Empty when nothing was saved.
+            std::filesystem::path file;
+            float shown = 0;
+        };
+
         Clip clip;
         Gpu gpu;
         Suggestion suggested;
+        std::optional<Notice> notice;
 
         bool Rendering() {
             return clip.stage == Stage::Preparing || clip.stage == Stage::Drawing;
@@ -422,11 +438,50 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             clip.next = (std::max)(clip.next, issued->number + 1);
         }
 
+        bool SheetInView() {
+            return clip.sheetOpen && ImGui::GetFrameCount() - clip.sheetFrame <= 1;
+        }
+
+        // The player does something else in the game meanwhile, which has to run smoothly.
+        bool InBackground() {
+            return !SheetInView() && Runtime::GameWindowFocused();
+        }
+
+        const char* Title() {
+            switch (clip.stage) {
+                case Stage::Done:
+                    return "Clip saved";
+                case Stage::Failed:
+                    return "Clip not saved";
+                default:
+                    return "Exporting clip";
+            }
+        }
+
+        void ShowInFolder(const std::filesystem::path& file) {
+            const std::wstring select = L"/select,\"" + file.wstring() + L"\"";
+            ShellExecuteW(nullptr, L"open", L"explorer.exe", select.c_str(), nullptr, SW_SHOWNORMAL);
+        }
+
+        // Tells a player who has done something else meanwhile what became of the clip.
+        void Tell(const std::string& text, const std::filesystem::path& file) {
+            if (!SheetInView()) notice = {Title(), text, file};
+            if (Runtime::GameWindowFocused()) return;
+            const auto wide = [](const std::string& narrow) { return std::filesystem::path(std::u8string(narrow.begin(), narrow.end())).wstring(); };
+            DesktopNotice::Show(HookRuntime::window, wide(Title()), wide(text), [file] {
+                if (!file.empty()) ShowInFolder(file);
+            });
+        }
+
         void Fail(std::string why) {
+            const bool working = Working();
             clip.writer.reset();
             clip.error = std::move(why);
             clip.stage = Stage::Failed;
-            clip.sheetOpen = true;
+            if (working)
+                Tell(clip.error, {});
+            else
+                clip.sheetOpen = true;
         }
 
         // Hands the pictures the graphics card has finished to the writer, oldest first.
@@ -588,8 +643,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         void Prepare(const Snapshot& s) {
-            constexpr auto LongestTurn = std::chrono::milliseconds(30);
-            const auto until = Clock::now() + LongestTurn;
+            const auto until = Clock::now() + std::chrono::milliseconds(InBackground() ? 8 : 30);
             while (PrepareNext(s) && clip.stage == Stage::Preparing && Clock::now() < until) {
             }
         }
@@ -630,11 +684,12 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return true;
         }
 
-        // As many pictures as keep the interface at some twenty-five frames a second, which is what a slow graphics card
-        // or a short stretch of heavy pictures is left with too.
+        // As many pictures as keep the interface at some twenty-five frames a second, or at fifty while the player does
+        // something else in the game. A slow graphics card or a short stretch of heavy pictures is left with that too.
         void DrawPictures(const Snapshot& s) {
-            constexpr float SlowFrame = 0.055f;
-            constexpr float QuickFrame = 0.035f;
+            const bool background = InBackground();
+            const float slowFrame = background ? 0.026f : 0.055f;
+            const float quickFrame = background ? 0.018f : 0.035f;
             if (clip.next >= clip.frames) {
                 clip.stage = Stage::Finishing;
                 return;
@@ -643,9 +698,9 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             // The encoders are still being opened.
             if (!clip.writer->TakesTextures()) return;
             const float took = ImGui::GetIO().DeltaTime;
-            if (took > SlowFrame)
+            if (took > slowFrame)
                 clip.atOnce = (std::max)(1, clip.atOnce * 2 / 3);
-            else if (took < QuickFrame)
+            else if (took < quickFrame)
                 clip.atOnce = (std::min)(gpu.frames->MostAtOnce(), clip.atOnce + 1);
             const int until = (std::min)(clip.frames, clip.next + clip.atOnce);
             for (int number = clip.next; number < until && !gpu.frames->Full(); ++number)
@@ -661,8 +716,10 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             clip.bytes = std::filesystem::file_size(clip.file, failed);
             clip.writer.reset();
             clip.stage = Stage::Done;
-            clip.sheetOpen = true;
             UiFeedback::Play(UiFeedback::Sound::Confirm);
+            // The rest goes with the next page drawn, which may be a while.
+            if (!clip.sheetOpen) ReleaseGpu();
+            Tell(LengthText(clip.to - clip.from) + ", " + SizeText(static_cast<double>(clip.bytes)) + ", in Videos\\Wolper", clip.file);
         }
 
         // None for a match recorded without its players' movements.
@@ -1258,7 +1315,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             UiWidgets::EndSection();
             UiWidgets::EndColumns();
 
-            const int pressed = Buttons({{"Cancel export", UiWidgets::ButtonKind::Danger}, {"Hide", UiWidgets::ButtonKind::Secondary}});
+            const int pressed = Buttons({{"Cancel export", UiWidgets::ButtonKind::Danger}, {"Continue in background", UiWidgets::ButtonKind::Primary}});
             if (clip.stage == Stage::Cancelled) return;
             if (pressed == 0) {
                 clip.writer.reset();
@@ -1266,11 +1323,6 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 clip.sheetOpen = false;
             }
             if (pressed == 1) clip.sheetOpen = false;
-        }
-
-        void ShowInFolder() {
-            const std::wstring select = L"/select,\"" + clip.file.wstring() + L"\"";
-            ShellExecuteW(nullptr, L"open", L"explorer.exe", select.c_str(), nullptr, SW_SHOWNORMAL);
         }
 
         void DoneContent() {
@@ -1289,7 +1341,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             UiWidgets::EndColumns();
 
             const int pressed = Buttons({{"Show in folder", UiWidgets::ButtonKind::Secondary}, {"Done", UiWidgets::ButtonKind::Primary}});
-            if (pressed == 0) ShowInFolder();
+            if (pressed == 0) ShowInFolder(clip.file);
             if (pressed == 1) clip.sheetOpen = false;
         }
 
@@ -1298,15 +1350,49 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             if (Buttons({{"Close", UiWidgets::ButtonKind::Primary}}) == 0) clip.sheetOpen = false;
         }
 
-        const char* Title() {
-            switch (clip.stage) {
-                case Stage::Done:
-                    return "Clip saved";
-                case Stage::Failed:
-                    return "Clip not saved";
-                default:
-                    return "Exporting clip";
+        void ShowNotice() {
+            constexpr float VisibleSeconds = 10;
+            constexpr float FadeInSeconds = 0.4f;
+            constexpr float FadeOutSeconds = 0.6f;
+            if (!notice || !Runtime::GameWindowFocused()) return;
+            if (notice->shown >= VisibleSeconds || SheetInView()) {
+                notice.reset();
+                return;
             }
+
+            constexpr const char* Folder = "Show in folder";
+            const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight(), appeared = UiColor::Clamp01(notice->shown / FadeInSeconds);
+            const bool menuOpen = overlayState.menuOpen.load(std::memory_order_acquire), button = menuOpen && !notice->file.empty();
+            const float textWidth = std::ceil((std::max)(TextWidth(notice->title, true), TextWidth(notice->text, false, ControlText))) + 2;
+            const float buttonWidth = UiWidgets::ButtonWidth(Folder), gap = std::round(font * 1.4f);
+            const ImVec2 padding(std::round(font * 1.1f), std::round(font * 0.8f)), display = ImGui::GetIO().DisplaySize;
+            const ImVec2 size(padding.x * 2 + textWidth + (button ? gap + buttonWidth : 0), std::round(padding.y * 2 + line * (1 + ControlText)));
+            const float lift = ReduceMotion() ? 0 : (1 - appeared) * 10;
+            ImGui::SetNextWindowPos({std::floor((display.x - size.x) * 0.5f), std::round(display.y * 0.02f) - lift});
+            ImGui::SetNextWindowSize(size);
+            UiWidgets::PushHudStyle(nullptr, 0.96f, {0, 0});
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * (std::min)(appeared, UiColor::Clamp01((VisibleSeconds - notice->shown) / FadeOutSeconds)));
+            const ImGuiWindowFlags flags = (HudPanel & ~(ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs)) | (menuOpen ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs);
+            bool pressed = false;
+            if (ImGui::Begin("##WolperLedgerClipNotice", nullptr, flags)) {
+                ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+                const ImVec2 at(ImGui::GetWindowPos().x + padding.x, ImGui::GetWindowPos().y + padding.y);
+                TextAt(at, textWidth, notice->title, Palette::Text, true);
+                TextAt({at.x, at.y + line}, textWidth, notice->text, Palette::TextMuted, false, ControlText);
+                if (button) {
+                    ImGui::SetCursorScreenPos({at.x + textWidth + gap, std::round(ImGui::GetWindowPos().y + (size.y - ImGui::GetFrameHeight()) * 0.5f)});
+                    pressed = UiWidgets::Button(Folder, {buttonWidth, 0});
+                }
+            }
+
+            // Not above: its first frame is all transparent, which ImGui leaves out.
+            if (!ImGui::IsWindowHovered()) notice->shown += FrameDelta();
+            ImGui::End();
+            ImGui::PopStyleVar();
+            UiWidgets::PopHudStyle();
+            if (!pressed) return;
+            ShowInFolder(notice->file);
+            notice.reset();
         }
 
     } // namespace
@@ -1474,6 +1560,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return;
         }
 
+        clip.sheetFrame = ImGui::GetFrameCount();
         if (clip.sheetOpen && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) clip.sheetOpen = false;
         switch (clip.stage) {
             case Stage::Done:
@@ -1526,10 +1613,11 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     }
 
     bool WantsFrames() {
-        return Working() && !ViewTaken();
+        return notice || (Working() && !ViewTaken());
     }
 
     void Step() {
+        ShowNotice();
         Quality::SetDrawingClip(Rendering() && !ViewTaken());
         if (!Working() || ImGui::GetFrameCount() < clip.viewFrom) return;
         clip.paused = ViewTaken();
