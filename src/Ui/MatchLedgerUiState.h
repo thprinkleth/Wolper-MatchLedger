@@ -180,8 +180,7 @@ namespace MatchLedger::Ui::Detail {
     // What the clip menu was last set to (ClipSettings).
     inline std::atomic<int> clipSize{1};
     inline std::atomic<int> clipRate{1};
-    inline std::atomic<bool> clipUnderLimit{false};
-    inline std::atomic<int> clipLimit{10};
+    inline std::atomic<int> clipLimit{0};
     inline std::atomic<bool> clipHud{true};
     // Play camera style: 0 classic (first-person), 1 balanced, 2 cinematic, 3 random per play.
     inline std::atomic<int> playCamera{0};

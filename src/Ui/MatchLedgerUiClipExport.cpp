@@ -11,7 +11,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -222,6 +221,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         // As ClipSettings names them.
         constexpr std::array<int, 4> Heights{720, 1080, 1440, 2160};
         constexpr std::array<int, 3> Rates{30, 60, 120};
+        // In MiB: what Discord takes from anyone, from Nitro Basic and from Nitro.
+        constexpr std::array<int, 4> Limits{0, 10, 50, 500};
 
         // H.264 has no level for the largest picture at the fastest rate.
         int RateOf(const ClipSettings& settings) {
@@ -234,16 +235,15 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             int height = 0;
             int framesPerSecond = 0;
             std::uint32_t bitsPerSecond = 0;
+            std::uint32_t soundBitsPerSecond = 0;
             // Smaller or slower than chosen, to keep under the limit.
             bool reduced = false;
-            // False where the clip is too long for the limit at any size.
-            bool fits = true;
 
-            int Width() const {
+            constexpr int Width() const {
                 return (height * 16 / 9 + 1) / 2 * 2;
             }
 
-            double PixelsPerSecond() const {
+            constexpr double PixelsPerSecond() const {
                 return static_cast<double>(Width()) * height * framesPerSecond;
             }
         };
@@ -256,8 +256,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         // Under a limit the picture needs the bits more.
-        std::uint32_t SoundBits(const ClipSettings& settings) {
-            return settings.underLimit ? 96'000 : 192'000;
+        std::uint32_t SoundBits(int limit) {
+            return limit ? 96'000 : 192'000;
         }
 
         // An encoder keeps to its rate only over a while. Measured, a file has the bits of up to this many seconds.
@@ -265,35 +265,54 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return seconds + (std::min)(seconds / 8, 0.75);
         }
 
+        // The bits a second that a limit leaves the picture of a clip this long.
+        double PictureBits(int limit, double seconds) {
+            constexpr double ShareOfLimit = 0.93;
+            return Limits[static_cast<std::size_t>(limit)] * MebiByte * 8 * ShareOfLimit / SecondsOfBits(seconds) - SoundBits(limit);
+        }
+
+        // Whether a clip this long stays below it at the smallest size and rate a limit reduces it to.
+        bool Fits(int limit, double seconds) {
+            constexpr double LeastBitsPerPixel = 0.03;
+            constexpr Saved Smallest{360, 30};
+            return !limit || PictureBits(limit, seconds) >= Smallest.PixelsPerSecond() * LeastBitsPerPixel;
+        }
+
+        // The chosen limit, or for a clip too long for it the next one that isn't too small.
+        int LimitOf(const ClipSettings& settings, double seconds) {
+            int limit = settings.limit;
+            while (!Fits(limit, seconds))
+                limit = (limit + 1) % static_cast<int>(Limits.size());
+            return limit;
+        }
+
         // What the settings make of a clip this long. An encoder spends some bits on every pixel however coarse the picture,
         // two to three hundredths in a fast fight, and overruns the rate it is given where that is less. So a limit first
         // lowers the bits, and then the size and rate, before the picture breaks up and the file outgrows it.
         Saved SavedAs(const ClipSettings& settings, double seconds) {
             constexpr double FairBitsPerPixel = 0.035;
-            constexpr double LeastBitsPerPixel = 0.03;
-            constexpr double ShareOfLimit = 0.93;
             const int height = Heights[static_cast<std::size_t>(settings.size)];
             const int rate = Rates[static_cast<std::size_t>(RateOf(settings))];
-            Saved saved{height, rate, CleanBits(height, rate)};
-            if (!settings.underLimit) return saved;
+            const int limit = LimitOf(settings, seconds);
+            Saved saved{height, rate, CleanBits(height, rate), SoundBits(limit)};
+            if (!limit) return saved;
 
-            const double allowed = (std::max)(0.0, settings.limit * MebiByte * 8 * ShareOfLimit / SecondsOfBits(seconds) - SoundBits(settings));
+            const double allowed = PictureBits(limit, seconds);
             const auto fair = [allowed](const Saved& each) { return allowed >= (std::min)(static_cast<double>(each.bitsPerSecond), each.PixelsPerSecond() * FairBitsPerPixel); };
             const auto reduceTo = [&](int smaller, int slower) {
-                if (!fair(saved)) saved = {(std::min)(height, smaller), (std::min)(rate, slower), CleanBits((std::min)(height, smaller), (std::min)(rate, slower)), true};
+                if (!fair(saved)) saved = {(std::min)(height, smaller), (std::min)(rate, slower), CleanBits((std::min)(height, smaller), (std::min)(rate, slower)), SoundBits(limit), true};
             };
             for (const int smaller : {2160, 1440, 1080, 720})
                 reduceTo(smaller, 60);
             for (const int smaller : {720, 480, 360})
                 reduceTo(smaller, 30);
-            saved.fits = allowed >= saved.PixelsPerSecond() * LeastBitsPerPixel;
             saved.bitsPerSecond = static_cast<std::uint32_t>((std::min)(static_cast<double>(saved.bitsPerSecond), allowed));
             return saved;
         }
 
         // The most it comes to: a quiet picture has too little in it to use all its bits.
-        double MostBytes(const ClipSettings& settings, const Saved& saved, double seconds) {
-            return (saved.bitsPerSecond + SoundBits(settings)) / 8.0 * SecondsOfBits(seconds);
+        double MostBytes(const Saved& saved, double seconds) {
+            return (saved.bitsPerSecond + saved.soundBitsPerSecond) / 8.0 * SecondsOfBits(seconds);
         }
 
         std::string FileStem(const Snapshot& s, int watching, double from) {
@@ -687,7 +706,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             }
 
             clip.ears = std::make_shared<std::vector<Ears>>(static_cast<std::size_t>(clip.frames));
-            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, saved.bitsPerSecond, SoundBits(settings)}, SoundOf(clip.match, clip.ears, clip.from));
+            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, saved.bitsPerSecond, saved.soundBitsPerSecond}, SoundOf(clip.match, clip.ears, clip.from));
             if (!clip.writer) {
                 Fail("The video file could not be started.");
                 return;
@@ -997,24 +1016,6 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return changed;
         }
 
-        // A whole number typed into a field, or turned with the wheel over it.
-        bool NumberField(const char* id, int& value, int least, int most, ImVec2 at, float width) {
-            char text[8];
-            std::snprintf(text, sizeof(text), "%d", value);
-            const int before = value;
-            ImGui::SetCursorScreenPos(at);
-            if (UiWidgets::TextField(id, nullptr, text, sizeof(text), ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll, width))
-                if (const int typed = std::atoi(text); typed >= least) value = (std::min)(typed, most);
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-                const int turned = static_cast<int>(ImGui::GetIO().MouseWheel);
-                // A field being typed in would put its own text back.
-                if (turned && ImGui::IsItemActive()) ImGui::ClearActiveID();
-                value = std::clamp(value + turned, least, most);
-            }
-            return value != before;
-        }
-
         // Right-aligned, the primary one last. Returns the index pressed, or -1.
         int Buttons(std::initializer_list<std::pair<const char*, UiWidgets::ButtonKind>> buttons) {
             const float font = ImGui::GetFontSize(), frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
@@ -1044,22 +1045,22 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return watched ? ChampionName(*watched) + " POV" : std::string("Free Camera View");
         }
 
-        // How wide the settings' parts are. Where the whole names don't fit beside the buttons, shorter ones stand in.
+        // How wide the settings' parts are. Where they don't fit beside the buttons, shorter names stand in, with one unit
+        // after each bar instead of one in every choice.
         struct SettingsLayout {
-            const char* interfaceName = "Show Game Interface";
-            const char* limitName = "Compress to below";
+            bool shorter = false;
+            const char* interfaceName = nullptr;
             float gap = 0;
             float sizes = 0;
             float rates = 0;
             float ratesUnit = 0;
+            float limits = 0;
+            float limitsUnit = 0;
             float interfaceLabel = 0;
-            float limitLabel = 0;
-            float limitField = 0;
-            float limitUnit = 0;
             float toggle = 0;
 
             float Width() const {
-                return sizes + rates + ratesUnit + interfaceLabel + limitLabel + limitField + limitUnit + toggle * 2 + gap * 3;
+                return sizes + rates + ratesUnit + limits + limitsUnit + interfaceLabel + toggle + gap * 3;
             }
         };
 
@@ -1067,19 +1068,15 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const float font = ImGui::GetFontSize(), space = std::round(font * 0.45f);
             const auto text = [](const char* name) { return TextWidth(name, false, ControlText) + 2; };
             SettingsLayout layout;
-            if (shorter) {
-                layout.interfaceName = "Interface";
-                layout.limitName = "Below";
-            }
-
+            layout.shorter = shorter;
+            layout.interfaceName = shorter ? "Interface" : "Show Game Interface";
             layout.gap = std::round(font * (shorter ? 0.7f : 1.1f));
             layout.sizes = std::round(font * (shorter ? 11.6f : 13.4f));
-            layout.rates = std::round(font * (shorter ? 6.8f : 8.0f));
-            layout.ratesUnit = space + text("fps");
+            layout.rates = std::round(font * (shorter ? 6.2f : 11.0f));
+            layout.ratesUnit = shorter ? space + text("fps") : 0;
+            layout.limits = std::round(font * (shorter ? 8.6f : 17.0f));
+            layout.limitsUnit = shorter ? space + text("MiB") : 0;
             layout.interfaceLabel = text(layout.interfaceName) + space;
-            layout.limitLabel = text(layout.limitName) + space;
-            layout.limitField = std::round(font * 2.9f);
-            layout.limitUnit = space + text("MiB") + space;
             // As UiWidgets::ToggleSwitch draws it.
             layout.toggle = std::round(ImGui::GetFrameHeight() * 1.72f);
             return layout;
@@ -1087,19 +1084,20 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
         bool SettingsControls(ClipSettings& settings, const SettingsLayout& layout, ImVec2 at) {
             static constexpr UiWidgets::Segment SizeNames[] = {{"720p"}, {"1080p"}, {"1440p"}, {"4K"}};
-            constexpr int LeastLimit = 1;
-            constexpr int MostLimit = 9999;
-            const float height = ImGui::GetFrameHeight(), space = std::round(ImGui::GetFontSize() * 0.45f);
+            const float height = ImGui::GetFrameHeight();
             const float textY = std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f);
-            const auto unit = [&](float x, const char* name) { TextAt({x + space, textY}, TextWidth(name, false, ControlText) + 2, name, Palette::TextMuted, false, ControlText); };
-
             float x = at.x;
+            const auto unit = [&](float width, const char* name) {
+                if (width > 0) RightText(x + width, textY, name, Palette::TextMuted, false, ControlText);
+                x += width + layout.gap;
+            };
+
             ImGui::SetCursorScreenPos(at);
             bool changed = UiWidgets::Segmented("clipSize", SizeNames, 4, &settings.size, layout.sizes, height);
             x += layout.sizes + layout.gap;
 
             const bool fastest = RateOf({.size = settings.size, .rate = 2}) == 2;
-            const UiWidgets::Segment rateNames[] = {{"30"}, {"60"}, {"120", nullptr, fastest}};
+            const UiWidgets::Segment rateNames[] = {{layout.shorter ? "30" : "30 fps"}, {layout.shorter ? "60" : "60 fps"}, {layout.shorter ? "120" : "120 fps", nullptr, fastest}};
             int rate = RateOf(settings);
             ImGui::SetCursorScreenPos({x, at.y});
             if (UiWidgets::Segmented("clipRate", rateNames, 3, &rate, layout.rates, height)) {
@@ -1107,20 +1105,25 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 changed = true;
             }
             x += layout.rates;
-            unit(x, "fps");
-            x += layout.ratesUnit + layout.gap;
+            unit(layout.ratesUnit, "fps");
+
+            const double seconds = clip.to - clip.from;
+            const UiWidgets::Segment limitNames[] = {
+                {layout.shorter ? "Any" : "Any size"},
+                {layout.shorter ? "10" : "10 MiB", nullptr, Fits(1, seconds), Fits(1, seconds) ? nullptr : "Too long for 10 MiB"},
+                {layout.shorter ? "50" : "50 MiB", nullptr, Fits(2, seconds), Fits(2, seconds) ? nullptr : "Too long for 50 MiB"},
+                {layout.shorter ? "500" : "500 MiB", nullptr, Fits(3, seconds), Fits(3, seconds) ? nullptr : "Too long for 500 MiB"},
+            };
+            int limit = LimitOf(settings, seconds);
+            ImGui::SetCursorScreenPos({x, at.y});
+            if (UiWidgets::Segmented("clipLimit", limitNames, 4, &limit, layout.limits, height)) {
+                settings.limit = limit;
+                changed = true;
+            }
+            x += layout.limits;
+            unit(layout.limitsUnit, "MiB");
 
             changed |= LabelledSwitch("clipHud", layout.interfaceName, settings.hud, {x, at.y}, layout.interfaceLabel, height);
-            x += layout.interfaceLabel + layout.toggle + layout.gap;
-
-            TextAt({x, textY}, layout.limitLabel, layout.limitName, Palette::TextMuted, false, ControlText);
-            x += layout.limitLabel;
-            if (NumberField("##clipLimit", settings.limit, LeastLimit, MostLimit, {x, at.y}, layout.limitField)) settings.underLimit = changed = true;
-            x += layout.limitField;
-            unit(x, "MiB");
-            x += layout.limitUnit;
-            ImGui::SetCursorScreenPos({x, at.y});
-            changed |= UiWidgets::ToggleSwitch("clipUnder", &settings.underLimit);
             return changed;
         }
 
@@ -1131,11 +1134,10 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const float height = ImGui::GetFrameHeight();
             const float textY = std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f);
 
-            const std::string picture = std::to_string(saved.height) + "p, " + std::to_string(saved.framesPerSecond) + " fps", fileSize = "up to " + SizeText(MostBytes(settings, saved, seconds));
+            const std::string picture = std::to_string(saved.height) + "p, " + std::to_string(saved.framesPerSecond) + " fps", fileSize = "up to " + SizeText(MostBytes(saved, seconds));
 
             // The two that end it, at the right.
-            const std::string tooLong = saved.fits ? std::string{} : "Too long for " + std::to_string(settings.limit) + " MiB";
-            const char* blocked = saved.fits ? Unavailable(s) : tooLong.c_str();
+            const char* blocked = Unavailable(s);
             float right = at.x + width - UiWidgets::ButtonWidth("Export clip", UiWidgets::ButtonKind::Primary);
             ImGui::SetCursorScreenPos({right, at.y});
             ImGui::BeginDisabled(blocked != nullptr);
@@ -1146,39 +1148,33 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             ImGui::SetCursorScreenPos({right, at.y});
             const bool cancelled = UiWidgets::Button("Cancel", {0, height});
 
-            // What the clip is, in the room the settings leave: its length first, then its size, what it is seen through and
-            // where it is in the match. One made smaller than chosen says so in place of its view.
-            const std::string note = !saved.fits ? tooLong : saved.reduced ? "Saved at " + picture : ViewText(s);
-            const float secondsWidth = TextWidth("888.8 seconds", true, ControlText) + 2, fileWidth = TextWidth("up to 888 MiB", false, ControlText) + 2;
-            const float endsWidth = TextWidth("88:88.8 to 88:88.8", false, ControlText) + 2, noteWidth = TextWidth(note, false, ControlText) + 2;
-            SettingsLayout layout = LayOutSettings(false);
-            if (at.x + secondsWidth + fileWidth + layout.Width() + layout.gap * 3 > right) layout = LayOutSettings(true);
-            const float gap = layout.gap;
-            float room = right - at.x - layout.Width() - gap;
-            const auto fits = [&room, gap](float part) {
-                if (room < part + gap) return false;
-                room -= part + gap;
-                return true;
+            // What comes of it, from the buttons leftwards as far as there is room: the file's size, the clip's length, what it
+            // is seen through and where it is in the match. One made smaller than chosen says so in place of its view.
+            struct Part {
+                std::string text;
+                const char* widest;
+                ImU32 color;
+                bool strong = false;
             };
 
-            float x = at.x;
-            const bool showsSeconds = fits(secondsWidth), showsFile = showsSeconds && fits(fileWidth), showsNote = showsFile && fits(noteWidth), showsEnds = showsNote && fits(endsWidth);
-            const ImU32 noteColor = saved.reduced || !saved.fits ? Palette::Warning : Palette::TextMuted;
-            if (showsEnds) {
-                TextAt({x, textY}, endsWidth, Moment(clip.from) + " to " + Moment(clip.to), Palette::Text, false, ControlText);
-                x += endsWidth + gap;
+            const Part parts[] = {
+                {fileSize, "up to 88.8 GiB", saved.reduced ? Palette::Warning : Palette::TextMuted},
+                {Tenths(seconds) + " seconds", "888.8 seconds", Palette::Text, true},
+                {saved.reduced ? "Saved at " + picture : ViewText(s), nullptr, saved.reduced ? Palette::Warning : Palette::TextMuted},
+                {Moment(clip.from) + " to " + Moment(clip.to), "88:88.8 to 88:88.8", Palette::TextMuted},
+            };
+            const auto widthOf = [](const Part& part) { return TextWidth(part.widest ? part.widest : part.text, part.strong, ControlText) + 2; };
+            SettingsLayout layout = LayOutSettings(false);
+            if (at.x + layout.Width() + widthOf(parts[0]) + widthOf(parts[1]) + layout.gap * 3 > right) layout = LayOutSettings(true);
+            const float settingsEnd = at.x + layout.Width();
+            right -= layout.gap;
+            for (const Part& part : parts) {
+                const float partWidth = widthOf(part);
+                if (right - partWidth < settingsEnd + layout.gap) break;
+                RightText(right, textY, part.text, part.color, part.strong, ControlText);
+                right -= partWidth + layout.gap;
             }
-            if (showsSeconds) {
-                TextAt({x, textY}, secondsWidth, Tenths(seconds) + " seconds", Palette::Text, true, ControlText);
-                x += secondsWidth + gap;
-            }
-            if (showsFile) {
-                // With no room for the note its colour is all that says so.
-                if (saved.fits) TextAt({x, textY}, fileWidth, fileSize, showsNote ? Palette::TextMuted : noteColor, false, ControlText);
-                x += fileWidth + gap;
-            }
-            if (showsNote) RightText(right - gap, textY, note, noteColor, false, ControlText);
-            if (SettingsControls(settings, layout, {x, at.y})) SetClipExportSettings(settings);
+            if (SettingsControls(settings, layout, at)) SetClipExportSettings(settings);
 
             if (cancelled) StopChoosing();
             if (exported) Start();

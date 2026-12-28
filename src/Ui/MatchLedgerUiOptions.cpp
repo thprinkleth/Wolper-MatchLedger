@@ -801,14 +801,13 @@ namespace MatchLedger::Ui {
     }
 
     ClipSettings ClipExportSettings() {
-        return {clipSize.load(std::memory_order_relaxed), clipRate.load(std::memory_order_relaxed), clipUnderLimit.load(std::memory_order_relaxed), clipLimit.load(std::memory_order_relaxed), clipHud.load(std::memory_order_relaxed)};
+        return {clipSize.load(std::memory_order_relaxed), clipRate.load(std::memory_order_relaxed), clipLimit.load(std::memory_order_relaxed), clipHud.load(std::memory_order_relaxed)};
     }
 
     void SetClipExportSettings(const ClipSettings& settings) {
         clipSize.store(std::clamp(settings.size, 0, 3), std::memory_order_relaxed);
         clipRate.store(std::clamp(settings.rate, 0, 2), std::memory_order_relaxed);
-        clipUnderLimit.store(settings.underLimit, std::memory_order_relaxed);
-        clipLimit.store(std::clamp(settings.limit, 1, 9999), std::memory_order_relaxed);
+        clipLimit.store(std::clamp(settings.limit, 0, 3), std::memory_order_relaxed);
         clipHud.store(settings.hud, std::memory_order_relaxed);
     }
 

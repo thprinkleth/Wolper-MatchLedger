@@ -57,14 +57,13 @@ namespace {
         MatchLedger::Ui::ClipSettings settings;
         settings.size = json.value("size", settings.size);
         settings.rate = json.value("rate", settings.rate);
-        settings.underLimit = json.value("underLimit", settings.underLimit);
-        settings.limit = json.value("limitMiB", settings.limit);
+        settings.limit = json.value("limit", settings.limit);
         settings.hud = json.value("hud", settings.hud);
         return settings;
     }
 
     Json ClipSettingsJson(const MatchLedger::Ui::ClipSettings& settings) {
-        return {{"size", settings.size}, {"rate", settings.rate}, {"underLimit", settings.underLimit}, {"limitMiB", settings.limit}, {"hud", settings.hud}};
+        return {{"size", settings.size}, {"rate", settings.rate}, {"limit", settings.limit}, {"hud", settings.hud}};
     }
 
 #ifdef _WIN32
