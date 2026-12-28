@@ -3,9 +3,14 @@
 #include <codecapi.h>
 #include <mfapi.h>
 #include <mferror.h>
+#include <wrl/implements.h>
 
 #include <cstring>
+#include <cwchar>
+#include <iterator>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace MatchLedger::VideoFile {
     using Microsoft::WRL::ComPtr;
@@ -54,31 +59,63 @@ namespace MatchLedger::VideoFile {
             return encoders;
         }
 
+        bool MadeFor(IMFActivate* encoder, IDXGIAdapter* adapter) {
+            constexpr std::wstring_view Prefix = L"VEN_";
+            wchar_t vendor[32]{};
+            DXGI_ADAPTER_DESC card{};
+            if (FAILED(encoder->GetString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, vendor, static_cast<UINT32>(std::size(vendor)), nullptr)) || FAILED(adapter->GetDesc(&card))) return false;
+            return std::wstring_view(vendor).starts_with(Prefix) && std::wcstoul(vendor + Prefix.size(), nullptr, 16) == card.VendorId;
+        }
+
+        void SetTime(IMFSample* sample, int frame, int framesPerSecond) {
+            const LONGLONG at = TimeOfFrame(frame, framesPerSecond);
+            sample->SetSampleTime(at);
+            sample->SetSampleDuration(TimeOfFrame(frame + 1, framesPerSecond) - at);
+        }
+
+        // Told by Media Foundation that nothing uses the sample of a picture any more.
+        class LetGo : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IMFAsyncCallback> {
+        public:
+            explicit LetGo(std::shared_ptr<const void> picture) : picture_(std::move(picture)) {}
+
+            STDMETHODIMP GetParameters(DWORD*, DWORD*) override {
+                return E_NOTIMPL;
+            }
+
+            STDMETHODIMP Invoke(IMFAsyncResult*) override {
+                picture_.reset();
+                return S_OK;
+            }
+
+        private:
+            std::shared_ptr<const void> picture_;
+        };
+
     } // namespace
 
-    ComPtr<IMFSample> SampleOf(std::span<const std::byte> content, int frame, int framesPerSecond) {
-        const auto bytes = static_cast<DWORD>(content.size());
+    ComPtr<IMFSample> SampleOf(const Rows& rows, int frame, int framesPerSecond) {
+        const DWORD bytes = rows.bytes * rows.count;
         ComPtr<IMFMediaBuffer> buffer;
         BYTE* data = nullptr;
         if (FAILED(MFCreateMemoryBuffer(bytes, &buffer)) || FAILED(buffer->Lock(&data, nullptr, nullptr))) return nullptr;
-        std::memcpy(data, content.data(), bytes);
+        for (DWORD row = 0; row < rows.count; ++row)
+            std::memcpy(data + static_cast<std::size_t>(row) * rows.bytes, rows.first + row * rows.pitch, rows.bytes);
         buffer->Unlock();
         buffer->SetCurrentLength(bytes);
 
         ComPtr<IMFSample> sample;
         if (FAILED(MFCreateSample(&sample)) || FAILED(sample->AddBuffer(buffer.Get()))) return nullptr;
-        const LONGLONG at = TimeOfFrame(frame, framesPerSecond);
-        sample->SetSampleTime(at);
-        sample->SetSampleDuration(TimeOfFrame(frame + 1, framesPerSecond) - at);
+        SetTime(sample.Get(), frame, framesPerSecond);
         return sample;
     }
 
-    std::unique_ptr<Encoder> Encoder::Open(const Format& format, int framesPerKey, bool hardware) {
+    std::unique_ptr<Encoder> Encoder::Open(const Format& format, int framesPerKey, bool hardware, IDXGIAdapter* adapter) {
         for (const auto& source : Encoders(hardware)) {
+            if (adapter && !MadeFor(source.Get(), adapter)) continue;
             std::unique_ptr<Encoder> encoder(new Encoder());
             encoder->source_ = source;
-            encoder->framesPerSecond_ = format.framesPerSecond;
-            if (SUCCEEDED(encoder->Start(format, framesPerKey))) return encoder;
+            encoder->format_ = format;
+            if (SUCCEEDED(encoder->Start(format, framesPerKey, adapter))) return encoder;
         }
         return nullptr;
     }
@@ -87,7 +124,24 @@ namespace MatchLedger::VideoFile {
         if (source_) source_->ShutdownObject();
     }
 
-    HRESULT Encoder::Start(const Format& format, int framesPerKey) {
+    HRESULT Encoder::UseDevice(IDXGIAdapter* adapter, IMFAttributes* attributes) {
+        UINT32 takesTextures = FALSE;
+        if (attributes) attributes->GetUINT32(MF_SA_D3D11_AWARE, &takesTextures);
+        if (!takesTextures) return MF_E_UNSUPPORTED_D3D_TYPE;
+        HRESULT result = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device_, nullptr, nullptr);
+        // The encoder has threads of its own.
+        ComPtr<ID3D10Multithread> threads;
+        if (SUCCEEDED(result)) result = device_.As(&threads);
+        if (FAILED(result)) return result;
+        threads->SetMultithreadProtected(TRUE);
+
+        UINT token = 0;
+        result = MFCreateDXGIDeviceManager(&token, &manager_);
+        if (SUCCEEDED(result)) result = manager_->ResetDevice(device_.Get(), token);
+        return SUCCEEDED(result) ? transform_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(manager_.Get())) : result;
+    }
+
+    HRESULT Encoder::Start(const Format& format, int framesPerKey, IDXGIAdapter* adapter) {
         HRESULT result = source_->ActivateObject(IID_PPV_ARGS(&transform_));
         if (FAILED(result)) return result;
         ComPtr<IMFAttributes> attributes;
@@ -98,6 +152,8 @@ namespace MatchLedger::VideoFile {
             if (SUCCEEDED(result)) result = transform_.As(&events_);
             if (FAILED(result)) return result;
         }
+
+        if (adapter && FAILED(result = UseDevice(adapter, attributes.Get()))) return result;
 
         // A steady rate, so the file's size can be told ahead.
         transform_.As(&settings_);
@@ -119,10 +175,28 @@ namespace MatchLedger::VideoFile {
         return result;
     }
 
-    HRESULT Encoder::Give(const Picture& picture) {
-        const auto sample = SampleOf(std::as_bytes(std::span(picture.content)), picture.frame, framesPerSecond_);
+    ComPtr<IMFSample> Encoder::SampleOfTexture(const Input& input) {
+        auto& texture = opened_[input.picture.texture];
+        if (!texture && FAILED(device_->OpenSharedResource(input.picture.texture, IID_PPV_ARGS(&texture)))) return nullptr;
+        ComPtr<IMFMediaBuffer> buffer;
+        ComPtr<IMF2DBuffer> picture;
+        DWORD bytes = 0;
+        if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), texture.Get(), 0, FALSE, &buffer)) || FAILED(buffer.As(&picture)) || FAILED(picture->GetContiguousLength(&bytes))) return nullptr;
+        buffer->SetCurrentLength(bytes);
+
+        ComPtr<IMFTrackedSample> tracked;
+        ComPtr<IMFSample> sample;
+        if (FAILED(MFCreateTrackedSample(&tracked)) || FAILED(tracked.As(&sample)) || FAILED(sample->AddBuffer(buffer.Get()))) return nullptr;
+        if (FAILED(tracked->SetAllocator(Microsoft::WRL::Make<LetGo>(input.picture.owner).Get(), nullptr))) return nullptr;
+        SetTime(sample.Get(), input.frame, format_.framesPerSecond);
+        return sample;
+    }
+
+    HRESULT Encoder::Give(const Input& input) {
+        const Rows rows{input.picture.rows, input.picture.rowPitch, static_cast<DWORD>(format_.width), static_cast<DWORD>(format_.height) * 3 / 2};
+        const auto sample = input.picture.texture ? SampleOfTexture(input) : SampleOf(rows, input.frame, format_.framesPerSecond);
         if (!sample) return E_OUTOFMEMORY;
-        if (picture.key) Set(settings_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
+        if (input.key) Set(settings_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
         return transform_->ProcessInput(0, sample.Get(), 0);
     }
 
@@ -163,7 +237,7 @@ namespace MatchLedger::VideoFile {
             return result == MF_E_TRANSFORM_NEED_MORE_INPUT ? S_OK : result;
         };
 
-        while (const Picture* const picture = next()) {
+        while (const auto picture = next()) {
             HRESULT result = Give(*picture);
             if (SUCCEEDED(result)) result = takeAll();
             if (FAILED(result)) return result;
@@ -187,7 +261,7 @@ namespace MatchLedger::VideoFile {
             if (kind == METransformHaveOutput) {
                 result = TakeOne(encoded);
             } else if (kind == METransformNeedInput && !ending) {
-                const Picture* const picture = next();
+                const auto picture = next();
                 ending = !picture;
                 result = picture ? Give(*picture) : transform_->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
             }
@@ -197,6 +271,10 @@ namespace MatchLedger::VideoFile {
 
     bool Encoder::Run(const NextPicture& next, const Encoded& encoded) {
         return SUCCEEDED(events_ ? RunByEvents(next, encoded) : RunInTurn(next, encoded));
+    }
+
+    bool Encoder::TakesTextures() const {
+        return manager_ != nullptr;
     }
 
     ComPtr<IMFMediaType> Encoder::Type() const {

@@ -106,6 +106,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             int width = 0;
             int height = 0;
             int framesPerSecond = 0;
+            std::uint32_t bitsPerSecond = 0;
+            std::uint32_t soundBitsPerSecond = 0;
             bool hud = true;
             int frames = 0;
             // The picture to draw next. It moves on once the one before is on its way to the file.
@@ -115,7 +117,6 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             std::unique_ptr<VideoFile::Writer> writer;
             // One for each picture, set before the picture goes to the writer, whose thread reads it only then.
             std::shared_ptr<std::vector<Ears>> ears;
-            std::vector<std::uint8_t> readInto;
             std::filesystem::path file;
             std::uintmax_t bytes = 0;
             std::string error;
@@ -140,6 +141,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 int place = 0;
             };
 
+            ComPtr<IDXGIAdapter> adapter;
             ComPtr<ID3D11DeviceContext> context;
             ComPtr<ID3D11Buffer> projection;
             std::unique_ptr<VideoFile::Frames> frames;
@@ -378,6 +380,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             ComPtr<ID3D11Device> device;
             if (FAILED(graphics.device->QueryInterface(IID_PPV_ARGS(&device)))) return false;
             device->GetImmediateContext(&gpu.context);
+            if (ComPtr<IDXGIDevice> made; SUCCEEDED(device.As(&made))) made->GetAdapter(&gpu.adapter);
             gpu.frames = VideoFile::Frames::Make(device.Get(), width, height);
             if (!gpu.frames) return false;
 
@@ -426,15 +429,14 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             clip.sheetOpen = true;
         }
 
-        // Hands the pictures the graphics card has finished to the writer, oldest first. It waits for one only when
-        // there is no place for the next picture, or nothing is left to draw.
-        void ReadBack() {
+        // Hands the pictures the graphics card has finished to the writer, oldest first.
+        void HandOver() {
             while (!gpu.frames->Empty() && clip.writer->HasRoom()) {
-                if (clip.readInto.empty()) clip.readInto = clip.writer->TakeBuffer();
-                const auto answer = gpu.frames->TakeNext(gpu.frames->Full() || clip.stage == Stage::Finishing, clip.readInto);
+                VideoFile::Picture picture;
+                const auto answer = gpu.frames->TakeNext(picture);
                 if (answer == VideoFile::Frames::Answer::Lost) Fail("The graphics card stopped answering.");
-                if (answer != VideoFile::Frames::Answer::Read) return;
-                clip.writer->Add(std::exchange(clip.readInto, {}));
+                if (answer != VideoFile::Frames::Answer::Taken) return;
+                clip.writer->Add(std::move(picture));
             }
         }
 
@@ -616,9 +618,9 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
             // The view draws the next picture into the same texture, before the interface has drawn from it.
             auto* const drawn = gpu.frames->Hold(static_cast<int>(gpu.issued.size()), reinterpret_cast<ID3D11ShaderResourceView*>(frame.texture));
-            const int place = drawn ? gpu.frames->Reserve() : -1;
+            const int place = drawn ? gpu.frames->Reserve(clip.writer->TakesTextures().value_or(false)) : -1;
             if (place < 0) {
-                if (!drawn) Fail("The graphics card has no room for the clip's picture.");
+                Fail("The graphics card has no room for the clip's picture.");
                 return false;
             }
 
@@ -638,6 +640,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 return;
             }
 
+            // The encoders are still being opened.
+            if (!clip.writer->TakesTextures()) return;
             const float took = ImGui::GetIO().DeltaTime;
             if (took > SlowFrame)
                 clip.atOnce = (std::max)(1, clip.atOnce * 2 / 3);
@@ -651,12 +655,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         void Finish() {
             if (!gpu.frames->Empty()) return;
             if (!std::exchange(clip.finishAsked, true)) clip.writer->Finish();
-            const VideoFile::State state = clip.writer->CurrentState();
-            if (state == VideoFile::State::Writing) return;
-            if (state != VideoFile::State::Done) {
-                Fail("Windows could not write the video file.");
-                return;
-            }
+            if (clip.writer->CurrentState() != VideoFile::State::Done) return;
 
             std::error_code failed;
             clip.bytes = std::filesystem::file_size(clip.file, failed);
@@ -679,6 +678,22 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             };
         }
 
+        // From the clip's first picture. With `onCard` the pictures stay on the graphics card where its encoders take them.
+        bool StartWriting(bool onCard) {
+            if (!MakeGpu(clip.width, clip.height)) {
+                Fail("The graphics card has no room for the clip's picture.");
+                return false;
+            }
+
+            clip.next = 0;
+            clip.fades = FreshFades();
+            clip.finishAsked = false;
+            clip.ears = std::make_shared<std::vector<Ears>>(static_cast<std::size_t>(clip.frames));
+            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, clip.bitsPerSecond, clip.soundBitsPerSecond}, SoundOf(clip.match, clip.ears, clip.from), onCard ? gpu.adapter.Get() : nullptr);
+            if (!clip.writer) Fail("The video file could not be started.");
+            return clip.writer != nullptr;
+        }
+
         void Start() {
             const Snapshot& s = *clip.match;
             const ClipSettings settings = ClipExportSettings();
@@ -695,8 +710,6 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             fightPlaying = false;
             LeaveFullscreen();
             clip.frames = (std::max)(1, static_cast<int>(std::lround((clip.to - clip.from) * clip.framesPerSecond)));
-            clip.next = 0;
-            clip.fades = FreshFades();
             clip.settledAt = Clock::now();
             clip.viewFrom = ImGui::GetFrameCount() + 1;
             clip.grab = Grab::None;
@@ -714,19 +727,18 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 return;
             }
 
-            if (!MakeGpu(clip.width, clip.height)) {
-                Fail("The graphics card has no room for the clip's picture.");
-                return;
-            }
+            clip.bitsPerSecond = saved.bitsPerSecond;
+            clip.soundBitsPerSecond = saved.soundBitsPerSecond;
+            if (StartWriting(true)) clip.stage = Stage::Preparing;
+        }
 
-            clip.ears = std::make_shared<std::vector<Ears>>(static_cast<std::size_t>(clip.frames));
-            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, saved.bitsPerSecond, saved.soundBitsPerSecond}, SoundOf(clip.match, clip.ears, clip.from));
-            if (!clip.writer) {
-                Fail("The video file could not be started.");
-                return;
+        void WritingFailed() {
+            // Encoders that take textures may still refuse the clip's. They have it from memory then, from its start.
+            if (clip.writer->TakesTextures().value_or(false) && clip.next > 0) {
+                if (StartWriting(false)) clip.stage = Stage::Drawing;
+            } else {
+                Fail("Windows could not write the video file.");
             }
-
-            clip.stage = Stage::Preparing;
         }
 
         void Reset() {
@@ -1523,7 +1535,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         clip.paused = ViewTaken();
         if (clip.paused) return;
         if (clip.writer->CurrentState() == VideoFile::State::Failed) {
-            Fail("Windows could not write the video file.");
+            WritingFailed();
             return;
         }
 
@@ -1531,7 +1543,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         const Snapshot* const shown = std::exchange(shownMatch, &s);
         gpu.frames->StartOver();
         gpu.issued.clear();
-        ReadBack();
+        HandOver();
         if (clip.stage == Stage::Preparing)
             Prepare(s);
         else if (clip.stage == Stage::Drawing)

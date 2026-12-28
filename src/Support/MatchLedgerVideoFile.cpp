@@ -1,6 +1,7 @@
 #include "Support/MatchLedgerVideoFile.h"
 
 #include <windows.h>
+#include <dxgi1_4.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -11,8 +12,10 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "Support/MatchLedgerFileUtil.h"
 #include "Support/MatchLedgerVideoEncoder.h"
@@ -31,10 +34,12 @@ namespace MatchLedger::VideoFile {
         int framesPerSection = 0;
         std::mutex mutex;
         std::condition_variable wake;
-        std::deque<Encoder::Picture> waiting;
-        std::vector<std::vector<std::uint8_t>> spare;
+        std::deque<Encoder::Input> waiting;
         // What each encoder has made that isn't in the file yet.
         std::vector<std::deque<ComPtr<IMFSample>>> encoded;
+        // The adapter the pictures are drawn on, where they may be textures.
+        ComPtr<IDXGIAdapter> adapter;
+        std::optional<bool> takesTextures;
         int added = 0;
         bool finishing = false;
         bool cancelled = false;
@@ -53,11 +58,16 @@ namespace MatchLedger::VideoFile {
         }
 
         // Two seconds, so a player can seek, or less where the memory has no room for so many pictures.
-        int FramesPerSection(const Format& format) {
-            constexpr std::size_t ShareOfFreeMemory = 8;
+        int FramesPerSection(const Format& format, IDXGIAdapter* adapter) {
+            constexpr std::uint64_t ShareOfFreeMemory = 8;
+            constexpr std::uint64_t ShareOfFreeCardMemory = 4;
             MEMORYSTATUSEX memory{.dwLength = sizeof(memory)};
             GlobalMemoryStatusEx(&memory);
-            const auto room = static_cast<int>((std::min)(memory.ullAvailPhys / ShareOfFreeMemory / PictureBytes(format), 1000ull));
+            std::uint64_t bytes = memory.ullAvailPhys / ShareOfFreeMemory;
+            ComPtr<IDXGIAdapter3> card;
+            DXGI_QUERY_VIDEO_MEMORY_INFO cards{};
+            if (adapter && SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(&card))) && SUCCEEDED(card->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &cards))) bytes = (std::min)(bytes, (cards.Budget - (std::min)(cards.Budget, cards.CurrentUsage)) / ShareOfFreeCardMemory);
+            const auto room = static_cast<int>((std::min)(bytes / PictureBytes(format), 1000ull));
             return std::clamp(room, format.framesPerSecond / 2, format.framesPerSecond * 2);
         }
 
@@ -112,13 +122,16 @@ namespace MatchLedger::VideoFile {
             return sink->BeginWriting();
         }
 
-        std::vector<std::unique_ptr<Encoder>> OpenEncoders(const Format& format, int framesPerSection) {
+        // All of the first kind there is. With an adapter those that take its textures come first.
+        std::vector<std::unique_ptr<Encoder>> OpenEncoders(const Format& format, int framesPerSection, IDXGIAdapter* adapter) {
             std::vector<std::unique_ptr<Encoder>> encoders;
             while (encoders.size() < MostEncoders) {
-                auto encoder = Encoder::Open(format, framesPerSection, true);
+                auto encoder = Encoder::Open(format, framesPerSection, true, adapter);
                 if (!encoder) break;
                 encoders.push_back(std::move(encoder));
             }
+
+            if (encoders.empty() && adapter) return OpenEncoders(format, framesPerSection, nullptr);
 
             // Windows' own takes the whole processor by itself.
             if (encoders.empty())
@@ -140,22 +153,20 @@ namespace MatchLedger::VideoFile {
         template<class SharedState>
         void EncodeSections(SharedState& shared, Encoder& encoder, std::size_t which) {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            Encoder::Picture picture;
             int owed = 0;
-            const auto next = [&]() -> const Encoder::Picture* {
+            const auto next = [&]() -> std::optional<Encoder::Input> {
                 std::unique_lock lock(shared.mutex);
-                if (!picture.content.empty()) shared.spare.push_back(std::move(picture.content));
-                const auto mine = [&](const Encoder::Picture& each) { return static_cast<std::size_t>(each.frame / shared.framesPerSection) % shared.encoded.size() == which; };
+                const auto mine = [&](const Encoder::Input& each) { return static_cast<std::size_t>(each.frame / shared.framesPerSection) % shared.encoded.size() == which; };
                 auto found = shared.waiting.end();
                 shared.wake.wait(lock, [&] {
                     found = std::find_if(shared.waiting.begin(), shared.waiting.end(), mine);
                     return shared.cancelled || shared.failed || shared.finishing || found != shared.waiting.end();
                 });
-                if (shared.cancelled || shared.failed || found == shared.waiting.end()) return nullptr;
-                picture = std::move(*found);
+                if (shared.cancelled || shared.failed || found == shared.waiting.end()) return std::nullopt;
+                std::optional<Encoder::Input> input = std::move(*found);
                 shared.waiting.erase(found);
                 ++owed;
-                return &picture;
+                return input;
             };
             const auto encoded = [&](ComPtr<IMFSample> sample) {
                 --owed;
@@ -195,7 +206,8 @@ namespace MatchLedger::VideoFile {
                     const auto samplesBefore = [rate](int picture) { return static_cast<std::size_t>(picture) * SoundRate / rate; };
                     samples.resize((samplesBefore(frame + 1) - samplesBefore(frame)) * SoundChannels);
                     nextSamples(samples);
-                    const auto sound = SampleOf(std::as_bytes(std::span(samples)), frame, rate);
+                    const Rows heard{.first = reinterpret_cast<const BYTE*>(samples.data()), .bytes = static_cast<DWORD>(samples.size() * sizeof(samples[0]))};
+                    const auto sound = SampleOf(heard, frame, rate);
                     if (!sound || FAILED(sink.writer->WriteSample(sink.sound, sound.Get()))) return false;
                 }
                 shared.written.store(frame + 1, std::memory_order_relaxed);
@@ -205,10 +217,11 @@ namespace MatchLedger::VideoFile {
 
         template<class SharedState>
         bool WriteAll(SharedState& shared, const std::filesystem::path& path) {
-            const auto encoders = OpenEncoders(shared.format, shared.framesPerSection);
+            const auto encoders = OpenEncoders(shared.format, shared.framesPerSection, shared.adapter.Get());
             if (encoders.empty()) return false;
             {
                 std::lock_guard lock(shared.mutex);
+                shared.takesTextures = encoders.front()->TakesTextures();
                 shared.encoded.resize(encoders.size());
             }
 
@@ -236,7 +249,6 @@ namespace MatchLedger::VideoFile {
                 std::lock_guard lock(shared.mutex);
                 cancelled = shared.cancelled;
                 shared.waiting.clear();
-                shared.spare.clear();
                 shared.encoded.clear();
             }
 
@@ -251,13 +263,14 @@ namespace MatchLedger::VideoFile {
 
     } // namespace
 
-    std::unique_ptr<Writer> Writer::Start(const std::filesystem::path& file, const Format& format, OpenSound openSound) {
+    std::unique_ptr<Writer> Writer::Start(const std::filesystem::path& file, const Format& format, OpenSound openSound, IDXGIAdapter* adapter) {
         if (format.width <= 0 || format.height <= 0 || format.width % 2 || format.height % 2 || format.framesPerSecond <= 0) return nullptr;
         auto shared = std::make_shared<Shared>();
         shared->file = file;
         shared->format = format;
         shared->openSound = std::move(openSound);
-        shared->framesPerSection = FramesPerSection(format);
+        shared->adapter = adapter;
+        shared->framesPerSection = FramesPerSection(format, adapter);
         bool running = false;
         if (!LaunchPinnedWorker(running, [shared] { Run(*shared); }, THREAD_PRIORITY_BELOW_NORMAL)) return nullptr;
         return std::unique_ptr<Writer>(new Writer(std::move(shared)));
@@ -269,6 +282,11 @@ namespace MatchLedger::VideoFile {
         if (CurrentState() == State::Writing) Cancel();
     }
 
+    std::optional<bool> Writer::TakesTextures() const {
+        std::lock_guard lock(shared_->mutex);
+        return shared_->takesTextures;
+    }
+
     bool Writer::HasRoom() const {
         // An encoder may keep the last pictures of a section to itself until its next one starts.
         const int mostUnwritten = shared_->framesPerSection * MostEncoders * 2;
@@ -276,21 +294,7 @@ namespace MatchLedger::VideoFile {
         return static_cast<int>(shared_->waiting.size()) < shared_->framesPerSection && shared_->added - FramesWritten() < mostUnwritten;
     }
 
-    std::vector<std::uint8_t> Writer::TakeBuffer() {
-        std::vector<std::uint8_t> buffer;
-        {
-            std::lock_guard lock(shared_->mutex);
-            if (!shared_->spare.empty()) {
-                buffer = std::move(shared_->spare.back());
-                shared_->spare.pop_back();
-            }
-        }
-
-        buffer.resize(PictureBytes(shared_->format));
-        return buffer;
-    }
-
-    void Writer::Add(std::vector<std::uint8_t> picture) {
+    void Writer::Add(Picture picture) {
         {
             std::lock_guard lock(shared_->mutex);
             const int frame = shared_->added++;
