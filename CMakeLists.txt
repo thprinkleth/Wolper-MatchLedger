@@ -157,6 +157,7 @@ wolper_add_product(
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Audio/MatchLedgerWwiseBank.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Hud/MatchLedgerTitles.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerProductExtension.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoEncoder.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoFile.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoFrames.cpp"
     EXTRA_DEFINITIONS ${WOLPER_MATCH_LEDGER_DEFINITIONS}

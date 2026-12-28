@@ -52,7 +52,7 @@ float4 Convert(float4 position : SV_Position) : SV_Target {
 
     std::unique_ptr<Frames> Frames::Make(ID3D11Device* device, int width, int height) {
         // At 1080p, and fewer the larger they are: each takes its share of the graphics card's memory.
-        constexpr int AtOnce = 12;
+        constexpr int AtOnce = 24;
         constexpr int FewestAtOnce = 2;
         constexpr int UsualPixels = 1920 * 1080;
         std::unique_ptr<Frames> frames(new Frames());

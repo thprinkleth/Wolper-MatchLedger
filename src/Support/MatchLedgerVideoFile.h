@@ -8,7 +8,7 @@
 #include <vector>
 
 // An .mp4 made of finished pictures and their sound: H.264 and AAC through Windows' Media Foundation, the pictures on
-// the graphics card's encoder where it has one. Both are encoded on a thread of the writer's own. Windows only.
+// the graphics card's encoders where it has them. Both are encoded on threads of the writer's own. Windows only.
 namespace MatchLedger::VideoFile {
 
     constexpr int SoundRate = 48000;
