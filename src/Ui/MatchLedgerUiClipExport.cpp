@@ -43,7 +43,6 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         using Clock = std::chrono::steady_clock;
 
         constexpr double ShortestSeconds = 1;
-        constexpr double LongestSeconds = 300;
         // The least of the match the range bar zooms in to, in seconds.
         constexpr double ShortestSeen = 3;
         constexpr double MebiByte = 1024.0 * 1024.0;
@@ -199,6 +198,13 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             char buffer[32];
             std::snprintf(buffer, sizeof(buffer), "%.1f", seconds);
             return buffer;
+        }
+
+        // A clip this long is told in minutes, to whole seconds.
+        constexpr double ToldInMinutes = 100;
+
+        std::string LengthText(double seconds) {
+            return seconds < ToldInMinutes ? Tenths(seconds) + " seconds" : Duration(seconds) + " minutes";
         }
 
         std::string Moment(double seconds) {
@@ -700,6 +706,14 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 return;
             }
 
+            std::error_code unknown;
+            const auto space = std::filesystem::space(clip.file.parent_path(), unknown);
+            const double needed = MostBytes(saved, clip.to - clip.from);
+            if (!unknown && static_cast<double>(space.available) < needed) {
+                Fail("The drive of your Videos folder is too full. The clip needs up to " + SizeText(needed) + ".");
+                return;
+            }
+
             if (!MakeGpu(clip.width, clip.height)) {
                 Fail("The graphics card has no room for the clip's picture.");
                 return;
@@ -732,8 +746,9 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             if (clip.paused) return "Paused while you play";
             if (clip.stage == Stage::Preparing) return *clip.loading ? clip.loading : "Loading the replay";
             if (clip.stage == Stage::Finishing) return "Finishing the file";
-            const int written = clip.writer ? clip.writer->FramesWritten() : 0;
-            return Tenths(static_cast<double>(written) / (std::max)(1, clip.framesPerSecond)) + " of " + Tenths(clip.to - clip.from) + " seconds";
+            const double written = clip.writer ? static_cast<double>(clip.writer->FramesWritten()) / clip.framesPerSecond : 0;
+            const double length = clip.to - clip.from;
+            return (length < ToldInMinutes ? Tenths(written) : Duration(written)) + " of " + LengthText(length);
         }
 
         void ProgressBar(ImVec2 at, float width) {
@@ -785,7 +800,9 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return std::round(ImGui::GetFontSize() * 0.5f);
         }
 
-        // The menu's rows: the range bar nearest the timeline, the times along it, then the settings.
+        constexpr const char* WholeMatchLabel = "Whole match";
+
+        // The menu's rows: the range bar nearest the timeline with a button after it, the times along it, then the settings.
         struct Rows {
             ImRect track;
             float rangeY = 0;
@@ -807,8 +824,22 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             }
 
             const float middle = std::round(rows.rangeY + RangeHeight() * 0.5f);
-            rows.track = ImRect({at.x + inset, middle - half}, {(std::max)(at.x + inset + 1, at.x + width - inset), middle + half});
+            const float right = at.x + width - UiWidgets::ButtonWidth(WholeMatchLabel) - ImGui::GetStyle().ItemSpacing.x - inset;
+            rows.track = ImRect({at.x + inset, middle - half}, {(std::max)(at.x + inset + 1, right), middle + half});
             return rows;
+        }
+
+        void WholeMatchButton(const Rows& rows, float right) {
+            const auto [matchFrom, matchTo] = FightWindow(clip.fight);
+            const float height = ImGui::GetFrameHeight();
+            ImGui::SetCursorScreenPos({right - UiWidgets::ButtonWidth(WholeMatchLabel), std::round(rows.track.GetCenter().y - height * 0.5f)});
+            ImGui::BeginDisabled(clip.from <= matchFrom && clip.to >= matchTo);
+            const bool pressed = UiWidgets::Button(WholeMatchLabel, {0, height});
+            ImGui::EndDisabled();
+            if (!pressed) return;
+            clip.from = matchFrom;
+            clip.to = matchTo;
+            See(matchFrom, matchTo - matchFrom);
         }
 
         // Between the match's seconds and the range bar's pixels.
@@ -879,13 +910,12 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
             const auto [matchFrom, matchTo] = FightWindow(clip.fight);
             const double length = clip.to - clip.from;
-            double least = (std::max)(matchFrom, clip.to - LongestSeconds);
+            double least = matchFrom;
             double most = clip.to - ShortestSeconds;
             if (clip.grab == Grab::End) {
                 least = clip.from + ShortestSeconds;
-                most = (std::min)(matchTo, clip.from + LongestSeconds);
+                most = matchTo;
             } else if (clip.grab == Grab::Both) {
-                least = matchFrom;
                 most = (std::max)(matchFrom, matchTo - length);
             }
 
@@ -1159,7 +1189,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
             const Part parts[] = {
                 {fileSize, "up to 88.8 GiB", saved.reduced ? Palette::Warning : Palette::TextMuted},
-                {Tenths(seconds) + " seconds", "888.8 seconds", Palette::Text, true},
+                {LengthText(seconds), "88:88 minutes", Palette::Text, true},
                 {saved.reduced ? "Saved at " + picture : ViewText(s), nullptr, saved.reduced ? Palette::Warning : Palette::TextMuted},
                 {Moment(clip.from) + " to " + Moment(clip.to), "88:88.8 to 88:88.8", Palette::TextMuted},
             };
@@ -1240,7 +1270,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const std::u8string name = clip.file.filename().u8string();
             UiWidgets::Caption(std::string(name.begin(), name.end()).c_str());
             UiWidgets::ValueRow("Folder", "Videos\\Wolper");
-            UiWidgets::ValueRow("Length", (Tenths(static_cast<double>(clip.frames) / (std::max)(1, clip.framesPerSecond)) + " seconds").c_str());
+            UiWidgets::ValueRow("Length", LengthText(static_cast<double>(clip.frames) / clip.framesPerSecond).c_str());
             UiWidgets::ValueRow("Picture", PictureText().c_str());
             UiWidgets::ValueRow("File size", SizeText(static_cast<double>(clip.bytes)).c_str());
             UiWidgets::EndSection();
@@ -1332,7 +1362,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
         clip.events = FightEvents(s, clip.fight);
         clip.from = std::clamp(from, matchFrom, matchTo - ShortestSeconds);
-        clip.to = std::clamp(to, clip.from + ShortestSeconds, (std::min)(matchTo, clip.from + LongestSeconds));
+        clip.to = std::clamp(to, clip.from + ShortestSeconds, matchTo);
         // Room either side to move the ends into.
         const double around = std::clamp(clip.to - clip.from, 10.0, 60.0);
         SeeAtOnce(clip.from - around, clip.to - clip.from + around * 2);
@@ -1387,6 +1417,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         clip.openedFullscreen &= Flying();
         ImGui::PushID("clipControls");
         RangeBar(s, rows);
+        WholeMatchButton(rows, at.x + width);
         SettingsRow(s, {at.x, rows.settingsY}, width);
         ImGui::PopID();
     }
