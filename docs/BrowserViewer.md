@@ -641,9 +641,9 @@ seeks and pauses, the mixer still played, and a pause was silent.
 - **Who can load it** is up to the site serving it.
 - **The game's files never leave the computer.** The page reads them in place. Nothing is uploaded, despite the
   older file chooser's wording.
-- **The program is readable.** WebAssembly can't be obfuscated the way the game DLLs are. The viewer contains Match
-  Ledger's replay and model code, including the card rules and device catalogue the match's statistics use. Review
-  that before serving it to everyone.
+- **The program is readable.** WebAssembly can't be obfuscated the way the cheat check in the game DLLs is. The
+  viewer contains Match Ledger's replay and model code, including the card rules and device catalogue the match's
+  statistics use. Review that before serving it to everyone.
 - **Licence**: the vendored Tempest reader's crates say MIT while its repository's notice says GPLv3. Settle that before
   the program is served to everyone.
 

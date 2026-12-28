@@ -21,22 +21,20 @@ else()
     set(WOLPER_MATCH_LEDGER_CHEAT_CHECK_FLATTEN)
 endif()
 
-# Every Match Ledger source that compiles under the Arkari clang-cl is built
-# through the obfuscation toolchain when WOLPER_OBFUSCATE is ON, and as a plain
-# MSVC object library otherwise, so shipped mechanism code resists static
-# cross-reference and call-graph recovery. This covers the match-snapshot
-# combat/aim analysis, the record/format/reconstruct storage and streaming,
-# package object reconstruction, the game-file extraction worker,
-# play-of-the-game selection, the 3D fight-view render/model/map/effect code,
-# the HUD art and font pipeline, the device catalogue, and the cheat check. The
-# native remainder stays MSVC below: the objective-map, game-read, runtime,
-# settings, sound and product-extension TUs. This manifest names no product to
-# the shared build; it opts its own sources into the gate from its own folder.
+# Only the private cheat check is obfuscated in release packages: everything
+# else here is public, and the passes make a replay picture take 1.8x as long.
 wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
-    INCLUDE_DIRS "${WOLPER_RUNTIME_ROOT}/products/matchledger" "${WOLPER_RUNTIME_ROOT}/products/matchledger/src" ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_INCLUDE_DIRS} "${WOLPER_RUNTIME_ROOT}/ext/xz/src/liblzma/api"
+    INCLUDE_DIRS "${WOLPER_RUNTIME_ROOT}/products/matchledger" "${WOLPER_RUNTIME_ROOT}/products/matchledger/src" ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_INCLUDE_DIRS}
+    DEFINITIONS ${WOLPER_MATCH_LEDGER_DEFINITIONS}
+    SOURCES ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_SOURCES}
+    CONSTENC ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_CONSTENC}
+    FLATTEN ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_FLATTEN})
+
+wolper_add_obfuscated_lib(WolperMatchLedgerPublic
+    PLAIN
+    INCLUDE_DIRS "${WOLPER_RUNTIME_ROOT}/products/matchledger" "${WOLPER_RUNTIME_ROOT}/products/matchledger/src" "${WOLPER_RUNTIME_ROOT}/ext/xz/src/liblzma/api"
     DEFINITIONS ${WOLPER_MATCH_LEDGER_DEFINITIONS} LZMA_API_STATIC
     SOURCES
-        ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_SOURCES}
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Model/MatchLedgerAim.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Storage/MatchLedgerArchive.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Assets/MatchLedgerChampionMoves.cpp"
@@ -131,34 +129,7 @@ wolper_add_obfuscated_lib(WolperMatchLedgerSensitive
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScoreboard.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiScreenEffects.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Ui/MatchLedgerUiStats.cpp"
-        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Anticheat/DeviceCatalogue.cpp"
-    # Integer and float constant encryption is enabled only for the cold
-    # mechanism and detection TUs that carry sensitive numeric constants
-    # (detection thresholds, aim magic numbers, record/format sizes) and that
-    # the Arkari constant-encryption pass compiles cleanly. It is left off every
-    # per-frame/per-poll render, UI, game-thread capture, and live chunk-write TU,
-    # and off the three cold TUs whose codegen the pass crashes (ChampionMoves,
-    # PackageObjects, ShotFlight), so the obfuscated DLL links and runs fast.
-    CONSTENC
-        MatchLedgerArchive
-        MatchLedgerStorage
-        MatchLedgerPlayOfTheGame
-        MatchLedgerGameFiles
-        MatchLedgerClientId
-        DeviceCatalogue
-        ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_CONSTENC}
-    # Control-flow flattening for the cold record, storage, report and
-    # detection TUs, which run on load, seek and record rather than per frame.
-    FLATTEN
-        MatchLedgerArchive
-        MatchLedgerStorage
-        MatchLedgerChampionMoves
-        MatchLedgerPlayOfTheGame
-        MatchLedgerPackageObjects
-        MatchLedgerGameFiles
-        MatchLedgerClientId
-        DeviceCatalogue
-        ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_FLATTEN})
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Anticheat/DeviceCatalogue.cpp")
 
 wolper_add_product(
     TARGET WolperMatchLedger OUTPUT WolperMatchLedger
@@ -190,7 +161,7 @@ wolper_add_product(
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoFrames.cpp"
     EXTRA_DEFINITIONS ${WOLPER_MATCH_LEDGER_DEFINITIONS}
     EXTRA_INCLUDE_DIRECTORIES "${WOLPER_RUNTIME_ROOT}/products/matchledger" "${WOLPER_RUNTIME_ROOT}/products/matchledger/src"
-    EXTRA_LIBRARIES d3dcompiler bcrypt mfplat mfreadwrite mfuuid WolperMatchLedgerSensitive WolperLzma WolperUpkTool)
+    EXTRA_LIBRARIES d3dcompiler bcrypt mfplat mfreadwrite mfuuid WolperMatchLedgerPublic WolperMatchLedgerSensitive WolperLzma WolperUpkTool)
 
 # The replay viewer in a browser (the web preset). See src/Web.
 set(WOLPER_MATCH_LEDGER_WEB_ASSETS

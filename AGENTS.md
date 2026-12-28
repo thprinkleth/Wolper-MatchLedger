@@ -36,7 +36,7 @@ in its own repository only; nothing here records its version.
 ## Browser viewer
 
 The `web` preset compiles the same sources with emscripten (manifest lists `WOLPER_MATCH_LEDGER_WEB_*`). Windows
-and browser code stay in the same `.cpp` behind `#ifdef _WIN32` (the obfuscated library lists sources by stem); files
+and browser code stay in the same `.cpp` behind `#ifdef _WIN32` (the clang-built libraries list sources by stem); files
 only the browser builds stay out of the Windows lists. The in-game D3D11 renderer runs on `runtime/src/Web/D3D11`. Keep the
 Windows build's behaviour unchanged by any split. JavaScript inside `EM_JS` must survive clang-format: no `!==`,
 `===` or arrow functions there. `docs/BrowserViewer.md` describes the viewer, how to serve it and its measured
@@ -88,7 +88,7 @@ What a load makes of the game's files (map look, champion bodies and clips, effe
 
 ## Build and obfuscation constraints
 
-- Every `.cpp` listed in `wolper_add_obfuscated_lib(WolperMatchLedgerSensitive ...)` must have a **unique filename stem** across all subdirectories because Arkari writes objects to `${TARGET}.obf/${_name}.obj`.
-- Keep `CONSTENC` and `FLATTEN` in `runtime/products/matchledger/CMakeLists.txt` aligned with source stems.
-- Do not enable `CONSTENC` on per-frame/render/UI/live-capture TUs or on TUs whose codegen crashes Arkari's constant-encryption pass (`MatchLedgerChampionMoves`, `MatchLedgerPackageObjects`, `MatchLedgerShotFlight`).
+- Release packages obfuscate only the private cheat check (`WolperMatchLedgerSensitive`). Public code goes into `WolperMatchLedgerPublic`, built by the same clang-cl without the passes, which nearly double the time of a replay picture.
+- Every `.cpp` listed in one of these two libraries must have a **unique filename stem** across all subdirectories because its object is written to `${TARGET}.obf/${_name}.obj`.
+- Keep the cheat check's `CONSTENC` and `FLATTEN` lists aligned with source stems.
 - Validate every code or layout change with `format/format.ps1 -Check` and both release scripts (`.\build-tempest.ps1` and `.\build-public-tempest.ps1`).
