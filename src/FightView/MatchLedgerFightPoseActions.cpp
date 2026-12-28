@@ -361,32 +361,35 @@ namespace MatchLedger::FightPose {
                 return ToggledAt(clips, tree.toggled, doings, points[static_cast<std::size_t>(index)], start);
             };
             const auto toggledAt = [&](float start) { return toggledClip >= 0 && toggleOf(start).OnAt(start); };
-            const auto playOf = [&](int clip, float refire, bool toggled) {
-                Play each{clip};
-                if (clip < 0) return each;
-                const float own = SecondsOf(clips, clip);
-                if (tree.read) each.rate = ShotRate(toggled ? tree.toggled.fireFit : tree.fireFit, play, own, refire);
-                each.seconds = own / each.rate;
-                each.toggled = toggled;
-                each.channel = toggled && tree.toggled.fireLoops;
-                each.loops = !tree.read || each.channel || (tree.fireLoops && !toggled);
-                return each;
-            };
             // What the tree gives the shot at a turn, null where it says nothing of one, as in a mode held as a channel.
             const auto treeShot = [&](const Shot& shot, int turn, bool toggled) {
                 if (!byTree) return static_cast<const ChampionMoves::Shots::Shot*>(nullptr);
                 return (toggled ? tree.toggled.shots : tree.shots).At(turn, shot.mode, shot.ammo);
             };
-            const auto clipOf = [&](const Shot& shot, int turn, bool toggled) {
-                if (const auto* found = treeShot(shot, turn, toggled)) return found->clip;
-                if (toggled) return toggledClip;
+            const auto playOf = [&](int clip, const ChampionMoves::Shots::Shot* byShot, float refire, bool toggled) {
+                Play each{clip};
+                if (clip < 0) return each;
+                const float own = SecondsOf(clips, clip);
+                const ChampionMoves::DurationFit& fit = toggled ? tree.toggled.fireFit : tree.fireFit;
+                if (tree.read) each.rate = byShot && !fit.fits && !play.fitsDuration ? byShot->rate : ShotRate(fit, play, own, refire);
+                each.seconds = own / each.rate;
+                each.toggled = toggled;
+                // A mode with a shot of its own is no channel: Viktor's Burst kicks once a shot in the sights too.
+                each.channel = toggled && tree.toggled.fireLoops && !byShot;
+                each.loops = !tree.read || each.channel || (tree.fireLoops && !toggled);
+                return each;
+            };
+            const auto unchargedPlay = [&](const Shot& shot, int turn, bool toggled) {
+                if (const auto* found = treeShot(shot, turn, toggled)) return playOf(found->clip, found, shot.refire, toggled);
+                if (toggled) return playOf(toggledClip, nullptr, shot.refire, toggled);
                 // Of several clips known by name alone, one that only has to stay the same while it plays.
-                return stance.fires > 0 ? stance.fire[static_cast<std::size_t>(static_cast<int>(shot.at * 100) % stance.fires)] : -1;
+                const int named = stance.fires > 0 ? stance.fire[static_cast<std::size_t>(static_cast<int>(shot.at * 100) % stance.fires)] : -1;
+                return playOf(named, nullptr, shot.refire, toggled);
             };
             const auto playFrom = [&](const Shot& shot, int turn) {
                 const bool toggled = toggledAt(shot.at);
                 const int charged = toggled ? -1 : ChargedClip(tree.fireByCharge, tree.chargeSeconds, doings, WeaponSlot, shot.at);
-                return playOf(charged >= 0 ? charged : clipOf(shot, turn, toggled), shot.refire, toggled);
+                return charged >= 0 ? playOf(charged, nullptr, shot.refire, toggled) : unchargedPlay(shot, turn, toggled);
             };
 
             // A slot that stays until the weapon stops, and not only until its clip ends, holds the clip's last pose through
@@ -425,7 +428,7 @@ namespace MatchLedger::FightPose {
                 for (const FlashRecord& record : Window(doings.flash, SpawnedAt(points, index), shots[0].at)) {
                     if (record.at >= shots[0].at || !OfWeapon(record, doings) || !Is(record, EventCode::Start) || !tree.PlaysShot(record.value)) continue;
                     const Shot next = startedBy(record);
-                    if (!before || playsAgain(next.at, before->at, previousStart, playOf(clipOf(*before, turn, false), before->refire, false))) {
+                    if (!before || playsAgain(next.at, before->at, previousStart, unchargedPlay(*before, turn, false))) {
                         if (before) turn = turnAfter(*before, turn, next, false);
                         before = next;
                     }
@@ -452,10 +455,14 @@ namespace MatchLedger::FightPose {
             const auto playUntil = [&](float until) {
                 const Play playing = playFrom(started, turn);
                 if (!tree.read || !tree.toggled.fireLoops || playing.channel || playing.clip < 0 || toggle.from <= started.at || toggle.from > until || toggle.from >= WeaponStopAfter(doings, last)) return playing;
+                Shot raised = started;
+                raised.at = toggle.from;
+                const Play channel = playFrom(raised, turn);
+                if (!channel.channel) return playing;
                 keep(started.at, toggle.from + toggle.wayIn, playing);
                 fire.before = {playing.clip, started.at, playing.rate, playing.loops, toggle.wayIn};
-                started.at = toggle.from;
-                return playFrom(started, turn);
+                started = raised;
+                return channel;
             };
             const auto heldOf = [&] {
                 const auto* shot = treeShot(started, turn, toggledAt(started.at));

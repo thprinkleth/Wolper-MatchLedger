@@ -516,10 +516,10 @@ namespace MatchLedger::ChampionMoves {
             shots.resetsOnceOut = names.resetsOnceOut;
             shots.resetsOnReload = names.resetsOnReload;
             shots.chained = names.chained;
-            for (const auto& [name, when, held] : names.clips) {
+            for (const auto& [name, when, rate, held] : names.clips) {
                 const int clip = clips.Find(name), heldClip = held ? clips.Find(held->clip) : -1;
                 if (clip < 0) continue;
-                shots.clips.push_back({clip, when});
+                shots.clips.push_back({clip, when, rate});
                 if (heldClip >= 0) shots.clips.back().held = {heldClip, held->seconds, held->blend, held->eased};
             }
             return shots;

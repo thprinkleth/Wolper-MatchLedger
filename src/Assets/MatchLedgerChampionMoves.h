@@ -302,6 +302,7 @@ namespace MatchLedger::ChampionMoves {
         struct Shot {
             Clip clip{};
             ShotWhen when;
+            float rate = 1; // The clip's own, where nothing fits it to the refire time.
             std::optional<Held> held;
         };
 

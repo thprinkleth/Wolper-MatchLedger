@@ -603,7 +603,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (!node || depth > Deepest) return false;
             if (const std::string clip = ClipOf(node).first; !clip.empty()) {
                 if (clip == standing_) return false;
-                shots.clips.push_back({ShotClip(index), when});
+                const float rate = NumberIn(Field(node->properties, "rate"), 1);
+                shots.clips.push_back({ShotClip(index), when, rate > 0 ? rate : 1});
                 return true;
             }
 
