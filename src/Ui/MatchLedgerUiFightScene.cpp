@@ -2896,12 +2896,17 @@ namespace MatchLedger::Ui::Detail {
 
         // The places fade, not the signs: what stays moves up at once, and the last place goes with the sign it held.
         std::vector<FightHud::StatusSign> FadedStatusSigns(const PlayerStreams& own, float clock) {
-            constexpr float FadeSeconds = 0.05f;
+            constexpr float FadeSeconds = 0.05f, Exact = 0.002f;
             auto signs = StatusSignsAt(own, clock);
-            const ListIndexRecord* list = LastAt(own.effectIndex.View(), clock);
-            if (!list || clock - list->at >= FadeSeconds) return signs;
             const auto before = StatusSignsAt(own, clock - FadeSeconds);
-            const float faded = (clock - list->at) / FadeSeconds;
+            if (before.size() == signs.size()) return signs;
+            // The list changes them, and so does the time of one that runs out.
+            float from = clock - FadeSeconds, changed = clock;
+            while (changed - from > Exact) {
+                const float middle = (from + changed) / 2;
+                (StatusSignsAt(own, middle).size() == signs.size() ? changed : from) = middle;
+            }
+            const float faded = (clock - changed) / FadeSeconds;
             for (std::size_t place = before.size(); place < signs.size(); ++place)
                 signs[place].alpha = faded;
             for (std::size_t place = signs.size(); place < before.size(); ++place) {
