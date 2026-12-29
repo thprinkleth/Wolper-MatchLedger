@@ -1894,7 +1894,7 @@ namespace MatchLedger::Ui::Detail {
         draw->PushClipRect(at, {at.x + size.x, at.y + size.y}, true);
         const ImVec2 middle(at.x + size.x * 0.5f, at.y + size.y * 0.5f);
         // Binoculars hide what stands about the crosshair.
-        const bool reticle = !picture.binoculars;
+        const bool alive = !picture.watchedDead, reticle = alive && !picture.binoculars;
         if (reticle)
             HudPart(shown, 0, {}, [&] {
                 for (const auto& bearing : hud.bearings)
@@ -1907,9 +1907,9 @@ namespace MatchLedger::Ui::Detail {
                 if (hud.hit) HitMarkerOver(*hud.hit, middle, k);
                 CrosshairRings(hud, middle, k, static_cast<bool>(picture.scope));
             });
-        if (!hud.statusSigns.empty()) HudPart(shown, 1, {}, [&] { StatusSigns(stage, hud.statusSigns); });
-        if (!hud.healFeed.portraits.empty()) HudPart(shown, 1, {}, [&] { HealFeedOver(s, hud.healFeed, stage, picture.clock); });
-        // The panel and the items come back as the death screen goes, the ability bar at once.
+        if (alive && !hud.statusSigns.empty()) HudPart(shown, 1, {}, [&] { StatusSigns(stage, hud.statusSigns); });
+        if (alive && !hud.healFeed.portraits.empty()) HudPart(shown, 1, {}, [&] { HealFeedOver(s, hud.healFeed, stage, picture.clock); });
+        // The panel and the items go as the death screen comes and come back as it goes, the ability bar at once.
         const auto returning = [&](const auto& part) {
             ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * (picture.deathScreen ? 1 - picture.deathScreen->shown : 1));
             part();
@@ -1919,6 +1919,7 @@ namespace MatchLedger::Ui::Detail {
         if (reticle && hud.state && hud.ammoRecorded) HudPart(shown, 2, {40 * k, 0}, [&] { RoundsOver(hud, *player, stage, middle); });
         const float rounding = Metrics::ControlRounding * k;
         HudPart(shown, 2, {0, 70 * k}, [&] {
+            if (!alive) return;
             const float alpha = ImGui::GetStyle().Alpha;
             // A flat tile with the key in place of the game's icon, darkened for as much of the cooldown as is left, where
             // the game's would be.

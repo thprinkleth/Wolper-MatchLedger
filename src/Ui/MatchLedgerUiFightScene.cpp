@@ -3057,7 +3057,9 @@ namespace MatchLedger::Ui::Detail {
         }
 
         void TakeHud(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture) {
-            const PlayerStreams* streams = picture.watching && !picture.watchedDead && s.streams ? s.StreamsOf(picture.watching) : nullptr;
+            // The death screen takes a moment to replace it.
+            const bool shows = !picture.watchedDead || (picture.deathScreen && picture.deathScreen->shown < 1);
+            const PlayerStreams* streams = picture.watching && shows && s.streams ? s.StreamsOf(picture.watching) : nullptr;
             if (!streams) return;
             const auto clock = static_cast<float>(picture.clock);
             // What their game did is at acting; their health and what hit them came as recorded.
