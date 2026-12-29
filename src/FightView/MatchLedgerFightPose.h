@@ -108,8 +108,12 @@ namespace MatchLedger::FightPose {
         // over toggleSeconds each way, as Lex's slide does (ChampionAssets::DeviceView::WhileFiring). Only what the hands need.
         std::uint64_t togglingEquips = 0;
         float toggleSeconds = 0;
-        // Seconds the player's own game gives a reload over the server's time for it, the recording's. Only what the hands need.
+        // Seconds the player's own game gives a reload over the server's time for it, the recording's. Only what the hands and
+        // the HUD need.
         float reloadLonger = 0;
+        // By equip slot, the abilities whose start ends a reload (ChampionAssets::DeviceView::cutsReload). Only what the HUD
+        // needs.
+        std::uint64_t reloadCutters = 0;
         // How much later than in the recording, at most, a use that runs out ends in the player's own game, which gives it its
         // whole time: the server's word of it is from its last tick within that time. Only what the hands need.
         float stopsLater = 0;
@@ -188,14 +192,6 @@ namespace MatchLedger::FightPose {
 
     // A dance going on at the clock: the emote device fires from its start until it stops.
     std::optional<Dance> EmoteAt(const Doings& doings, float clock);
-    // A reload that the use of another device cut short, as most do in the game, and the next shot or reload after it.
-    struct ReloadCut {
-        float at = 0;
-        float next = 0;
-        int found = 0; // The rounds the next one found.
-    };
-    // Tells one by the next finding less than a full magazine (clip). None for a reload that went through.
-    std::optional<ReloadCut> CutOf(const Doings& doings, const FlashRecord& reload, int clip);
     // The rounds in the held weapon at a moment, as its scripts are told them: each shot's start says how many it found
     // (TgDeviceForm.StartFire's nAmmoRemaining, the top byte of its ring event), a reload fills the weapon and a respawn
     // hands it over full. Clip is a full magazine, 0 where it isn't known. Without its fire modes' ammo a shot takes one

@@ -756,11 +756,14 @@ namespace MatchLedger::Ui::Detail {
         for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
             const auto* last = LastAt(doings.abilities[ability], static_cast<float>(clock));
             if (!last) continue;
-            const auto firing = ChampionAssets::ReadDeviceView(last->device)->whileFiring;
-            if (!firing.toggles) continue;
-            doings.togglingEquips |= std::uint64_t{1} << ChampionMoves::AbilityEquipSlotOf[ability];
-            doings.toggleSeconds = firing.toggleSeconds;
+            const auto device = ChampionAssets::ReadDeviceView(last->device);
+            const std::uint64_t equip = std::uint64_t{1} << ChampionMoves::AbilityEquipSlotOf[ability];
+            if (device->cutsReload) doings.reloadCutters |= equip;
+            if (!device->whileFiring.toggles) continue;
+            doings.togglingEquips |= equip;
+            doings.toggleSeconds = device->whileFiring.toggleSeconds;
         }
+        if (const PlayerStreams* streams = s.StreamsOf(id); streams && ChampionAssets::ReadDeviceView(WeaponAt(streams->shots.View(), static_cast<float>(clock)))->reloadsThrough) doings.reloadCutters = 0;
         return doings;
     }
 

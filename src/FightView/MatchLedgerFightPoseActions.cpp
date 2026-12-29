@@ -1705,18 +1705,28 @@ namespace MatchLedger::FightPose {
         return std::nullopt;
     }
 
-    std::optional<ReloadCut> CutOf(const Doings& doings, const FlashRecord& reload, int clip) {
-        constexpr float LongestWait = 30;
-        const auto during = Window(doings.flash, reload.at, reload.at + reload.value);
-        const auto other = std::ranges::find_if(during, [&](const FlashRecord& each) { return each.player == doings.slot && each.slot != reload.slot && Is(each, EventCode::Start); });
-        if (other == during.end()) return std::nullopt;
-        for (const FlashRecord& each : Window(doings.flash, reload.at, reload.at + LongestWait)) {
-            if (&each <= &reload || each.player != doings.slot || each.slot != reload.slot || !(Is(each, EventCode::Start) || Is(each, EventCode::Reload))) continue;
-            const int found = static_cast<int>(each.packed >> 24);
-            return found < clip ? std::optional(ReloadCut{other->at, each.at, found}) : std::nullopt;
+    namespace {
+        // A reload that the use of another device cut short, as most do in the game, and the next shot or reload after it.
+        struct ReloadCut {
+            float at = 0;
+            float next = 0;
+            int found = 0; // The rounds the next one found.
+        };
+
+        // Tells one by the next finding less than a full magazine (clip). None for a reload that went through.
+        std::optional<ReloadCut> CutOf(const Doings& doings, const FlashRecord& reload, int clip) {
+            constexpr float LongestWait = 30;
+            const auto during = Window(doings.flash, reload.at, reload.at + reload.value);
+            const auto other = std::ranges::find_if(during, [&](const FlashRecord& each) { return each.player == doings.slot && each.slot != reload.slot && Is(each, EventCode::Start); });
+            if (other == during.end()) return std::nullopt;
+            for (const FlashRecord& each : Window(doings.flash, reload.at, reload.at + LongestWait)) {
+                if (&each <= &reload || each.player != doings.slot || each.slot != reload.slot || !(Is(each, EventCode::Start) || Is(each, EventCode::Reload))) continue;
+                const int found = static_cast<int>(each.packed >> 24);
+                return found < clip ? std::optional(ReloadCut{other->at, each.at, found}) : std::nullopt;
+            }
+            return std::nullopt;
         }
-        return std::nullopt;
-    }
+    } // namespace
 
     std::optional<int> AmmoAt(const Doings& doings, double time, int clip, std::span<const ChampionAssets::DeviceView::ModeAmmo> modes) {
         constexpr float LookBack = 120, LongestReload = 20;

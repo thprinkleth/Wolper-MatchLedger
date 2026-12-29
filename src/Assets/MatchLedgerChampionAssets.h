@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cfloat>
 #include <compare>
 #include <concepts>
 #include <cstdint>
@@ -836,6 +837,11 @@ namespace MatchLedger::ChampionAssets {
         bool neverLocked = false;  // Imani's change of stance, whose square stays free while something keeps her from it.
         bool locksItself = false;  // By its lockRules too, as the leaps of Tiberius's ultimate, which come one after a pause.
         bool spentAtStart = false; // An ultimate whose charge goes as it starts, where the others' goes as they fire.
+        bool onlyForward = false;  // Viktor's sprint, of no use unless he runs the way he faces.
+        bool cutsReload = false;   // Its start ends a reload of the weapon, but for a weapon that `reloadsThrough`.
+        bool reloadsThrough = false;
+        // The seconds a reload of the weapon may still take for it to start: a sight or a scope comes up at its end alone.
+        float mostReloadLeft = FLT_MAX;
     };
 
     // Ahead of any models waiting, like shot styles, unless read ahead of need.

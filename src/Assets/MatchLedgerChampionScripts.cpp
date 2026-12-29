@@ -926,6 +926,21 @@ namespace MatchLedger::ChampionAssets::Detail {
             return rules;
         }
 
+        // TgDevice.ShouldInterruptReloadOnFire: an ability's start does, but not a toggle's or that of the classes that say
+        // otherwise.
+        bool CutsReload(std::span<const std::string> chain, const DeviceView& view) {
+            constexpr int Ability = 11041, Ultimate = 15052;
+            constexpr std::string_view Does[] = {"tgdevice_buckwild", "tgdevice_demonstim", "tgdevice_silencebeam"};
+            constexpr std::string_view DoesNot[] = {"tgdevice_advance",   "tgdevice_assertdominance", "tgdevice_booster",    "tgdevice_combatslide", "tgdevice_commanderleap", "tgdevice_commanderult", "tgdevice_commanderultfire",     "tgdevice_corrupterspin", "tgdevice_dredgereload",  "tgdevice_druidleap",      "tgdevice_emitter",      "tgdevice_explosivejumps",
+                                                    "tgdevice_ghostwalk", "tgdevice_healingtotem",    "tgdevice_heroicleap", "tgdevice_manarift",    "tgdevice_ninjaf",        "tgdevice_owlstealth",   "tgdevice_protection",           "tgdevice_raumsuck",      "tgdevice_repulsorfield", "tgdevice_rocketlauncher", "tgdevice_shadowtravel", "tgdevice_shatterfall",
+                                                    "tgdevice_snaketoss", "tgdevice_stealth",         "tgdevice_stim",       "tgdevice_tempest",     "tgdevice_thrust",        "tgdevice_toggle",       "tgdevice_toggleinhandfiremode", "tgdevice_weightless"};
+            for (const std::string& each : chain) {
+                if (std::ranges::find(Does, each) != std::end(Does)) return true;
+                if (std::ranges::find(DoesNot, each) != std::end(DoesNot)) return false;
+            }
+            return view.inHand || view.kind == Ability || view.kind == Ultimate || view.kind == DeviceView::Movement;
+        }
+
         // The classes whose scripts or pawn (TgPawn.GetCameraZoomOverride) move the camera in another time or to another
         // distance than the usual one, or whose ShouldForce3P goes on after they stop: Vora's spin, Talus's teleport.
         DeviceView::CameraWay CameraWayOf(std::span<const std::string> chain) {
@@ -973,7 +988,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", deviceId);
         if (!device.is_object()) return view;
         std::vector<std::string> chain;
-        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay", "m_faegisshielddestroyedlockouttime", "m_bconsumepowerpoolonstartfire", "m_balwaysstartcooldown"}, &chain);
+        const auto values = ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_bforce3pviewwhilefiring", "m_bforce3pviewinbuildup", "m_bforce1pviewwhilefiring", "m_devicetimerbartype", "m_devicetimerbarcountsup", "m_neyeheightadjustmentwhilesliding", "m_busesoutrolockout", "m_foutrolockouttime", "m_bnoautofireposthitdelay", "m_faegisshielddestroyedlockouttime", "m_bconsumepowerpoolonstartfire", "m_balwaysstartcooldown", "m_bcanreloadearly"}, &chain);
         const auto flag = [&values](const char* name) {
             const auto found = values.find(name);
             return found != values.end() && found->second.is_boolean() && found->second.get<bool>();
@@ -982,6 +997,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         view.kind = IntOf(device, "SLOT_USED_VALUE_ID");
         view.inHand = device.value("IN_HAND_DEVICE_FLAG", std::string()) == "y";
         view.lockRules = LockRulesOf(chain);
+        view.cutsReload = CutsReload(chain, view);
+        const auto early = values.find("m_bcanreloadearly");
+        view.reloadsThrough = early != values.end() && !flag("m_bcanreloadearly");
         if (const auto outro = values.find("m_foutrolockouttime"); flag("m_busesoutrolockout") && outro != values.end() && outro->second.is_number()) view.lockPast = outro->second.get<float>();
         view.thirdPerson = flag("m_bforce3pviewwhilefiring") && !flag("m_bforce1pviewwhilefiring");
         view.thirdPersonWhileAiming = flag("m_bforce3pviewinbuildup");
@@ -1078,6 +1096,14 @@ namespace MatchLedger::ChampionAssets::Detail {
         view.neverLocked = inChain("tgdevice_imaniswap");
         view.locksItself = inChain("tgdevice_tiberiuspounce") || inChain("tgdevice_tiberiusultslam");
         view.spentAtStart = flag("m_bconsumepowerpoolonstartfire") || flag("m_balwaysstartcooldown");
+        view.onlyForward = inChain("tgdevice_hustle");
+        // By the classes' own CanDeviceFireNow.
+        if (inChain("tgdevice_ironsights") || inChain("tgdevice_churchillads")) view.mostReloadLeft = 0.25f;
+        if (inChain("tgdevice_commanderscope")) view.mostReloadLeft = 0.35f;
+        if (inChain("tgdevice_snipermode")) view.mostReloadLeft = 0;
+        // Their own GetLockoutExtensionTime.
+        if (inChain("tgdevice_barrage") || inChain("tgdevice_atlasbarrage")) view.lockPast = customValue1;
+        if (inChain("tgdevice_dreadserpent")) view.lockPast += customValue1;
         if (inChain("tgdevice_kinessainhand")) view.scopeChargeSeconds = lastCustomValue1;
         // Vatu's Ambush, Evie's Blink, Ying's Dimensional Link, Talus's teleport punch and the rest that set their user's place.
         constexpr std::string_view Teleports[] = {"tgdevice_shadowteleport", "tgdevice_blink", "tgdevice_dimensionallink", "tgdevice_telepunch", "tgdevice_demonteleport", "tgdevice_markandrecall", "tgdevice_kasumimovement", "tgdevice_kasumiq"};

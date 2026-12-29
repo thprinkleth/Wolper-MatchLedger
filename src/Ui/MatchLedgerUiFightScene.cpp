@@ -3086,8 +3086,7 @@ namespace MatchLedger::Ui::Detail {
             if (!hud.weapon && watched) hud.weapon = HudArt::DevicesOf(watched->profile).weapon;
             // Shots and reloads say the rounds as they happen, where the recorded count comes about once a second, if at all.
             hud.magazine = MagazineAt(states, hud.weapon, clock);
-            FightPose::Doings doings = DoingsOf(s, picture.watching);
-            doings.cameraBack = HandDoingsOf(s, picture.watching, exactActing).cameraBack;
+            const FightPose::Doings doings = HandDoingsOf(s, picture.watching, exactActing);
             if (const auto ammo = hud.state && hud.magazine > 0 ? FightPose::AmmoAt(doings, acting, hud.magazine, ChampionAssets::ReadDeviceView(hud.weapon)->modeAmmo) : std::nullopt) {
                 hud.state->ammo = static_cast<std::int16_t>(*ammo);
                 hud.ammoRecorded = true;
@@ -3097,7 +3096,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr std::array<unsigned, 4> Slots{16, 2, 3, 4};
             for (std::size_t index = 0; index < Slots.size(); ++index)
                 hud.abilities[index] = Playback::AbilityShownAt(streams->abilities[static_cast<std::size_t>(AbilityIndex(Slots[index]))].View(), acting, acting - clock);
-            hud.reload = ReloadShownAt(doings, acting, hud.magazine);
+            hud.reload = ReloadShownAt(doings, acting);
             // The rounds are away while the player rides.
             const auto track = tracks.find(picture.watching);
             if (track != tracks.end() && FightPose::MountedSince(track->second, picture.clock)) hud.reload.rounds = 0;
