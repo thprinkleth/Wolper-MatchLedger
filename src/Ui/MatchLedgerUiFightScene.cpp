@@ -1562,10 +1562,15 @@ namespace MatchLedger::Ui::Detail {
                 return event.mode == shot.mode && (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti);
             };
 
-            LoopSpan span{shot.at, shot.at + Overdue};
-            const auto first = std::lower_bound(events.begin(), events.end(), shot.at, [](const FlashRecord& event, float at) { return event.at < at; });
-            const auto fired = std::find_if(first, events.end(), [&](const FlashRecord& event) { return event.at > shot.at || (ofDevice(event) && fires(event)); });
-            if (fired == events.end() || fired->at > shot.at) return span;
+            // Matches saved until 13 November 2026 have a shot and its own event up to this far apart, later ones none.
+            constexpr float SameShot = 0.03f;
+            const auto offShot = [&shot](const FlashRecord& event) { return std::abs(event.at - shot.at); };
+            auto fired = events.end();
+            for (auto event = std::ranges::lower_bound(events, shot.at - SameShot, {}, &FlashRecord::at); event != events.end() && event->at <= shot.at + SameShot; ++event)
+                if (ofDevice(*event) && fires(*event) && (fired == events.end() || offShot(*event) < offShot(*fired))) fired = event;
+            if (fired == events.end()) return {shot.at, shot.at + Overdue};
+
+            LoopSpan span{fired->at, fired->at + Overdue};
             for (auto event = fired; event != events.begin();) {
                 --event;
                 if (!ofDevice(*event)) continue;
@@ -1686,7 +1691,7 @@ namespace MatchLedger::Ui::Detail {
             const Effects::ShotEffects* effects = own && style.ownEffects ? style.ownEffects.get() : style.effects.get();
             if (!effects || (effects->Of(Effects::Role::Loop).empty() && (!own || effects->Of(Effects::Role::Screen).empty()))) return;
             const LoopSpan span = LoopAround(*s.streams, shooter, *last);
-            if (acting > span.until + EffectTailSeconds) return;
+            if (acting < span.from || acting > span.until + EffectTailSeconds) return;
             const bool watched = relation == Effects::Relation::Owner;
             const auto body = ShownBodyAt(track, static_cast<float>(clock), watched);
             const auto eyes = EyesWhenFired(track, player, static_cast<float>(clock));
