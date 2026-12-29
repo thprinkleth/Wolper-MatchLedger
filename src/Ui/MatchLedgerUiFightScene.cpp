@@ -2452,17 +2452,20 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // How far the fades go on in this picture, and which opponents the map leaves in view for them: asked of the graphics
-        // card, whose answers come a few pictures late, or with atOnce worked out here.
+        // card, whose answers come a few pictures late, and until then or with atOnce worked out here.
         void TakeSights(const Snapshot& s, FightPicture& picture, BarFades& fades, int viewersTeam, int sideOf) {
             constexpr double ChestShare = 0.45;
             constexpr float LongestStep = 0.25f;
             const auto now = std::chrono::steady_clock::now();
-            fades.step = (std::min)(std::chrono::duration<float>(now - fades.at).count(), LongestStep);
+            const auto moved = static_cast<float>(picture.clock - fades.clock);
+            // While the match stands still they go on to where they lead.
+            fades.step = moved > 0 ? moved : (std::min)(std::chrono::duration<float>(now - fades.at).count(), LongestStep);
             fades.at = now;
+            fades.clock = picture.clock;
             std::erase_if(fades.outlines, [&fades](const auto& entry) { return entry.second.picture != fades.picture; });
             ++fades.picture;
             const int seenFor = picture.watching ? picture.watching : sideOf;
-            fades.startOver = fades.watching != seenFor;
+            fades.startOver = fades.watching != seenFor || moved < 0 || moved > LongestStep;
             if (fades.startOver) {
                 fades.watching = seenFor;
                 fades.shown.clear();
@@ -2471,15 +2474,16 @@ namespace MatchLedger::Ui::Detail {
             }
 
             const Position eye = FightView::EyeOf(picture.camera);
-            const auto world = fades.atOnce ? ShotFlight::WorldCollision() : nullptr;
+            const auto world = ShotFlight::WorldCollision();
             for (auto& [id, walker] : picture.walkers) {
                 const Player& player = KnownPlayer(s, id);
                 if (id == picture.watching || (viewersTeam >= 0 && player.team == viewersTeam)) continue;
                 const double eyes = EyeHeight(player);
                 const Position head{walker.at.x, walker.at.y, walker.at.z + eyes};
                 const Position chest{walker.at.x, walker.at.y, walker.at.z + eyes * ChestShare};
-                if (!world) picture.sights.push_back({id, head, chest});
-                walker.inSight = world ? !world->Trace(eye, head) || !world->Trace(eye, chest) : FightView::CanBeSeen(id);
+                if (!fades.atOnce) picture.sights.push_back({id, head, chest});
+                const auto answered = fades.atOnce ? std::nullopt : FightView::CanBeSeen(id);
+                walker.inSight = answered ? *answered : world && (!world->Trace(eye, head) || !world->Trace(eye, chest));
             }
         }
 
@@ -2525,7 +2529,7 @@ namespace MatchLedger::Ui::Detail {
                     shown = 1;
                 } else {
                     const bool seen = walker.inSight && distance < seenWithin && !Playback::StealthedAt(streams->state.View(), clock);
-                    if (fades.atOnce && first) shown = seen ? 1.0f : 0.0f;
+                    if (first && (fades.startOver || fades.atOnce)) shown = seen ? 1.0f : 0.0f;
                     shown = seen ? (std::min)(1.0f, shown + fades.step / FadeInSeconds) : (std::max)(0.0f, shown - fades.step / FadeOutSeconds);
                 }
                 const bool throughWalls = viewersTeam < 0 || ally || enemiesShow;

@@ -829,7 +829,7 @@ namespace MatchLedger::Ui {
                 const int viewersTeam = viewer ? viewer->team : LocalTeam(s);
                 if (viewersTeam < 0 || player->team == viewersTeam || enemiesThroughWalls.load(std::memory_order_relaxed)) return true;
                 const FightBar* bar = BarOfPlayer(picture.bars, id);
-                return bar ? bar->shown > 0.5f : FightView::CanBeSeen(id);
+                return bar ? bar->shown > 0.5f : FightView::CanBeSeen(id).value_or(false);
             }
 
             void MarkBodies(const Snapshot& s, const Fight& fight, ImVec2 rendered, const ImRect& area) {

@@ -307,8 +307,8 @@ namespace MatchLedger::FightView {
     // given others or another view. Presentation thread.
     void SimulateAhead(const std::string& map, double clock, const Camera& camera, std::span<const Effects::Placement> effects, bool hands);
     // Whether the map left a player asked about in a Sight in view, head or chest, in the newest picture the graphics card has
-    // answered for. That is a frame or a few behind, and false until an answer comes. Nothing ever waits for one. Presentation thread.
-    bool CanBeSeen(int player);
+    // answered for. That is a frame or a few behind, and none until an answer comes. Nothing ever waits for one. Presentation thread.
+    std::optional<bool> CanBeSeen(int player);
     // Drops every answer, given and still to come, for a view that has just cut to somewhere else. Presentation thread.
     void ForgetSights();
     // A view that has to be there at a moment's notice: the map at its size, the players' models

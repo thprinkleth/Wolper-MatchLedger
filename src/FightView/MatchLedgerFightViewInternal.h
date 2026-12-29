@@ -353,7 +353,7 @@ namespace MatchLedger::FightView::Detail {
         void SimulateAhead(const std::string& map, double clock, const Camera& camera, std::span<const Effects::Placement> effects, bool hands);
         void KeepReady(Readied wanted);
         void UploadAhead(std::span<const std::shared_ptr<const ChampionModel::Body>> bodies);
-        bool CanBeSeen(int player) const;
+        std::optional<bool> CanBeSeen(int player) const;
         void ForgetSights();
         void OnPresent();
         void ReleaseMatch();
@@ -711,7 +711,7 @@ namespace MatchLedger::FightView::Detail {
         static constexpr std::size_t MostSightRounds = 4;
         std::deque<std::vector<SightAsked>> sightRounds_;
         std::vector<ComPtr<ID3D11Query>> spareSightQueries_;
-        std::vector<int> seenPlayers_;
+        std::optional<std::vector<int>> seenPlayers_; // None until an answer comes.
         std::vector<Sight> lastSights_;
         bool sightsOwed_ = false;
         UINT sightCapacity_ = 0;

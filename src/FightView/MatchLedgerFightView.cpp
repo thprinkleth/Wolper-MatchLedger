@@ -312,8 +312,9 @@ namespace MatchLedger::FightView {
             lastUsed_ = Platform::TickMs();
         }
 
-        bool Renderer::CanBeSeen(int player) const {
-            return std::find(seenPlayers_.begin(), seenPlayers_.end(), player) != seenPlayers_.end();
+        std::optional<bool> Renderer::CanBeSeen(int player) const {
+            if (!seenPlayers_) return std::nullopt;
+            return std::find(seenPlayers_->begin(), seenPlayers_->end(), player) != seenPlayers_->end();
         }
 
         void Renderer::ForgetSights() {
@@ -321,7 +322,7 @@ namespace MatchLedger::FightView {
                 for (auto& asked : round)
                     spareSightQueries_.push_back(std::move(asked.query));
             sightRounds_.clear();
-            seenPlayers_.clear();
+            seenPlayers_.reset();
         }
 
         void Renderer::OnPresent() {
@@ -2154,7 +2155,7 @@ namespace MatchLedger::FightView {
         Instance().SimulateAhead(map, clock, camera, effects, hands);
     }
 
-    bool CanBeSeen(int player) {
+    std::optional<bool> CanBeSeen(int player) {
         return Instance().CanBeSeen(player);
     }
 

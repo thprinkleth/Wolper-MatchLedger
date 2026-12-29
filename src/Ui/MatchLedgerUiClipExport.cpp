@@ -654,9 +654,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             constexpr auto LongestHold = std::chrono::seconds(3);
             const double step = 1.0 / clip.framesPerSecond;
             const auto now = Clock::now();
-            // The health bars fade by the time since the picture before, which for a clip is one frame of it.
             BarFades fades = clip.fades;
-            fades.at = now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(step));
             TakeClipPicture(s, clip.from + number * step, fades, clip.hud);
             KillcamLayer::Hide();
             const auto frame = DrawFightView(s, clip.picture, ClipPixels());

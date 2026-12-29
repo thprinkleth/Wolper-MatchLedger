@@ -534,8 +534,10 @@ namespace MatchLedger::Ui::Detail {
         std::map<std::pair<Outlined, int>, OutlineFade> outlines;
         std::uint32_t picture = 0; // Counts them.
         std::chrono::steady_clock::time_point at;
-        float step = 0; // Seconds from the picture before to this one.
-        // Whose eyes the fades were for. A cut to other eyes starts them over, since what the old view saw says nothing about the new one.
+        double clock = -1; // The moment of the match the last one showed.
+        float step = 0;    // Seconds from the picture before to this one.
+        // Whose eyes the fades were for. A cut to other eyes or to another moment starts them over, since what the old view saw
+        // says nothing about the new one.
         int watching = 0;
         bool startOver = false; // This picture did.
         // Who can be seen is worked out against the map at once, for pictures drawn faster than the graphics card answers.
