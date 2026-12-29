@@ -1010,15 +1010,15 @@ namespace MatchLedger::ChampionAssets::Detail {
                 return slot;
             }
             // Vora's ultimate (TgAnimNodeChannelFire_CorrupterUlt) builds up and waits underground until the device's shot
-            // brings her out. The shot's success and its socket pick execute, damage or no target; the recording carries
-            // neither, so a shot whose hit lands plays the execute, and any other use ends as the device stops.
+            // brings her out. The shot's success and its socket pick execute, damage or no target. The recording carries
+            // neither, but without a target there is no shot, and one that executes keeps the device in use for longer.
             if (node && node->className == "tganimnodechannelfire_corrupterult") {
                 slot.start = clipOf("build up");
                 slot.hold = loopOf("underground");
                 slot.holdLoops = true;
-                slot.states = {{}, {}, {clipOf("execute"), {}}};
-                slot.stateOnFire = 2;
-                slot.fireStateNeedsHit = true;
+                slot.states = {{}, {}, {clipOf("execute"), {}}, {clipOf("noexecute"), {}}};
+                slot.stateOnFire = 3;
+                slot.stateOnLongFire = 2;
                 slot.stateFlash = 0;
                 return slot;
             }

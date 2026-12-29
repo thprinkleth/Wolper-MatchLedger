@@ -1101,14 +1101,6 @@ namespace MatchLedger::FightPose {
                 play = {{(turn ? turn : caught)->at, play.use.end}, moved};
             }
 
-            // Whether a hit of the device's own shots lands after a moment and before the use ends, as far as one could take.
-            bool HitAfter(const Doings& doings, std::uint8_t equip, float after, float useEnd) {
-                constexpr float LongestFlight = 3;
-                for (const FlashRecord& record : Window(doings.flash, after, (std::min)(useEnd, after + LongestFlight)))
-                    if (record.player == doings.slot && record.slot == equip && record.mode == 0 && Is(record, EventCode::Hit)) return true;
-                return false;
-            }
-
             // Where the device's Generic1 set the node's state by the clock (AbilityClips::states): each change plays that
             // state's lead-in and loop from when it came. Azaan's ultimate flashes its later states with the device's id and
             // not its instance's, which the ring leaves at equip slot 0. A state flashed again goes on, and the first state
@@ -1117,6 +1109,8 @@ namespace MatchLedger::FightPose {
             // use as recorded is over, as Zhin's ultimate strikes and is cut off 0.3 s after its device stops.
             void MoveOnByState(AbilityPlay& play, const Doings& doings, int ability, float clock) {
                 constexpr float LateFlash = 1;
+                // What TgDevice_CorrupterUlt.DoUltFire adds 0.3 s to for an execution, and else takes 0.15 s off.
+                constexpr float LongFire = 1.11f;
                 const auto equip = ChampionMoves::AbilityEquipSlotOf[static_cast<std::size_t>(ability)];
                 const auto& chain = play.chain;
                 std::size_t state = 0;
@@ -1135,7 +1129,8 @@ namespace MatchLedger::FightPose {
                         set = (record.packed >> 24) >> 1;
                     } else if (own && chain.stateOnFire > 0 && !fired && IsFire(record)) {
                         fired = true;
-                        if (!chain.fireStateNeedsHit || HitAfter(doings, equip, record.at, play.use.end)) set = static_cast<std::size_t>(chain.stateOnFire);
+                        const bool goesOn = chain.stateOnLongFire > 0 && play.use.end - record.at > LongFire;
+                        set = static_cast<std::size_t>(goesOn ? chain.stateOnLongFire : chain.stateOnFire);
                     } else if (own && chain.stateOnHit > 0 && !hit && record.mode == 0 && Is(record, EventCode::Hit)) {
                         hit = true;
                         set = static_cast<std::size_t>(chain.stateOnHit);

@@ -341,7 +341,7 @@ namespace MatchLedger::ChampionMoves {
             chain.stateOnFire = names.stateOnFire;
             chain.stateOnHit = names.stateOnHit;
             chain.stateInAir = names.stateInAir;
-            chain.fireStateNeedsHit = names.fireStateNeedsHit;
+            chain.stateOnLongFire = names.stateOnLongFire;
             chain.stateFlash = names.stateFlash;
             for (const auto& part : names.spun)
                 chain.spun.push_back({part.at, part.from, find(part.clip), part.loops, find(part.after), find(part.held), part.heldAfter});

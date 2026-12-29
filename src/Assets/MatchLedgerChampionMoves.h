@@ -268,15 +268,14 @@ namespace MatchLedger::ChampionMoves {
         // A node that plays the states its device's Generic1 sets, in the order of the device's state enum (the form's
         // SetAnimState with the ring's extra byte): Azaan's ultimate flies up, hovers, fires, travels and lands. Each state's
         // lead-in and the loop after it; nothing plays as the use ends. Where the device's own events set a state and no
-        // flash does: stateOnFire its first shot (only one a hit of the device follows, with fireStateNeedsHit),
-        // stateOnHit its first hit (Khan's pull, Drogoz's punch), stateInAir the start in place of the first state where
-        // the player is in the air as the use starts.
+        // flash does: stateOnFire its first shot, or stateOnLongFire where the use goes on for long after it (Vora's
+        // execution), stateOnHit its first hit (Khan's pull, Drogoz's punch), stateInAir the start in place of the first
+        // state where the player is in the air as the use starts.
         struct StateNames {
             std::string start, hold;
         };
         std::vector<StateNames> states;
-        int stateOnFire = -1, stateOnHit = -1, stateInAir = -1;
-        bool fireStateNeedsHit = false;
+        int stateOnFire = -1, stateOnLongFire = -1, stateOnHit = -1, stateInAir = -1;
         std::uint8_t stateFlash = 0x50; // The ring code that carries the state: Generic1, Talus's Generic3, 0 for none.
         // The joint the slot's clips play from down, where a blend over part of the body keeps the body's own standing,
         // running and jumps on everything else (TgAnimBlendPerBone's BranchStartBoneName): Seven fires his ultimate from
@@ -1005,8 +1004,7 @@ namespace MatchLedger::ChampionMoves {
             }
         };
         std::array<StateClips, MostAnimStates> states{};
-        int stateOnFire = -1, stateOnHit = -1, stateInAir = -1;
-        bool fireStateNeedsHit = false;
+        int stateOnFire = -1, stateOnLongFire = -1, stateOnHit = -1, stateInAir = -1;
         std::uint8_t stateFlash = 0x50;
         bool holdLoops = false;
         std::vector<SpinPartOf<int>> spun; // As SlotNames's, a clip of -1 for none.
