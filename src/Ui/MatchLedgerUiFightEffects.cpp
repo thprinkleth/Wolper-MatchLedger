@@ -4054,10 +4054,18 @@ namespace MatchLedger::Ui::Detail {
     }
 
     float RespawnIn(const Snapshot& s, const Player& player, double clock) {
+        // The game counts down to the moment it planned, which is read shortly after the death, also where they were back sooner.
+        constexpr float ReadWithin = 1;
+        const auto at = static_cast<float>(clock);
+        if (const PlayerStreams* streams = s.streams ? s.StreamsOf(player.id) : nullptr) {
+            const auto states = streams->state.View();
+            if (const float left = Playback::RespawnInAt(states, at); left >= 0) return left;
+            for (const auto& state : Window(states, at, at + ReadWithin))
+                if (state.flags & StateDead && state.respawnAt > at) return state.respawnAt - at;
+        }
         for (const auto& life : player.lives)
             if (life.start > clock) return static_cast<float>(life.start - clock);
-        const PlayerStreams* streams = s.streams ? s.StreamsOf(player.id) : nullptr;
-        return streams ? Playback::RespawnInAt(streams->state.View(), static_cast<float>(clock)) : -1;
+        return -1;
     }
 
 } // namespace MatchLedger::Ui::Detail
