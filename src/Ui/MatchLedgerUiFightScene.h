@@ -145,6 +145,7 @@ namespace MatchLedger::Ui::Detail {
         float age = 0;
         float goneFor = -1; // Negative while it stands.
         bool broughtDown = false;
+        float shellLeft = -1;   // The share of its way one of Viktor's Barrage shells still has, negative for anything else.
         Playback::BarShape bar; // No ticks for none.
     };
 

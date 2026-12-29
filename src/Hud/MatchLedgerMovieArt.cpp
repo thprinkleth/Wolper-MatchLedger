@@ -220,7 +220,7 @@ namespace MatchLedger::MovieArt {
              {},
              true,
              true},
-            {"worldoverlay.worldoverlay", "worldoverlay.", "Deployable", {}, {}, 1.5f, {}, {{"Carat/Pointer", true}, {"Carat/RightArc", true}, {"Carat/TopArc", true}, {"Carat/LeftArc", true}, {"Carat/IconTinted", true, false, 1, 5}, {.path = "Carat/IconTinted/Icons", .everyFrame = true, .inFrame = 4}, {.path = "Carat/IconTinted/Icons", .everyFrame = true, .inFrame = 2}}, false, {}, nullptr, false, {}, true},
+            {"worldoverlay.worldoverlay", "worldoverlay.", "Deployable", {}, {}, 1.5f, {}, {{"Carat/Pointer", true}, {"Carat/RightArc", true}, {"Carat/TopArc", true}, {"Carat/LeftArc", true}, {"Carat/IconTinted", true, false, 1, 5}, {.path = "Carat/IconTinted/Icons", .everyFrame = true, .inFrame = 4}, {.path = "Carat/IconTinted/Icons", .everyFrame = true, .inFrame = 2}, {"BarrageFrame/#3"}}, false, {}, nullptr, false, {}, true},
             {"hud.hud", "hud.", "UIHudCenter", {}, {}, 1.5f, {}, {{"Projectiles/Projectile0/Pointer/Arrow", true}}, false, {}, nullptr, true, {}, true},
         }};
 
@@ -372,14 +372,14 @@ namespace MatchLedger::MovieArt {
 
                     const Matrix placedMatrix = matrix * MatrixOf(placed);
                     const int placedDepth = placed.value("depth", 0);
-                    if (IsMask(placed)) {
+                    const bool reachesPart = part_ >= 0 && own == Wanted().path;
+                    if (IsMask(placed) && !reachesPart) {
                         if (const auto bounds = shapes_.Bounds(character)) {
                             masks.push_back({placed["clipDepth"].get<int>(), Transformed(*bounds, placedMatrix)});
                         }
                         continue;
                     }
 
-                    const bool reachesPart = part_ >= 0 && own == Wanted().path;
                     const bool towardPart = part_ >= 0 && !inside && !reachesPart && Below(Wanted().path, own);
                     const bool drawn = inside || reachesPart;
                     if (!towardPart && (!drawn || (!reachesPart && IsPart(own)))) continue;
@@ -389,7 +389,8 @@ namespace MatchLedger::MovieArt {
                         if (placedDepth <= mask.deepest) placedClip = Within(placedClip, mask.rect);
                     }
 
-                    ColorTransform placedOwn = ColorOf(placed);
+                    // A mask has no colour of its own: one that is a part comes white, to be tinted.
+                    ColorTransform placedOwn = IsMask(placed) ? ColorTransform{{0, 0, 0, 1}, {1, 1, 1, 0}} : ColorOf(placed);
                     if (source_.opaque) placedOwn.mul[3] = 1.0f;
                     if (reachesPart) placedOwn.mul[3] *= Wanted().alpha;
                     const ColorTransform placedColor = color * placedOwn;

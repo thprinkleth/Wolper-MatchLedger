@@ -528,6 +528,7 @@ namespace MatchLedger::ChampionAssets {
         // has deployed: Viktor's Barrage marks where a shell will land, then its blast hits there (TgDeploy_Barrage.TriggerHitFX).
         std::vector<Effects::Placed> deploying, blast;
         float blastLead = 0;
+        float shellFalls = 0; // Seconds until such a shell has deployed, for a match that doesn't hold them.
         // From secondAfter seconds after it was set down: the second blast of Octavia's ultimate, or the beam that takes the
         // place of the deployed effects of Omen's (`secondInstead`).
         std::vector<Effects::Placed> second;

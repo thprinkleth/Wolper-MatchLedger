@@ -1776,6 +1776,9 @@ namespace MatchLedger::Ui::Detail {
                     case Parts::Icon:
                         shown = side != Red && layer.frame == sign.icon;
                         break;
+                    case Parts::Shell:
+                        shown = false;
+                        break;
                     default:
                         shown = side == Red && layer.frame == sign.icon;
                         break;
@@ -1784,6 +1787,22 @@ namespace MatchLedger::Ui::Detail {
                 const ImU32 tint = layer.part == Parts::Icon ? sign.whose == Effects::Relation::Owner ? Own : Teammates : IM_COL32_WHITE;
                 TurnedLayer(layer, {-moved.x, SignMiddleY - moved.y}, middle, k, layer.part <= Parts::LeftArc ? turn : 0, tint, alpha);
             }
+        }
+
+        // UIWorldOverlay's BarrageFrame, whose BarrageMeter fills it from below by the way the shell still has.
+        void ShellOver(const WorldSign& sign, std::span<const HudArt::MovieLayer> layers, ImVec2 anchor, float k, float alpha) {
+            constexpr float ClipGoesAfter = 0.5f, MeterHeight = 80;
+            constexpr ImU32 Empty = IM_COL32(196, 78, 0, 255), Meter = IM_COL32(255, 222, 0, 255);
+            if (sign.shellLeft < 0 || sign.goneFor >= ClipGoesAfter) return;
+            const auto shell = std::ranges::find(layers, static_cast<int>(MovieArt::WorldSignsParts::Shell), &HudArt::MovieLayer::part);
+            if (shell == layers.end()) return;
+            const auto below = [&](float from, ImU32 color) {
+                const float share = std::clamp((from - shell->top) / shell->picture.height, 0.0f, 1.0f);
+                const ImVec2 to(anchor.x + (shell->left + shell->picture.width) * k, anchor.y + (shell->top + shell->picture.height) * k);
+                ImGui::GetWindowDrawList()->AddImage(shell->picture.texture, {anchor.x + shell->left * k, std::lerp(anchor.y + shell->top * k, to.y, share)}, to, {0, share}, {1, 1}, UiColor::ScaleAlpha(color, alpha * ImGui::GetStyle().Alpha));
+            };
+            below(shell->top, Empty);
+            below(-MeterHeight * sign.shellLeft, Meter);
         }
 
         // One of UIHudCenter's Projectiles: an arrow on a ring about the crosshair, and the icon on its disc, which stays upright.
@@ -1809,7 +1828,7 @@ namespace MatchLedger::Ui::Detail {
 
     void WorldSignsOver(const FightPicture& picture, const std::function<std::optional<ImVec2>(const Position&)>& screen, ImVec2 at, ImVec2 size) {
         constexpr float EdgeInset = 100, TurnsWithin = 300;
-        constexpr float SignUp = 56.2f, BarWidth = 120, BarHeight = 9, BarUp = 106;
+        constexpr float SignUp = 56.2f, BarWidth = 120, BarHeight = 9, BarUp = 106, FadesIn = 0.25f;
         if (picture.worldSigns.empty()) return;
         const float k = HudScale(size), inset = EdgeInset * k;
         const ImRect inside({at.x + inset, at.y + inset}, {at.x + size.x - inset, at.y + size.y - inset});
@@ -1819,7 +1838,8 @@ namespace MatchLedger::Ui::Detail {
         for (const WorldSign& sign : picture.worldSigns) {
             const auto spot = SpotWithin(inside, eye, sign.place, screen);
             if (!spot || (sign.onlyAtEdge && !spot->atEdge)) continue;
-            const float scale = sign.sameSize ? k : Playback::OverlayScale(sign.distance, k), alpha = sign.shown * Playback::DistanceOpacity(sign.distance);
+            const float scale = sign.sameSize ? k : Playback::OverlayScale(sign.distance, k);
+            const float alpha = sign.shown * Playback::EaseOut(std::clamp(sign.age / FadesIn, 0.0f, 1.0f)) * Playback::DistanceOpacity(sign.distance);
             const ImVec2 anchor = OnWorldOverlay(spot->at, at, size);
             if (sign.bar.ticks && !spot->atEdge) {
                 BarPlace place;
@@ -1834,7 +1854,9 @@ namespace MatchLedger::Ui::Detail {
             if (!sign.marked) continue;
             const SignPose pose = PoseOf(sign, spot->atEdge);
             const float turn = spot->atEdge ? EdgeTurn({spot->at.x - at.x, spot->at.y - at.y}, size, TurnsWithin * k) : 0;
-            SignOver(sign, layers, {anchor.x, anchor.y - SignUp * scale}, scale * pose.scale * sign.scale, turn, pose, alpha * pose.alpha);
+            // A shell's script takes its sign off as it lands, and the shell stays until the clip is put away.
+            if (sign.shellLeft < 0 || sign.goneFor < 0) SignOver(sign, layers, {anchor.x, anchor.y - SignUp * scale}, scale * pose.scale * sign.scale, turn, pose, alpha * pose.alpha);
+            ShellOver(sign, layers, anchor, scale, alpha);
         }
     }
 

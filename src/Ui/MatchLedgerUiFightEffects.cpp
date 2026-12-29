@@ -2960,14 +2960,14 @@ namespace MatchLedger::Ui::Detail {
             }
             if (carry && entry.lifespan > 0) life.born = (std::min)(life.born, entry.endsAt - entry.lifespan);
 
-            // The first lists to name it may hold no deploy time yet. A file without any has a Barrage shell deploy as it goes.
+            // The first lists to name it may hold no deploy time yet.
             int deployCentis = entry.deployCentis;
             for (const ListIndexRecord* later = next; !deployCentis && later < listEnd && later->at <= life.born + ListedWithin; ++later) {
                 const DeployableRecord* then = findIn(listOf(later), listed.id);
                 if (!then) break;
                 deployCentis = then->deployCentis;
             }
-            life.deployed = !deployCentis && look && !look->blast.empty() ? gone : life.born + deployCentis / 100.0f;
+            life.deployed = life.born + (deployCentis || !look ? deployCentis / 100.0f : look->shellFalls);
 
             const bool timeUp = entry.endsAt > 0 && entry.endsAt <= gone + EndsBeforeFrame;
             // A match server has a frame of every change, so there it ends with that one.
@@ -3363,6 +3363,11 @@ namespace MatchLedger::Ui::Detail {
                 sign.age = clock - life.born;
                 sign.goneFor = stands ? -1 : clock - life.ends;
                 sign.broughtDown = life.killed;
+                if (look.shellFalls > 0) {
+                    sign.shellLeft = std::clamp((life.deployed - clock) / (life.deployed - life.born), 0.0f, 1.0f);
+                    sign.goneFor = clock < life.deployed ? -1 : clock - life.deployed;
+                    sign.broughtDown = false;
+                }
                 addSign(look, Outlined::DeployableSign, entry.id, team, entry.health, entry.maxHealth, sign);
             }
 

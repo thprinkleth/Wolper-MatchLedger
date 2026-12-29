@@ -834,6 +834,13 @@ namespace MatchLedger::ChampionAssets::Detail {
     void ReadStages(const Call& call, int type, const Json& deployable, PieceLook& look) {
         constexpr int PulseTime = 151, CustomValue2 = 1050, CustomValue3 = 1594;
         constexpr float UnitsPerTableUnit = 16;
+        if (look.name == "TgDeploy_Barrage") {
+            // Its script shows its owner the sign until it has come down (Deploy.BeginState, TickDeploy).
+            constexpr int DeployTime = 279, OwnersSign = 73;
+            look.blastLead = 0.2f;
+            look.shellFalls = PlacedByValue(call, type, DeployTime);
+            look.sign.shows |= OwnersSign;
+        }
         if (look.name == "TgDeploy_CommanderUlt") look.secondAfter = look.refire;
         if (look.name == "TgDeploy_OmenUlt") {
             look.secondAfter = PlacedByValue(call, type, CustomValue3);
@@ -973,7 +980,6 @@ namespace MatchLedger::ChampionAssets::Detail {
             constexpr std::string_view Tell[] = {"tgdeploy_azaanwall", "tgdeploy_churchillshield", "tgdeploy_shieldbarik", "tgdeploy_shieldnyx", "tgdeploy_shieldsiegeunit", "tgdeploy_vanguardshield"};
             return std::ranges::find(Tell, of) != std::end(Tell);
         });
-        if (look.name == "TgDeploy_Barrage") look.blastLead = 0.2f;
         ReadArea(call, deployable.id, row, look);
         ReadSpread(call, deployable.id, look);
         // Octavia's field is drawn wider than it acts; Nyx's claw scales only its decals so.

@@ -272,7 +272,7 @@ namespace MatchLedger::MovieArt {
 
     // UIWorldOverlay's sign over a deployable: the ring and the pointer under it, white, lit and red, the disc in its owner's,
     // their teammates' and opponents' colour and the yellow and white ones of a threat's sign, and the icons, white to be
-    // tinted, and those of an opponent's.
+    // tinted, and those of an opponent's. Then the shape of the shell over where one of Viktor's Barrage is to land, white too.
     namespace WorldSignsParts {
         enum : int {
             Pointer,
@@ -282,6 +282,7 @@ namespace MatchLedger::MovieArt {
             Disc,
             Icon,
             OpponentsIcon,
+            Shell,
             Count
         };
     } // namespace WorldSignsParts
