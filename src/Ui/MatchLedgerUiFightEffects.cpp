@@ -362,14 +362,15 @@ namespace MatchLedger::Ui::Detail {
 
     namespace {
         // TgDevice_BarrageFire.GetTargetingAim: whoever stands closest to the line of sight, in a cone that begins behind the eye.
-        std::optional<Position> OpponentAimedAt(const std::map<int, FightPose::Track>& opponents, const Position& eye, const Position& along, float clock) {
+        std::optional<Position> OpponentAimedAt(const Snapshot& s, const std::map<int, FightPose::Track>& opponents, const Position& eye, const Position& along, float clock) {
             constexpr double Behind = 12 * 16, Cone = 0.9961947; // The cosine of 5 degrees.
             const Position from{eye.x - along.x * Behind, eye.y - along.y * Behind, eye.z - along.z * Behind};
             std::optional<Position> aimedAt;
             double closest = Cone;
             for (const auto& [id, track] : opponents) {
+                const PlayerStreams* streams = s.StreamsOf(id);
                 const auto at = StandingAt(track, clock);
-                if (!at) continue;
+                if (!at || (streams && Playback::DeadAt(streams->state.View(), clock))) continue;
                 const Position to{at->x - from.x, at->y - from.y, at->z - from.z};
                 const double ahead = to.x * along.x + to.y * along.y + to.z * along.z, close = ahead / std::hypot(to.x, to.y, to.z);
                 if (ahead <= Behind || close <= closest) continue;
@@ -394,7 +395,7 @@ namespace MatchLedger::Ui::Detail {
             view.yaw = static_cast<int>(std::lround(eyes.yaw / 360.0f * 65536.0f)) & 0xFFFF;
             const float yaw = eyes.yaw * RadiansPerDegree, pitch = eyes.pitch * RadiansPerDegree;
             const Position along{std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw), std::sin(pitch)};
-            if (const auto target = OpponentAimedAt(opponents, eyes.at, along, clock)) {
+            if (const auto target = OpponentAimedAt(s, opponents, eyes.at, along, clock)) {
                 const auto pawn = own ? StandingAt(*own, clock) : std::nullopt;
                 const Position from = pawn.value_or(eyes.at);
                 view.target = true;
@@ -405,9 +406,11 @@ namespace MatchLedger::Ui::Detail {
                 float at, refire;
             };
 
+            // The player's own game fires at the press.
+            const float acting = clock + static_cast<float>(ActionsLead(s, player.id));
             std::vector<Shell> shells;
             const int slot = SlotOfPlayer(s, player.id);
-            for (const FlashRecord& event : Window(s.streams->Flash().View(), shown, clock)) {
+            for (const FlashRecord& event : Window(s.streams->Flash().View(), shown, acting)) {
                 const auto* point = LocalAnticheat::EquipPoints::Find(event.slot);
                 if (event.player != slot || event.code != static_cast<std::uint8_t>(EventCode::Start) || !point || point->group != LocalAnticheat::EquipPoints::Group::Support) continue;
                 const int left = static_cast<int>(event.packed >> LocalAnticheat::FlashEventLayout::kExtraShift);
@@ -419,7 +422,7 @@ namespace MatchLedger::Ui::Detail {
                 return last == shells.rend() || last->refire <= 0 ? 0.0f : (std::max)(0.0f, last->refire - (at - last->at)) / last->refire;
             };
 
-            view.refire = refireAt(clock);
+            view.refire = refireAt(acting);
             // The lock changes as the scene comes up locked, at each shell and when its wait runs out; the arrows tween then.
             const auto lockedAt = [&](float at) { return at >= shown && view.target && refireAt(at) <= 0; };
             std::vector<float> changes{shown};
@@ -430,8 +433,8 @@ namespace MatchLedger::Ui::Detail {
             constexpr float JustBefore = 1e-3f;
             float changed = -FLT_MAX;
             for (const float at : changes)
-                if (at <= clock && lockedAt(at) != lockedAt(at - JustBefore)) changed = (std::max)(changed, at);
-            view.arrowsMoved = changed > -FLT_MAX ? (std::min)(1.0f, (clock - changed) / ArrowsTween) : 1.0f;
+                if (at <= acting && lockedAt(at) != lockedAt(at - JustBefore)) changed = (std::max)(changed, at);
+            view.arrowsMoved = changed > -FLT_MAX ? (std::min)(1.0f, (acting - changed) / ArrowsTween) : 1.0f;
             return view;
         }
 
