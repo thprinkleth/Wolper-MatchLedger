@@ -662,20 +662,28 @@ namespace MatchLedger::Playback {
     // it would from the start. Team scores are the points still needed, so a drop is a point scored.
     template<class Add>
     void ObjectiveMoments(std::span<const ObjectiveRecord> stream, float from, float to, Add&& add) {
-        const auto stretch = Window(stream, from, to);
+        constexpr float LatestRead = 0.5f;
+        const auto stretch = Window(stream, from, to + LatestRead);
         if (stretch.empty()) return;
         const ObjectiveRecord* before = stretch.data() == stream.data() ? nullptr : stretch.data() - 1;
         for (const auto& record : stretch) {
+            const auto happened = [&](MomentKind kind, float at, int team = -1) {
+                if (at >= from && at <= to) add(Moment{at, kind, team});
+            };
             const auto rose = [&](std::uint32_t flags) { return (record.flags & flags) && !(before && (before->flags & flags)); };
-            if (GatesOpen(record) && !(before && GatesOpen(*before))) add(Moment{record.at, MomentKind::RoundStart});
-            if (record.attackers != NoTeam && (!before || before->attackers != record.attackers)) add(Moment{record.at, MomentKind::PushStart, record.attackers});
+            if (GatesOpen(record) && !(before && GatesOpen(*before))) happened(MomentKind::RoundStart, record.at);
+            if (record.attackers != NoTeam && (!before || before->attackers != record.attackers)) {
+                // The objective is read four times a second, but the push's own clock says when it began.
+                const float began = record.secondEndsAt - record.secondLength;
+                happened(MomentKind::PushStart, before && record.secondEndsAt > 0 && record.at - began < LatestRead ? std::clamp(began, before->at, record.at) : record.at, record.attackers);
+            }
             for (const auto& team : record.teams)
                 if (before)
                     for (const auto& earlier : before->teams)
-                        if (earlier.team == team.team && team.team >= 0 && team.score < earlier.score) add(Moment{record.at, MomentKind::Scored, team.team});
-            if (rose(ObjectiveCheckpoint1) || rose(ObjectiveCheckpoint2)) add(Moment{record.at, MomentKind::Checkpoint, record.attackers == NoTeam ? -1 : record.attackers});
-            if (Overtime(record) && !(before && Overtime(*before))) add(Moment{record.at, MomentKind::Overtime});
-            if (rose(ObjectiveRoundEnding)) add(Moment{record.at, MomentKind::RoundEnd});
+                        if (earlier.team == team.team && team.team >= 0 && team.score < earlier.score) happened(MomentKind::Scored, record.at, team.team);
+            if (rose(ObjectiveCheckpoint1) || rose(ObjectiveCheckpoint2)) happened(MomentKind::Checkpoint, record.at, record.attackers == NoTeam ? -1 : record.attackers);
+            if (Overtime(record) && !(before && Overtime(*before))) happened(MomentKind::Overtime, record.at);
+            if (rose(ObjectiveRoundEnding)) happened(MomentKind::RoundEnd, record.at);
             before = &record;
         }
     }
