@@ -1593,18 +1593,47 @@ namespace MatchLedger::Ui::Detail {
             return nearest;
         }
 
-        // The player a beam holds: the one it healed or hit last, or is about to for the first time. Null without one.
-        const FightPose::Track* HeldBy(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, std::uint8_t shooter, const ShotRecord& shot, float until, double acting) {
-            constexpr float HitBefore = 0.05f;
-            std::uint8_t on = NoStreamPlayer;
-            for (const auto& record : Window(s.streams->Combat().View(), shot.at - HitBefore, until)) {
-                if (record.at > acting && on != NoStreamPlayer) break;
+        // Whom a beam healed or hit around the last time it did, or around the first before that, a bit a slot.
+        std::uint32_t ReachedBy(const Snapshot& s, std::uint8_t shooter, const ShotRecord& shot, float until, double acting) {
+            // It heals every 0.15 seconds, and one turn's heals are recorded up to a step of the server apart.
+            constexpr float HitBefore = 0.05f, Turn = 0.2f;
+            const auto reached = [&](const CombatRecord& record) {
                 // Heals are recorded without their device.
                 const bool healed = record.code == static_cast<std::uint8_t>(EventCode::Healed);
-                if ((healed || (HitCode(record) && record.device == shot.device)) && record.source == shooter && record.target != NoStreamPlayer && record.target != shooter) on = record.target;
+                return (healed || (HitCode(record) && record.device == shot.device)) && record.source == shooter && record.target < StreamPlayers && record.target != shooter;
+            };
+            const auto records = Window(s.streams->Combat().View(), shot.at - HitBefore, until);
+            std::optional<float> last;
+            for (const auto& record : records) {
+                if (last && record.at > acting) break;
+                if (reached(record)) last = record.at;
             }
-            const auto track = on != NoStreamPlayer ? tracks.find(PlayerOfSlot(s, on)) : tracks.end();
+            std::uint32_t slots = 0;
+            if (!last) return slots;
+            for (const auto& record : Window(records, *last - Turn, *last + Turn))
+                if (reached(record)) slots |= 1u << record.target;
+            return slots;
+        }
+
+        const FightPose::Track* TrackOfSlot(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, int slot) {
+            const auto track = tracks.find(PlayerOfSlot(s, static_cast<std::uint8_t>(slot)));
             return track != tracks.end() ? &track->second : nullptr;
+        }
+
+        // The one of those that a beam holds, at whom its shot ended. Null without one.
+        const FightPose::Track* HeldOf(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const ShotRecord& shot, std::uint32_t slots) {
+            const FightPose::Track* held = nullptr;
+            double nearest = DBL_MAX;
+            for (; slots; slots &= slots - 1) {
+                const auto* track = TrackOfSlot(s, tracks, std::countr_zero(slots));
+                const auto body = track ? BodyAt(*track, shot.at) : std::nullopt;
+                const double away = body ? std::hypot(body->at.x - shot.x, body->at.y - shot.y, body->at.z - shot.z) : DBL_MAX;
+                if (away < nearest) {
+                    held = track;
+                    nearest = away;
+                }
+            }
+            return held;
         }
 
         // Where the beam of a firing loop ends, moved every frame as TgWeaponMeshActor.UpdateBeamEffects does. The watched
@@ -1675,13 +1704,39 @@ namespace MatchLedger::Ui::Detail {
             const auto hit = HitOfShot(*s.streams, shooter, *last);
             Position target;
             if (style.loopHoldsTarget) {
-                const FightPose::Track* held = HeldBy(s, tracks, shooter, *last, span.until, acting);
+                const std::uint32_t reached = ReachedBy(s, shooter, *last, span.until, acting);
+                const FightPose::Track* held = HeldOf(s, tracks, *last, reached);
                 const auto holds = held ? BodyAt(*held, static_cast<float>(clock)) : std::nullopt;
                 if (!holds) return;
                 target = holds->at;
                 // For the clouds and crosses the beam leaves where it ends, which live 0.4 seconds.
                 constexpr float LeftBehind = 0.4f;
                 placed.targetBy = WayOf(*held, static_cast<float>(clock), LeftBehind);
+                // Its device's second custom value: how long after the shot it finds the others.
+                constexpr float FindsAfter = 0.1f;
+                const float began = last->at + FindsAfter;
+                if (style.loopHealsOn && style.effects && acting >= began && acting < span.until) {
+                    Carrier carrier{held, static_cast<float>(clock)};
+                    const Effects::Stand from{EffectVector(target), Facing(holds->yaw, 0)};
+                    const Effects::Parameter unfaded{"DistanceFade", 0};
+                    auto systems = style.effects->Of(Effects::Role::Loop);
+                    for (auto& each : systems)
+                        each.system = Effects::WithParameters(each.system, {&unfaded, 1});
+                    Effects::Request(systems, GameFiles::Priority::Urgent);
+                    for (std::uint32_t slots = reached; slots; slots &= slots - 1) {
+                        const int slot = std::countr_zero(slots);
+                        const auto* track = TrackOfSlot(s, tracks, slot);
+                        const auto body = track && track != held ? BodyAt(*track, static_cast<float>(clock)) : std::nullopt;
+                        if (!body) continue;
+                        const std::size_t first = result.effects.size();
+                        AddEffects(systems, from, static_cast<float>(acting) - began, span.until - began, 1, placed.seed ^ static_cast<std::uint32_t>(slot + 1) * 0x9e3779b9u, relation, result.effects, &carrier);
+                        for (Effects::Placement& beam : std::span(result.effects).subspan(first)) {
+                            beam.target = EffectVector(body->at);
+                            beam.targetBy = WayOf(*track, static_cast<float>(clock), LeftBehind);
+                            beam.beamsTurn = true;
+                        }
+                    }
+                }
             } else if (style.loopFollowsAim && !own) {
                 target = {start.x + along.x, start.y + along.y, start.z + along.z};
             } else {

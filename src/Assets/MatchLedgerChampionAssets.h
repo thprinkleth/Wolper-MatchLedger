@@ -393,6 +393,9 @@ namespace MatchLedger::ChampionAssets {
         // Its loop shows only while it holds a player, and its beam ends on them through every pair of eyes: Seris's
         // Restore Soul (r_RestoreSoulTarget in TgWeaponMeshActor_OracleInhand), Terminus's beams.
         bool loopHoldsTarget = false;
+        // Its beam goes on from whom it holds to everyone it heals with them, as others see it from the weapon
+        // (TgPawn_Oracle.UpdateRestoreSoulSecondaryBeams).
+        bool loopHealsOn = false;
         // Its loop points where its owner looks for everyone else: Moji's spray.
         bool loopFollowsAim = false;
         // Where the game starts a projectile of this weapon, from the shooter's eyes along their aim: ahead, right and up

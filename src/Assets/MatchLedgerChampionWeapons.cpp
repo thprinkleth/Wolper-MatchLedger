@@ -833,7 +833,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     style.tracerFromHealed = true;
                     style.sockets.tracer = style.ownSockets.tracer = FiringSocket;
                 }
-                style.loopFadesWithDistance = restoreSoul;
+                style.loopFadesWithDistance = style.loopHealsOn = restoreSoul;
                 style.loopHoldsTarget = holdsTarget;
                 style.loopTellsHits = lightningStaff;
                 style.loopFollowsAim = start.spraysAimed;

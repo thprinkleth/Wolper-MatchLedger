@@ -713,6 +713,8 @@ namespace MatchLedger::Effects {
         Vec3 target;
         // What the target is on, for the sparks those beams leave at their end. Null while it stands still.
         std::shared_ptr<const Way> targetBy;
+        // Those beams set off along `forward` and bend to the target (TgBeamHelper.EnableTangents).
+        bool beamsTurn = false;
         float age = 0;              // Seconds since it started.
         float activeFor = PlaysOut; // Seconds it spawns for: a projectile's until it stops.
         float scale = 1;

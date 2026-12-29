@@ -1479,13 +1479,16 @@ namespace MatchLedger::Effects {
             };
 
             // UParticleModuleTypeDataBeam2::Update.
-            const auto tangentOf = [&instance](const Emitter::BeamEnd& end) {
-                const Basis& axes = instance.scene.now;
+            const Basis& axes = instance.scene.now;
+            const auto tangentOf = [&](const Emitter::BeamEnd& end, const Vec3& turned) {
                 const Vec3 own = VectorAt(end.tangent, 0, {});
-                return (Length(own) > 0 ? axes.ToWorld(own) : axes.x) * FloatAt(end.strength, 0, 0);
+                const Vec3 tangent = instance.scene.placement.beamsTurn && end.tangent.Present() ? turned : Length(own) > 0 ? axes.ToWorld(own) : axes.x;
+                return tangent * FloatAt(end.strength, 0, 0);
             };
             const bool curved = emitter.beamPieces > 0;
-            const Vec3 leaves = curved ? tangentOf(emitter.beamSource) : Vec3{}, reaches = curved ? tangentOf(emitter.beamTarget) : Vec3{};
+            // TgBeamHelper::UpdateTangents.
+            constexpr float Leaves = 30, Reaches = 5;
+            const Vec3 leaves = curved ? tangentOf(emitter.beamSource, axes.x * Leaves) : Vec3{}, reaches = curved ? tangentOf(emitter.beamTarget, way * (Reaches / length)) : Vec3{};
             const int pieces = noise.points > 0 ? pushed + 1 : (std::max)(emitter.beamPieces, 1);
             const float grown = emitter.beamSpeed > 0 ? (std::min)(age * emitter.beamSpeed / length, 1.0f) : 1;
             float along = 0;
