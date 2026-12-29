@@ -239,6 +239,8 @@ namespace MatchLedger::Effects {
     struct Emitter {
         Kind kind = Kind::Sprite;
         std::uint8_t channels = 0;         // Channel bits, 0 for everyone.
+        std::uint8_t levels = 1;           // The levels of detail it runs at, a bit each from the one up close.
+        std::uint32_t number = 0;          // Of the game's emitter, which has another one here for each level that differs.
         int material = -1;                 // In System::materials, -1 for none. A mesh emitter's is its sections' first.
         int mesh = -1;                     // In System::meshes for a mesh emitter.
         std::vector<int> sectionMaterials; // A mesh emitter's material for each section of its mesh, -1 for none.
@@ -598,7 +600,8 @@ namespace MatchLedger::Effects {
         std::vector<Material> materials;
         std::vector<Image> images; // ImageSize square with mips.
         std::vector<Mesh> meshes;
-        float longest = 0; // Seconds a one-off of this system can last, capped.
+        std::vector<float> farther; // How far from the eye each level of detail after the one up close takes over.
+        float longest = 0;          // Seconds a one-off of this system can last, capped.
         // Seconds the game runs it ahead as it starts, so it shows as already going (ParticleSystem.WarmupTime): Barik's
         // shot starts its smoke trail a second in, and a stun its flash, which the second of warm-up brings to the start.
         float warmup = 0;
@@ -863,6 +866,7 @@ namespace MatchLedger::Effects {
         struct Kept {
             std::atomic<bool> taken = false;
             const System* system = nullptr;
+            int level = 0; // Of detail.
             Placement placement;
             const ShotFlight::Collision* world = nullptr;
             std::uint64_t meeting = 0; // The emitters whose particles met it, a bit each.

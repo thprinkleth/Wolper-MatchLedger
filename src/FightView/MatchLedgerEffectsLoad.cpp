@@ -967,6 +967,8 @@ namespace MatchLedger::Effects::Detail {
                 if (!Flag(Field(Properties(Child(lod, "props")), "benabled"), true)) return;
                 if (Has(name, "behind")) return;
                 Emitter emitter;
+                emitter.levels = source.value("levels", emitter.levels);
+                emitter.number = source.value("number", emitter.number);
                 for (const auto& channel : Members(Field(own, "m_particlechannels"))) {
                     if (!Flag(&channel.at("value"), false)) continue;
                     const std::string which = Lower(channel.value("name", std::string()));
@@ -1127,9 +1129,13 @@ namespace MatchLedger::Effects::Detail {
         // happens to them.
         template<class Each>
         void EachAsked(const System& system, const Emitter& emitter, Each&& each) {
+            const auto atEachLevel = [&](int asked) {
+                for (std::size_t other = 0; asked >= 0 && other < system.emitters.size(); ++other)
+                    if (system.emitters[other].number == system.emitters[static_cast<std::size_t>(asked)].number) each(other);
+            };
             for (const auto& start : emitter.starts)
-                if (const auto* on = std::get_if<Emitter::OnOther>(&start); on && on->emitter >= 0) each(static_cast<std::size_t>(on->emitter));
-            if (emitter.follows >= 0) each(static_cast<std::size_t>(emitter.follows));
+                if (const auto* on = std::get_if<Emitter::OnOther>(&start)) atEachLevel(on->emitter);
+            atEachLevel(emitter.follows);
             for (const Emitter::Answered& answered : emitter.answers)
                 for (std::size_t other = 0; other < system.emitters.size(); ++other)
                     if (Raises(system.emitters[other], answered)) each(other);
@@ -1157,6 +1163,12 @@ namespace MatchLedger::Effects::Detail {
                 for (auto& start : emitter.starts)
                     if (auto* on = std::get_if<Emitter::OnOther>(&start); on && on->emitter >= 0) on->emitter = moved[static_cast<std::size_t>(on->emitter)];
                 if (emitter.follows >= 0) emitter.follows = moved[static_cast<std::size_t>(emitter.follows)];
+            }
+            // Those of one number lie side by side.
+            std::uint32_t before = 0, numbers = 0;
+            for (Emitter& emitter : left) {
+                if (&emitter == left.data() || emitter.number != before) ++numbers;
+                before = std::exchange(emitter.number, numbers - 1);
             }
             system.emitters = std::move(left);
         }
@@ -1223,6 +1235,65 @@ namespace MatchLedger::Effects::Detail {
                 ++level;
             return std::clamp(level + particleLodBias, 0, last);
         }
+
+        // System::farther. The engine adds the bias to the level that the distance gives (UParticleSystemComponent::SetLODLevel).
+        std::vector<float> FartherLevels(const Json& reply, int particleLodBias) {
+            const Json& own = Properties(Child(reply, "system"));
+            std::vector<float> farther;
+            if (Has(TextValue(Field(own, "lodmethod")), "directset")) return farther;
+            const Json& distances = Members(Field(own, "loddistances"));
+            const int count = static_cast<int>(distances.size());
+            for (int level = LevelUpClose(reply, particleLodBias) + 1; level < count && level - particleLodBias < count; ++level)
+                farther.push_back(Number(&distances[static_cast<std::size_t>(level - particleLodBias)], 0));
+            return farther;
+        }
+
+        // Whether two levels of detail give a module's properties the same values.
+        bool Alike(const Json& a, const Json& b) {
+            if (a.type() != b.type() || a.size() != b.size()) return false;
+            if (!a.is_structured()) return a == b;
+            if (a.is_object() && a.contains("name") && a["name"] == b.value("name", Json())) {
+                // Each level has its own objects for these, whose values are baked beside them.
+                const std::string name = Lower(a.value("name", std::string()));
+                if (name == "distribution" || name == "lodvalidity" || name == "trimmedvertices") return true;
+            }
+            return std::equal(a.begin(), a.end(), b.begin(), Alike);
+        }
+
+        bool AlikeLevels(const Json& a, const Json& b) {
+            const auto alike = [](const Json& one, const Json& other) { return Child(one, "index") == Child(other, "index") || (Child(one, "class") == Child(other, "class") && Alike(Properties(one), Properties(other))); };
+            const Json &modules = Child(a, "modules"), &others = Child(b, "modules");
+            return alike(Child(a, "required"), Child(b, "required")) && alike(Child(a, "spawn"), Child(b, "spawn")) && alike(Child(a, "typeData"), Child(b, "typeData")) && std::equal(modules.begin(), modules.end(), others.begin(), others.end(), alike);
+        }
+
+        // Gives an emitter one of its own for each of `count` levels of detail from `first` on that differs from the one before,
+        // with Emitter::levels and Emitter::number.
+        void SplitLevels(Json& emitters, std::size_t first, std::size_t count) {
+            Json split = Json::array();
+            for (std::size_t number = 0; number < emitters.size(); ++number) {
+                Json& emitter = emitters[number];
+                Json lods = Json::array();
+                if (const auto found = emitter.find("lods"); found != emitter.end() && found->is_array()) lods.swap(*found);
+                bool on = false;
+                for (std::size_t level = 0; level < count && !lods.empty(); ++level) {
+                    // One with fewer levels stays at its last.
+                    Json& lod = lods[(std::min)(first + level, lods.size() - 1)];
+                    const unsigned bit = 1u << level;
+                    const bool wasOn = std::exchange(on, Flag(Field(Properties(Child(lod, "props")), "benabled"), true));
+                    if (level > 0 && !on) continue;
+                    if (level > 0 && wasOn && (lod.is_null() || AlikeLevels(split.back()["lods"][0], lod))) {
+                        split.back()["levels"] = split.back()["levels"].get<unsigned>() | bit;
+                        continue;
+                    }
+                    Json own = emitter;
+                    own["levels"] = bit;
+                    own["number"] = number;
+                    own["lods"] = Json::array({std::move(lod)});
+                    split.push_back(std::move(own));
+                }
+            }
+            emitters = std::move(split);
+        }
     } // namespace
 
     std::optional<Files> ReadFiles(const Call& call, const std::string& asked, int particleLodBias) {
@@ -1247,23 +1318,18 @@ namespace MatchLedger::Effects::Detail {
                     call("package.close", {{"path", package}});
             }
         } closer{call, opened};
-        // Only the level of detail the game shows up close is drawn; the others would triple the answer and its materials.
-        const int likely = (std::max)(particleLodBias, 0);
-        auto reply = call("particle.system", {{"path", found->package}, {"index", found->index}, {"lods", 1}, {"lod", likely}});
+        auto reply = call("particle.system", {{"path", found->package}, {"index", found->index}});
         if (!reply.error.empty()) return std::nullopt;
         if (LacksEmitters(reply.result)) {
             const std::string startup = GameFiles::Utf8(Runtime::CookedFolder() / L"Startup.upk");
             opened.insert(startup);
-            auto whole = call("particle.system", {{"path", startup}, {"object", name}, {"lods", 1}, {"lod", likely}});
+            auto whole = call("particle.system", {{"path", startup}, {"object", name}});
             if (whole.error.empty()) {
                 found->package = startup;
                 reply = std::move(whole);
             }
         }
-        if (const int level = LevelUpClose(reply.result, particleLodBias); level > likely) {
-            auto coarser = call("particle.system", {{"path", found->package}, {"object", name}, {"lods", 1}, {"lod", level}});
-            if (coarser.error.empty()) reply = std::move(coarser);
-        }
+        if (const auto emitters = reply.result.find("emitters"); emitters != reply.result.end()) SplitLevels(*emitters, static_cast<std::size_t>(LevelUpClose(reply.result, particleLodBias)), FartherLevels(reply.result, particleLodBias).size() + 1);
         Files files{found->package, std::move(reply.result), std::move(reply.payloads), {}};
         LowerKeys(files.system, "materials");
         LowerKeys(files.system, "meshes");
@@ -1354,6 +1420,7 @@ namespace MatchLedger::Effects::Detail {
         ReadLook(files.package, *system, startup, limits);
         DropUnseen(*system);
         SetAskedFor(*system);
+        system->farther = FartherLevels(files.system, limits.particleLodBias);
         const Json& own = Properties(Child(files.system, "system"));
         system->warmup = (std::max)(Number(Field(own, "warmuptime"), 0), 0.0f);
         system->delay = (std::max)(Number(Field(own, "delay"), 0), 0.0f);

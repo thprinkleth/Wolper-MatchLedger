@@ -231,7 +231,12 @@ namespace MatchLedger::Effects {
             // What a unit of a sprite's, ribbon's or beam's size comes to in the world: the size of the axes, times the effect's
             // own once more through a lens, whichever way the particle faces.
             Vec3 scale;
+            int level = 0;                          // Of detail, from the one up close.
             KeptParticles::Kept* leaving = nullptr; // Of an effect that moves, for the particles it leaves behind.
+
+            bool Runs(const Emitter& emitter) const {
+                return (emitter.levels >> level & 1) != 0;
+            }
 
             Frame::Made& MadeBy(std::uint32_t emitter) const {
                 return (*made)[emitter];
@@ -251,6 +256,15 @@ namespace MatchLedger::Effects {
 
         Instance InstanceOf(const Scene& scene, std::size_t index) {
             return {scene, static_cast<std::uint32_t>(index), scene.system.emitters[index]};
+        }
+
+        // One that another asks about, as it is at the scene's level of detail.
+        Instance AskedOf(const Scene& scene, int asked) {
+            const auto& emitters = scene.system.emitters;
+            const auto at = static_cast<std::size_t>(asked);
+            if (scene.Runs(emitters[at])) return InstanceOf(scene, at);
+            const auto running = std::ranges::find_if(emitters, [&](const Emitter& each) { return each.number == emitters[at].number && scene.Runs(each); });
+            return InstanceOf(scene, running != emitters.end() ? static_cast<std::size_t>(running - emitters.begin()) : at);
         }
 
         // What a module gives along the effect's axes, or the world's, in its emitter's space.
@@ -340,7 +354,7 @@ namespace MatchLedger::Effects {
 
             void operator()(const Emitter::OnOther& on) {
                 if (on.emitter < 0) return;
-                const Instance other = InstanceOf(instance.scene, static_cast<std::size_t>(on.emitter));
+                const Instance other = AskedOf(instance.scene, on.emitter);
                 const std::vector<Birth>& births = BirthsOf(other);
                 // The game works through an effect's emitters in their order: those before this one have made theirs of that moment.
                 const bool before = other.index < instance.index;
@@ -407,7 +421,7 @@ namespace MatchLedger::Effects {
         float LifeOf(const Instance& instance, std::uint32_t index, float loopTime) {
             if (LivesUntilStopped(instance.emitter, instance.scene.placement)) return Never;
             if (instance.emitter.endless) return EndlessLife;
-            const std::uint32_t emitter = instance.emitter.follows >= 0 ? static_cast<std::uint32_t>(instance.emitter.follows) : instance.index;
+            const std::uint32_t emitter = instance.emitter.follows >= 0 ? instance.scene.system.emitters[static_cast<std::size_t>(instance.emitter.follows)].number : instance.emitter.number;
             Random random(instance.scene.placement.seed ^ 0x2545f491u, emitter, index);
             float life = 0;
             for (const Curve& lifetime : instance.emitter.lifetimes)
@@ -416,7 +430,7 @@ namespace MatchLedger::Effects {
         }
 
         Random RandomOf(const Instance& instance, const Birth& birth) {
-            return Random(instance.scene.placement.seed, instance.index, birth.index);
+            return Random(instance.scene.placement.seed, instance.emitter.number, birth.index);
         }
 
         // Where a particle is at an age and how fast it goes with what its emitter's attractors add to its own way, `own(age)`:
@@ -501,7 +515,7 @@ namespace MatchLedger::Effects {
         Motion MotionAt(const Instance& instance, const Birth& birth, float at, Random& random) {
             const Emitter& emitter = instance.emitter;
             if (birth.leader >= 0) {
-                const Instance led = InstanceOf(instance.scene, static_cast<std::size_t>(emitter.follows));
+                const Instance led = AskedOf(instance.scene, emitter.follows);
                 return SourceAt(led, BirthsOf(led)[static_cast<std::size_t>(birth.leader)], at);
             }
             if (const Vec3 socket = instance.scene.placement.target; emitter.onSocket && socket != Vec3{}) {
@@ -666,7 +680,7 @@ namespace MatchLedger::Effects {
         // How far a particle's orbits draw it off its place, in the effect's axes (FParticleEmitterInstance::CalculateOrbitOffset).
         Vec3 OrbitAt(const Instance& instance, const Birth& birth, float at) {
             const Emitter& emitter = instance.emitter;
-            Random random(instance.scene.placement.seed ^ 0x1f83d9abu, instance.index, birth.index);
+            Random random(instance.scene.placement.seed ^ 0x1f83d9abu, emitter.number, birth.index);
             const auto valueAt = [&](const Emitter::Orbit::Part& part, const Numbers& numbers, float time) {
                 Vec3 value;
                 if (part.atBirth) value = VectorAt(part.value, part.emitterTime ? birth.loopTime : 0, {}, numbers);
@@ -842,7 +856,7 @@ namespace MatchLedger::Effects {
                 return particle;
             };
 
-            Random random(scene.placement.seed ^ 0x510e527fu, instance.index, birth.index);
+            Random random(scene.placement.seed ^ 0x510e527fu, emitter.number, birth.index);
             auto left = std::lround(random.Float(collision.times, birth.loopTime, 0));
             const Vec3 keeps = random.Vector(collision.keeps, birth.loopTime, {});
             const bool straight = emitter.accelerations.empty() && !emitter.accelerationLife.Present() && emitter.attractors.empty();
@@ -1003,7 +1017,7 @@ namespace MatchLedger::Effects {
             explicit Loops(const Instance& instance) {
                 constexpr float Shortest = 0.01f;
                 const Emitter& emitter = instance.emitter;
-                Random random(instance.scene.placement.seed, instance.index, 0x1b873593u);
+                Random random(instance.scene.placement.seed, emitter.number, 0x1b873593u);
                 const auto between = [&random](float low, float high) { return low < high ? low + (high - low) * random.Next() : high; };
                 if (emitter.loops > 0) count = emitter.loops;
                 if (emitter.drawsEachLoop) drawn = (std::min)(MostDrawn, count);
@@ -1128,7 +1142,7 @@ namespace MatchLedger::Effects {
                 for (std::size_t b = 0; b < emitter.bursts.size(); ++b) {
                     const Burst& burst = emitter.bursts[b];
                     if (burst.time >= running.lasts) continue;
-                    Random random(placement.seed ^ 0x5bd1e995u, instance.index, static_cast<std::uint32_t>(loop * 64 + b));
+                    Random random(placement.seed ^ 0x5bd1e995u, emitter.number, static_cast<std::uint32_t>(loop * 64 + b));
                     const int number = burst.countLow >= 0 ? burst.countLow + static_cast<int>(std::lround(random.Next() * static_cast<float>(burst.count - burst.countLow))) : burst.count;
                     for (int i = 0; i < number && i < MostPerEmitter; ++i)
                         keep(0x80000000u | (static_cast<std::uint32_t>(loop) & 0x7fffu) << 16 | (static_cast<std::uint32_t>(b * 512 + i) & 0xffffu), running.begins + burst.time, running.begins);
@@ -1233,10 +1247,12 @@ namespace MatchLedger::Effects {
             }
         }
 
-        bool Shows(const Emitter& emitter, Relation relation) {
-            if (!emitter.channels) return true;
+        bool Shows(const Instance& instance) {
+            if (!instance.scene.Runs(instance.emitter)) return false;
+            if (!instance.emitter.channels) return true;
+            const Relation relation = instance.scene.relation;
             const auto bit = relation == Relation::Owner ? Channel::Owner : relation == Relation::Friendly ? Channel::Friendly : Channel::Enemy;
-            return (emitter.channels & static_cast<std::uint8_t>(bit)) != 0;
+            return (instance.emitter.channels & static_cast<std::uint8_t>(bit)) != 0;
         }
 
         // The game hasn't said yet where the beams of this emitter end, or those of one its particles sit at the ends of.
@@ -1265,12 +1281,12 @@ namespace MatchLedger::Effects {
                 for (const Birth& birth : BirthsOf(source)) {
                     const auto happened = HappenedTo(source, birth, answered.moment, scene.madeUntil);
                     if (!happened || happened->at > scene.madeUntil) continue;
-                    Random counted(scene.placement.seed ^ 0x3c6ef372u, source.index, birth.index);
+                    Random counted(scene.placement.seed ^ 0x3c6ef372u, source.emitter.number, birth.index);
                     const int count = std::clamp(static_cast<int>(std::lround(counted.Float(answered.count, birth.loopTime, 1))), 0, MostEach);
                     const Motion from{happened->motion.at, Times(happened->motion.velocity, counted.Vector(answered.velocityShare, birth.loopTime, {}))};
                     const float loopTime = loops.TimeAt(happened->at);
                     for (int each = 0; each < count; ++each) {
-                        const std::uint32_t index = birth.index * 2654435761u + static_cast<std::uint32_t>(each) + source.index;
+                        const std::uint32_t index = birth.index * 2654435761u + static_cast<std::uint32_t>(each) + source.emitter.number;
                         const float life = LifeOf(instance, index, loopTime);
                         if (happened->at + life + emitter.askedFor > now) births.push_back({index, happened->at, loopTime, life, from});
                     }
@@ -1281,7 +1297,7 @@ namespace MatchLedger::Effects {
         // Gives each of an emitter's particles the one it goes along with, and its life: the engine pairs the two lists by their
         // order, which for emitters that make theirs alike comes to those of the same number.
         void FollowLeaders(const Instance& instance, std::vector<Birth>& births) {
-            const std::vector<Birth>& leaders = BirthsOf(InstanceOf(instance.scene, static_cast<std::size_t>(instance.emitter.follows)));
+            const std::vector<Birth>& leaders = BirthsOf(AskedOf(instance.scene, instance.emitter.follows));
             const float now = instance.scene.placement.age;
             std::ptrdiff_t before = 0;
             for (Birth& birth : births) {
@@ -1307,7 +1323,7 @@ namespace MatchLedger::Effects {
             made.full = false;
             made.births.clear();
             made.meetings.clear();
-            if (!Shows(instance.emitter, instance.scene.relation) || EndsNowhere(instance)) return made.births;
+            if (!Shows(instance) || EndsNowhere(instance)) return made.births;
             if (instance.emitter.kind == Kind::Beam)
                 AddBeamBirths(instance, made.births);
             else
@@ -1368,8 +1384,9 @@ namespace MatchLedger::Effects {
             kept.placement.age = given.age;
             kept.placement.fade = given.fade;
             kept.placement.told = given.told;
-            if (kept.system != &scene.system || kept.world != scene.world || kept.meeting != meeting || kept.placement != given) {
+            if (kept.system != &scene.system || kept.level != scene.level || kept.world != scene.world || kept.meeting != meeting || kept.placement != given) {
                 kept.system = &scene.system;
+                kept.level = scene.level;
                 kept.world = scene.world;
                 kept.meeting = meeting;
                 kept.placement = given;
@@ -1407,7 +1424,7 @@ namespace MatchLedger::Effects {
         }
 
         Random BeamRandom(const Instance& instance, const Birth& birth) {
-            return Random(instance.scene.placement.seed ^ 0x68e31da4u, instance.index, birth.index);
+            return Random(instance.scene.placement.seed ^ 0x68e31da4u, instance.emitter.number, birth.index);
         }
 
         struct BeamEnds {
@@ -1845,7 +1862,10 @@ namespace MatchLedger::Effects {
         const auto world = system.collides ? ShotFlight::WorldCollision() : nullptr;
         const Basis here = BasisAt(placement, now);
         const Vec3 scale = placement.lens == 1 ? placement.stretch * placement.scale : Vec3{Length(here.x), Length(here.y), Length(here.z)} * placement.scale;
-        Scene scene{system, placement, eye, frame, &frame.made, now, relation, systemDelay, world.get(), here, scale};
+        // UParticleSystemComponent::DetermineLODLevelForLocation, which the game asks every quarter second.
+        const float distance = eye ? Length(here.at - eye->at) : 0;
+        const auto level = std::ranges::find_if(system.farther, [distance](float from) { return from > distance; }) - system.farther.begin();
+        Scene scene{system, placement, eye, frame, &frame.made, now, relation, systemDelay, world.get(), here, scale, static_cast<int>(level)};
 
         if (frame.made.size() < system.emitters.size()) frame.made.resize(system.emitters.size());
         for (Frame::Made& made : frame.made)
@@ -1856,7 +1876,7 @@ namespace MatchLedger::Effects {
         for (std::size_t e = 0; e < system.emitters.size(); ++e) {
             const Instance instance = InstanceOf(scene, e);
             const Emitter& emitter = instance.emitter;
-            if (emitter.unseen || !Shows(emitter, relation) || EndsNowhere(instance)) continue;
+            if (emitter.unseen || !Shows(instance) || EndsNowhere(instance)) continue;
             if (emitter.killOnDeactivate && now >= placement.activeFor) continue;
             Batch batch{&system, static_cast<int>(e), here.at};
             batch.macroAt = here.at + here.ToWorld(emitter.macroAt);
