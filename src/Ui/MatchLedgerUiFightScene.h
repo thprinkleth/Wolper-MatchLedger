@@ -148,6 +148,15 @@ namespace MatchLedger::Ui::Detail {
         Playback::BarShape bar; // No ticks for none.
     };
 
+    // An opponent's shot or deployable that is about to go off, of which the game warns whoever is near.
+    struct Threat {
+        Position at;
+        int icon = 0;          // EDeployableOverlayIcon.
+        float radius = 0;      // Of its blast, in engine units.
+        float scale = 1;       // Of its sign.
+        bool flickers = false; // Its sign does, for whoever its blast would reach.
+    };
+
     struct BarPlace {
         float scale = 1, left = 0, top = 0, width = 0, height = 0, armorTop = 0, armorHeight = 0, caratTop = 0;
         float nameTop = 0, namePixels = 0; // As HudText takes them.
@@ -259,6 +268,22 @@ namespace MatchLedger::Ui::Detail {
         };
 
         std::vector<HitBearing> bearings;
+        // The signs round the crosshair of what is about to go off near the player.
+        struct ThreatSign {
+            // Red, yellow and white, in the order of the movie's frames.
+            enum class Light : std::uint8_t {
+                Reached,
+                Near,
+                Flicker
+            };
+
+            Light light = Light::Near;
+            int icon = 0;
+            float angle = 0; // As a HitBearing's.
+            float scale = 1;
+        };
+
+        std::vector<ThreatSign> threats;
         // The timer bars over the ability row, the lowest first and three at most, as the game stacks them: whose
         // name each carries and how much of it is filled.
         struct CastBar {
@@ -493,6 +518,7 @@ namespace MatchLedger::Ui::Detail {
         std::vector<DeadMark> deadMarks;
         std::vector<ObjectiveMark> objectiveMarks;
         std::vector<WorldSign> worldSigns;
+        std::vector<Threat> threats;
         // Oldest first, so the newest lie on top.
         std::vector<FightNumber> numbers;
         // Through living eyes only.

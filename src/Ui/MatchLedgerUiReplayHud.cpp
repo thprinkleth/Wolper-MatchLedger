@@ -1729,10 +1729,23 @@ namespace MatchLedger::Ui::Detail {
             return (turn + 2) * Quarter;
         }
 
-        // UIWorldOverlay's Carat: a ring of three arcs and a pointer, which turn about the middle, and the icon on its disc.
+        // Turned about a point of its movie, clockwise, which comes to lie at `middle`.
+        void TurnedLayer(const HudArt::MovieLayer& layer, ImVec2 about, ImVec2 middle, float k, float turn, ImU32 tint, float alpha) {
+            const float across = std::cos(turn) * k, up = std::sin(turn) * k;
+            const auto corner = [&](float right, float below) {
+                const ImVec2 at(layer.left - about.x + right * layer.picture.width, layer.top - about.y + below * layer.picture.height);
+                return ImVec2(middle.x + at.x * across - at.y * up, middle.y + at.x * up + at.y * across);
+            };
+            ImGui::GetWindowDrawList()->AddImageQuad(layer.picture.texture, corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1), {0, 0}, {1, 0}, {1, 1}, {0, 1}, UiColor::ScaleAlpha(tint, alpha * ImGui::GetStyle().Alpha));
+        }
+
+        // The middle of UIWorldOverlay's Carat.
+        constexpr float SignMiddleY = -56.2f;
+
+        // The Carat: a ring of three arcs and a pointer, which turn about the middle, and the icon on its disc.
         void SignOver(const WorldSign& sign, std::span<const HudArt::MovieLayer> layers, ImVec2 middle, float k, float turn, const SignPose& pose, float alpha) {
             namespace Parts = MovieArt::WorldSignsParts;
-            constexpr float CaratY = -56.2f, RingOut = 31, PointerDown = 38;
+            constexpr float RingOut = 31, PointerDown = 38;
             constexpr ImU32 Own = IM_COL32(0, 255, 255, 255), Teammates = IM_COL32(0, 255, 159, 255);
             constexpr int Lit = 1, Red = 2;
             const bool gone = sign.goneFor >= 0 && sign.broughtDown;
@@ -1765,13 +1778,27 @@ namespace MatchLedger::Ui::Detail {
                         break;
                 }
                 if (!shown) continue;
-                const float angle = layer.part <= Parts::LeftArc ? turn : 0, across = std::cos(angle) * k, up = std::sin(angle) * k;
-                const auto corner = [&](float right, float below) {
-                    const ImVec2 at(layer.left + moved.x + right * layer.picture.width, layer.top - CaratY + moved.y + below * layer.picture.height);
-                    return ImVec2(middle.x + at.x * across - at.y * up, middle.y + at.x * up + at.y * across);
-                };
                 const ImU32 tint = layer.part == Parts::Icon ? sign.whose == Effects::Relation::Owner ? Own : Teammates : IM_COL32_WHITE;
-                ImGui::GetWindowDrawList()->AddImageQuad(layer.picture.texture, corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1), {0, 0}, {1, 0}, {1, 1}, {0, 1}, UiColor::ScaleAlpha(tint, alpha * ImGui::GetStyle().Alpha));
+                TurnedLayer(layer, {-moved.x, SignMiddleY - moved.y}, middle, k, layer.part <= Parts::LeftArc ? turn : 0, tint, alpha);
+            }
+        }
+
+        // One of UIHudCenter's Projectiles: an arrow on a ring about the crosshair, and the icon on its disc, which stays upright.
+        void ThreatSignOver(const FightHud::ThreatSign& sign, std::span<const HudArt::MovieLayer> arrows, std::span<const HudArt::MovieLayer> signs, ImVec2 middle, float k) {
+            namespace Parts = MovieArt::WorldSignsParts;
+            using Light = FightHud::ThreatSign::Light;
+            constexpr ImVec2 StageMiddle(960, 540);
+            constexpr float Size = 0.818f, Out = 134 * Size, DiscSize = 0.695f * Size;
+            constexpr int ReachedDisc = 2;
+            const int light = static_cast<int>(sign.light);
+            const ImVec2 at(middle.x + std::sin(sign.angle) * Out * k, middle.y - std::cos(sign.angle) * Out * k);
+            for (const HudArt::MovieLayer& layer : arrows)
+                if (layer.frame == light) TurnedLayer(layer, {StageMiddle.x, StageMiddle.y - Out}, at, k * sign.scale, sign.angle, IM_COL32_WHITE, 1);
+            for (const HudArt::MovieLayer& layer : signs) {
+                const bool icon = layer.part == (sign.light == Light::Reached ? Parts::OpponentsIcon : Parts::Icon) && layer.frame == sign.icon;
+                if (!icon && (layer.part != Parts::Disc || layer.frame != ReachedDisc + light)) continue;
+                const ImU32 tint = icon && sign.light == Light::Near ? IM_COL32(255, 255, 0, 255) : IM_COL32_WHITE;
+                TurnedLayer(layer, {0, SignMiddleY}, at, k * DiscSize * sign.scale, 0, tint, 1);
             }
         }
 
@@ -1872,6 +1899,11 @@ namespace MatchLedger::Ui::Detail {
             HudPart(shown, 0, {}, [&] {
                 for (const auto& bearing : hud.bearings)
                     HitBearingOver(bearing, middle, k);
+                if (!hud.threats.empty()) {
+                    const auto arrows = HudArt::MovieLayers(MovieArt::Art::ThreatArrow), signs = HudArt::MovieLayers(MovieArt::Art::WorldSigns);
+                    for (const auto& threat : hud.threats)
+                        ThreatSignOver(threat, arrows, signs, middle, k);
+                }
                 if (hud.hit) HitMarkerOver(*hud.hit, middle, k);
                 CrosshairRings(hud, middle, k, static_cast<bool>(picture.scope));
             });

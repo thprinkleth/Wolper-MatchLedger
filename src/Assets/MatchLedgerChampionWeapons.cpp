@@ -65,6 +65,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                                         "m_trackingsettings",
                                         "m_nshadowfxid",
                                         "m_fmaxdecalheight",
+                                        "m_eoverlayicon",
                                         "m_fscalemultiplier",
                                         "speed",
                                         "bcollideworld"},
@@ -917,6 +918,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                     style.chargeSeconds = ChargeSecondsOf(device);
                 }
                 style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb") || classRows.setOff || leavesProp;
+                style.warningIcon = OverlayIcon(NameIn(projectileClass, "m_eoverlayicon"));
                 style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
                 lookOf(style, true, projectile, styles.size(), classRows, {});
                 style.chain = static_cast<int>(NumberIn(form, "m_nchainmeshid", 0));

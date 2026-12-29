@@ -344,6 +344,8 @@ namespace MatchLedger::ChampionAssets {
         float chargeSeconds = 0;
         // Its flight effects stop once it lands, as Dredge's RMB shell (TgProj_DredgeRMB) turns off its AlwaysOn group.
         bool flightEndsOnLanding = false;
+        // The sign the HUD warns opponents near it with (m_eOverlayIcon), as PieceLook::Sign::icon.
+        int warningIcon = 0;
         // The game's particle effects for the mode, null when it has none. Shared, as every shot of the mode reads it.
         std::shared_ptr<const Effects::ShotEffects> effects;
         // What the shooter sees through their own eyes instead: the first-person model's tracer and muzzle flash with the

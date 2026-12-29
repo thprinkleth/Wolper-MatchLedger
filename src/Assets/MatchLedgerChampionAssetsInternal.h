@@ -419,6 +419,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     FireMode FindFireMode(const Call& call, int id);
 
     // ---- Defined in MatchLedgerChampionPieces.cpp ----
+    // The number of a sign by its name in the game's EDeployableOverlayIcon, in small letters.
+    int OverlayIcon(std::string_view name);
     // The rows of a table, within others' or not, that hold this value in a field.
     std::vector<Json> RowsWith(const Call& call, const char* table, const char* field, int value);
     std::optional<ProjectileFiles> ReadProjectileFiles(const Call& call, int projectileId, int wornAssembly);

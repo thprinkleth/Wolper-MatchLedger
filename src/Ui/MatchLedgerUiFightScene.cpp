@@ -928,6 +928,7 @@ namespace MatchLedger::Ui::Detail {
             std::vector<ChampionAssets::Look> notLoaded; // Of what is posed.
             std::vector<Effects::Placement> effects;
             std::vector<HandEffect> onHands;
+            std::vector<Threat> threats;
         };
 
     } // namespace
@@ -1865,10 +1866,19 @@ namespace MatchLedger::Ui::Detail {
             PlaceShotShadow(shot.effects, ShotFlight::StateAt(flight, shot.since).at, shot.style.shadowReach, placed, out);
         }
 
+        // Dredge's shell only from where it lies until it goes off (TgProj_DredgeRMB's TimerExplode).
+        void AddThreat(const FlownShot& shot, std::vector<Threat>& out) {
+            const ChampionAssets::ShotStyle& style = shot.style;
+            const float from = style.flightEndsOnLanding ? shot.flight->landed : shot.flight->shows;
+            if (!style.warningIcon || shot.relation != Effects::Relation::Enemy || from < 0 || shot.since < from) return;
+            out.push_back({ShotFlight::StateAt(*shot.flight, shot.since).at, style.warningIcon, style.ballistics.radius});
+        }
+
         // Only a projectile with a model of its own shows one; the rest are their flight effects alone.
         void AddFlying(const FlownShot& shot, const Outlines& outlines, FightShots& result) {
             // A model faces the way it went over this much of its flight.
             constexpr double TrailSeconds = 0.03;
+            AddThreat(shot, result.threats);
             const ChampionAssets::ShotStyle& style = shot.style;
             const ShotFlight::Flight& flight = *shot.flight;
             const auto mesh = ChampionAssets::ReadProjectile(style.projectile, style.projectileAssembly);
@@ -3114,6 +3124,33 @@ namespace MatchLedger::Ui::Detail {
             picture.hud = std::move(hud);
         }
 
+        // The signs of the threats near the player (UIHudCenter's tick, client rva 0x1521af0).
+        void TakeThreats(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, FightPicture& picture) {
+            constexpr std::size_t Most = 10;
+            constexpr double NearRadii = 1.66, ReachedSlack = 48;
+            constexpr float NearScale = 1.25f, ReachedScale = 1.75f, Pulse = 0.5f;
+            if (!picture.hud || picture.threats.empty()) return;
+            const auto track = tracks.find(picture.watching);
+            const auto body = track != tracks.end() ? BodyAt(track->second, static_cast<float>(picture.clock)) : std::nullopt;
+            const auto model = ChampionAssets::Read(LookOf(KnownPlayer(s, picture.watching))).model;
+            if (!body || !model) return;
+            for (const Threat& threat : picture.threats) {
+                using Light = FightHud::ThreatSign::Light;
+                const double x = threat.at.x - body->at.x, y = threat.at.y - body->at.y, z = threat.at.z - body->at.z;
+                const auto beyond = [](double way, float half) { return (std::max)(std::abs(way) - half, 0.0); };
+                const double away = std::hypot(beyond(x, model->radius), beyond(y, model->radius), beyond(z, model->halfHeight));
+                if (away > threat.radius * NearRadii) continue;
+                const bool reached = away <= threat.radius + ReachedSlack;
+                FightHud::ThreatSign sign;
+                sign.icon = threat.icon;
+                sign.light = !reached ? Light::Near : threat.flickers && std::sin(picture.clock * 20) >= 0 ? Light::Flicker : Light::Reached;
+                sign.angle = static_cast<float>(std::atan2(y, x) - picture.camera.yaw);
+                sign.scale = threat.scale * (reached ? ReachedScale - Pulse * static_cast<float>(std::abs(std::sin(picture.clock * 4))) : NearScale);
+                picture.hud->threats.push_back(sign);
+                if (picture.hud->threats.size() == Most) return;
+            }
+        }
+
         // Who polymorphed a player, as far as the recording says: the opponent whose ultimate came last before the change,
         // both polymorphs being ultimates'. Their skins pick the body the victim wears. Null when none was used in time.
         const Player* PolymorphedBy(const Snapshot& s, const Player& victim, float began) {
@@ -3214,6 +3251,7 @@ namespace MatchLedger::Ui::Detail {
         HudArt::RequestMovieArt(MovieArt::Art::SkillStates);
         HudArt::RequestMovieArt(MovieArt::Art::PlayerMarks);
         HudArt::RequestMovieArt(MovieArt::Art::WorldSigns);
+        HudArt::RequestMovieArt(MovieArt::Art::ThreatArrow);
         HudFonts::Request();
         ObjectiveMap::Request(s.map);
     }
@@ -4857,7 +4895,9 @@ namespace MatchLedger::Ui::Detail {
             add(fired.notLoaded, notLoaded);
             add(fired.onHands, onHands);
             add(fired.effects, effects);
+            add(fired.threats, picture.threats);
         }
+        TakeThreats(s, tracks, picture);
         add(pieces, picture.actors);
         add(marks, effects);
         add(pawnEffects, effects);

@@ -3359,6 +3359,15 @@ namespace MatchLedger::Ui::Detail {
                 addSign(look, Outlined::DeployableSign, entry.id, team, entry.health, entry.maxHealth, sign);
             }
 
+            // UIHudCenter's tick (client rva 0x1521af0).
+            constexpr int WarnsOpponents = 0x400, Flickers = 0x800;
+            if (stands && look.sign.shows & WarnsOpponents && relationOf(team, entry.owner) == Effects::Relation::Enemy) {
+                constexpr float UnitsPerTableUnit = 16;
+                const float larger = look.name == "TgDeploy_ToxicTimeBomb" ? 1.5f : 1.0f;
+                const auto& where = life.actor.at;
+                picture.threats.push_back({{where.x, where.y, where.z}, look.sign.icon, look.radius * UnitsPerTableUnit, look.sign.scale * larger, (look.sign.shows & Flickers) != 0});
+            }
+
             if (look.wallMiddle) return addWall(life, team, color);
             if (stands && look.tellsHealth && static_cast<int>(entry.owner) == hidesOwnShield) picture.ownShieldLeft = HealthShare(entry);
             const bool actorShows = !hiddenFromOwner(life) && (stands || clock < life.ends + look.afterlife);

@@ -41,6 +41,7 @@ namespace MatchLedger::MovieArt {
         AcidJuice,
         PlayerMarks,
         WorldSigns,
+        ThreatArrow, // Red, yellow and white, of the first of UIHudCenter's Projectiles.
         Count
     };
 
@@ -267,7 +268,8 @@ namespace MatchLedger::MovieArt {
     } // namespace PlayerMarksParts
 
     // UIWorldOverlay's sign over a deployable: the ring and the pointer under it, white, lit and red, the disc in its owner's,
-    // their teammates' and opponents' colour, and the icons, white to be tinted, and those of an opponent's.
+    // their teammates' and opponents' colour and the yellow and white ones of a threat's sign, and the icons, white to be
+    // tinted, and those of an opponent's.
     namespace WorldSignsParts {
         enum : int {
             Pointer,
