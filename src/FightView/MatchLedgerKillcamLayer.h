@@ -28,7 +28,7 @@ namespace MatchLedger::KillcamLayer {
     // Holds the post-match screen's pieces (result, accolades, tabs, header and chat) and the victory banner hidden,
     // restored when let go.
     void HidePostMatch(bool hide);
-    // While a play shows, the local player's own panel and the team bars at the top are held hidden too.
+    // While a play shows, the local player's own panel, crosshair and rounds and the team bars at the top are held hidden too.
     void HidePlayHud(bool hide);
     // While asked each frame, the client's own move from the match's outro to the post-match screen waits, at most 30 s
     // from when the game wanted it; a new map drops it. False where this game build can't be held, as on Direct3D 9.

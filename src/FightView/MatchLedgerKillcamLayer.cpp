@@ -637,8 +637,9 @@ float4 ListPS(ListOut i) : SV_Target {
         constexpr std::string_view WatchedPlayerScenes[] = {"UIHudSkills", "UIHudSkills3P", "UIHudCards", "UIHudDebuff", "UIHudSniper", "UIHudBinoculars", "UIHudStrix", "UIHudImani", "UIHudIo", "UIHudTiberius", "UIHudKoga", "UIHudAtlas", "UIHudChomp", "UIHudVora", "UIHudYagorath", "UIHudVatu", "UIHudSaati", "UIHudRei", "UIHudNyx", "UIHudSeven", "UIHudVampire", "UIHudCaspian", "UIHudMoji"};
         // UIHud's own subscenes of the same pieces: UIHUD_SCENE_CARDS, _BUFFS, _SKILLS and _SKILLS3P.
         constexpr int WatchedPlayerSubscenes[] = {3, 7, 9, 10};
-        // A play draws its own player and team bars, so the local player's panel and the team bars at the top go too.
-        constexpr std::string_view PlayScenes[] = {"UIHudPlayer", "UIHudTeam"};
+        // A play draws its own player and team bars, so the local player's panel and the team bars at the top go too. So does
+        // the middle of the HUD, whose crosshair and rounds the game hides itself only while dead or after the match.
+        constexpr std::string_view PlayScenes[] = {"UIHudPlayer", "UIHudTeam", "UIHudCenter"};
         constexpr int PlaySubscenes[] = {2};
         // The game's post-match screen (its result, accolades and tabs), the header over it and the chat, and before it
         // the match's victory or defeat banner.
