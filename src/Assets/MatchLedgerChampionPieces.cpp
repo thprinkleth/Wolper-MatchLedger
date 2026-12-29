@@ -1102,6 +1102,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         look.scale = FloatOf(assembly, "SCALE", 1);
         // The payload's team ring round it (PushObjective Prox Active), and a body-only pet's own glow, as Luna's.
         ReadGroupEffects(call, assembly, {{"alwayson", &PieceLook::always}, {"iofoxwispform", &PieceLook::wisp}}, swaps, look);
+        // A pawn's hang from its mesh and grow with it: the payload's ring runs where its push area ends.
+        for (Effects::Placed& placed : look.always)
+            placed.scale *= look.scale;
         ReadRush(call, row, look);
         if (const auto mesh = FindDressedMesh(call, assembly)) files.body = ReadPieceMesh(call, *mesh, true);
         return files;
