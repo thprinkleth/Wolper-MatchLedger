@@ -600,8 +600,9 @@ namespace MatchLedger::Effects {
         std::vector<Material> materials;
         std::vector<Image> images; // ImageSize square with mips.
         std::vector<Mesh> meshes;
-        std::vector<float> farther; // How far from the eye each level of detail after the one up close takes over.
-        float longest = 0;          // Seconds a one-off of this system can last, capped.
+        std::vector<float> farther;      // How far from the eye each level of detail after the one up close takes over.
+        bool keepsStartingLevel = false; // It stays at the level of detail it starts at.
+        float longest = 0;               // Seconds a one-off of this system can last, capped.
         // Seconds the game runs it ahead as it starts, so it shows as already going (ParticleSystem.WarmupTime): Barik's
         // shot starts its smoke trail a second in, and a stun its flash, which the second of warm-up brings to the start.
         float warmup = 0;
@@ -730,6 +731,8 @@ namespace MatchLedger::Effects {
         float lens = 1;
         Vec3 lensAhead{1, 0, 0};
         bool onHands = false; // On that weapon, which hides only what of it is farther from the eye.
+        // How far from the eye it started, for System::keepsStartingLevel. Below zero for unknown, which takes it as it is now.
+        float startedAway = -1;
         bool operator==(const Placement&) const = default;
     };
 

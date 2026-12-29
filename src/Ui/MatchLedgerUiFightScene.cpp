@@ -4691,7 +4691,7 @@ namespace MatchLedger::Ui::Detail {
 
         if (!picture.watchedDead) takeFound();
         const int ownEyes = picture.watching && !picture.watchedDead && !picture.outsideEyes ? picture.watching : 0;
-        if (ownEyes) picture.walkers.erase(watching);
+        const auto ownBody = ownEyes ? picture.walkers.extract(watching) : decltype(picture.walkers)::node_type{};
         const Position cameraEye = FightView::EyeOf(picture.camera);
         const auto hiddenByCamera = [&](int id, const Position& body, const ChampionAssets::Look& look, double shownAt) {
             constexpr double CheckRadius = 15, MountedTimes = 3.25, Farthest = 250;
@@ -4993,7 +4993,11 @@ namespace MatchLedger::Ui::Detail {
         });
         std::vector<Effects::Placement> onScreen;
         FightView::Darkness darkness;
-        if (viewer && !picture.watchedDead) parts.push_back([&] { darkness = PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad, onScreen); });
+        if (viewer && !picture.watchedDead)
+            parts.push_back([&] {
+                if (ownBody) PlaceGlowRoundEyes(s, ownBody.mapped(), tracks.at(ownBody.key()), picture, mayLoad, onScreen);
+                darkness = PlaceScreenEffects(s, *viewer, tracks, picture, mayLoad, onScreen);
+            });
         std::vector<std::vector<Effects::Placement>> worn(wearing.size());
         if (s.streams) {
             auto wornBy = worn.begin();

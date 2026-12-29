@@ -919,6 +919,8 @@ namespace MatchLedger::Ui::Detail {
     // Of the picture it changes only what lies over that body and, on the watched player's, over their hands, so that several
     // threads can each do one.
     void PlaceWorn(const Snapshot& s, int id, const FightWalker& walker, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightPose::Track>& dead, const std::map<int, FightWalker>& bodies, FightPicture& picture, int viewersTeam, bool mayLoad, std::vector<Effects::Placement>& out);
+    // The glow of the watched player's heals that the camera came back into with their eyes, for whom it is a haze.
+    void PlaceGlowRoundEyes(const Snapshot& s, const FightWalker& walker, const FightPose::Track& track, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out);
     float RespawnIn(const Snapshot& s, const Player& player, double clock);
     SoundPlayer::Listener ListenerOf(const FightView::Camera& camera);
     SoundPlayer::Listener ListenerOf(const FightPicture& picture);

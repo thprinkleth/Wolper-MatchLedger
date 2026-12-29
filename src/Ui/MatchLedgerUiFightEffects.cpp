@@ -887,6 +887,15 @@ namespace MatchLedger::Ui::Detail {
             return in;
         }
 
+        // When the camera, out of the eyes at one moment and in them at another less than a step later, came back.
+        double BackInEyesBy(double out, double in, const auto& outside) {
+            while (in - out > CameraSettled) {
+                const double middle = (out + in) / 2;
+                (outside(middle) ? out : in) = middle;
+            }
+            return out;
+        }
+
         // When the camera last came back into a player's eyes by a moment, also from their death, FLT_MAX for not within the
         // time a weapon takes to raise. TgWeaponMeshActor shows the hands and raises the weapon once the camera is this near
         // to them.
@@ -900,10 +909,7 @@ namespace MatchLedger::Ui::Detail {
             double out = std::floor(moment / CameraStep) * CameraStep;
             for (; !outside(out); out -= CameraStep)
                 if (out < moment - LongestDraw) return {};
-            for (double in = (std::min)(out + CameraStep, moment); in - out > CameraSettled;) {
-                const double middle = (out + in) / 2;
-                (outside(middle) ? out : in) = middle;
-            }
+            out = BackInEyesBy(out, (std::min)(out + CameraStep, moment), outside);
             const double hidden = LeftEyesBy(out, out, out - LongestDraw, outside);
             const CameraOut left = CameraOutAt(&track, doings, out, false, heldOut);
             const float returns = left.zoom > ShownFrom ? (1 - ShownFrom / left.zoom) * left.back : 0;
@@ -2146,22 +2152,24 @@ namespace MatchLedger::Ui::Detail {
         struct HealGlow {
             float since = 0;
             float until = 0;
+            float startedAway = -1; // Effects::Placement::startedAway.
         };
+
+        // The wells heal once a second, give or take a tick of the server.
+        constexpr float HealGlowsFor = 1, HealsApart = HealGlowsFor + 0.05f;
 
         struct Healed {
             std::weak_ptr<const Streams> foundIn;
             std::size_t read = 0;
             std::vector<float> at;
             std::vector<HealGlow> glows;
+            HealGlow own; // The last that the watched player was asked for.
         };
 
         // When a player glows from being healed, worked out once and carried on while a recording grows: for a second from
         // each heal, one that falls into the glow of the last keeping it up (TgPawn.PlayHeal3P). Asked for one slot by one
         // thread at a time.
-        const Healed& HealedOf(const Snapshot& s, std::size_t slot) {
-            constexpr float GlowsFor = 1;
-            // The wells heal once a second, give or take a tick of the server.
-            constexpr float Tick = 0.05f;
+        Healed& HealedOf(const Snapshot& s, std::size_t slot) {
             static std::array<Healed, StreamPlayers> healed;
             Healed& own = healed[slot];
             const auto combat = s.streams->Combat().View();
@@ -2169,37 +2177,54 @@ namespace MatchLedger::Ui::Detail {
             for (; own.read < combat.size(); ++own.read) {
                 const CombatRecord& record = combat[own.read];
                 if (record.code != static_cast<std::uint8_t>(EventCode::Healed) || record.target != slot) continue;
+                if (own.at.empty() || record.at - own.at.back() > HealsApart) own.glows.push_back({record.at});
                 own.at.push_back(record.at);
-                if (own.glows.empty() || record.at > own.glows.back().until + Tick) own.glows.push_back({record.at});
-                own.glows.back().until = record.at + GlowsFor;
+                own.glows.back().until = record.at + HealGlowsFor;
             }
             return own;
         }
 
-        // When a glow of the watched player's own began to them: a heal shows round them only if it comes while the camera is
-        // out of their eyes (TgPawn.PlaySpecialEffectEvent). FLT_MAX for not by the clock or by their death.
-        float SeenToGlowSince(const Snapshot& s, int id, FightPose::Doings doings, const Healed& healed, const HealGlow& glow, std::span<const HeldOut> heldOut, float clock) {
+        // The glow that the watched player last had round themselves: only heals that come while the camera is out of their eyes
+        // start it and keep it up (TgPawn.PlaySpecialEffectEvent), and it plays on once it is back in them.
+        std::optional<HealGlow> OwnGlow(const Snapshot& s, int id, FightPose::Doings doings, Healed& healed, std::span<const HeldOut> heldOut, float clock) {
             const double lead = ActionsLead(s, id);
             doings.lead = static_cast<float>(lead);
             const FightPose::Track track{doings.points};
             const auto outside = [&](double at) { return AwayFromEyesAt(&track, doings, at, false, heldOut).why != Outside::No; };
-            double out = (std::min)(clock + lead, static_cast<double>(doings.killedAt));
-            // Its way back shows them too, and may take longer than it was out.
-            for (int quarter = 0; !outside(out); ++quarter) {
-                if (quarter == 4) return FLT_MAX;
-                out -= CameraMoveSteps / 60.0 / 4;
-            }
+            // The lead is a whole match's, so one just after the camera left may have come just before.
+            constexpr double Unsure = 0.05;
+            const auto seen = [&](float heal) { return outside(heal + lead) && outside(heal + lead - Unsure); };
+            const auto& heals = healed.at;
+            auto last = std::upper_bound(heals.begin(), heals.end(), (std::min)(clock, static_cast<float>(doings.killedAt - lead)));
+            do {
+                if (last == heals.begin() || clock - *std::prev(last) > HealGlowsFor + EffectsPlayOutWithin) return std::nullopt;
+                --last;
+            } while (!seen(*last));
+            auto first = last;
+            for (auto heal = last; heal != heals.begin() && *first - *std::prev(heal) <= HealsApart;)
+                if (seen(*--heal)) first = heal;
 
-            // From steps every moment shares, so that all find the same.
-            const double left = LeftEyesBy(out, std::floor(out / CameraStep) * CameraStep, glow.since + lead, outside) - lead;
-            const auto first = std::lower_bound(healed.at.begin(), healed.at.end(), static_cast<float>(left));
-            return first != healed.at.end() && *first <= clock && *first < glow.until ? *first : FLT_MAX;
+            if (healed.own.since != *first) {
+                // It starts from where it last moved, as what hangs on a body does only while that is seen. Unseen for all
+                // of this, it starts up close, as the films show.
+                constexpr double LongestLookBack = 30;
+                healed.own = {*first, 0, 0};
+                const double start = *first + lead, oldest = start - LongestLookBack;
+                const double left = LeftEyesBy(start, std::floor(start / CameraStep) * CameraStep, oldest, outside);
+                double before = std::floor(left / CameraStep) * CameraStep;
+                while (!outside(before) && before > oldest)
+                    before -= CameraStep;
+                const TrackRecord *there = FightPose::PointAt(track, BackInEyesBy(before, (std::min)(before + CameraStep, left), outside)), *here = FightPose::PointAt(track, start);
+                if (outside(before) && there && here) healed.own.startedAway = std::hypot(here->x - there->x, here->y - there->y, here->z - there->z);
+            }
+            healed.own.until = *last + HealGlowsFor;
+            return healed.own;
         }
 
         void PlaceHealGlow(const Snapshot& s, int id, const FightPose::Doings& doings, const Effects::Placed& glow, Effects::Vec3 at, Effects::Vec3 forward, float clock, bool mayLoad, Effects::Relation relation, Carrier& carrier, const FightPicture& picture, std::vector<Effects::Placement>& out) {
             const int slot = SlotOfPlayer(s, id);
             if (slot < 0 || !glow.system) return;
-            const Healed& healed = HealedOf(s, static_cast<std::size_t>(slot));
+            Healed& healed = HealedOf(s, static_cast<std::size_t>(slot));
             const auto& glows = healed.glows;
             auto shown = std::upper_bound(glows.begin(), glows.end(), clock, [](float moment, const HealGlow& each) { return moment < each.since; });
             for (; shown != glows.begin() && std::prev(shown)->until + EffectsPlayOutWithin > clock; --shown) {
@@ -2207,12 +2232,24 @@ namespace MatchLedger::Ui::Detail {
                 if (mayLoad) Effects::Request(std::span(&glow, 1));
                 const auto loaded = Effects::Read(glow.system);
                 if (loaded.system && Effects::Over(*loaded.system, clock - each.since, each.until - each.since)) continue;
-                const float since = id == picture.watching ? SeenToGlowSince(s, id, doings, healed, each, picture.heldOut, clock) : each.since;
-                if (since == FLT_MAX) continue;
-                AddEffects(std::span(&glow, 1), {at, forward}, clock - since, each.until - since, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(since * 1000) ^ 0x7800u, relation, out, &carrier);
+                const bool own = id == picture.watching;
+                if (const auto seen = own ? OwnGlow(s, id, doings, healed, picture.heldOut, clock) : each) {
+                    AddEffects(std::span(&glow, 1), {at, forward}, clock - seen->since, seen->until - seen->since, 1, static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(seen->since * 1000) ^ 0x7800u, relation, out, &carrier);
+                    out.back().startedAway = seen->startedAway;
+                }
+                if (own) return;
             }
         }
+    } // namespace
 
+    void PlaceGlowRoundEyes(const Snapshot& s, const FightWalker& walker, const FightPose::Track& track, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
+        const auto effects = ChampionAssets::ReadAbilityEffects(LookOf(KnownPlayer(s, picture.watching)));
+        const auto clock = static_cast<float>(picture.clock);
+        Carrier carrier{&track, clock};
+        if (effects) PlaceHealGlow(s, picture.watching, DoingsOf(s, picture.watching), effects->healed, EffectVector(walker.at), Facing(walker.yaw, 0), clock, mayLoad, Effects::Relation::Owner, carrier, picture, out);
+    }
+
+    namespace {
         void FindLockedHeads(const Snapshot& s, const std::map<int, FightPose::Track>& tracks, const std::map<int, FightWalker>& bodies, FightPicture& picture, float clock) {
             constexpr int HeadhunterDevice = 13250, UltimateAbility = 3;
             constexpr float TypicalHalfHeight = 55, HeadAbove = 0.85f;

@@ -1863,7 +1863,7 @@ namespace MatchLedger::Effects {
         const Basis here = BasisAt(placement, now);
         const Vec3 scale = placement.lens == 1 ? placement.stretch * placement.scale : Vec3{Length(here.x), Length(here.y), Length(here.z)} * placement.scale;
         // UParticleSystemComponent::DetermineLODLevelForLocation, which the game asks every quarter second.
-        const float distance = eye ? Length(here.at - eye->at) : 0;
+        const float distance = system.keepsStartingLevel && placement.startedAway >= 0 ? placement.startedAway : eye ? Length(here.at - eye->at) : 0;
         const auto level = std::ranges::find_if(system.farther, [distance](float from) { return from > distance; }) - system.farther.begin();
         Scene scene{system, placement, eye, frame, &frame.made, now, relation, systemDelay, world.get(), here, scale, static_cast<int>(level)};
 

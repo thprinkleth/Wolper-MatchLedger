@@ -1422,6 +1422,7 @@ namespace MatchLedger::Effects::Detail {
         SetAskedFor(*system);
         system->farther = FartherLevels(files.system, limits.particleLodBias);
         const Json& own = Properties(Child(files.system, "system"));
+        system->keepsStartingLevel = Has(TextValue(Field(own, "lodmethod")), "activateautomatic");
         system->warmup = (std::max)(Number(Field(own, "warmuptime"), 0), 0.0f);
         system->delay = (std::max)(Number(Field(own, "delay"), 0), 0.0f);
         system->delayLow = Flag(Field(own, "busedelayrange"), false) ? std::clamp(Number(Field(own, "delaylow"), 0), 0.0f, system->delay) : system->delay;
