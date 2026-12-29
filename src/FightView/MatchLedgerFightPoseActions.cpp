@@ -1838,7 +1838,7 @@ namespace MatchLedger::FightPose {
             return nullptr;
         }
     } // namespace
-    ChampionLook::MeshSettings ScriptedSettings(std::string_view champion, const Doings& doings, double time, bool firstPerson, const std::function<int()>& clipOf) {
+    ChampionLook::MeshSettings ScriptedSettings(std::string_view champion, const Doings& doings, double time, bool firstPerson, const std::function<Magazine()>& magazineOf) {
         ChampionLook::MeshSettings settings;
         if (!HasEvents(doings)) return settings;
         std::string_view pawn;
@@ -1846,22 +1846,30 @@ namespace MatchLedger::FightPose {
             if (entry.champion == champion) pawn = entry.pawnClass;
         const auto clock = static_cast<float>(time);
         const auto ammoShare = [&]() -> std::optional<float> {
-            const int clip = clipOf();
-            const auto ammo = clip > 0 ? AmmoAt(doings, time, clip) : std::nullopt;
-            return ammo ? std::optional<float>(static_cast<float>(*ammo) / static_cast<float>(clip)) : std::nullopt;
+            const Magazine held = magazineOf();
+            const auto ammo = held.clip > 0 ? AmmoAt(doings, time, held.clip, held.weapon->modeAmmo) : std::nullopt;
+            return ammo ? std::optional<float>(static_cast<float>(*ammo) / static_cast<float>(held.clip)) : std::nullopt;
         };
 
         if (pawn == "TgPawn_Viktor" && firstPerson) {
             // TgDeviceForm_ViktorInhand.SetAmmoBlendNodesAmount, by its own count of 30: the rifle's light turns red at 10.
             constexpr float Rounds = 30;
             constexpr int Low = 10;
-            if (const auto ammo = AmmoAt(doings, time, clipOf())) settings.weapon = {Scalar("Percent", static_cast<float>(*ammo) / Rounds), Scalar("LowAmmo", *ammo <= Low ? 1.0f : 0.0f)};
+            const Magazine held = magazineOf();
+            if (const auto ammo = AmmoAt(doings, time, held.clip, held.weapon->modeAmmo)) settings.weapon = {Scalar("Percent", static_cast<float>(*ammo) / Rounds), Scalar("LowAmmo", *ammo <= Low ? 1.0f : 0.0f)};
         } else if (pawn == "TgPawn_Churchill") {
             // TgPawn_Churchill.OnInhandAmmoCountUpdated, on both of the gun's meshes.
             if (const auto share = ammoShare()) settings.weapon = {Scalar("GreenChannel", *share), Scalar("BlueChannel", *share)};
         } else if (pawn == "TgPawn_Darklord" && firstPerson) {
             // TgDeviceForm_DarklordInhand.UpdateMeshMaterials, between its defaults' bounds.
-            if (const auto share = ammoShare()) {
+            if (auto share = ammoShare()) {
+                // As she reloads they fill up over a part of it (m_fAnimatedReloadStartNormalizedTime to EndNormalizedTime).
+                constexpr float From = 0.35f, To = 0.55f, LongestReload = 5;
+                for (const FlashRecord& reload : Window(doings.flash, clock - LongestReload, clock)) {
+                    if (!OfWeapon(reload, doings) || !Is(reload, EventCode::Reload)) continue;
+                    const float past = (clock - reload.at) / (reload.value + doings.reloadLonger);
+                    if (past < 1) share = (std::max)(*share, std::clamp((past - From) / (To - From), 0.0f, 1.0f));
+                }
                 const auto between = [&share](float low, float high) { return low + (high - low) * *share; };
                 settings.weapon = {Scalar("Fade", between(0.5f, 1)), Scalar("Ammo", between(0.1f, 1)), Scalar("Emissive Ramp Mask", between(0.1f, 1))};
             }

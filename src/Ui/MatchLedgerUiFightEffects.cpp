@@ -187,10 +187,11 @@ namespace MatchLedger::Ui::Detail {
         return scope;
     }
 
-    int ClipAt(const Snapshot& s, const Player& player, double clock) {
+    FightPose::Magazine HeldMagazine(const Snapshot& s, const Player& player, double clock) {
         const PlayerStreams* streams = s.StreamsOf(player.id);
         const int weapon = streams ? WeaponAt(streams->shots.View(), static_cast<float>(clock)) : 0;
-        return weapon ? ChampionAssets::ReadShotStyle(weapon, 0)->clip : 0;
+        ChampionAssets::RequestDeviceViews({&weapon, 1});
+        return {weapon ? ChampionAssets::ReadShotStyle(weapon, 0)->clip : 0, ChampionAssets::ReadDeviceView(weapon)};
     }
 
     namespace {
@@ -517,7 +518,7 @@ namespace MatchLedger::Ui::Detail {
         AddLastHit(s, tracks, player.id, *loaded.hands, clock, pose);
         FightView::Hands hands{look, pose};
         hands.fieldOfView = LensOf(*loaded.hands, doings, clock);
-        hands.settings = FightPose::ScriptedSettings(player.champion, doings, acting, true, [&] { return ClipAt(s, player, acting); });
+        hands.settings = FightPose::ScriptedSettings(player.champion, doings, acting, true, [&] { return HeldMagazine(s, player, acting); });
         FightPose::AddStanceSettings(loaded.hands->moves.abilities, doings, clock, loaded.hands->arms.get(), loaded.hands->weapon.get(), hands.settings);
         // The clips play on the held model, or on the arms where they hold everything.
         auto& [body, weapon] = hands.settings;

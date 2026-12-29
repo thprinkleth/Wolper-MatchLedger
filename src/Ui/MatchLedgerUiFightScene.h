@@ -732,7 +732,7 @@ namespace MatchLedger::Ui::Detail {
     FightPicture TakePicture(const Snapshot& s, const Fight& fight, BarFades& fades, const FightView::Camera& camera, double clock, int watching, bool mayLoad, int sideOf = 0, float handsLowered = 0, bool drawnNext = false);
     void TakeFightPicture(const Snapshot& s, const Fight& fight);
     ScopeView ScopeAt(const Snapshot& s, const Player& player, double clock, bool mayLoad);
-    int ClipAt(const Snapshot& s, const Player& player, double clock);
+    FightPose::Magazine HeldMagazine(const Snapshot& s, const Player& player, double clock);
     // Io's Moonlight, 0 to 1 of the most she holds, by her heal's view.
     float MoonlightAt(const Snapshot& s, const Player& player, const ChampionAssets::DeviceView& view, float at);
     // Nothing for a champion without one, nor while it is hidden. Koga's is EnergyAt's.

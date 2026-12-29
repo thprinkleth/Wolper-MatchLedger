@@ -209,9 +209,14 @@ namespace MatchLedger::FightPose {
     // shot, whose projectile keeps what the game was told last (TgRepInfo_Player.SetSimProjRemoteProximity). None where
     // nothing says.
     std::optional<float> LastCharge(const Doings& doings, std::uint8_t equip, float fullCharge, float shot);
+    // What AmmoAt takes of the held weapon.
+    struct Magazine {
+        int clip = 0;
+        std::shared_ptr<const ChampionAssets::DeviceView> weapon;
+    };
     // What a champion's own scripts set on the materials of their meshes at a moment, by the champion's name: the first-person
-    // meshes' through their own eyes, else the third-person ones'. ClipOf gives a clip as for AmmoAt, asked only where needed.
-    ChampionLook::MeshSettings ScriptedSettings(std::string_view champion, const Doings& doings, double time, bool firstPerson, const std::function<int()>& clipOf);
+    // meshes' through their own eyes, else the third-person ones'. MagazineOf is asked only where needed.
+    ChampionLook::MeshSettings ScriptedSettings(std::string_view champion, const Doings& doings, double time, bool firstPerson, const std::function<Magazine()>& magazineOf);
     // Adds the colours of the stance a champion with two is in to their meshes, either of which may be null: Imani's arms
     // and body glow orange in her fire stance (TgDeviceForm_ImaniSwap.SetMaterialState).
     void AddStanceSettings(const ChampionMoves::AbilityChains& chains, const Doings& doings, double time, const ChampionModel::Body* body, const ChampionModel::Body* weapon, ChampionLook::MeshSettings& settings);

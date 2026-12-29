@@ -4655,7 +4655,7 @@ namespace MatchLedger::Ui::Detail {
                         const auto doings = DoingsOf(s, id);
                         const auto use = FightPose::LatestUse(doings.abilities[Ultimate], stood->at);
                         actor.pose = FightPose::HeldIn(*possessed->own, Ultimate, static_cast<float>(acting) - (use ? use->start : stood->at));
-                        actor.settings = FightPose::ScriptedSettings(player.champion, doings, acting, false, [&] { return ClipAt(s, player, acting); });
+                        actor.settings = FightPose::ScriptedSettings(player.champion, doings, acting, false, [&] { return HeldMagazine(s, player, acting); });
                         FightPose::AddStanceSettings(possessed->own->moves.abilities, doings, stood->at, possessed->own->body.get(), possessed->own->weapon.get(), actor.settings);
                         if (dropShadows) PlaceDropShadow(actor, track->second, stood->at, mayLoad, out.effects);
                         out.actors.push_back(std::move(actor));
@@ -4706,7 +4706,7 @@ namespace MatchLedger::Ui::Detail {
                 }
             if (const auto track = tracks.find(id); loaded.model && track != tracks.end()) {
                 const auto doings = DoingsOf(s, id);
-                actor.settings = FightPose::ScriptedSettings(player.champion, doings, acting, false, [&] { return ClipAt(s, player, acting); });
+                actor.settings = FightPose::ScriptedSettings(player.champion, doings, acting, false, [&] { return HeldMagazine(s, player, acting); });
                 FightPose::AddStanceSettings(loaded.model->moves.abilities, doings, shownAt, loaded.model->body.get(), loaded.model->weapon.get(), actor.settings);
                 // Every equipped dance, so that one is there when it starts, and the mount ahead of the next ride.
                 if (const auto* equipped = mayLoad ? LastAt(doings.emotes, static_cast<float>(clock)) : nullptr)
@@ -4767,7 +4767,7 @@ namespace MatchLedger::Ui::Detail {
             const auto& stand = StandInPicture(*loaded.model, track, doings, id, shownAt, body->yaw, body->pitch, nullptr, lead);
             actor.pose = stand.pose;
             actor.yaw = stand.yaw;
-            actor.settings = FightPose::ScriptedSettings(player.champion, doings, killedAt + lead, false, [&] { return ClipAt(s, player, killedAt); });
+            actor.settings = FightPose::ScriptedSettings(player.champion, doings, killedAt + lead, false, [&] { return HeldMagazine(s, player, killedAt); });
             FightPose::AddStanceSettings(loaded.model->moves.abilities, doings, killedAt, loaded.model->body.get(), loaded.model->weapon.get(), actor.settings);
             FightPose::AddClipSettings(loaded.model->clipSettings, actor.pose, actor.settings.body, actor.settings.weapon);
             actor.outline = outlines.OfPlayer(player, actor.where, true, shownAt, killedAt);
