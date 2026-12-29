@@ -3311,6 +3311,12 @@ namespace MatchLedger::Ui::Detail {
             static const Effects::Placed effect{Effects::Intern("fx_generic_status.Particles.FX_Gen_Frozen_Death_A"), 1};
             return effect;
         }
+
+        // What others see of a way through a portal: special effect 6693, which TgPawn.PlayTeleportEffects names itself.
+        const Effects::Placed& PortalBurst() {
+            static const Effects::Placed effect{Effects::Intern("FX_Generic_Combat.Particles.FX_Gen_Cbt_Teleported_3P_A"), 1};
+            return effect;
+        }
     } // namespace
 
     void PreloadMatch(const Snapshot& s, const Fight& fight, const Position& eye, double clock, bool models) {
@@ -3560,6 +3566,7 @@ namespace MatchLedger::Ui::Detail {
             ChampionAssets::RequestShotStyles(state.weapons, Ahead);
             ChampionAssets::RequestCameraShakes();
             Effects::Request(std::span(&IceShattering(), 1), Ahead);
+            Effects::Request(std::span(&PortalBurst(), 1), Ahead);
             Effects::Request(CommonScreenEffects(), Ahead);
             Effects::Request(ownViewEffects, Ahead);
             // A status can be over before what it shows is read, as the leaps of Tiberius's ultimate.
@@ -3838,6 +3845,24 @@ namespace MatchLedger::Ui::Detail {
             const auto seed = static_cast<std::uint32_t>(player.id) * 2654435761u ^ static_cast<std::uint32_t>(change->at * 1000) ^ 0x8000u;
             const auto relation = watched ? Effects::Relation::Owner : player.team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
             AddEffects(bursts, {EffectVector(body->at), Facing(body->yaw, 0)}, static_cast<float>(shownAt - change->at), Effects::PlaysOut, 1, seed, relation, out);
+        }
+
+        // Where a player went into a portal and where they came out of it.
+        void PlacePortalBursts(const FightPose::Track& track, const Player& player, int viewersTeam, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
+            constexpr float LongestBurst = 3;
+            const bool watched = player.id == picture.watching;
+            if (watched && !picture.outsideEyes) return;
+            const auto shownAt = static_cast<float>(picture.clock - (watched ? 0 : picture.othersEarlier));
+            const auto relation = watched ? Effects::Relation::Owner : player.team == (viewersTeam >= 0 ? viewersTeam : 0) ? Effects::Relation::Friendly : Effects::Relation::Enemy;
+            for (const FlashRecord& event : Window(track.flash, shownAt - LongestBurst, shownAt)) {
+                if (!LeavesPortal(event, track.slot)) continue;
+                const TrackRecord* jump = BeforePortal(track, event.at);
+                if (!jump) continue;
+                if (mayLoad) Effects::Request(std::span(&PortalBurst(), 1));
+                const auto seed = static_cast<std::uint32_t>(player.id) * 2654435761u ^ static_cast<std::uint32_t>(event.at * 1000);
+                for (std::uint32_t end = 0; end < 2; ++end)
+                    AddEffects(std::span(&PortalBurst(), 1), {{jump[end].x, jump[end].y, jump[end].z}, {0, 0, 1}}, shownAt - event.at, Effects::PlaysOut, 1, seed ^ (0x9000u + end), relation, out);
+            }
         }
 
         struct StealthSight {
@@ -4870,7 +4895,10 @@ namespace MatchLedger::Ui::Detail {
             MapEffects::Place(s.map, picture.camera, clock, GateChangesOf(s), viewersTeam, mayLoad, onMap);
             for (const auto& [id, track] : tracks) {
                 const auto fallen = dead.find(id);
-                if (const Player& player = KnownPlayer(s, id); !HiddenWhileFightRuns(s, fight, player)) PlacePolymorphBursts(s, fallen == dead.end() ? track : fallen->second, player, viewersTeam, picture, mayLoad, bursts);
+                const Player& player = KnownPlayer(s, id);
+                if (HiddenWhileFightRuns(s, fight, player)) continue;
+                PlacePolymorphBursts(s, fallen == dead.end() ? track : fallen->second, player, viewersTeam, picture, mayLoad, bursts);
+                PlacePortalBursts(track, player, viewersTeam, picture, mayLoad, bursts);
             }
         });
         toShow.push_back([&] { TakeHud(s, fight, tracks, picture); });

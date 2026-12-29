@@ -339,14 +339,17 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // The flash as a portal puts the player out (TgEmitter_CameraEffect_Teleport).
-        void PlacePortalFlash(const Snapshot& s, int slot, std::uint32_t seed, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
-            constexpr std::uint8_t OutOfPortal = 9;
-            constexpr float PlayedOutWithin = 1;
+        const Effects::Placed& PortalFlash() {
             static const Effects::Placed flash{Effects::Intern("FX_Generic_Combat.Particles.FX_Gen_Cbt_Teleported_A_CAM"), 1};
+            return flash;
+        }
+
+        void PlacePortalFlash(const Snapshot& s, int slot, std::uint32_t seed, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out) {
+            constexpr float PlayedOutWithin = 1;
             const auto clock = static_cast<float>(picture.clock);
             for (const FlashRecord& event : Window(s.streams->Flash().View(), clock - PlayedOutWithin, clock)) {
-                if (event.player != slot || static_cast<EventCode>(event.code) != EventCode::SpecialEffect || event.slot != OutOfPortal) continue;
-                AddToLens(flash, clock - event.at, UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(event.at * 100) * 40503u, picture, mayLoad, out);
+                if (!LeavesPortal(event, slot)) continue;
+                AddToLens(PortalFlash(), clock - event.at, UntilItGoes, 1, seed ^ static_cast<std::uint32_t>(event.at * 100) * 40503u, picture, mayLoad, out);
             }
         }
 
@@ -492,7 +495,7 @@ namespace MatchLedger::Ui::Detail {
         static const auto systems = [] {
             const auto healing = HealingSystems();
             std::vector<Effects::Placed> all(healing.begin(), healing.end());
-            all.insert(all.end(), {LowHealthSystem(), Statuses().frozen, Statuses().dazed});
+            all.insert(all.end(), {LowHealthSystem(), PortalFlash(), Statuses().frozen, Statuses().dazed});
             for (const auto& [category, placed] : Statuses().byCategory)
                 if (placed.system) all.push_back(placed);
             return all;
