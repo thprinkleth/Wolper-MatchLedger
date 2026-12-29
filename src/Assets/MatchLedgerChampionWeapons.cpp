@@ -890,6 +890,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 classRows.genericMarks = OfClass(projectileClass, "tgproj_extracolliders");
                 classRows.setOff = style.ballistics.becomes != 0;
                 classRows.radius = style.ballistics.radius / UnitsPerTableUnit;
+                // Their own GetExplosionFXParams takes the table's radius for one in engine units.
+                if (OfClass(projectileClass, "tgproj_healingpotion") || OfClass(projectileClass, "tgproj_blastshot")) classRows.radius /= UnitsPerTableUnit;
                 // Pyre Strike starts on the ground where the shot is recorded and runs level the way Furia faces
                 // (TgDevice_FuriaQ's native targeting aim); flown from her eyes it went straight down and lay flat.
                 if (classRows.genericFlies) style.ballistics.hugsGround = true;
