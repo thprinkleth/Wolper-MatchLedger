@@ -3519,6 +3519,10 @@ namespace MatchLedger::Ui::Detail {
             for (const auto& list : effects->firstPerson)
                 for (const auto& effect : list)
                     ownViewEffects.push_back(effect.effect.placed);
+            for (const auto& cued : effects->cued)
+                abilityEffects.push_back(cued.effect.placed);
+            for (const auto& cued : effects->cuedInHand)
+                ownViewEffects.push_back(cued.effect.placed);
             for (const auto& effect : effects->held)
                 ownViewEffects.push_back(effect.placed);
         }
@@ -3770,6 +3774,14 @@ namespace MatchLedger::Ui::Detail {
                 const auto use = support.firstPerson.empty() ? std::nullopt : FightPose::SupportUseOf(doings, equip, clock);
                 if (use) placeList(support.firstPerson, equip, *use, support.chargeSeconds, 0x300 + equip * 32);
             }
+            // Only the server sends these, so they come as late as recorded.
+            const auto now = static_cast<float>(picture.clock);
+            EachCued(effects->cuedInHand, doings, now, [&](std::size_t each, const FlashRecord& event, float activeFor) {
+                const auto& cued = effects->cuedInHand[each];
+                auto effect = cued.effect;
+                effect.placed.system = CuedSystem(cued.cue, effect.placed.system, event);
+                place(effect, now - event.at, activeFor, seedOf(0x600 + each, event.at));
+            });
         }
 
         // What the weapon shows but for its shots' flashes. `plays` are the hands' at this moment.

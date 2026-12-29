@@ -1021,6 +1021,28 @@ namespace MatchLedger::ChampionAssets {
         std::optional<Effects::Role> ofShots; // As AbilityEffect's.
     };
 
+    // One of the champion's ring events that plays an effect on them.
+    struct RingCue {
+        EventCode code = EventCode::Generic1;
+        std::uint8_t slot = 0;
+        std::optional<std::uint8_t> told; // What a Generic1 has to tell, none for any.
+        // The slot of the same code's event that ends it, or what that one tells where `told` is set. None for one that plays
+        // out.
+        std::optional<std::uint8_t> endsAt;
+        std::string parameter; // Set to what the event tells, empty for none.
+    };
+
+    struct CuedEffect {
+        RingCue cue;
+        AbilityEffect effect;
+        bool leftBehind = false; // Spawned into the world where they stood then.
+    };
+
+    struct CuedHandEffect {
+        RingCue cue;
+        SocketEffect effect;
+    };
+
     // A device the champion's own abilities fire, as Nyx's chains, Makoa's smash and Imani's flame cannon.
     struct SupportDevice {
         int device = 0;
@@ -1069,6 +1091,9 @@ namespace MatchLedger::ChampionAssets {
         std::vector<AbilityEffect> held;
         // What each ability turns on on the first-person held model, by ability as bySlot, on Hands::sockets.
         std::array<std::vector<HandAbilityEffect>, ChampionMoves::AbilitySlots> firstPerson;
+        // What their ring events play: the dust as Ruckus lands, the souls that come back to Seris, a teleport's two ends.
+        std::vector<CuedEffect> cued;
+        std::vector<CuedHandEffect> cuedInHand; // On the first-person held model.
         // What the body shows while its weapon fires, turned to where the shots go: the weapon slot's FireAimed rows of
         // its own assemblies, as the dragon's breath (TgWeaponMeshActor_ImaniDragonInhand.ActivateFireAimed).
         std::vector<AbilityEffect> fireAimed;

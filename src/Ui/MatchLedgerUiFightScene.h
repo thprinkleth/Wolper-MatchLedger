@@ -792,6 +792,33 @@ namespace MatchLedger::Ui::Detail {
         }
     }
 
+    // What a Generic1 or one of its kin tells (ATgPawn::FlashEventUpdate).
+    std::uint8_t ToldBy(const FlashRecord& generic);
+
+    // Calls play(index, event, activeFor) for each of a player's latest events that plays something of the list
+    // (ChampionAssets::CuedEffect and its kin).
+    template<class Cued, class Play>
+    void EachCued(const std::vector<Cued>& list, const FightPose::Doings& doings, float clock, const Play& play) {
+        if (list.empty()) return;
+        const auto events = Window(doings.flash, clock - EffectsPlayOutWithin, clock);
+        for (auto event = events.begin(); event != events.end(); ++event) {
+            if (event->player != doings.slot) continue;
+            for (std::size_t each = 0; each < list.size(); ++each) {
+                const ChampionAssets::RingCue& cue = list[each].cue;
+                const auto is = [&](const FlashRecord& record, std::uint8_t type) {
+                    if (record.player != doings.slot || record.code != static_cast<std::uint8_t>(cue.code)) return false;
+                    return cue.told ? record.slot == cue.slot && ToldBy(record) == type : record.slot == type;
+                };
+                if (!is(*event, cue.told.value_or(cue.slot))) continue;
+                const auto end = cue.endsAt ? std::find_if(event, events.end(), [&](const FlashRecord& later) { return is(later, *cue.endsAt); }) : events.end();
+                play(each, *event, !cue.endsAt ? Effects::PlaysOut : end != events.end() ? end->at - event->at : UntilItGoes);
+            }
+        }
+    }
+
+    // A cued effect's system with what its event tells it.
+    Effects::SystemId CuedSystem(const ChampionAssets::RingCue& cue, Effects::SystemId system, const FlashRecord& event);
+
     Effects::Vec3 Facing(double yawDegrees, double pitchDegrees);
     // The way a body went over its last `reach` seconds and more: as far back as the body was there, so from where it came
     // back to life on. None while it stood still.

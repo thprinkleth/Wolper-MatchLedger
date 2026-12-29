@@ -1765,9 +1765,33 @@ namespace MatchLedger::ChampionAssets {
                 struct SupportForm {
                     int slot;
                     std::uint8_t equip;
+                    std::string form; // Lowercase.
                     ScriptedGroupSets scripted;
                 };
                 std::vector<SupportForm> supportForms;
+                // Groups a form's Generic1 turns on itself, some by what it is told: the souls that come back to Seris, as many
+                // as that says, where Azaan's ultimate comes down, Caspian's rush and whirl, the dash out of Vatu's ultimate,
+                // Ruckus's landing.
+                struct GenericGroup {
+                    std::string_view form, group;
+                    RingCue cue;
+                    bool leftBehind = false;
+                };
+                static const GenericGroup GenericGroups[] = {
+                    {"tgdeviceform_rendsoul", "generic1", {.parameter = "healstacks"}},
+                    {"tgdeviceform_azaanultslam", "azaan_ult_explosion", {}, true},
+                    {"tgdeviceform_caspianmovement", "caspianfconespin", {.told = 1, .endsAt = 2}},
+                    {"tgdeviceform_caspianmovement", "caspianfballspin", {.told = 2, .endsAt = 3}},
+                    {"tgdeviceform_shadowult", "vatuultcharge", {.told = 2, .endsAt = 0}},
+                    {"tgdeviceform_advance", "land_special"},
+                };
+                const auto genericGroup = [](const std::string& form, std::uint8_t equip, const std::string& group) -> std::optional<GenericGroup> {
+                    const auto own = std::ranges::find_if(GenericGroups, [&](const GenericGroup& each) { return form == each.form && group == each.group; });
+                    if (own == std::end(GenericGroups)) return std::nullopt;
+                    GenericGroup found = *own;
+                    found.cue.slot = equip;
+                    return found;
+                };
                 for (const auto& entry : bot.value("DATA_SET_BOT_DEVICES", Json::array())) {
                     const int slot = IntOf(entry, "SLOT_USED_VALUE_ID");
                     const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", IntOf(entry, "DEVICE_ID"));
@@ -1783,7 +1807,7 @@ namespace MatchLedger::ChampionAssets {
                         kept.chargeSeconds = ChargeSecondsOf(device);
                         for (const auto& mode : modes)
                             kept.ranges.push_back(rangeOf(mode));
-                        supportForms.push_back({slot, support->second, form.empty() ? ScriptedGroupSets() : ScriptedGroups(call, form.substr(form.rfind('.') + 1))});
+                        supportForms.push_back({slot, support->second, Lower(form.substr(form.rfind('.') + 1)), form.empty() ? ScriptedGroupSets() : ScriptedGroups(call, form.substr(form.rfind('.') + 1))});
                         continue;
                     }
                     const auto ability = std::find(SlotValues.begin(), SlotValues.end(), slot);
@@ -1913,7 +1937,25 @@ namespace MatchLedger::ChampionAssets {
                             }
                         };
 
+                        const auto addCued = [&](const RingCue& cue, bool leftBehind) {
+                            std::vector<AbilityEffect> added;
+                            add(added, AbilityEffect::When::Start);
+                            for (auto& each : added)
+                                found.cued.push_back({cue, std::move(each), leftBehind});
+                        };
+                        const auto addGeneric = [&](const std::string& form, int slot, std::uint8_t equip) {
+                            if (rowSlot != 0 && rowSlot != slot) return;
+                            if (const auto own = genericGroup(form, equip, group)) addCued(own->cue, own->leftBehind);
+                        };
+                        // TgPawn.PlayTeleportFx, whose last two types TgPawn_Kinessa keeps for her Transporter.
+                        if (rowSlot == 0 && (group == "teleportorigin" || group == "teleporttarget"))
+                            for (std::uint8_t type = group == "teleportorigin" ? 1 : 2; type <= 6; type += 2)
+                                addCued({.code = EventCode::Teleport, .slot = type}, true);
+                        if (rowSlot == 0 && group == "kinessaphaseout") addCued({.code = EventCode::Teleport, .slot = 5, .endsAt = 6}, false);
+                        if (rowSlot == 0 && group == "kinessaphasein") addCued({.code = EventCode::Teleport, .slot = 6}, false);
+
                         for (const auto& support : supportForms) {
+                            addGeneric(support.form, support.slot, support.equip);
                             auto& list = found.support[support.equip].effects;
                             if (const auto when = whenOf(support.slot, support.scripted, AbilityEffect::When::Fire)) addFired(list, *when);
                             if (const auto fired = support.scripted.formFires.find(group); fired != support.scripted.formFires.end() && which != weaponAt && (rowSlot == 0 || rowSlot == support.slot)) {
@@ -1924,6 +1966,7 @@ namespace MatchLedger::ChampionAssets {
                             }
                         }
                         for (std::size_t ability = 0; ability < SlotValues.size(); ++ability) {
+                            addGeneric(forms[ability], SlotValues[ability], ChampionMoves::AbilityEquipSlotOf[ability]);
                             auto when = whenOf(SlotValues[ability], scripted[ability], which == weaponAt ? weaponFires(SlotValues[ability]) : AbilityEffect::When::Fire);
                             if (!when && rowSlot == 0 && forms[ability] == "tgdeviceform_corvusdagger" && group == "corvusteleport_beam") when = AbilityEffect::When::Teleport;
                             // Imani's board and the frost from her hands: the core's Generic3, which Frostfire Glide turns on in
@@ -1950,6 +1993,17 @@ namespace MatchLedger::ChampionAssets {
                     const int rowSlot = IntOf(effect, "SLOT_VALUE_ID");
                     const auto group = Lower(nameOf(IntOf(effect, "DISPLAY_GROUP_RES_ID")));
                     if (!IntOf(effect, "FX_ID")) continue;
+                    const auto addAll = [&](std::vector<HandAbilityEffect>& list, When when, std::optional<Effects::Role> ofShots) {
+                        std::string socket = Lower(nameOf(IntOf(effect, "SOCKET_RES_ID")));
+                        if (socket == "none") socket.clear();
+                        const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")));
+                        for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
+                            const std::string name = nameOf(IntOf(system, "PSC_TEMPLATE_RES_ID"));
+                            if (name.empty() || Lower(name) == "none") continue;
+                            const bool onScreen = Lower(nameOf(IntOf(system, "FX_DISPLAY_GROUP_RES_ID"))).find("camera") != std::string::npos || Lower(name).find("_cam") != std::string::npos;
+                            list.push_back({{{Effects::Intern(name), FloatOf(system, "SCALE", 1)}, socket}, when, onScreen, onScreen ? std::nullopt : ofShots});
+                        }
+                    };
                     const auto addFor = [&](int slot, const ScriptedGroupSets& script, std::vector<HandAbilityEffect>& list) {
                         std::optional<When> when;
                         std::optional<Effects::Role> ofShots;
@@ -1964,19 +2018,17 @@ namespace MatchLedger::ChampionAssets {
                         } else if (const auto named = script.held.find(group); named != script.held.end() && (rowSlot == 0 || rowSlot == slot)) {
                             when = named->second;
                         }
-                        if (!when || (*when == When::Fire && group != "fire") || *when == When::Teleport) return;
-                        std::string socket = Lower(nameOf(IntOf(effect, "SOCKET_RES_ID")));
-                        if (socket == "none") socket.clear();
-                        const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")));
-                        for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
-                            const std::string name = nameOf(IntOf(system, "PSC_TEMPLATE_RES_ID"));
-                            if (name.empty() || Lower(name) == "none") continue;
-                            const bool onScreen = Lower(nameOf(IntOf(system, "FX_DISPLAY_GROUP_RES_ID"))).find("camera") != std::string::npos || Lower(name).find("_cam") != std::string::npos;
-                            list.push_back({{{Effects::Intern(name), FloatOf(system, "SCALE", 1)}, socket}, *when, onScreen, onScreen ? std::nullopt : ofShots});
-                        }
+                        if (when && (*when != When::Fire || group == "fire") && *when != When::Teleport) addAll(list, *when, ofShots);
                     };
-                    for (std::size_t ability = 0; ability < SlotValues.size(); ++ability)
+                    for (std::size_t ability = 0; ability < SlotValues.size(); ++ability) {
                         addFor(SlotValues[ability], scripted[ability], found.firstPerson[ability]);
+                        const auto cued = rowSlot == 0 ? genericGroup(forms[ability], ChampionMoves::AbilityEquipSlotOf[ability], group) : std::nullopt;
+                        if (!cued) continue;
+                        std::vector<HandAbilityEffect> added;
+                        addAll(added, When::Start, std::nullopt);
+                        for (auto& each : added)
+                            found.cuedInHand.push_back({cued->cue, std::move(each.effect)});
+                    }
                     for (const auto& support : supportForms)
                         addFor(support.slot, support.scripted, found.support[support.equip].firstPerson);
 

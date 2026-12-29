@@ -1451,12 +1451,23 @@ namespace MatchLedger::Ui::Detail {
 
         struct Teleport {
             float at = 0;
-            Effects::Vec3 from;
+            Effects::Vec3 from, to;
         };
+
+        // The first step along a track that no body makes by moving.
+        std::optional<Teleport> TeleportIn(std::span<const TrackRecord> points) {
+            constexpr double Shortest = 150, Fastest = 2000;
+            const auto placeOf = [](const TrackRecord& point) { return Effects::Vec3{static_cast<float>(point.x), static_cast<float>(point.y), static_cast<float>(point.z)}; };
+            for (std::size_t i = 1; i < points.size(); ++i) {
+                const auto &before = points[i - 1], &after = points[i];
+                const double distance = std::hypot(after.x - before.x, after.y - before.y, after.z - before.z);
+                if (distance > Shortest && distance > Fastest * (std::max)(0.001f, after.at - before.at)) return Teleport{after.at, placeOf(before), placeOf(after)};
+            }
+            return std::nullopt;
+        }
 
         std::optional<Teleport> TeleportOf(const Snapshot& s, int player, std::size_t ability, const FightPose::Use& use, float clock) {
             constexpr float Before = 0.2f, After = 0.5f;
-            constexpr double Shortest = 150, Fastest = 2000;
             const int slot = SlotOfPlayer(s, player);
             if (!s.streams || slot < 0) return std::nullopt;
             const auto& own = s.streams->Of(static_cast<std::uint8_t>(slot));
@@ -1464,13 +1475,18 @@ namespace MatchLedger::Ui::Detail {
             const auto shots = Window(own.shots.View(), use.start - Before, clock);
             const auto shot = std::find_if(shots.rbegin(), shots.rend(), [equip](const ShotRecord& each) { return each.slot == equip; });
             if (shot == shots.rend()) return std::nullopt;
-            const auto points = Window(own.tracks.View(), shot->at, (std::min)(clock, shot->at + ShotFlight::LongestFlight + After));
-            for (std::size_t i = 1; i < points.size(); ++i) {
-                const auto &before = points[i - 1], &after = points[i];
-                const double distance = std::hypot(after.x - before.x, after.y - before.y, after.z - before.z);
-                if (distance > Shortest && distance > Fastest * (std::max)(0.001f, after.at - before.at)) return Teleport{after.at, {static_cast<float>(before.x), static_cast<float>(before.y), static_cast<float>(before.z)}};
-            }
-            return std::nullopt;
+            return TeleportIn(Window(own.tracks.View(), shot->at, (std::min)(clock, shot->at + ShotFlight::LongestFlight + After)));
+        }
+
+        // Where an effect that a ring event leaves in the world stands: at either end of a teleport, upright, else as the
+        // player stood then.
+        std::optional<Effects::Stand> LeftBehindBy(const FlashRecord& event, const FightPose::Track& track, bool watched) {
+            constexpr float Near = 0.25f;
+            const auto stood = ShownBodyAt(track, event.at, watched);
+            if (event.code != static_cast<std::uint8_t>(EventCode::Teleport)) return stood ? std::optional(Effects::Stand{EffectVector(stood->at), Facing(stood->yaw, 0)}) : std::nullopt;
+            const auto teleport = TeleportIn(Window(track.points, event.at - Near, event.at + Near));
+            if (!teleport && !stood) return std::nullopt;
+            return Effects::Stand{!teleport ? EffectVector(stood->at) : event.slot % 2 ? teleport->from : teleport->to, {0, 0, 1}};
         }
 
         // The step of the clock a way over the last `reach` seconds begins at: where its length was counted anew before that.
@@ -1575,6 +1591,17 @@ namespace MatchLedger::Ui::Detail {
         }
 
     } // namespace
+
+    std::uint8_t ToldBy(const FlashRecord& generic) {
+        // The extra byte's lowest bit keeps the event from its own player's game, which has played it already.
+        return static_cast<std::uint8_t>(generic.packed >> LocalAnticheat::FlashEventLayout::kExtraShift >> 1);
+    }
+
+    Effects::SystemId CuedSystem(const ChampionAssets::RingCue& cue, Effects::SystemId system, const FlashRecord& event) {
+        if (cue.parameter.empty()) return system;
+        const Effects::Parameter told{cue.parameter, static_cast<float>(ToldBy(event))};
+        return Effects::WithParameters(system, {&told, 1});
+    }
 
     bool AddEffects(std::span<const Effects::Placed> systems, const Effects::Stand& stand, float age, float activeFor, float told, std::uint32_t seed, Effects::Relation relation, std::vector<Effects::Placement>& out, Carrier* carrier, const ChampionAssets::MeshSocket* socket) {
         if (socket && carrier && carrier->socketsHidden) return false;
@@ -3931,6 +3958,21 @@ namespace MatchLedger::Ui::Detail {
                 placeEffect(effect, acting - span->since, span->activeFor, seed, std::nullopt, aimedEnd);
             }
         }
+
+        // Only the server sends these, so the watched player's come as late as recorded.
+        if (effects && ownTrack)
+            EachCued(effects->cued, doings, clock, [&](std::size_t each, const FlashRecord& event, float activeFor) {
+                const auto& cued = effects->cued[each];
+                auto effect = cued.effect;
+                effect.placed.system = CuedSystem(cued.cue, effect.placed.system, event);
+                const auto seed = static_cast<std::uint32_t>(id) * 2654435761u ^ static_cast<std::uint32_t>(event.at * 1000) ^ static_cast<std::uint32_t>(0x4000 + each);
+                if (!cued.leftBehind) {
+                    placeEffect(effect, clock - event.at, activeFor, seed, std::nullopt, [](const Effects::Vec3&) { return std::optional<Effects::Vec3>(); });
+                    return;
+                }
+                if (mayLoad && Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                if (const auto stand = LeftBehindBy(event, *ownTrack, id == picture.watching)) AddEffects(std::span(&effect.placed, 1), *stand, clock - event.at, activeFor, 1, seed, relation, out);
+            });
 
         // What they show the same at any moment: until they die, as the ring around Grover that his healing reaches, or always.
         const auto placeWorn = [&](const std::vector<ChampionAssets::AbilityEffect>& list, float until) {

@@ -38,6 +38,7 @@ namespace MatchLedger {
         FireMulti = 0x14,
         InterruptAlternate = 0x18,
         KillOrAssist = 0x19,
+        Teleport = 0x30,      // TgPawn.PlayTeleportFx, its type in the slot: odd as the player leaves a place, even as they come out.
         SpecialEffect = 0x32, // One of the player's own, its number in the slot: 6 a jump, 7 a jump in the air, 8 a landing, 9 out of a portal.
         Healed = 0x35,
         Generic1 = 0x50, // What the device's own class makes of it (TgDeviceForm.Generic1).
