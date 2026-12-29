@@ -622,6 +622,9 @@ namespace MatchLedger::Ui::Detail {
         std::vector<float> changes; // When any of them came, went or was renewed, in order.
     };
 
+    // The share left of a status that runs out. Extra counts up when it starts over, which its recorded end may have missed.
+    float StatusLeft(const PlayerStreams& streams, const EffectRecord& status, float clock);
+
     // What the game lays over a player's own materials (TgPawn's OverlayMaterials) while they hold a shield, and while no
     // crowd control takes hold of them.
     inline const ChampionAssets::OverlayMaterials ShieldSheen{.everyone = "fx_generic_status.materials.mic_shield_overlay_a", .enemy = "fx_generic_status.materials.mic_shield_overlay_a_enemy"};

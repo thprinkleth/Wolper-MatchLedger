@@ -2450,6 +2450,11 @@ namespace MatchLedger::Ui::Detail {
         return std::move(finder.found);
     }
 
+    float StatusLeft(const PlayerStreams& streams, const EffectRecord& status, float clock) {
+        const float began = ListedSince(streams.effectIndex.View(), streams.effects.View(), clock, [&status](const EffectRecord& each) { return each.group == status.group && each.slot == status.slot && each.extra == status.extra; });
+        return 1 - (clock - began) / status.length;
+    }
+
     namespace {
         std::vector<ChampionAssets::AbilityShots> FightWeapons(const Snapshot& s, const Fight& fight, double clock) {
             std::vector<ChampionAssets::AbilityShots> weapons;
@@ -2510,12 +2515,6 @@ namespace MatchLedger::Ui::Detail {
         bool ActiveHarm(const EffectRecord& status) {
             constexpr std::int32_t Active = 1 << 25;
             return !(status.extra & EffectFromFriend) && (status.extra & Active);
-        }
-
-        // The share left of a status that runs out. Extra counts up when it starts over, which its recorded end may have missed.
-        float StatusLeft(const PlayerStreams& streams, const EffectRecord& status, float clock) {
-            const float began = ListedSince(streams.effectIndex.View(), streams.effects.View(), clock, [&status](const EffectRecord& each) { return each.group == status.group && each.slot == status.slot && each.extra == status.extra; });
-            return 1 - (clock - began) / status.length;
         }
 
         bool HealingCutAt(const PlayerStreams& streams, float clock) {

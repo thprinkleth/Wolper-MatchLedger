@@ -169,6 +169,7 @@ namespace MatchLedger::Ui::Detail {
         private:
             struct Use {
                 bool running = false;
+                bool buildsUp = false; // Before its start (TgDevice's state DeviceBuildup), which ends as one that runs does.
                 float fired = -1, stopped = 0;
                 int generics = 0; // Its Generic1 so far, by the server's word.
             };
@@ -176,7 +177,7 @@ namespace MatchLedger::Ui::Detail {
             struct Moment {
                 std::array<Use, Equips.size()> uses{};
                 std::uint8_t locks = 0;
-                bool dead = false, mounted = false, charged = false, empty = false;
+                bool dead = false, held = false, mounted = false, charged = false, empty = false;
                 bool spent = false;   // Koga, with less energy than his abilities need.
                 float mana = FLT_MAX; // Of a champion whose abilities cost some.
                 bool ultimateTaken = false;
@@ -224,6 +225,17 @@ namespace MatchLedger::Ui::Detail {
                 return std::ranges::any_of(Window(AbilityOf(Ult), told - ShownWithin, told), [this](const AbilityRecord& record) { return Fires(record) || (views_[Ult].spentAtStart && Is(record, EventCode::Start)); });
             }
 
+            // Stunned, grabbed, thrown to a place or polymorphed, as TgDevice.CanDeviceFireNow asks the pawn. One lifted can
+            // still use everything (IsTweenBreakable).
+            static bool HeldBack(const PlayerStateRecord& state, const TrackRecord* point) {
+                constexpr std::uint8_t Disoriented = 5; // EStunType.
+                constexpr std::uint32_t Tweening = 15;  // EPhysics.
+                if ((state.stun && state.stun != Disoriented) || state.flags & StateGrabbed) return true;
+                if (!point) return false;
+                if (point->flags >> TrackPolymorphShift & TrackPolymorphMask) return true;
+                return (point->flags >> TrackPhysicsShift & TrackPhysicsMask) == Tweening && !(state.flags & StateLifted);
+            }
+
             Moment At(float at) const {
                 Moment moment;
                 std::array<bool, Equips.size()> found{};
@@ -235,7 +247,8 @@ namespace MatchLedger::Ui::Detail {
                     Use& use = moment.uses[square];
                     if (Fires(*event)) use.fired = event->at;
                     if (Is(*event, EventCode::Generic1) && event->at <= at - lead_) ++use.generics;
-                    const bool starts = Is(*event, EventCode::Start);
+                    use.buildsUp = Is(*event, EventCode::BuildUp);
+                    const bool starts = use.buildsUp || Is(*event, EventCode::Start);
                     if (!starts && !Stops(*event) && !ReloadsUnstopped(*event)) continue;
                     use.running = starts;
                     if (!starts) use.stopped = event->at;
@@ -246,18 +259,19 @@ namespace MatchLedger::Ui::Detail {
                     if (AbilityIndex(equips_[square]) < 0) continue;
                     Use& use = moment.uses[square];
                     // One that fired goes on until its stop, whatever time its start gave it.
-                    use.running = (use.running && use.fired >= 0) || Playback::AbilityAt(AbilityOf(square), at).active;
+                    use.running = (use.running && (use.buildsUp || use.fired >= 0)) || Playback::AbilityAt(AbilityOf(square), at).active;
                     if (const auto* record = LastAt(AbilityOf(square), at)) use.stopped = record->activeEnds;
                 }
 
                 if (const auto* state = LastAt(streams_.state.View(), at - lead_)) {
                     moment.dead = (state->flags & StateDead) != 0;
+                    moment.held = HeldBack(*state, LastAt(doings_.points, at - lead_));
                     moment.mounted = state->mount != 0;
                     moment.charged = UltReady(*state);
                 }
                 constexpr std::int32_t Active = 1 << 25;
                 for (const EffectRecord& effect : ListAt(streams_.effectIndex.View(), streams_.effects.View(), at - lead_))
-                    if (effect.extra & Active) moment.locks |= ChampionAssets::KindOfStatus(effect.group).locks;
+                    if (const auto locks = ChampionAssets::KindOfStatus(effect.group).locks; locks && effect.extra & Active && (effect.length <= 0 || StatusLeft(streams_, effect, at - lead_) > 0)) moment.locks |= locks;
                 moment.spent = EnergyOf(streams_, at - lead_).value_or(EnergyNeeded) < EnergyNeeded;
                 if (const auto* mana = LastAt(streams_.mana.View(), at - lead_); mana && mana->most > 0) moment.mana = mana->mana;
                 moment.ultimateTaken = UltimateTaken(at - lead_);
@@ -281,7 +295,7 @@ namespace MatchLedger::Ui::Detail {
             bool Locked(std::size_t square, const Moment& moment, float at) const {
                 const DeviceView& device = views_[square];
                 if (device.neverLocked) return false;
-                if (moment.dead || moment.mounted || moment.uses[Mount].running || at < moment.uses[Mount].stopped + MountLockPast || (moment.locks & ChampionAssets::LocksAll)) return true;
+                if (moment.dead || moment.held || moment.mounted || moment.uses[Mount].running || at < moment.uses[Mount].stopped + MountLockPast) return true;
                 if (at >= doings_.cameraBack && at < doings_.cameraBack + CameraBackLock) return true;
                 if ((moment.locks & ChampionAssets::LocksAbilities) && square != Weapon) return true;
                 if ((moment.locks & ChampionAssets::LocksMovement) && device.kind == DeviceView::Movement) return true;
@@ -326,7 +340,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const FlashRecord& event : Window(events_, from - LongestLockPast, acting_)) {
                     const std::size_t square = SquareOf(event);
                     if (Is(event, EventCode::Generic1)) add(event.at + lead_);
-                    if (event.player != doings_.slot || square >= Equips.size() || !(Is(event, EventCode::Start) || Fires(event) || Stops(event) || Is(event, EventCode::Reload))) continue;
+                    if (event.player != doings_.slot || square >= Equips.size() || !(Is(event, EventCode::BuildUp) || Is(event, EventCode::Start) || Fires(event) || Stops(event) || Is(event, EventCode::Reload))) continue;
                     add(event.at);
                     if (square == Mount) {
                         add(event.at + MountLockPast);
@@ -349,8 +363,20 @@ namespace MatchLedger::Ui::Detail {
                 }
                 for (const PlayerStateRecord& state : Window(streams_.state.View(), from - lead_, acting_ - lead_))
                     add(state.at + lead_);
-                for (const ListIndexRecord& list : Window(streams_.effectIndex.View(), from - lead_, acting_ - lead_))
+                std::uint32_t held = 0;
+                for (const TrackRecord& point : Window(doings_.points, from - lead_, acting_ - lead_)) {
+                    constexpr std::uint32_t Holding = TrackPhysicsMask << TrackPhysicsShift | TrackPolymorphMask << TrackPolymorphShift;
+                    if ((point.flags & Holding) != held) add(point.at + lead_);
+                    held = point.flags & Holding;
+                }
+                const auto addList = [&](const ListIndexRecord& list) {
                     add(list.at + lead_);
+                    for (const EffectRecord& effect : EntriesOf(list, streams_.effects.View()))
+                        if (effect.length > 0) add(list.at + StatusLeft(streams_, effect, list.at) * effect.length + lead_);
+                };
+                if (const auto* before = LastAt(streams_.effectIndex.View(), from - lead_)) addList(*before);
+                for (const ListIndexRecord& list : Window(streams_.effectIndex.View(), from - lead_, acting_ - lead_))
+                    addList(list);
                 add(doings_.cameraBack + CameraBackLock);
                 if (const auto enough = EnergyReached(streams_, EnergyNeeded, from - lead_, acting_ - lead_)) add(*enough + lead_);
                 if (const auto* before = LastAt(streams_.mana.View(), from - lead_)) {

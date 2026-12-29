@@ -2076,7 +2076,7 @@ namespace MatchLedger::ChampionAssets {
                 const Json effects = row.value("DATA_SET_EFFECTS", Json::array());
                 look.cutsHealing = !effects.empty() && IntOf(effects.front(), "PROP_ID") == HealingTaken;
                 // The properties TgDevice.CanDeviceFireNow asks the pawn about.
-                static constexpr std::array<std::pair<int, StatusLock>, 13> Locks{{{166, LocksAll}, {1653, LocksAll}, {1673, LocksAll}, {1051, LocksAll}, {1418, LocksAll}, {1555, LocksAll}, {2019, LocksAll}, {1841, LocksAll}, {2075, LocksAll}, {1023, LocksAbilities}, {303, LocksWeapon}, {338, LocksMovement}, {1523, LocksMovement}}};
+                static constexpr std::array<std::pair<int, StatusLock>, 4> Locks{{{1023, LocksAbilities}, {303, LocksWeapon}, {338, LocksMovement}, {1523, LocksMovement}}};
                 // Those ATgPawn::IsCrowdControlImmune goes by.
                 static constexpr std::array ResistingControl{1417, 1796, 1894};
                 for (const auto& effect : effects) {

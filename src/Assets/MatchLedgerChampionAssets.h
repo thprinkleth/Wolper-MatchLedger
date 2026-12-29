@@ -1134,8 +1134,8 @@ namespace MatchLedger::ChampionAssets {
         bool known = false;            // Read, whether or not it shows anything.
     };
 
+    // Kept loads also hold 1, for the stuns, which the player's own state tells better.
     enum StatusLock : std::uint8_t {
-        LocksAll = 1,       // Stunned, grabbed, frozen in time and the like.
         LocksAbilities = 2, // Silenced: all but the weapon.
         LocksWeapon = 4,    // Disarmed.
         LocksMovement = 8   // Rooted or crippled: the movement abilities.
