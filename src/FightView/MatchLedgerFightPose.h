@@ -55,6 +55,9 @@ namespace MatchLedger::FightPose {
         int swingingDevice = 0;
         // Alternate fire, Q, F and ultimate uses, which say where a teleport made a step.
         std::array<std::span<const AbilityRecord>, ChampionMoves::AbilitySlots> uses{};
+        // As Doings has them, which say when a portal did.
+        std::span<const FlashRecord> flash;
+        std::uint8_t slot = NoStreamPlayer;
         // The points less what the payload moved them (PayloadRides), empty where it never did, and what holds them.
         std::span<const TrackRecord> ownSteps;
         std::shared_ptr<const void> stepsHeld;

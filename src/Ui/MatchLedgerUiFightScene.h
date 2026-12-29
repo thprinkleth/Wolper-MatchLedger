@@ -668,6 +668,8 @@ namespace MatchLedger::Ui::Detail {
     std::optional<FightWalker> BodyAt(const FightPose::Track& track, float clock);
     // Whether the body jumps from one place to the other between two moments, as by a teleport, rather than moving there.
     bool JumpsBetween(const FightPose::Track& track, double from, double to);
+    // Whether an event is the game's word that the player in a stream slot came out of a portal or a respawn beacon.
+    bool LeavesPortal(const FlashRecord& event, int slot);
     // Turned to where they aim, and as everyone else sees their body turn after that.
     std::optional<FightWalker> AimingBodyAt(const FightPose::Track& track, float clock);
     std::optional<FightWalker> FacingBodyAt(const FightPose::Track& track, float clock);

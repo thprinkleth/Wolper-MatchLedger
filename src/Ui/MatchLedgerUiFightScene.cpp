@@ -235,6 +235,8 @@ namespace MatchLedger::Ui::Detail {
         track.exactAims = track.own || s.byServer;
         for (std::size_t ability = 0; ability < ChampionMoves::AbilitySlots; ++ability)
             track.uses[ability] = player.abilities[static_cast<std::size_t>(AbilityIndex(ChampionMoves::AbilityEquipSlotOf[ability]))].View();
+        track.flash = s.streams->OwnFlash(static_cast<std::size_t>(slot));
+        track.slot = static_cast<std::uint8_t>(slot);
         track.swingingDevice = SwingingWeapon(track.shots);
         track.kills = s.killLog;
         track.player = id;
@@ -259,15 +261,43 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        // When a body that went from one point to the next jumped there instead: a teleport by its device, or a move no body
-        // makes.
-        std::optional<double> JumpOf(const FightPose::Track& track, const TrackRecord& from, const TrackRecord& to) {
-            constexpr double LongestMove = 12000, Slack = 100, FastMove = 2500, UseLead = 0.3, UseLag = 0.1;
+        // How far apart the points of a portal's jump and the game's word of it are recorded, at most.
+        constexpr float PortalToldWithin = 0.3f;
+
+        // How far a body went from one point to the next where that was faster than it runs, 0 anywhere else.
+        double FastStep(const TrackRecord& from, const TrackRecord& to) {
+            constexpr double FastMove = 2500;
             const double seconds = to.at - from.at;
-            if (seconds <= 0 || seconds > LongestTrackGap) return std::nullopt;
+            if (seconds <= 0 || seconds > LongestTrackGap) return 0;
             const double distance = std::hypot(to.x - from.x, to.y - from.y, to.z - from.z);
-            if (distance < FastMove * seconds) return std::nullopt;
-            if (distance > LongestMove * seconds + Slack) return (from.at + to.at) / 2;
+            return distance < FastMove * seconds ? 0 : distance;
+        }
+
+        // The point before the step a portal made, the fast one nearest to the game's word of it. Null for none.
+        const TrackRecord* BeforePortal(const FightPose::Track& track, float told) {
+            const auto points = Window(track.points, told - LongestTrackGap, told + LongestTrackGap);
+            const TrackRecord* nearest = nullptr;
+            float least = PortalToldWithin;
+            for (std::size_t to = 1; to < points.size(); ++to) {
+                const TrackRecord &before = points[to - 1], &after = points[to];
+                const float away = std::max({before.at - told, told - after.at, 0.0f});
+                if (away >= least || FastStep(before, after) == 0) continue;
+                nearest = &before;
+                least = away;
+            }
+            return nearest;
+        }
+
+        // When a body that went from one point to the next jumped there instead: through a portal, a teleport by its device, or a
+        // move no body makes.
+        std::optional<double> JumpOf(const FightPose::Track& track, const TrackRecord& from, const TrackRecord& to) {
+            constexpr double LongestMove = 12000, Slack = 100, UseLead = 0.3, UseLag = 0.1;
+            const double distance = FastStep(from, to);
+            if (distance == 0) return std::nullopt;
+            // The game turns the view in the same moment, which for the recording player too is the word's.
+            for (const FlashRecord& event : Window(track.flash, from.at - PortalToldWithin, to.at + PortalToldWithin))
+                if (LeavesPortal(event, track.slot) && BeforePortal(track, event.at) == &from) return std::clamp(event.at, from.at, to.at);
+            if (distance > LongestMove * (to.at - from.at) + Slack) return (from.at + to.at) / 2;
             for (const auto& stream : track.uses)
                 for (const AbilityRecord& use : Window(stream, static_cast<float>(from.at - UseLead), static_cast<float>(to.at + UseLag))) {
                     const auto code = static_cast<EventCode>(use.code);
@@ -320,6 +350,11 @@ namespace MatchLedger::Ui::Detail {
         for (; at != points.end() && std::next(at) != points.end() && at->at < to; ++at)
             if (const auto jump = JumpOf(track, *at, *std::next(at)); jump && *jump > from && *jump <= to) return true;
         return false;
+    }
+
+    bool LeavesPortal(const FlashRecord& event, int slot) {
+        constexpr std::uint8_t OutOfPortal = 9;
+        return event.player == slot && static_cast<EventCode>(event.code) == EventCode::SpecialEffect && event.slot == OutOfPortal;
     }
 
     std::optional<FightWalker> BodyAt(const FightPose::Track& track, float clock) {
