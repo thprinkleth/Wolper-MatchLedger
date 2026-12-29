@@ -981,7 +981,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // TgDevice_ToggleADS form narrows the view to its m_fDesiredScopeWorld1pFOV with no overlay. Three ultimates put
     // overlays up without a zoom: VII's TgDevice_SevenMaskedFear, Viktor's TgDeviceForm_Barrage and Atlas's own.
     DeviceView ReadViewOfDevice(const Call& call, int deviceId, const std::function<std::optional<float>(const std::string& formClass)>& scriptedFieldOfView) {
-        constexpr int FiredPerShot = 10030;
+        constexpr int FiredPerShot = 10030, PostHitGroup = 10456;
         constexpr std::array<int, 2> HitGroups{264, 10681};
         // The properties named Knockback, Knock Up, Knock Straight Up, Knockback + High Gravity and Knock Straight.
         constexpr std::array<int, 7> Throws{60, 1019, 1435, 1507, 1761, 1961, 2036};
@@ -1167,9 +1167,11 @@ namespace MatchLedger::ChampionAssets::Detail {
             for (const auto& entry : mode.value("DATA_SET_DEVICE_MODE_EFFECT_GROUPS", Json::array())) {
                 const int type = IntOf(entry, "EFFECT_GROUP_TYPE_VALUE_ID");
                 const bool fired = type == FiredPerShot, hits = std::ranges::find(HitGroups, type) != HitGroups.end();
-                if (!fired && !hits && std::ranges::find(UsersGroups, type) == UsersGroups.end()) continue;
+                if (!fired && !hits && type != PostHitGroup && std::ranges::find(UsersGroups, type) == UsersGroups.end()) continue;
                 const Json group = RowOf(call, "DATA_SET_EFFECT_GROUPS", "EFFECT_GROUP_ID", IntOf(entry, "EFFECT_GROUP_ID"));
                 if (!group.is_object()) continue;
+                if ((type == FiringGroup || type == PreHitGroup || type == PostHitGroup) && FloatOf(group, "LIFETIME_SEC", 0) <= 0) view.groupsWhileFiring.push_back({IntOf(group, "EFFECT_GROUP_ID"), type == PostHitGroup, type == PreHitGroup});
+                if (type == PostHitGroup) continue;
                 if (fired) {
                     if (IntOf(group, "TARGET_FX_ID") && FloatOf(group, "LIFETIME_SEC", 0) <= 0) firedGroups.push_back(IntOf(group, "EFFECT_GROUP_ID"));
                     continue;

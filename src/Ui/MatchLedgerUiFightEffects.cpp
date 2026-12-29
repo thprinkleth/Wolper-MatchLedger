@@ -1901,6 +1901,23 @@ namespace MatchLedger::Ui::Detail {
             const auto shot = std::find_if(shots.rbegin(), shots.rend(), [](const ShotRecord& each) { return each.slot > WeaponSlot && !(each.flags & ShotRepeat); });
             return shot != shots.rend() ? std::optional(shot->at) : std::nullopt;
         }
+
+        // From when to when a device of theirs kept a status on them as it fired. None for a status of any other kind.
+        std::optional<FightPose::Use> KeptWhileFiring(const PlayerStreams& own, int group, float listed) {
+            for (const auto& ability : own.abilities) {
+                const auto records = ability.View();
+                const AbilityRecord* last = LastAt(records, listed);
+                if (!last) continue;
+                const auto device = ChampionAssets::ReadDeviceView(last->device);
+                const auto found = std::ranges::find(device->groupsWhileFiring, group, &ChampionAssets::DeviceView::GroupWhileFiring::group);
+                const auto use = found != device->groupsWhileFiring.end() ? FightPose::LatestUse(records, listed) : std::nullopt;
+                if (!use) continue;
+                const float fire = found->fromFire || found->untilFire ? FightPose::FirstFireOf(records, *use, FLT_MAX) : FLT_MAX;
+                const FightPose::Use kept{found->fromFire ? fire : use->start, found->untilFire ? (std::min)(fire, use->end) : use->end};
+                if (kept.start <= listed && listed - kept.start <= StatusesReadApart) return kept;
+            }
+            return std::nullopt;
+        }
     } // namespace
 
     StatusList StatusesOn(const Snapshot& s, const Player& player, const PlayerStreams& own, float clock) {
@@ -1927,12 +1944,13 @@ namespace MatchLedger::Ui::Detail {
         };
         for (StatusSpan& span : on.spans) {
             const float listed = span.start, gone = span.start + span.lasted, length = span.entry.length, renewed = span.entry.endsAt - length;
-            span.start = cameAt(span.entry, span.start);
+            const auto firing = KeptWhileFiring(own, span.entry.group, listed);
+            span.start = firing ? firing->start : cameAt(span.entry, listed);
             changedAt(listed, span.start);
             if (span.lasted == UntilItGoes) continue;
-            // One that ran out was gone before the list was read again.
-            const float ranOut = length > 0 ? cameAt(span.entry, renewed) + length : gone;
-            span.lasted = (ranOut <= gone && gone - ranOut <= 2 * StatusesReadApart ? ranOut : gone) - span.start;
+            // One that ran out or whose device stopped was gone before the list was read again.
+            const float ended = firing ? firing->end : length > 0 ? cameAt(span.entry, renewed) + length : gone;
+            span.lasted = (ended <= gone && gone - ended <= 2 * StatusesReadApart ? ended : gone) - span.start;
             changedAt(gone, span.start + span.lasted);
         }
         std::erase_if(on.spans, [clock](const StatusSpan& span) { return span.start > clock; });

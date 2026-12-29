@@ -761,6 +761,15 @@ namespace MatchLedger::ChampionAssets {
         // Effect groups it puts on its user at each fire that last no time, so the recorded effect list never holds them:
         // their look alone (Fired per shot, lifetime 0), as Koga's Skewer flames over his screen and around him. By fire mode.
         std::vector<std::vector<int>> firedGroups;
+
+        // Effect groups of no length its user has while it fires (TgDevice's state DeviceFiring): from its start or its first
+        // fire, until that fire or its end.
+        struct GroupWhileFiring {
+            int group = 0;
+            bool fromFire = false, untilFire = false;
+        };
+
+        std::vector<GroupWhileFiring> groupsWhileFiring;
         // Its ammo is Io's Moonlight (TgDevice_DruidRMB), which her HUD's UIHudIo shows as a crescent by the crosshair; and
         // its first mode's ammo before cards change it: what a clip holds (property 426) and what comes back a second (1854).
         bool moonlight = false;
@@ -1125,6 +1134,7 @@ namespace MatchLedger::ChampionAssets {
         // What the game puts in front of the player's own camera instead (TgEmitter_CameraEffect, display group
         // CameraEffect1pOnly), as the dragon of Androxus's ultimate: seen through their own eyes alone.
         std::vector<Effects::Placed> onScreen;
+        bool leavesScreenAtOnce = false; // None of that plays out once the group has gone (TgPlayerCamera.RemoveCameraEffect).
         // A material over the whole body while it lasts, as Mal'Damba's Slither, Koga's dash and Grohk's Ghost Walk.
         OverlayMaterials overlay;
         // What kind of status it is, as slowed, rooted or burning, and what it behaves as: Cassie's Disengage is listed as a
@@ -1134,7 +1144,6 @@ namespace MatchLedger::ChampionAssets {
         bool cutsHealing = false; // The healing they take is what it changes first of all.
         bool dazes = false;
         // Whoever it is on sees themselves from behind while it lasts, as one feared does. Not for what a player's own device
-        bool leavesScreenAtOnce = false; // None of that plays out once the group has gone (TgPlayerCamera.RemoveCameraEffect).
         // does to them while in use, whose times are known better (DeviceView::thirdPersonByEffect).
         bool forcesThirdPerson = false;
         bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.
