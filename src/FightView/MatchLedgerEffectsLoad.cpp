@@ -1029,6 +1029,7 @@ namespace MatchLedger::Effects::Detail {
                 emitter.farCull = Number(Field(required, "farculldistance"), 2100);
                 emitter.nearCulled = emitter.kind == Kind::Sprite && Flag(Field(required, "benablenearparticleculling"), false);
                 emitter.farCulled = emitter.kind == Kind::Sprite && Flag(Field(required, "benablefarparticleculling"), false);
+                emitter.trimmed = Flag(Field(required, "benableparticletrimming"), true);
                 emitter.framesX = (std::max)(1, static_cast<int>(Number(Field(required, "subimages_horizontal"), 1)));
                 emitter.framesY = (std::max)(1, static_cast<int>(Number(Field(required, "subimages_vertical"), 1)));
                 emitter.randomFrame = Has(TextValue(Field(required, "interpolationmethod")), "random");

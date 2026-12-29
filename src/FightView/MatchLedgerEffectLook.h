@@ -107,6 +107,7 @@ namespace MatchLedger::EffectLook {
         bool ignoresDepth = false; // Drawn over whatever is nearer.
         // Read, and no cache the game takes it from holds shaders of its base material, so the game draws nothing of it either.
         bool uncompiled = false;
+        std::vector<std::array<float, 2>> trimmed; // The corners of the convex piece drawn of a sprite's image, from 0 to 1; empty for all of it.
         std::shared_ptr<const GameShaders::UniformTable> table;
         GameShaders::ParameterValues values;
         std::string meshColor, meshDynamic;                                // The table's names for a mesh particle's colour and values, empty when unread.

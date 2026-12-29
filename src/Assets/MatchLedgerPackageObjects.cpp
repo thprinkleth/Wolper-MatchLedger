@@ -587,6 +587,11 @@ namespace MatchLedger::PackageObjects {
                 hasPermutation = property.flag;
             } else if (property.name == "bhasqualityswitch") {
                 qualitySwitch = property.flag;
+            } else if (property.name == "trimmedvertices") {
+                Reader corners(property.value);
+                material.trimmed.resize((std::min)(corners.ReadSize(), property.value.size() / sizeof(std::array<float, 2>)));
+                for (auto& corner : material.trimmed)
+                    corner = {corners.Read<float>(), corners.Read<float>()};
             } else if (property.name == "scalarparametervalues") {
                 readScalars(property, material.scalars);
             } else if (property.name == "vectorparametervalues") {

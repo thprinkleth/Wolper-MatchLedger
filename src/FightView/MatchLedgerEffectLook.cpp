@@ -223,6 +223,7 @@ Out main(In input) {
             Blend blend = Blend::Opaque;
             bool twoSided = false, ignoresDepth = false;
             bool usesSceneColor = false, usesSceneDepth = false;
+            std::vector<std::array<float, 2>> trimmed;
             // The base material's name, lowercase, when every object up to it was read and one has a compiled resource.
             std::string base;
             std::string chain; // The objects walked, for notes.
@@ -286,6 +287,7 @@ Out main(In input) {
                     material.blend = wanted[i].blend.empty() ? resolved->blend : BlendOfName(wanted[i].blend);
                     material.twoSided = resolved->twoSided;
                     material.ignoresDepth = resolved->ignoresDepth;
+                    if (resolved->trimmed.size() > 2) material.trimmed = resolved->trimmed;
                     material.table = std::make_shared<const Shaders::UniformTable>(*resolved->shaders->table);
                     material.values = resolved->values;
                     if (decal) SetDecalValues(material, start, TeamColorOf(named));
@@ -521,6 +523,8 @@ Out main(In input) {
                     if (!blend && !object->blendMode.empty()) blend = BlendOfName(object->blendMode);
                     if (!twoSided && object->twoSided) twoSided = object->twoSided;
                     result.ignoresDepth = result.ignoresDepth || object->ignoresDepth;
+                    // The game asks no further than the parent.
+                    if (depth < 2 && result.trimmed.empty()) result.trimmed = object->trimmed;
                     anyResource = anyResource || object->hasResource;
                     if (!result.shaders && object->hasResource) {
                         // The system's own package compiles what it uses of Startup's materials too.

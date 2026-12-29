@@ -572,6 +572,10 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
     }
 
     namespace {
+        const EffectLook::Material& LookMaterialOf(const Effects::System& system, int material) {
+            return system.look->materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)];
+        }
+
         void AddSprite(Share& share, const Effects::Sprite& sprite, const Effects::System& system, const Effects::Emitter& emitter, std::uint32_t look, const View& view, bool game) {
             const Point eye{view.eye[0], view.eye[1], view.eye[2]}, cameraRight{view.right[0], view.right[1], view.right[2]}, cameraUp{view.up[0], view.up[1], view.up[2]};
             const Point center = ToMap(sprite.at);
@@ -611,28 +615,35 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             const int framesX = emitter.framesX, framesY = emitter.framesY;
             const float du = 1.0f / framesX, dv = 1.0f / framesY;
             const float u0 = static_cast<float>(sprite.frame % framesX) * du, v0 = static_cast<float>(sprite.frame / framesX % framesY) * dv;
-            const Point corners[4] = {center - right * halfWidth + up * halfHeight, center + right * halfWidth + up * halfHeight, center - right * halfWidth - up * halfHeight, center + right * halfWidth - up * halfHeight};
             const float across = emitter.onlyFramesCorner ? 0.0f : 1.0f;
-            const float cornerU[4] = {0, across, 0, across}, cornerV[4] = {0, 0, across, across};
             if (game) {
                 const float u1 = static_cast<float>(sprite.nextFrame % framesX) * du, v1 = static_cast<float>(sprite.nextFrame / framesX % framesY) * dv;
-                for (int k = 0; k < 4; ++k) {
-                    EffectLook::ParticleVertex out{};
-                    ToEngine(corners[k], out.position);
-                    out.uv[0] = u0 + cornerU[k] * du;
-                    out.uv[1] = v0 + cornerV[k] * dv;
-                    out.uv[2] = u1 + cornerU[k] * du;
-                    out.uv[3] = v1 + cornerV[k] * dv;
-                    std::copy(sprite.color.begin(), sprite.color.end(), out.color);
-                    std::copy(sprite.dynamic.begin(), sprite.dynamic.end(), out.dynamic);
-                    AxisToEngine(right, out.right);
-                    AxisToEngine(up, out.up);
-                    out.frameBlend = sprite.frameBlend;
-                    share.game.push_back(out);
+                EffectLook::ParticleVertex out{};
+                std::copy(sprite.color.begin(), sprite.color.end(), out.color);
+                std::copy(sprite.dynamic.begin(), sprite.dynamic.end(), out.dynamic);
+                AxisToEngine(right, out.right);
+                AxisToEngine(up, out.up);
+                out.frameBlend = sprite.frameBlend;
+                static constexpr std::array<float, 2> Whole[] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+                std::span<const std::array<float, 2>> corners = Whole;
+                if (const auto& trimmed = LookMaterialOf(system, emitter.material).trimmed; emitter.trimmed && !trimmed.empty()) corners = trimmed;
+                // Quads fanned out from the first corner, the last of them flat to a triangle where the corners are odd.
+                for (std::size_t k = 1; k + 1 < corners.size(); k += 2) {
+                    for (const std::size_t corner : {std::size_t{0}, k, (std::min)(k + 2, corners.size() - 1), k + 1}) {
+                        const auto [x, y] = corners[corner];
+                        ToEngine(center + right * (halfWidth * (x * 2 - 1)) + up * (halfHeight * (1 - y * 2)), out.position);
+                        out.uv[0] = u0 + x * across * du;
+                        out.uv[1] = v0 + y * across * dv;
+                        out.uv[2] = u1 + x * across * du;
+                        out.uv[3] = v1 + y * across * dv;
+                        share.game.push_back(out);
+                    }
                 }
                 return;
             }
 
+            const Point corners[4] = {center - right * halfWidth + up * halfHeight, center + right * halfWidth + up * halfHeight, center - right * halfWidth - up * halfHeight, center + right * halfWidth - up * halfHeight};
+            const float cornerU[4] = {0, across, 0, across}, cornerV[4] = {0, 0, across, across};
             const auto color = Effects::FallbackColor(system, emitter, sprite.color);
             if (color[3] <= 0.002f) return;
             const std::uint16_t halves[4] = {Half(color[0]), Half(color[1]), Half(color[2]), Half(color[3])};
@@ -693,10 +704,6 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
                 }
                 side = nextSide;
             }
-        }
-
-        const EffectLook::Material& LookMaterialOf(const Effects::System& system, int material) {
-            return system.look->materials[static_cast<std::size_t>(system.materials[static_cast<std::size_t>(material)].look)];
         }
 
         // Widens what a batch can cover of the view by a point.

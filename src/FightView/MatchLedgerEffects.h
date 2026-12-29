@@ -565,6 +565,7 @@ namespace MatchLedger::Effects {
         // nearer than nearCull, fading in until nearFade; fading out after farFade, none beyond farCull.
         bool nearCulled = false, farCulled = false;
         float nearCull = 0, nearFade = 0, farFade = 0, farCull = 0;
+        bool trimmed = true; // Its sprites are cut to what their material keeps of the image.
     };
 
     struct Material {

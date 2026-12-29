@@ -116,6 +116,7 @@ namespace MatchLedger::PackageObjects {
         bool mixesItself = false;                                   // bUseOneLayerDistortion, which none sets either.
         bool hasResource = false;
         bool usesSceneColor = false, usesSceneDepth = false; // The compiled resource's, as its shaders read the frame behind.
+        std::vector<std::array<float, 2>> trimmed;           // TrimmedVertices, empty when this object doesn't set them.
         GameShaders::Permutation permutation;
         std::vector<std::int32_t> uniformTextures; // Package indices.
         int blendOverride = -1;
