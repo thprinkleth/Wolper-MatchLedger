@@ -428,15 +428,33 @@ namespace MatchLedger::Ui::Detail {
             return gauge;
         }
 
-        constexpr float MovieFrames = 24; // A second of hud.hudoverlays.
+        constexpr float MovieFrames = 24;   // A second of hud.hudoverlays.
+        constexpr std::size_t Ultimate = 3; // As ChampionMoves::AbilityChains.
+        constexpr int UltimateShots = 3;
+
+        // When the shots of an ultimate left that a device of its own fires, FLT_MAX for those still to come.
+        std::array<float, UltimateShots> UltimateShotsFired(const FightPose::Doings& doings, float from, float to) {
+            std::array<float, UltimateShots> fired;
+            fired.fill(FLT_MAX);
+            std::size_t shots = 0;
+            bool started = false; // A shot's fire can be recorded twice.
+            for (const FlashRecord& event : Window(doings.flash, from, to)) {
+                if (event.player != doings.slot || event.slot != ChampionMoves::SupportEquipSlot) continue;
+                const auto code = static_cast<EventCode>(event.code);
+                if (code == EventCode::Start) started = true;
+                if (code != EventCode::Fire && code != EventCode::FireNoSim) continue;
+                if (started && shots < fired.size()) fired[shots++] = event.at;
+                started = false;
+            }
+            return fired;
+        }
 
         // UIHudSaati: a pip for every ten of her mana, and in her ultimate (TgDevice_WallBang) its three shots.
         GaugeView PipsGauge(const Snapshot& s, const Player& player, std::span<const ManaRecord> mana, float at, float acting) {
             namespace Parts = MovieArt::ManaPipsParts;
             constexpr int Pips = 8, PartsPerPip = Parts::Pip1 - Parts::Pip0, LastOfPop = 19;
             constexpr float PerPip = 10;
-            constexpr std::size_t Ultimate = 3; // As ChampionMoves::AbilityChains.
-            constexpr int Shots = 3, PartsPerShot = Parts::Shot1 - Parts::Shot0, LastOfMove = 11, LastOfFired = 14;
+            constexpr int PartsPerShot = Parts::Shot1 - Parts::Shot0, LastOfMove = 11, LastOfFired = 14;
             HudArt::RequestMovieArt(MovieArt::Art::ManaPips);
             GaugeView gauge{MovieArt::Art::ManaPips};
 
@@ -467,33 +485,42 @@ namespace MatchLedger::Ui::Detail {
             }
 
             if (!fires || (over && frameSince(use->end) > LastOfMove)) return gauge;
-            std::array<float, Shots> fired;
-            fired.fill(FLT_MAX);
-            std::size_t shots = 0;
-            bool started = false; // A shot's fire can be recorded twice.
-            for (const FlashRecord& event : Window(doings.flash, shown, acting)) {
-                if (event.player != doings.slot || event.slot != ChampionMoves::SupportEquipSlot) continue;
-                const auto code = static_cast<EventCode>(event.code);
-                if (code == EventCode::Start) started = true;
-                if (code != EventCode::Fire && code != EventCode::FireNoSim) continue;
-                if (started && shots < fired.size()) fired[shots++] = event.at;
-                started = false;
-            }
-            for (int shot = 0; shot < Shots; ++shot) {
+            const auto fired = UltimateShotsFired(doings, shown, acting);
+            for (int shot = 0; shot < UltimateShots; ++shot) {
                 const auto part = [&](int which, int frame = 0) { gauge.Show({which + PartsPerShot * shot, frame}); };
                 // The last one goes first.
-                const float spent = fired[static_cast<std::size_t>(Shots - 1 - shot)];
+                const float spent = fired[static_cast<std::size_t>(UltimateShots - 1 - shot)];
                 if (over) {
                     part(Parts::Gone0, frameSince(use->end));
                 } else if (spent <= acting) {
                     part(Parts::Spent0);
                     part(Parts::Fired0, (std::min)(frameSince(spent), LastOfFired));
-                } else if (shots == 0) {
+                } else if (fired.front() > acting) {
                     part(Parts::Come0, (std::min)(frameSince(shown), LastOfMove));
                 } else {
                     part(Parts::Shot0);
                 }
             }
+            return gauge;
+        }
+
+        // UIHudAtlas, for as long as his ultimate waits for its shots (TgDevice_AtlasBarrage.UpdateHud).
+        std::optional<GaugeView> ShotsGauge(const Snapshot& s, const Player& player, const DeviceView& device, float acting) {
+            namespace Parts = MovieArt::AtlasUltParts;
+            HudArt::RequestMovieArt(MovieArt::Art::AtlasUlt);
+            const auto doings = DoingsOf(s, player.id);
+            const auto use = FightPose::LatestUse(doings, Ultimate, acting);
+            const float shown = use && acting < use->end ? FightPose::FirstFireOf(doings.abilities[Ultimate], *use, acting) : FLT_MAX;
+            if (shown > acting) return std::nullopt;
+            GaugeView gauge{MovieArt::Art::AtlasUlt};
+            const auto fired = UltimateShotsFired(doings, shown, acting);
+            // The last one goes first.
+            for (int shot = 0; shot < UltimateShots; ++shot)
+                gauge.Show({Parts::Shot0 + shot, fired[static_cast<std::size_t>(UltimateShots - 1 - shot)] <= acting ? 1 : 0});
+            // The ring's mask stands at frame 2 empty and 360 full.
+            constexpr float X = 961, Y = 534, Reach = 75, Empty = 1, Full = 359;
+            const float left = device.sightOut > 0 ? (std::max)(1 - (acting - shown) / device.sightOut, 0.0f) : 0;
+            gauge.Show({Parts::Time, 0, 1, GaugeView::Wedge{X, Y, Reach, 0, std::lerp(Empty, Full, left)}});
             return gauge;
         }
 
@@ -567,7 +594,6 @@ namespace MatchLedger::Ui::Detail {
                 gauge.Show({Parts::Bubbles, static_cast<int>(acting * MovieFrames) % BubbleFrames, shown, filled});
             }
             // TgDevice_YagorathUlt sets TgPawn_Yagorath.m_bShowUltUI for as long as it fires.
-            constexpr std::size_t Ultimate = 3;
             if (const auto use = yagorath ? FightPose::LatestUse(doings, Ultimate, acting) : std::nullopt; use && acting < use->end) gauge.Show({Parts::UltFire, static_cast<int>(acting * MovieFrames) % FireFrames});
             return gauge.count ? std::optional(gauge) : std::nullopt;
         }
@@ -601,6 +627,7 @@ namespace MatchLedger::Ui::Detail {
         if (altFire.moonlight && altFire.clip > 0) return MoonlightGauge(s, player, altFire, acting);
         const DeviceView ultimate = DeviceAt(*streams, UltimateEquip, LoadoutUltimate, devices.ultimate, acting, mayLoad);
         if (ultimate.holdSeconds > 0) return HoldGauge(s, player, *streams, ultimate, at, acting);
+        if (ultimate.overlay == MovieArt::Art::AtlasUlt) return ShotsGauge(s, player, ultimate, acting);
         return std::nullopt;
     }
 

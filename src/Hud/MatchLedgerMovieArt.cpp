@@ -249,6 +249,7 @@ namespace MatchLedger::MovieArt {
               {"ChargeRight/Charge2"},
               {"ChargeRight/Charge3"},
               {"Ready1"}}},
+            {"hud.hudoverlays", "hud.", "UIHudAtlas", {}, {}, 1, {}, {{"BarrageFrame0", true}, {"BarrageFrame1", true}, {"BarrageFrame2", true}, {"Timer/#4"}}},
         }};
 
         bool Below(std::string_view path, std::string_view name) {

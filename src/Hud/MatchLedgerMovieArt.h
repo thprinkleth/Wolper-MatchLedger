@@ -43,6 +43,7 @@ namespace MatchLedger::MovieArt {
         WorldSigns,
         ThreatArrow,    // Red, yellow and white, of the first of UIHudCenter's Projectiles.
         ValentinaScope, // SniperScope's parts in the look of one of Kinessa's skins, which has no pins.
+        AtlasUlt,
         Count
     };
 
@@ -290,6 +291,15 @@ namespace MatchLedger::MovieArt {
             Count
         };
     } // namespace WorldSignsParts
+
+    // UIHudAtlas's three shots, each left and spent, and the ring round the crosshair that the time left keeps.
+    namespace AtlasUltParts {
+        enum : int {
+            Shot0,
+            Time = 3,
+            Count
+        };
+    } // namespace AtlasUltParts
 
     using SwfShapes::Outline;
 

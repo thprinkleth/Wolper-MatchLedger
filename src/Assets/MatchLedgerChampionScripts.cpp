@@ -974,8 +974,8 @@ namespace MatchLedger::ChampionAssets::Detail {
     // outside while his ultimate flies and hasn't hit (m_bDragonSlamIsBlocking, m_bDragonSlamHasHit).
     // Scopes follow the scripts that set them: TgDevice_SniperMode zooms Kinessa, whose pawn class then shows the
     // sniper overlay; TgDeviceForm_Scope's EnableZoom narrows Strix's view and shows the owl overlay; a
-    // TgDevice_ToggleADS form narrows the view to its m_fDesiredScopeWorld1pFOV with no overlay. Two ultimates put
-    // overlays up without a zoom: VII's TgDevice_SevenMaskedFear and Viktor's TgDeviceForm_Barrage.
+    // TgDevice_ToggleADS form narrows the view to its m_fDesiredScopeWorld1pFOV with no overlay. Three ultimates put
+    // overlays up without a zoom: VII's TgDevice_SevenMaskedFear, Viktor's TgDeviceForm_Barrage and Atlas's own.
     DeviceView ReadViewOfDevice(const Call& call, int deviceId, const std::function<std::optional<float>(const std::string& formClass)>& scriptedFieldOfView) {
         constexpr int FiredPerShot = 10030;
         constexpr std::array<int, 2> HitGroups{264, 10681};
@@ -1154,6 +1154,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         } else if (Lower(formClass) == "tgdeviceform_barrage") {
             // Its Fire sets HO_Binoculars and its StopFire takes it down.
             view.overlay = MovieArt::Art::Binoculars;
+        } else if (Lower(formClass) == "tgdeviceform_atlasbarrage") {
+            // Likewise HO_AtlasUlt.
+            view.overlay = MovieArt::Art::AtlasUlt;
         }
         for (const auto& mode : modes) {
             auto& firedGroups = view.firedGroups.emplace_back();
