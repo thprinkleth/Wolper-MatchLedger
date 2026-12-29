@@ -587,14 +587,12 @@ namespace MatchLedger::MapLook {
                 return found;
             }
 
-            // The capture points' and payloads' own systems (fx_npc_*) are left to what was recorded of them.
             void CollectEmitter(LevelPackage& level, const Json& actor, const Json& part, const std::array<double, 16>& actorWorld, int team) {
                 if (part.value("kind", std::string()) != "particles" || actor.value("hidden", false)) return;
                 const auto system = part.find("template"), matrix = part.find("matrix"), component = part.find("export");
                 if (system == part.end() || !system->is_string() || matrix == part.end() || component == part.end() || !component->is_number_unsigned()) return;
                 Emitter emitter;
                 emitter.system = Text::Lower(system->get<std::string>());
-                if (emitter.system.starts_with("fx_npc_")) return;
                 emitter.taskForce = team;
                 if (const auto gate = gated_.find({&level, actor.value("export", level.package.exports.size())}); gate != gated_.end()) std::tie(emitter.runs, emitter.gate) = gate->second;
                 bool starts = true, hidden = false;
