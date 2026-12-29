@@ -205,6 +205,10 @@ namespace MatchLedger::FightPose {
     // ChampionMoves::TreePlays::chargeSeconds): from the device's newest ToggleOn until it is let go or interrupted. None
     // while the device holds no charge.
     std::optional<float> ChargingAt(const Doings& doings, std::uint8_t equip, float fullCharge, double time);
+    // How far a weapon had been charged as it was last let go by a shot: that shot's own hold, or an earlier one's for a free
+    // shot, whose projectile keeps what the game was told last (TgRepInfo_Player.SetSimProjRemoteProximity). None where
+    // nothing says.
+    std::optional<float> LastCharge(const Doings& doings, std::uint8_t equip, float fullCharge, float shot);
     // What a champion's own scripts set on the materials of their meshes at a moment, by the champion's name: the first-person
     // meshes' through their own eyes, else the third-person ones'. ClipOf gives a clip as for AmmoAt, asked only where needed.
     ChampionLook::MeshSettings ScriptedSettings(std::string_view champion, const Doings& doings, double time, bool firstPerson, const std::function<int()>& clipOf);

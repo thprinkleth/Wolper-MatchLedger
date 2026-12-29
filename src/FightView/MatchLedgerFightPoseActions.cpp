@@ -1782,6 +1782,25 @@ namespace MatchLedger::FightPose {
         return std::nullopt;
     }
 
+    std::optional<float> LastCharge(const Doings& doings, std::uint8_t equip, float fullCharge, float shot) {
+        constexpr float SameMoment = 0.05f;
+        if (!HasEvents(doings) || fullCharge <= 0) return std::nullopt;
+        std::optional<float> charge, begun;
+        float fired = -FLT_MAX;
+        for (const FlashRecord& record : Window(doings.flash, shot - LongestHold, shot + SameMoment)) {
+            if (record.player != doings.slot || record.slot != equip) continue;
+            // A free shot isn't held: it fires as it starts, and its ToggleOn comes behind that in the same moment.
+            if (record.code == ToggleOn && record.at != fired) begun = record.at;
+            if (!EndsCharge(record)) continue;
+            if (record.code == Generic1) {
+                if (begun) charge = std::clamp((record.at - *begun) / fullCharge, 0.0f, 1.0f);
+                fired = record.at;
+            }
+            begun.reset();
+        }
+        return charge;
+    }
+
     std::optional<float> ChargingAt(const Doings& doings, std::uint8_t equip, float fullCharge, double time) {
         if (!HasEvents(doings) || fullCharge <= 0) return std::nullopt;
         const auto clock = static_cast<float>(time);

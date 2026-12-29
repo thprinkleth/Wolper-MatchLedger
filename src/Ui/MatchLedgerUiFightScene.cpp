@@ -1834,6 +1834,7 @@ namespace MatchLedger::Ui::Detail {
             Effects::Relation relation;
             std::uint32_t seed;
             bool withBurst; // ThrownWithBurst.
+            float size = 1; // Times its own.
         };
 
         void PlaceFlightEffects(const FlownShot& shot, std::vector<Effects::Placement>& out) {
@@ -1846,6 +1847,7 @@ namespace MatchLedger::Ui::Detail {
             placed.flight = shot.flight;
             placed.flightFrom = flight.shows;
             placed.age = shot.since - flight.shows;
+            placed.scale = shot.size;
             placed.activeFor = (std::max)((shot.style.flightEndsOnLanding && flight.landed >= 0 ? flight.landed : shot.ends) - flight.shows, 0.0f);
             PlaceEffects(shot.effects, Effects::Role::Flight, placed, out);
             if (shot.style.chargedFrom > 0 && shot.withBurst) PlaceEffects(shot.effects, Effects::Role::Charged, placed, out);
@@ -2207,7 +2209,12 @@ namespace MatchLedger::Ui::Detail {
                     if (since < flight->shows) continue;
                     // A support device's fire shows only through its flight effects.
                     if (SupportEquip(shot.slot) && (!flownEffects || flownEffects->Of(Effects::Role::Flight).empty())) continue;
-                    const FlownShot flying{*player, shooter, flown, flownEffects, flight, launch, thrown.along, since, ends, color, relation, placed.seed, ThrownWithBurst(s, *player, shooter, flown, shot.at)};
+                    float size = 1;
+                    if (flown.growsTo > 1) {
+                        if (!doings) doings = DoingsOf(s, id);
+                        size = std::lerp(1.0f, flown.growsTo, FightPose::LastCharge(*doings, shot.slot, flown.chargeSeconds, shot.at).value_or(0.0f));
+                    }
+                    const FlownShot flying{*player, shooter, flown, flownEffects, flight, launch, thrown.along, since, ends, color, relation, placed.seed, ThrownWithBurst(s, *player, shooter, flown, shot.at), size};
                     PlaceFlightEffects(flying, result.effects);
                     // The chain's own head is what flies; its other end stays in the hand, also where Makoa's first-person
                     // pull swings that hand back past the eyes.

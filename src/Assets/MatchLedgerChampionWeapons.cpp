@@ -901,6 +901,11 @@ namespace MatchLedger::ChampionAssets::Detail {
                     const ClassValues azaan = ReadDefaultsOfClass(call, "TgPawn_Azaan", {"m_fmaxire", "m_firethreshold"});
                     style.chargedFrom = NumberIn(azaan, "m_fmaxire", 0) * NumberIn(azaan, "m_firethreshold", 0);
                 }
+                constexpr int ReachProperty = 8, ChargedReach = 1595;
+                if (OfClass(projectileClass, "tgproj_pyreball") && properties[ReachProperty] > 0 && properties[ChargedReach] > 0) {
+                    style.growsTo = properties[ChargedReach] / properties[ReachProperty];
+                    style.chargeSeconds = ChargeSecondsOf(device);
+                }
                 style.flightEndsOnLanding = OfClass(projectileClass, "tgproj_dredgermb") || classRows.setOff || leavesProp;
                 style.ballistics.burstAlongFlight = OfClass(projectileClass, "tgproj_hammerslam");
                 lookOf(style, true, projectile, styles.size(), classRows, {});

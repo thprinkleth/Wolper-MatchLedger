@@ -338,6 +338,10 @@ namespace MatchLedger::ChampionAssets {
         // How full its thrower's meter (MeterRecord) is for it to leave charged: Azaan's Ire (TgPawn_Azaan.IsAboveThreshold).
         // 0 for one that never does.
         float chargedFrom = 0;
+        // Its projectile leaves larger the longer it was charged, up to this many times its size after chargeSeconds: Imani's
+        // fireball (TgProj_Pyreball.InitializeSimulated).
+        float growsTo = 1;
+        float chargeSeconds = 0;
         // Its flight effects stop once it lands, as Dredge's RMB shell (TgProj_DredgeRMB) turns off its AlwaysOn group.
         bool flightEndsOnLanding = false;
         // The game's particle effects for the mode, null when it has none. Shared, as every shot of the mode reads it.
