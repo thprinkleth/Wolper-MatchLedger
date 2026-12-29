@@ -1134,6 +1134,7 @@ namespace MatchLedger::ChampionAssets {
         bool cutsHealing = false; // The healing they take is what it changes first of all.
         bool dazes = false;
         // Whoever it is on sees themselves from behind while it lasts, as one feared does. Not for what a player's own device
+        bool leavesScreenAtOnce = false; // None of that plays out once the group has gone (TgPlayerCamera.RemoveCameraEffect).
         // does to them while in use, whose times are known better (DeviceView::thirdPersonByEffect).
         bool forcesThirdPerson = false;
         bool seenThroughWalls = false; // By every opponent while it lasts, as those Kinessa's scope is on.

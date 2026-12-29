@@ -2099,6 +2099,7 @@ namespace MatchLedger::ChampionAssets {
                 };
                 const auto isCamera = [](const std::string& name) { return Lower(name).find("camera") != std::string::npos; };
                 const std::string origin = nameOf(IntOf(row, "FX_DISPLAY_GROUP_RES_ID"));
+                look.leavesScreenAtOnce = isCamera(origin);
                 const auto addEffect = [&](int effect, StatusLook& shown) {
                     const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", effect);
                     for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
