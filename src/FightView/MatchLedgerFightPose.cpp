@@ -1859,7 +1859,8 @@ namespace MatchLedger::FightPose {
 
         const auto dance = EmoteAt(doings, acting.clock);
         if (dance && emote) {
-            const Pose danced = DancePose(*emote, acting.clock - dance->start, motion.speed);
+            Pose danced = DancePose(*emote, acting.clock - dance->start, motion.speed);
+            AddMovingParts(danced, *emote->clips, emote->parts, doings, acting.clock);
             const bool turnsLater = emote->start >= 0 && !emote->movementTurn.TurnsWith(emote->start);
             const float turnsSince = dance->start + (turnsLater ? SecondsOf(*emote->clips, emote->start) : 0);
             return {danced, facingIn(danced, *emote->clips, emote->movementTurn, turnsSince), true};

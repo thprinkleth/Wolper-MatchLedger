@@ -739,26 +739,33 @@ namespace MatchLedger::ChampionMoves {
                 if (const int clip = clips.Find(name); clip >= 0) strength.clips.push_back(clip);
             return strength;
         }
-
-        // What the tree moves by itself on the joints this body has.
-        MovingParts FindMovingParts(const ChampionModel::Clips& clips, const TreeSlots& slots) {
-            MovingParts parts;
-            for (const SpinnerNames& names : slots.spinners)
-                if (const int joint = clips.FindJoint(names.joint); joint >= 0 && (names.spinning || names.firingEquips)) parts.spinners.push_back({joint, names.axis, names.degreesPerSecond, names.firingEquips, names.spinUp, names.spinDown, names.turning, names.resting, FindStrength(clips, names.strength)});
-            for (const SwayNames& names : slots.sways) {
-                const int joint = clips.FindJoint(names.joint), frame = names.frame.empty() ? joint : clips.FindJoint(names.frame);
-                if (joint >= 0 && frame >= 0) parts.sways.push_back({joint, frame, names.turns, names.reach, names.perSecond, FindStrength(clips, names.strength)});
-            }
-            for (const LockNames& names : slots.locks)
-                if (const int joint = clips.FindJoint(names.joint), target = clips.FindJoint(names.target); joint >= 0 && target >= 0 && clips.parents[static_cast<std::size_t>(joint)] >= 0) parts.locks.push_back({joint, target, names.turnsOnly, names.snapsAt, FindStrength(clips, names.strength)});
-            for (const PartLoopNames& names : slots.loops)
-                if (const int clip = clips.Find(names.clip), joint = clips.FindJoint(names.joint); clip >= 0 && joint >= 0) parts.loops.push_back({clip, joint, names.rate});
-            for (std::size_t barrel = 0; barrel < slots.barrels.size(); ++barrel)
-                for (const std::string& name : slots.barrels[barrel])
-                    if (const int joint = clips.FindJoint(name); joint >= 0) parts.barrels[barrel].push_back(joint);
-            return parts;
-        }
     } // namespace
+
+    MovingParts FindMovingParts(const ChampionModel::Clips& clips, const TreeSlots& slots) {
+        MovingParts parts;
+        for (const SpinnerNames& names : slots.spinners)
+            if (const int joint = clips.FindJoint(names.joint); joint >= 0 && (names.spinning || names.firingEquips)) parts.spinners.push_back({joint, names.axis, names.degreesPerSecond, names.firingEquips, names.spinUp, names.spinDown, names.turning, names.resting, FindStrength(clips, names.strength)});
+        for (const SwayNames& names : slots.sways) {
+            const int joint = clips.FindJoint(names.joint), frame = names.frame.empty() ? joint : clips.FindJoint(names.frame);
+            if (joint >= 0 && frame >= 0) parts.sways.push_back({joint, frame, names.turns, names.reach, names.perSecond, FindStrength(clips, names.strength)});
+        }
+        for (const LockNames& names : slots.locks) {
+            const int joint = clips.FindJoint(names.joint), target = clips.FindJoint(names.target);
+            if (joint < 0 || target < 0 || clips.parents[static_cast<std::size_t>(joint)] < 0) continue;
+            Lock lock{joint, target, names.turnsOnly, names.snapsAt, FindStrength(clips, names.strength)};
+            // Most hold through an emote alone, whose clips are a set of their own.
+            if (lock.strength.byClips && !lock.strength.inverted && lock.strength.clips.empty()) continue;
+            // The engine works out a joint others stand as before those.
+            const bool leads = std::ranges::find(parts.locks, joint, &Lock::target) != parts.locks.end();
+            parts.locks.insert(leads ? parts.locks.begin() : parts.locks.end(), std::move(lock));
+        }
+        for (const PartLoopNames& names : slots.loops)
+            if (const int clip = clips.Find(names.clip), joint = clips.FindJoint(names.joint); clip >= 0 && joint >= 0) parts.loops.push_back({clip, joint, names.rate});
+        for (std::size_t barrel = 0; barrel < slots.barrels.size(); ++barrel)
+            for (const std::string& name : slots.barrels[barrel])
+                if (const int joint = clips.FindJoint(name); joint >= 0) parts.barrels[barrel].push_back(joint);
+        return parts;
+    }
 
     float KeyedAt(std::span<const std::pair<float, float>> keys, float seconds) {
         if (seconds <= keys.front().first) return keys.front().second;

@@ -1499,7 +1499,12 @@ namespace MatchLedger::ChampionAssets::Detail {
         constexpr int Deepest = 16;
         std::map<std::string, std::set<std::string>> clips;
         if (wanted.empty()) return clips;
-        const auto clipOf = [&](const PackageFile::Object& node) {
+        const auto clipOf = [&](const PackageFile::Object& node) -> std::string {
+            // One of an emote names a clip of the emote's own set, "emote" by its class.
+            if (node.className == "tganimnodeemotesequence") {
+                const auto* named = Field(node.properties, "m_nmanimname");
+                return named ? file.NameIn(named) : "emote";
+            }
             std::string clip = file.NameIn(Field(node.properties, "animseqname"));
             return clip == "none" ? std::string() : clip;
         };

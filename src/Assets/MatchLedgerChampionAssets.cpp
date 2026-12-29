@@ -181,7 +181,7 @@ namespace MatchLedger::ChampionAssets {
 
         // Joints no mesh hangs from that the trees' controls need: where on a weapon they keep its second hand
         // (ChampionMoves::ReachNames), and where its clips have a weapon (ChampionMoves::LockNames).
-        constexpr std::array<std::string_view, 5> ControlTargets = {"secondhandik_bn", "secondhandik_sniper_bn", "secondhandik_pistol_bn", "prop1_sc", "prop2_sc"};
+        constexpr std::array<std::string_view, 10> ControlTargets = {"secondhandik_bn", "secondhandik_sniper_bn", "secondhandik_pistol_bn", "prop1_sc", "prop2_sc", "prop1_wep_sc", "r_wep_base_sc", "gauntlethand_sc", "treat01_sc", "treat02_sc"};
 
         std::vector<std::string> UndrawnJoints(const MeshSockets& sockets) {
             std::vector<std::string> joints = JointsOf(sockets);
@@ -201,13 +201,14 @@ namespace MatchLedger::ChampionAssets {
 
         // An emote item is a device row whose owner clip set holds the dance: "emote" alone, or a lead-in and loops by
         // these names, the ones TgAnimBlendByEmote's children stand for and every emote set in the game uses.
-        std::shared_ptr<const Emote> BakeEmote(std::vector<std::uint8_t> file, const Model& model, const std::vector<ChampionMoves::ScaleNames>& scales, const ChampionMoves::MovementTurnNames& movementTurn, std::vector<std::pair<std::string, ClipEffect>> clipEffects) {
+        std::shared_ptr<const Emote> BakeEmote(std::vector<std::uint8_t> file, const Model& model, const TreeFacts& tree, std::vector<std::pair<std::string, ClipEffect>> clipEffects) {
             auto emote = std::make_shared<Emote>();
-            emote->clips = ChampionModel::BakeClips(std::move(file), *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model.sockets));
+            emote->clips = ChampionModel::BakeClips(std::move(file), *model.body, model.weapon.get(), ChampionModel::Viewpoint::ThirdPerson, UndrawnJoints(model.sockets));
             const auto& clips = *emote->clips;
             emote->clipEffects = Placeable(std::move(clipEffects), clips, model.sockets);
-            emote->scales = ChampionMoves::FindScales(clips, scales);
-            emote->movementTurn = ChampionMoves::FindMovementTurn(clips, movementTurn);
+            emote->scales = ChampionMoves::FindScales(clips, tree.scales);
+            emote->movementTurn = ChampionMoves::FindMovementTurn(clips, tree.movementTurn);
+            emote->parts = ChampionMoves::FindMovingParts(clips, tree.slots);
             const auto first = [&clips](std::initializer_list<std::string_view> names) {
                 for (const auto name : names)
                     if (const int clip = clips.Find(name); clip >= 0) return clip;
@@ -1144,8 +1145,7 @@ namespace MatchLedger::ChampionAssets {
                 }
                 const Baked::Steady steady;
                 std::vector<std::uint8_t> file;
-                std::vector<ChampionMoves::ScaleNames> scales;
-                ChampionMoves::MovementTurnNames movementTurn;
+                TreeFacts facts;
                 std::vector<std::pair<std::string, ClipEffect>> clipEffects;
                 try {
                     OpenTables(call);
@@ -1160,8 +1160,10 @@ namespace MatchLedger::ChampionAssets {
                     clipEffects = ReadClipEffects(packages, *set, look);
                     if (worn.tree) {
                         const auto tree = FindResource(call, worn.tree, "AnimTree");
-                        scales = ReadClipScales(packages, *set, tree, {look.skin, look.weaponSkin});
-                        movementTurn = ReadMovementTurn(packages, *set, tree);
+                        const Outfit outfit{look.skin, look.weaponSkin};
+                        facts.slots = ReadTreeSlots(packages, tree, false, outfit);
+                        facts.scales = ReadClipScales(packages, *set, tree, outfit);
+                        facts.movementTurn = ReadMovementTurn(packages, *set, tree);
                     }
                     call("package.close", {{"path", set->package}});
                     call("package.close", {{"path", worn.mesh.package}});
@@ -1169,11 +1171,11 @@ namespace MatchLedger::ChampionAssets {
                     if (steady) Baked::KeepMaybe<Emote>(kept, nullptr);
                     return;
                 }
-                GameFiles::RunAside([this, look, emote, generation, model, kept, steady, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), scales = std::move(scales), movementTurn = std::move(movementTurn), clipEffects = std::move(clipEffects)] {
+                GameFiles::RunAside([this, look, emote, generation, model, kept, steady, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), facts = std::move(facts), clipEffects = std::move(clipEffects)] {
                     if (!Current(generation)) return;
                     std::shared_ptr<const Emote> baked;
                     try {
-                        baked = BakeEmote(std::move(*file), *model, scales, movementTurn, clipEffects);
+                        baked = BakeEmote(std::move(*file), *model, facts, clipEffects);
                         if (steady) Baked::KeepMaybe(kept, baked);
                     } catch (const std::exception&) {
                     }

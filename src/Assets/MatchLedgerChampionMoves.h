@@ -1109,6 +1109,8 @@ namespace MatchLedger::ChampionMoves {
         float blendToDefault = 0;
     };
 
+    // What the tree moves by itself on the joints this body has.
+    MovingParts FindMovingParts(const ChampionModel::Clips& clips, const TreeSlots& slots);
     // A joint the tree holds hidden is never brought out in the usual stance's clips, which every other move falls back to.
     std::vector<ScaleKeys> FindScales(const ChampionModel::Clips& clips, const std::vector<ScaleNames>& names, const AbilityChains& abilities = {}, std::span<const Stance> postures = {}, std::span<const PostureStance> treePostures = {}, const Stance& usual = {});
     struct ReloadClip {
