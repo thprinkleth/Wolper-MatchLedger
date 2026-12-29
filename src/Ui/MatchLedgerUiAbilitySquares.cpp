@@ -53,7 +53,7 @@ namespace MatchLedger::Ui::Detail {
             float cut = FLT_MAX;
             for (auto event = recent.rbegin(); event != recent.rend(); ++event) {
                 if (event->player != doings.slot) continue;
-                if (Is(*event, EventCode::Start) && (event->slot == Equips[Weapon] || (event->slot < 64 && doings.reloadCutters >> event->slot & 1))) cut = event->at;
+                if ((Is(*event, EventCode::BuildUp) || Is(*event, EventCode::Start)) && (event->slot == Equips[Weapon] || (event->slot < 64 && doings.reloadCutters >> event->slot & 1))) cut = event->at;
                 if (!Is(*event, EventCode::Reload)) continue;
                 if (event->value <= 0 || event->value >= LongestReload) return std::nullopt;
                 const float length = event->value + doings.reloadLonger;
