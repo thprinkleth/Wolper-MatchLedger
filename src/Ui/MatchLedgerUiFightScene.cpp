@@ -1204,6 +1204,7 @@ namespace MatchLedger::Ui::Detail {
             FightPose::Possession span;
             ChampionAssets::Look pawn;
             std::shared_ptr<const ChampionAssets::Model> own;
+            double diesAt = DBL_MAX;
             // From their own body's last point, where the track holds it, until the first point that is theirs again.
             std::pair<float, float> Times(const FightPose::Track& track) const {
                 return {span.body ? span.body->at : track.points[span.first].at, span.until};
@@ -1225,6 +1226,20 @@ namespace MatchLedger::Ui::Detail {
             return Possessed{*span, {own->possessedBot, player.weaponSkin, 0, {}}, std::move(own)};
         }
 
+        // The pawn they possessed while its death plays, which ends with it gone. It is killed as they are back in their own body
+        // (TgPawn_Imani.EndDragonMode), or with that.
+        std::optional<Possessed> DyingPawnAt(const Player& player, const ChampionAssets::Model& own, const FightPose::Track& track, double moment, double killedAt) {
+            if (!own.possessedBot) return std::nullopt;
+            const auto pawn = ChampionAssets::Read({own.possessedBot, player.weaponSkin, 0, {}}).model;
+            const int death = pawn && pawn->clips ? pawn->moves.stance.death : -1;
+            if (death < 0) return std::nullopt;
+            const double lasts = pawn->clips->all[static_cast<std::size_t>(death)].seconds;
+            auto possessed = PossessedAt(player, track, moment - lasts);
+            if (!possessed) return std::nullopt;
+            possessed->diesAt = (std::min<double>)(possessed->span.until, killedAt);
+            return moment >= possessed->diesAt && moment < possessed->diesAt + lasts ? possessed : std::nullopt;
+        }
+
         // The pawn as it stands at a moment: its own place, where its mesh is, which the game puts ahead of that
         // (Model::ahead), and its pose once its model is read. None before its first point.
         struct PawnStand {
@@ -1244,6 +1259,8 @@ namespace MatchLedger::Ui::Detail {
             own.ownSteps = {};
             own.aims = {};
             own.uses = {};
+            if (clock >= possessed.diesAt)
+                if (const auto last = BodyAt(own, static_cast<float>(possessed.diesAt))) own.fall = {possessed.diesAt, last->at};
             const auto body = BodyAt(own, static_cast<float>(clock));
             if (!body) return std::nullopt;
             PawnStand stand{body->at, body->at, body->yaw, body->pitch};
@@ -4694,6 +4711,19 @@ namespace MatchLedger::Ui::Detail {
         };
 
         const bool dropShadows = Quality::Effective().dropShadows;
+        const auto showDyingPawn = [&](const Player& player, const ChampionAssets::Model& own, double shownAt, double killedAt, BodyShown& out) {
+            const auto track = tracks.find(player.id);
+            if (track == tracks.end()) return;
+            const auto possessed = DyingPawnAt(player, own, track->second, shownAt, killedAt);
+            const auto pawn = possessed ? PawnStandAt(s, player, track->second, *possessed, shownAt) : std::nullopt;
+            if (!pawn || !pawn->pose.count) return;
+            FightView::Actor actor{pawn->where, pawn->yaw, 0, ViewTeamColor(s, player, viewersTeam), possessed->pawn};
+            actor.pose = pawn->pose;
+            FightPose::AddClipSettings(pawn->model->clipSettings, actor.pose, actor.settings.body, actor.settings.weapon);
+            actor.ring = false;
+            if (dropShadows) PlaceDropShadow(actor, track->second, track->second.points[possessed->span.last].at, mayLoad, out.effects);
+            out.actors.push_back(std::move(actor));
+        };
         const auto showLiving = [&](int id, const FightWalker& walker, BodyShown& out) {
             const Player& player = KnownPlayer(s, id);
             // How they go and what is done to them at shownAt, what they do at acting.
@@ -4759,6 +4789,7 @@ namespace MatchLedger::Ui::Detail {
             if (const auto track = tracks.find(id); track != tracks.end()) actor.lit = LightFadeOf(track->second, id, shownAt);
             actor.stealth = StealthSeenBy(s, player, viewer, viewersTeam, viewerEye, walker.at, shownAt).look;
             const auto loaded = ChampionAssets::Read(actor.look);
+            if (loaded.model) showDyingPawn(player, *loaded.model, shownAt, DBL_MAX, out);
             actor.ring = id != viewTarget;
             // Polymorphed, the game draws another body in their place, where their own stood on the floor, until they die:
             // TgPawn.PlayDying ends the polymorph's look before the death plays.
@@ -4838,6 +4869,7 @@ namespace MatchLedger::Ui::Detail {
             const auto loaded = ChampionAssets::Read(actor.look);
             if (loaded.status == ChampionAssets::Status::Loading) out.notLoaded.push_back(actor.look);
             if (!loaded.model) return;
+            showDyingPawn(player, *loaded.model, shownAt, killedAt, out);
             const auto doings = DoingsOfDead(s, track);
             const auto& stand = StandInPicture(*loaded.model, track, doings, id, shownAt, body->yaw, body->pitch, nullptr, lead);
             actor.pose = stand.pose;
