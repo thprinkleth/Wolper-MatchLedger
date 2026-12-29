@@ -43,6 +43,10 @@ namespace MatchLedger::FightPose::Detail {
         return Is(record, EventCode::Fire) || Is(record, EventCode::FireNoSim) || Is(record, EventCode::FireMulti);
     }
 
+    inline bool IsStop(const FlashRecord& record) {
+        return Is(record, EventCode::Stop) || Is(record, EventCode::Interrupt) || Is(record, EventCode::InterruptAlternate);
+    }
+
     inline float Looped(float seconds, float time) {
         return seconds > 0 ? time - seconds * std::floor(time / seconds) : 0;
     }
@@ -354,10 +358,13 @@ namespace MatchLedger::FightPose::Detail {
         // The start its play is of, since when the slot has been on the node without a break, and when it leaves by itself.
         float started = 0, took = 0, left = FLT_MAX;
         float blendIn = 0, blendOut = 0;
-        // The chain's shot clip over it, from the device's newest shot (AbilityClips::fire), -1 for none, and its share of
-        // the weight.
-        int shot = -1;
-        float shotTime = 0, shotWeight = 0;
+        // What shows over it, each over the one before by a share of the weight: the chain's shot clip from the device's
+        // newest shot (AbilityClips::fire), or the rest of what a gun that spins up plays.
+        struct Over {
+            int clip = -1;
+            float time = 0, share = 0;
+        };
+        std::array<Over, 3> over{};
         Use use; // What the clip is of.
         // How much of it shows over standing at a moment, as far as no other slot takes the node.
         float WeightAt(float moment) const {
@@ -367,7 +374,8 @@ namespace MatchLedger::FightPose::Detail {
         void AddTo(Pose& pose) const {
             if (clip < 0 || weight <= 0) return;
             pose.Add({clip, time, weight});
-            if (shot >= 0 && shotWeight > 0) pose.Add({shot, shotTime, weight * shotWeight});
+            for (const Over& each : over)
+                if (each.clip >= 0 && each.share > 0) pose.Add({each.clip, each.time, weight * each.share});
         }
     };
 
@@ -428,7 +436,8 @@ namespace MatchLedger::FightPose::Detail {
         struct Slot {
             const ChampionMoves::SlotPlay* play = nullptr; // Null for one with nothing to show.
             std::uint8_t equip = 0;
-            std::uint8_t pawnEvent = 0; // As ChampionMoves::DeviceSlot's.
+            std::uint8_t pawnEvent = 0; // As ChampionMoves::DeviceSlot's, and the next.
+            float afterFire = 0;
         };
 
         // `played`: the record's EquipPlayed.
@@ -543,6 +552,8 @@ namespace MatchLedger::FightPose::Detail {
     }
 
     ShotRun SupportPlaysInRow(const ChampionMoves::TreePlays& tree, const Doings& doings, float clock, float reset);
+    // Whether an event stops the weapon after it fired for some seconds without a break.
+    bool WindsDown(const Doings& doings, const FlashRecord& record, float afterFire);
     std::optional<ChainClip> FireByMode(const Clips& clips, const std::vector<ChampionMoves::AbilityClips>& modes, const ChampionMoves::TreePlays& tree, const Doings& doings, const Burst& burst, float clock);
     std::optional<Use> RecordedUse(const Doings& doings, std::span<const TrackRecord> points, int index, float clock, int ability);
     // The equip slot whose play of the tree an event is of: its device's own, but for a press that sets off a bomb

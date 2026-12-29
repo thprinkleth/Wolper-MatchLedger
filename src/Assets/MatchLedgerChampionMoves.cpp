@@ -343,9 +343,8 @@ namespace MatchLedger::ChampionMoves {
             chain.stateInAir = names.stateInAir;
             chain.fireStateNeedsHit = names.fireStateNeedsHit;
             chain.stateFlash = names.stateFlash;
-            if (!names.spinningUp.empty()) chain.spinUp = find(names.spinningUp.front());
-            if (names.spinningUp.size() > 1) chain.spinUpHold = find(names.spinningUp[1]);
-            chain.spunBlend = names.spunBlend;
+            for (const auto& part : names.spun)
+                chain.spun.push_back({part.at, part.from, find(part.clip), part.loops, find(part.after), find(part.held), part.heldAfter});
             chain.overJoint = names.overJoint.empty() ? -1 : clips.FindJoint(names.overJoint);
             chain.startAlternate = find(names.startAlternate);
             chain.holdAlternate = find(names.holdAlternate);
@@ -381,7 +380,7 @@ namespace MatchLedger::ChampionMoves {
         std::vector<DeviceSlot> ReadDeviceSlots(const ChampionModel::Clips& clips, const TreeSlots& slots, int idle) {
             std::vector<DeviceSlot> found;
             for (const auto& each : slots.deviceSlots)
-                if (const auto chain = ChainOf(clips, each.names, idle); (each.equip || each.pawnEvent) && chain.Any()) found.push_back({each.equip, chain, each.play, each.child, each.pawnEvent});
+                if (const auto chain = ChainOf(clips, each.names, idle); (each.equip || each.pawnEvent || each.afterFire > 0) && chain.Any()) found.push_back({each.equip, chain, each.play, each.child, each.pawnEvent, each.afterFire});
             return found;
         }
 

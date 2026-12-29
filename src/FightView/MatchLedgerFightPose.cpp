@@ -1307,7 +1307,8 @@ namespace MatchLedger::FightPose {
                         EachToward(*chain, play, DirectionPartsAt(points, moving.index, shownSince, moving.clock, chain->startTurnRate), [&](const PoseLayer& layer) { body.AddToward(child, layer, nodes); });
                     } else {
                         body.Add(child, {play.clip, play.time, play.weight}, nodes);
-                        body.Add(child, {play.shot, play.shotTime, play.weight * play.shotWeight}, nodes);
+                        for (const ChainClip::Over& over : play.over)
+                            body.Add(child, {over.clip, over.time, play.weight * over.share}, nodes);
                     }
                     if (falls && !leaps) addFalls();
                 };

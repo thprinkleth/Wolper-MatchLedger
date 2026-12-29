@@ -465,7 +465,7 @@ namespace MatchLedger::FightPose {
             }
             addAbilities(split, own);
             const auto ownOrder = settle(ownNode, split, own);
-            const auto shown = [](const ChainClip& play) { return play.weight > 0 ? std::tuple(play.clip, play.time, play.weight, play.shotWeight) : std::tuple(-1, 0.0f, 0.0f, 0.0f); };
+            const auto shown = [](const ChainClip& play) { return play.weight > 0 ? std::tuple(play.clip, play.time, play.weight, play.over[0].share) : std::tuple(-1, 0.0f, 0.0f, 0.0f); };
             if (split.stands.clips.empty() && std::ranges::equal(own, plays, {}, shown, shown)) continue;
             Pose apart;
             if (!split.overHands && split.stands.clips.empty()) std::for_each_n(pose.layers.begin(), standingLayers, [&apart](const ChampionModel::PoseLayer& layer) { apart.Add(layer); });
@@ -682,7 +682,7 @@ namespace MatchLedger::FightPose {
                 if (draw.clip >= 0) {
                     const float seconds = draw.left - draw.began, ends = goesUntil(TreeSlot::Retrieve, draw.began, draw.left);
                     plays.push_back({draw.clip, draw.began, SecondsOf(clips, draw.clip) / seconds, ends, seconds, false, ends});
-                    if (const float from = (std::min)(draw.began + tree.drawnFrom.second, ends); draw.shot >= 0) plays.push_back({draw.shot, draw.began, 1, from, SecondsOf(clips, draw.shot), false, from});
+                    if (const float from = (std::min)(draw.began + tree.drawnFrom.second, ends); draw.over[0].clip >= 0) plays.push_back({draw.over[0].clip, draw.began, 1, from, SecondsOf(clips, draw.over[0].clip), false, from});
                 }
             }
             // The clips of a slot's play, over at the latest at `stops`.

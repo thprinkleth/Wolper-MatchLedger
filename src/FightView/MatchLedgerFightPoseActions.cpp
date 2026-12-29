@@ -31,18 +31,20 @@ namespace MatchLedger::FightPose {
                 return record.code == 0 && record.at - started <= ClosedLate;
             }
 
-            // When the weapon stopped firing after a start, FLT_MAX when no event says so soon after: it then goes on. A stop
-            // with the next start right behind it is a trigger pulled again at once, which the firing goes on through.
+            // A stop with the next start this soon after it is a trigger pulled again at once, which the firing goes on through.
+            constexpr float PulledAgain = 0.1f;
+
+            // When the weapon stopped firing after a start, FLT_MAX when no event says so soon after: it then goes on.
             float WeaponStopAfter(const Doings& doings, float start) {
-                constexpr float Soon = 1.5f, AtOnce = 0.1f;
+                constexpr float Soon = 1.5f;
                 if (!HasEvents(doings)) return FLT_MAX;
                 float stopped = FLT_MAX;
                 for (const auto& record : Window(doings.flash, start, start + Soon)) {
                     if (!OfWeapon(record, doings) || record.at <= start) continue;
                     if (Is(record, EventCode::Start)) {
-                        if (stopped < FLT_MAX && record.at - stopped >= AtOnce) return stopped;
+                        if (stopped < FLT_MAX && record.at - stopped >= PulledAgain) return stopped;
                         stopped = FLT_MAX;
-                    } else if (stopped == FLT_MAX && (Is(record, EventCode::Stop) || Is(record, EventCode::Interrupt) || Is(record, EventCode::InterruptAlternate))) {
+                    } else if (stopped == FLT_MAX && IsStop(record)) {
                         stopped = record.at;
                     }
                 }
@@ -553,16 +555,12 @@ namespace MatchLedger::FightPose {
             shown.weight = shown.WeightAt(clock);
             if (const auto& before = action.before; before.clip >= 0 && clock < shown.began + before.blend) {
                 const float length = SecondsOf(clips, before.clip), at = (clock - before.start) * before.rate;
-                shown.shot = shown.clip;
-                shown.shotTime = shown.time;
-                shown.shotWeight = Blended(before.blend, clock - shown.began);
+                shown.over[0] = {shown.clip, shown.time, Blended(before.blend, clock - shown.began)};
                 shown.clip = before.clip;
                 shown.time = before.loops ? Looped(length, at) : (std::min)(at, LastFrame(length));
             } else if (action.held >= 0) {
                 const float length = SecondsOf(clips, action.held);
-                shown.shot = action.held;
-                shown.shotTime = action.loops ? Looped(length, into) : (std::min)(into, LastFrame(length));
-                shown.shotWeight = action.heldShare;
+                shown.over[0] = {action.held, action.loops ? Looped(length, into) : (std::min)(into, LastFrame(length)), action.heldShare};
             }
             return shown;
         }
@@ -677,11 +675,7 @@ namespace MatchLedger::FightPose {
             shown.blendIn = RaisedAtOnce(doings) ? 0 : play.blendIn;
             shown.blendOut = play.blendOut;
             shown.weight = shown.WeightAt(clock);
-            if (doings.newlyMade && tree.drawnFrom.first >= 0) {
-                shown.shot = tree.drawnFrom.first;
-                shown.shotTime = clock - event.at;
-                shown.shotWeight = 1 - Blended(tree.drawnFrom.second, shown.shotTime);
-            }
+            if (doings.newlyMade && tree.drawnFrom.first >= 0) shown.over[0] = {tree.drawnFrom.first, clock - event.at, 1 - Blended(tree.drawnFrom.second, clock - event.at)};
             return shown;
         }
 
@@ -738,23 +732,86 @@ namespace MatchLedger::FightPose {
                 return InRow(doings, equip, clock, reset, [](const FlashRecord& record) { return Is(record, EventCode::Start); });
             }
 
-            // When a burst's barrels were at full spin, as the refire times its Starts carry tell: they fall as the weapon
-            // spins up (Raum's from 0.3 s to 0.05 s over about three seconds) and stay once it is at full, which it was at the
-            // first Start that the next doesn't fire faster than. Revving with the alternate fire spins it up before a burst.
-            // The burst's first where a Start carries no refire time, FLT_MAX where it stopped still spinning up.
-            float SpunAt(const Doings& doings, const Burst& burst) {
-                constexpr float LongestRefire = 1;
-                const float until = burst.stopped < FLT_MAX ? burst.stopped : burst.last + LongestRefire;
-                const FlashRecord* previous = nullptr;
-                for (const FlashRecord& record : Window(doings.flash, burst.first, until)) {
-                    if (!OfWeapon(record, doings) || !Is(record, EventCode::Start)) continue;
-                    if (record.value <= 0) return burst.first;
-                    if (previous && record.value >= previous->value) return previous->at;
-                    previous = &record;
+            // The recording's meters are read this often, and left out where nothing changed.
+            constexpr float MeterEvery = 0.25f;
+
+            // How far a gun has spun up (ATgPawn_Raum::GetSpinUpPct), all the way where the recording doesn't say.
+            float SpinAt(const Doings& doings, float clock, bool fires) {
+                constexpr float BonusWhileFiring = 0.1f;
+                const auto next = std::ranges::upper_bound(doings.meters, clock, {}, &MeterRecord::at);
+                if (next == doings.meters.begin()) return 1;
+                float spun = std::prev(next)->meter2;
+                if (next != doings.meters.end()) {
+                    const float from = (std::max)(std::prev(next)->at, next->at - MeterEvery);
+                    if (clock > from) spun = std::lerp(spun, next->meter2, (clock - from) / (next->at - from));
                 }
-                return FLT_MAX;
+                return spun * (1 - BonusWhileFiring) + (fires ? BonusWhileFiring : 0);
+            }
+
+            // When a gun firing since `from` had spun up past a share.
+            float SpunPast(const Doings& doings, float share, float from) {
+                float at = from, spun = SpinAt(doings, from, true);
+                if (share <= 0 || spun > share) return from;
+                for (auto next = std::ranges::upper_bound(doings.meters, from, {}, &MeterRecord::at); next != doings.meters.end(); ++next) {
+                    const float then = SpinAt(doings, next->at, true);
+                    if (then > share) return std::lerp((std::max)(at, next->at - MeterEvery), next->at, (share - spun) / (then - spun));
+                    at = next->at;
+                    spun = then;
+                }
+                return at;
+            }
+
+            // Shows the parts to both sides of a gun's spin in place of a play's clip. It fires from the play's beginning until
+            // `stopped`.
+            void ShowSpun(ChainClip& shown, const Clips& clips, std::span<const ChampionMoves::SpinPartOf<int>> parts, const Doings& doings, float stopped, float clock) {
+                using Part = ChampionMoves::SpinPartOf<int>;
+                const float spin = SpinAt(doings, clock, clock < stopped), fired = (std::min)(clock, stopped) - shown.took;
+                const auto upper = std::ranges::upper_bound(parts, spin, {}, &Part::at);
+                if (upper == parts.begin()) return;
+                const Part& lower = *std::prev(upper);
+                const auto intoOf = [&](const Part& part) { return clock - SpunPast(doings, part.from, shown.took); };
+                const auto clipOf = [&](const Part& part, float share) -> ChainClip::Over {
+                    const float seconds = SecondsOf(clips, part.clip), into = intoOf(part);
+                    if (part.after >= 0 && into >= seconds) return {part.after, (std::min)(into - seconds, LastFrame(SecondsOf(clips, part.after))), share};
+                    return {part.clip, part.loops ? Looped(seconds, into) : (std::min)(into, LastFrame(seconds)), share};
+                };
+                const auto heldOf = [&](const Part& part, float share) -> ChainClip::Over {
+                    if (part.held < 0 || part.heldAfter <= 0) return {};
+                    return {part.held, Looped(SecondsOf(clips, part.held), intoOf(part)), share * std::clamp(fired / part.heldAfter, 0.0f, 1.0f)};
+                };
+                const ChainClip::Over first = clipOf(lower, 1);
+                shown.clip = first.clip;
+                shown.time = first.time;
+                shown.over[0] = heldOf(lower, 1);
+                if (upper == parts.end()) return;
+                const float share = (spin - lower.at) / (upper->at - lower.at);
+                shown.over[2] = heldOf(*upper, share);
+                shown.over[1] = clipOf(*upper, 1 - (1 - share) / (1 - shown.over[2].share));
+            }
+
+            // Since when the weapon had fired by a moment, FLT_MAX for one that hadn't, through pauses of less than some of its
+            // refire times.
+            float FiringSince(const Doings& doings, float moment, float longestPause = 0) {
+                constexpr float LookBack = 20;
+                float since = FLT_MAX, stopped = FLT_MAX;
+                for (const FlashRecord& record : std::views::reverse(Window(doings.flash, moment - LookBack, moment))) {
+                    if (!OfWeapon(record, doings)) continue;
+                    if (Is(record, EventCode::Start)) {
+                        if (stopped < FLT_MAX && since - stopped >= (std::max)(PulledAgain, longestPause * record.value)) break;
+                        since = record.at;
+                        stopped = FLT_MAX;
+                    } else if (since < FLT_MAX && IsStop(record)) {
+                        stopped = record.at;
+                    }
+                }
+                return since;
             }
         } // namespace
+
+        bool WindsDown(const Doings& doings, const FlashRecord& record, float afterFire) {
+            constexpr float LongestPause = 1.5f; // As UTgDeviceForm_RaumInhand::Tick has it.
+            return OfWeapon(record, doings) && IsStop(record) && record.at - FiringSince(doings, record.at, LongestPause) >= afterFire;
+        }
 
         ShotRun SupportPlaysInRow(const ChampionMoves::TreePlays& tree, const Doings& doings, float clock, float reset) {
             constexpr auto Equip = ChampionMoves::SupportEquipSlot;
@@ -770,31 +827,14 @@ namespace MatchLedger::FightPose {
             // The burst's newest start or shot says the mode, where a slot that waits for the shot may see the next Start first.
             const auto& chain = modes[(std::min)(ModeAt(doings, burst.last), modes.size() - 1)];
             if (chain.hold < 0) return std::nullopt;
-            constexpr float StillFiring = 0.2f;
-            const float stopped = burst.stopped < FLT_MAX ? burst.stopped : burst.last + StillFiring;
-            ChainClip shown = ChainAt(clips, chain, play, Use{burst.first, stopped}, stopped, clock);
+            // A gun that spins up fires its first shots further apart than a burst's.
+            const bool spins = !chain.spun.empty();
+            const float stillFiring = spins ? 1 : 0.2f, stopped = burst.stopped < FLT_MAX ? burst.stopped : burst.last + stillFiring;
+            const float first = spins ? (std::min)(burst.first, FiringSince(doings, burst.last)) : burst.first;
+            ChainClip shown = ChainAt(clips, chain, play, Use{first, stopped}, stopped, clock);
             shown.started = burst.last;
-            if (chain.spinUp < 0 || shown.clip != chain.hold || !HasEvents(doings)) return shown;
-            // A hold that waits for the spin plays its lead-ins from where it began, the last held on its last frame, until
-            // the barrels are at full spin, and the hold blends in over them from then (as the chain's shot clip over it).
-            const float spun = SpunAt(doings, burst);
-            if (spun <= shown.began) return shown;
-            const float into = clock - shown.began, lead = SecondsOf(clips, chain.spinUp);
-            ChainClip warming = shown;
-            if (into < lead || chain.spinUpHold < 0) {
-                warming.clip = chain.spinUp;
-                warming.time = (std::min)(into, lead - 0.001f);
-            } else {
-                warming.clip = chain.spinUpHold;
-                warming.time = (std::min)(into - lead, SecondsOf(clips, chain.spinUpHold) - 0.001f);
-            }
-            if (clock < spun) return warming;
-            const float spunShare = Blended(chain.spunBlend, clock - spun);
-            if (spunShare >= 1) return shown;
-            warming.shot = shown.clip;
-            warming.shotTime = shown.time;
-            warming.shotWeight = spunShare;
-            return warming;
+            if (spins && shown.clip == chain.hold) ShowSpun(shown, clips, chain.spun, doings, stopped, clock);
+            return shown;
         }
 
         Paces PacesOf(const Doings& doings, std::uint8_t equip, const ChampionMoves::SlotPlay& play, float started, float ended, std::span<const std::pair<int, float>> rates) {
@@ -1324,13 +1364,15 @@ namespace MatchLedger::FightPose {
         }
 
         namespace {
-            // One the pawn's own event plays, which no device's stop ends.
-            std::optional<SlotUse> PawnEventPlayed(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, float clock) {
+            // One the pawn's own event or the weapon's form plays, which no device's stop ends.
+            std::optional<SlotUse> ScriptPlayed(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, float clock) {
                 constexpr float LongestShown = 3;
                 for (const FlashRecord& record : std::views::reverse(Window(doings.flash, clock - LongestShown, clock))) {
-                    if (record.player != doings.slot || record.code != slot.pawnEvent) continue;
+                    if (record.player != doings.slot || !(slot.afterFire > 0 ? WindsDown(doings, record, slot.afterFire) : record.code == slot.pawnEvent)) continue;
                     ChampionMoves::SlotPlay play = slot.play;
                     play.untilStopped = false;
+                    // The form plays it just before it stops the shot.
+                    if (slot.afterFire > 0) play.blendIn = play.blendOver[static_cast<std::size_t>(ChampionMoves::TreeSlot::Fire)];
                     const float started = slot.chain.start >= 0 ? SecondsOf(clips, slot.chain.start) : 0;
                     return SlotUse{slot.chain, play, {record.at, record.at + started}, {}};
                 }
@@ -1339,7 +1381,7 @@ namespace MatchLedger::FightPose {
         } // namespace
 
         std::optional<SlotUse> DeviceSlotUsed(const Clips& clips, const ChampionMoves::DeviceSlot& slot, const Doings& doings, std::span<const TrackRecord> points, int index, float clock) {
-            if (slot.pawnEvent) return PawnEventPlayed(clips, slot, doings, clock);
+            if (slot.pawnEvent || slot.afterFire > 0) return ScriptPlayed(clips, slot, doings, clock);
             const auto used = SupportUseOf(doings, slot.equip, clock);
             if (!used) return std::nullopt;
             const float started = slot.play.replays ? used->latestStart : used->start;
@@ -1386,9 +1428,7 @@ namespace MatchLedger::FightPose {
             constexpr float ShotBlendOut = 0.2f;
             if (const ShotRecord* shot = chain.fire >= 0 && clip.weight > 0 ? LatestAbilityShot(doings, ability, use, clock, tree.abilityGunEquip) : nullptr) {
                 const float length = SecondsOf(clips, chain.fire), since = clock - shot->at;
-                clip.shot = chain.fire;
-                clip.shotTime = (std::min)(since, LastFrame(length));
-                clip.shotWeight = since < length ? 1 : 1 - Blended(ShotBlendOut, since - length);
+                clip.over[0] = {chain.fire, (std::min)(since, LastFrame(length)), since < length ? 1 : 1 - Blended(ShotBlendOut, since - length)};
             }
             return clip;
         }
@@ -1401,7 +1441,11 @@ namespace MatchLedger::FightPose {
             for (std::size_t ability = 0; ability < ChampionMoves::AbilitySlots; ++ability)
                 if (!((skipped >> ability) & 1)) plays[FirstAbilitySlot + ability] = AbilityClipAt(clips, chains[ability], tree, doings, points, index, clock, static_cast<int>(ability));
             for (const auto& slot : deviceSlots)
-                if (slot.child > 0 && slot.child < SlotNode::Children) plays[static_cast<std::size_t>(slot.child)] = ShownOf(clips, DeviceSlotUsed(clips, slot, doings, points, index, clock), clock);
+                if (slot.child > 0 && slot.child < SlotNode::Children) {
+                    ChainClip& play = plays[static_cast<std::size_t>(slot.child)];
+                    play = ShownOf(clips, DeviceSlotUsed(clips, slot, doings, points, index, clock), clock);
+                    if (slot.afterFire > 0 && play.clip >= 0) ShowSpun(play, clips, slot.chain.spun, doings, play.took, clock);
+                }
         }
 
         std::array<int, SlotNode::Children> SettleAbilities(const SlotNode& node, SlotNode::Plays& plays, const Clips& clips, const ChampionMoves::AbilityChains& chains, const ChampionMoves::TreePlays& tree, const Doings& doings, std::span<const TrackRecord> points, int index, float clock, unsigned skipped) {

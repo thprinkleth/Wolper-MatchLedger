@@ -197,6 +197,20 @@ namespace MatchLedger::ChampionMoves {
         }
     };
 
+    // A child of a node that goes by how far the weapon has spun up (TgAnimBlendByPercent under Raum's gun): whole at `at`,
+    // and going over into the next one's as evenly as the spin comes nearer to that.
+    template<typename Clip>
+    struct SpinPartOf {
+        float at = 0;
+        float from = 0; // The spin past which it shows and its clip starts.
+        Clip clip{};
+        bool loops = false;
+        Clip after{}; // What a chain plays after the clip, none for no chain.
+        // What it goes over into within heldAfter seconds of fire (TgAnimBlendByRecoilTime), none for nothing.
+        Clip held{};
+        float heldAfter = 0;
+    };
+
     // What a slot plays, by clip name: a lead-in, what follows it while the device stays in use, and a way
     // out, as the game's channel and grenade nodes chain them. A plain slot has only a start. Empty names
     // where there is none or nothing could be read.
@@ -271,11 +285,7 @@ namespace MatchLedger::ChampionMoves {
         // The stance of the legs under such a blend where it gives the hold legs of its own and not the body's: Atlas's
         // ultimate runs on ult_run_com and jumps on ult_ads_jump. Empty for none.
         StanceNames legs;
-        // What a hold that waits for the weapon to spin up plays first (TgAnimBlendByPercent over the barrels' spin, Raum's
-        // channel loop): the clips of its child below full spin in turn, the last held on its last frame, and the seconds the
-        // node blends to the hold over once the spin is up. Empty for any other hold.
-        std::vector<std::string> spinningUp;
-        float spunBlend = 0;
+        std::vector<SpinPartOf<std::string>> spun; // What it plays by how far the weapon has spun up, empty for most.
         bool startLoops = false, holdLoops = false;
         bool channel = false; // From a TgAnimNodeChannelFire, which holds its loop while the device fires.
         DurationFit fit;      // Of the start, from a fit node above it.
@@ -525,13 +535,15 @@ namespace MatchLedger::ChampionMoves {
     // CharacterSpecific slots), which plays as the device at an equip slot its node class names fires: Imani's flame cannon,
     // Koga's claw dash, Strix's flare, Nyx's aura reactivation, Tiberius's ult slam. Equip is 0 until that is read, and for
     // one the pawn's script plays at an event of the pawn's own (TgWeaponMeshActor.PlayCharSpecificAnim), whose ring code
-    // pawnEvent is: Dredge as his portal takes him in and lets him out.
+    // pawnEvent is: Dredge as his portal takes him in and lets him out. One the weapon's form plays as it stops after
+    // afterFire seconds of fire is 0 in both (TgDeviceForm_RaumInhand.CustomPostFire).
     struct DeviceSlotNames {
         int child = 0;
         std::uint8_t equip = 0;
         SlotNames names;
         SlotPlay play;
         std::uint8_t pawnEvent = 0;
+        float afterFire = 0;
     };
 
     // A bone of an aim node's profile by name, as ChampionModel::AimBone.
@@ -997,9 +1009,8 @@ namespace MatchLedger::ChampionMoves {
         bool fireStateNeedsHit = false;
         std::uint8_t stateFlash = 0x50;
         bool holdLoops = false;
-        int spinUp = -1, spinUpHold = -1; // SlotNames::spinningUp's first two clips.
-        float spunBlend = 0;
-        int overJoint = -1; // As SlotNames::overJoint, -1 for none.
+        std::vector<SpinPartOf<int>> spun; // As SlotNames's, a clip of -1 for none.
+        int overJoint = -1;                // As SlotNames::overJoint, -1 for none.
         // A stance transitioner's other child, -1 where there is none. The node moves on to its next stance as it plays and
         // is back at its first after alternateReset seconds without a play, so a row's first use plays these.
         int startAlternate = -1, holdAlternate = -1, endAlternate = -1;
@@ -1055,6 +1066,7 @@ namespace MatchLedger::ChampionMoves {
         // As DeviceSlotNames's.
         int child = -1;
         std::uint8_t pawnEvent = 0; // The same.
+        float afterFire = 0;
     };
 
     // Alternate fire, Q, F and ultimate, in the tree's order.

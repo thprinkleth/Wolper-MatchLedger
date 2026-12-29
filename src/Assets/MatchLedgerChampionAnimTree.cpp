@@ -433,14 +433,37 @@ namespace MatchLedger::ChampionAssets::Detail {
         // The clips of the first percent node under a slot (TgAnimBlendByPercent), each with its child's share.
         std::vector<std::pair<float, std::string>> ByCharge(int index) {
             std::vector<std::pair<float, std::string>> byCharge;
-            const auto* node = file_.At(FindNode(index, "tganimblendbypercent"));
-            if (!node) return byCharge;
+            for (const auto& part : SpinParts(FindNode(index, "tganimblendbypercent")))
+                byCharge.emplace_back(part.at, part.clip);
+            return byCharge;
+        }
+
+        // The children of a percent node, empty for any other.
+        std::vector<ChampionMoves::SpinPartOf<std::string>> SpinParts(int index) {
+            std::vector<ChampionMoves::SpinPartOf<std::string>> parts;
+            const auto* node = file_.At(index);
+            if (!node || node->className != "tganimblendbypercent") return parts;
             std::vector<float> shares;
             file_.ForEachStruct(Field(node->properties, "m_childparams"), [&](const Members& entry) { shares.push_back(NumberIn(Field(entry, "fpercent"), 0)); });
             const auto children = ChildrenOf(file_, node);
-            for (std::size_t child = 0; child < children.size() && child < shares.size(); ++child)
-                if (children[child].index >= 0) byCharge.emplace_back(shares[child], FirstClip(children[child].index).first);
-            return byCharge;
+            int before = -1;
+            for (std::size_t child = 0; child < children.size() && child < shares.size(); ++child) {
+                const int shown = children[child].index;
+                if (shown < 0) continue;
+                ChampionMoves::SpinPartOf<std::string> part{shares[child]};
+                if (!parts.empty()) part.from = shown == before ? parts.back().from : parts.back().at;
+                std::tie(part.clip, part.loops) = FirstClip(shown);
+                if (const auto* chain = file_.At(shown); chain->className == "tganimsequencechain")
+                    if (const auto links = Children(shown); links.size() > 1) part.after = FirstClip(links[1].index).first;
+                if (const int recoil = FindNode(shown, "tganimblendbyrecoiltime"); recoil >= 0)
+                    if (const auto ways = Children(recoil); ways.size() > 1) {
+                        part.held = FirstClip(ways[1].index).first;
+                        part.heldAfter = NumberIn(Field(file_.At(recoil)->properties, "m_fmaxrecoiltime"), 0);
+                    }
+                parts.push_back(std::move(part));
+                before = shown;
+            }
+            return parts;
         }
 
         // Every clip the branch of the reload slot, or of the one that draws the weapon, can come to, each with what the nodes
@@ -1033,18 +1056,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (start >= 0) slot.start = FirstClip(start).first;
             const int hold = named({"hold loop", "hold", "loop", "cookloop", "charge loop", "pull loop", "pullloop", "throwloop", "hover", "flying", "charge up", "charge", "underground", "travel", "hit chain"});
             if (hold >= 0) slot.hold = LoopingClip(hold);
-            if (const auto* percent = hold >= 0 ? file_.At(hold) : nullptr; percent && percent->className == "tganimblendbypercent") {
-                const auto parts = ChildrenOf(file_, percent);
-                const auto* below = !parts.empty() ? file_.At(parts.front().index) : nullptr;
-                if (below && below->className == "tganimsequencechain") {
-                    for (const auto& link : ChildrenOf(file_, below))
-                        slot.spinningUp.push_back(FirstClip(link.index).first);
-                } else if (below) {
-                    slot.spinningUp.push_back(FirstClip(parts.front().index).first);
-                }
-                if (!slot.spinningUp.empty() && slot.spinningUp.front() == slot.hold) slot.spinningUp.clear();
-                slot.spunBlend = NumberIn(Field(percent->properties, "defaultblendtime"), BlendListDefaultTime);
-            }
+            slot.spun = SpinParts(hold);
             if (const auto* split = hold >= 0 ? file_.At(hold) : nullptr; split && split->className == "tganimblendperbone") {
                 const auto sides = ChildrenOf(file_, split);
                 const auto source = std::find_if(sides.begin(), sides.end(), [](const TreeChild& side) { return side.name == "source" && side.index >= 0; });
@@ -1122,6 +1134,15 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (!slot.fit.fits && !FitsReload(node)) slot.fit = FitOf(node);
                 if (!overPart || !OnlyStands(slot)) {
                     if (!body.start.empty() && slot.overJoint.empty()) slot.overJoint = OnlyBranchOf(node);
+                    if (auto parts = SpinParts(index); !parts.empty()) {
+                        // One that comes to a loop holds it as a channel does (Raum's hands).
+                        if (parts.back().loops) {
+                            slot.start.clear();
+                            slot.hold = parts.back().clip;
+                            slot.holdLoops = slot.channel = true;
+                        }
+                        slot.spun = std::move(parts);
+                    }
                     return slot;
                 }
                 if (body.start.empty()) body = slot;

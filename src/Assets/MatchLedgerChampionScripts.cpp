@@ -261,18 +261,22 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     void AssignPawnEvents(const Call& call, const Json& bot, std::vector<ChampionMoves::DeviceSlotNames>& slots) {
         if (slots.empty()) return;
-        // Each pawn script's PawnGeneric1Flashed and PawnGeneric2Flashed that play such a child.
+        // Each pawn script's PawnGeneric1Flashed and PawnGeneric2Flashed that play such a child, and Raum's gun, whose form
+        // plays one as it stops (m_fSustainedFireBeforeCustomPostFire).
         struct Rule {
             std::string_view pawnClass;
             EventCode event;
             int child;
+            float afterFire = 0;
         };
-        constexpr Rule Rules[] = {{"tgpawn_dredge", EventCode::PawnGeneric1, 11}, {"tgpawn_dredge", EventCode::PawnGeneric2, 12}, {"tgpawn_druid", EventCode::PawnGeneric1, 11}, {"tgpawn_rider", EventCode::PawnGeneric1, 11}, {"tgpawn_tiberius", EventCode::PawnGeneric1, 12}};
+        constexpr Rule Rules[] = {{"tgpawn_dredge", EventCode::PawnGeneric1, 11}, {"tgpawn_dredge", EventCode::PawnGeneric2, 12}, {"tgpawn_druid", EventCode::PawnGeneric1, 11}, {"tgpawn_rider", EventCode::PawnGeneric1, 11}, {"tgpawn_tiberius", EventCode::PawnGeneric1, 12}, {"tgpawn_raum", EventCode{}, 11, 1.25f}};
         const std::string pawnClass = Lower(ResourceName(call, IntOf(bot, "PAWN_CLASS_RES_ID")));
         for (const Rule& rule : Rules) {
             if (!pawnClass.ends_with(rule.pawnClass)) continue;
             const auto slot = std::ranges::find(slots, rule.child, &ChampionMoves::DeviceSlotNames::child);
-            if (slot != slots.end()) slot->pawnEvent = static_cast<std::uint8_t>(rule.event);
+            if (slot == slots.end()) continue;
+            slot->pawnEvent = static_cast<std::uint8_t>(rule.event);
+            slot->afterFire = rule.afterFire;
         }
     }
 
