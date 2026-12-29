@@ -1612,7 +1612,8 @@ namespace MatchLedger::FightPose {
         constexpr float ConfirmedAfterStop = 1.5f;
         const float confirmed = record(at).at;
         const std::ptrdiff_t farthest = (std::max)(last - LongestWalk, std::ptrdiff_t{0});
-        while (!isStart(at) && at > farthest && (active(at - 1) || confirmed - record(at - 1).at <= ConfirmedAfterStop))
+        const auto wentOn = [&](std::ptrdiff_t closed) { return closed > 0 && isStart(closed - 1) && ClosedByRespawn(record(closed), record(closed - 1).at); };
+        while (!isStart(at) && at > farthest && (active(at - 1) || wentOn(at - 1) || confirmed - record(at - 1).at <= ConfirmedAfterStop))
             --at;
         if (!isStart(at)) return Use{confirmed, confirmed};
         // The device fires until a record says it doesn't, a Stop or Interrupt or a respawn, however short its refire time:
