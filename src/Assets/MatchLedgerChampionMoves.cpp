@@ -1065,7 +1065,7 @@ namespace MatchLedger::ChampionMoves {
         moves.glideBlend = slots.glideBlend;
         moves.parts = FindMovingParts(clips, slots);
         for (const auto& names : slots.jumpSwaps)
-            moves.jumpSwaps.push_back({names.slots, clipNamed(names.up), clipNamed(names.upLoop), clipNamed(names.down), clipNamed(names.land), clipNamed(names.still), names.blends, names.jumpsOnly});
+            moves.jumpSwaps.push_back({names.gate, clipNamed(names.up), clipNamed(names.upLoop), clipNamed(names.down), clipNamed(names.land), clipNamed(names.still), names.blends, names.jumpsOnly});
         for (const auto& names : slots.drones) {
             const Drone drone{names.left, clips.FindJoint(names.joint), clipNamed(names.inactive), clipNamed(names.spawned), clipNamed(names.idle), clipNamed(names.destroyed)};
             if (drone.joint >= 0 && drone.inactive >= 0) moves.drones.push_back(drone);

@@ -454,98 +454,6 @@ namespace MatchLedger::FightPose {
                 return OwnJump::None;
             }
 
-            // The fall a point is in. Its points only tell between which two of them it began and ended: when follows from how
-            // they fly there.
-            FallSpan FallAround(std::span<const TrackRecord> points, int index, float sinksBelow, const FallEvents& events) {
-                // Between the 0 of stepping off an edge and the 255 of the slowest jump.
-                constexpr float LeastLaunch = 100;
-                // A climb this much over what gravity leaves of the one before is a jump in the air or a push.
-                constexpr float LeastPush = 300;
-                // How long players mostly stand between two jumps, of the times no point caught them at it.
-                constexpr float BetweenJumps = 0.05f;
-                const int count = static_cast<int>(points.size());
-                const auto secondsTo = [&](int at) { return points[at].at - points[at - 1].at; };
-                const auto climbTo = [&](int at) { return (points[at].z - points[at - 1].z) / secondsTo(at); };
-                const auto joined = [&](int at) { return at > 0 && at < count && secondsTo(at) > 0 && secondsTo(at) <= LongestTrackGap; };
-                const auto slopeTo = [&](int at) { return joined(at) && !Falling(points[at]) && !Falling(points[at - 1]) ? climbTo(at) : 0.0f; };
-                int first = index, last = index;
-                while (joined(first) && Falling(points[first - 1]))
-                    --first;
-                while (joined(last + 1) && Falling(points[last + 1]))
-                    ++last;
-
-                FallSpan fall{points[first].at};
-                float climb = last > first ? climbTo(first + 1) + Gravity * secondsTo(first + 1) / 2 : 0;
-                const bool dashed = joined(first) && Charging(points[first - 1]);
-                if (dashed) {
-                    if (joined(first - 1) && Charging(points[first - 2]) && joined(first + 1)) fall.start = DashEnd(points, first);
-                    if (last == first) climb = 0;
-                } else if (joined(first)) {
-                    const float slope = slopeTo(first - 1);
-                    const float height = points[first].z - points[first - 1].z - slope * secondsTo(first);
-                    // One point alone tells no speed: over the ground it is a jump's, under it a drop's.
-                    if (last == first) climb = height > 0 ? std::sqrt((std::max)(JumpSpeed * JumpSpeed - 2 * Gravity * height, 0.0f)) : -std::sqrt(-2 * Gravity * height);
-                    fall.start -= (std::min)(UntilGround(height, slope - climb), secondsTo(first));
-                }
-
-                // The climb from one middle between two points to the next.
-                float from = fall.start;
-                float climbed = climb + Gravity * (points[first].at - fall.start);
-                bool rising = climbed > LeastLaunch;
-                if (dashed) {
-                    // A device leaves anything from all to nothing of its dash's speed (m_fPostChargeVelocityMult), and some
-                    // float down after it, so only one who is seen climbing on still rises.
-                    climbed = last > first ? climbTo(first + 1) : 0;
-                    if (last > first) from = points[first + 1].at - secondsTo(first + 1) / 2;
-                    rising = climbed > (std::max)(sinksBelow, 0.0f);
-                }
-                if (rising) fall.rises[fall.riseCount++] = {.from = fall.start, .jumped = !dashed && JumpAt(events, fall.start, climbed) != OwnJump::None};
-                for (int to = first + 1; to <= last; ++to) {
-                    const float middle = points[to].at - secondsTo(to) / 2, climbing = climbTo(to);
-                    const float left = climbed - Gravity * (middle - from);
-                    float leaves = climbing;
-                    // As it goes on from here. One who only brushes a step or a ledge while falling sinks on after it.
-                    const float whole = to < last ? climbTo(to + 1) + Gravity * (secondsTo(to + 1) + secondsTo(to)) / 2 : climbing;
-                    if ((std::min)(climbing, whole) > sinksBelow && climbing - left > LeastPush && fall.riseCount < FallSpan::MostRises) {
-                        // The more of it this stretch shows, the earlier in it the push came.
-                        const float share = whole > climbing ? (climbing - left) / (whole - left) : 1.0f;
-                        FallSpan::Rise rise{points[to].at - share * secondsTo(to)};
-                        const float gained = Gravity * (middle - rise.from);
-                        // One stretch alone tells no speed.
-                        const OwnJump jump = JumpAt(events, rise.from, to < last ? whole + gained : 0);
-                        rise.jumped = jump != OwnJump::None;
-                        // One who sinks and then jumps off the ground came down in between.
-                        if (jump == OwnJump::OffGround && left + gained < 0) {
-                            rise.landing = -(left + gained);
-                            rise.landed = rise.from - BetweenJumps / 2;
-                            rise.from += BetweenJumps / 2;
-                        }
-                        fall.rises[fall.riseCount++] = rise;
-                        rising = true;
-                        // Not its own climb, a part of which was before the push: the next stretch would seem another one.
-                        leaves = whole;
-                    } else if (rising && climbing <= sinksBelow) {
-                        fall.rises[fall.riseCount - 1].until = from + (climbed - sinksBelow) / (climbed - climbing) * (middle - from);
-                        rising = false;
-                    }
-                    from = middle;
-                    climbed = leaves;
-                }
-
-                if (joined(last + 1)) {
-                    const float slope = slopeTo(last + 2);
-                    if (last > first) climb = climbTo(last) - Gravity * secondsTo(last) / 2;
-                    fall.end = points[last].at + (std::min)(UntilGround(points[last].z - points[last + 1].z + slope * secondsTo(last + 1), climb - slope), secondsTo(last + 1));
-                    fall.landing = Gravity * (fall.end - points[last].at) - climb;
-                    const int on = joined(last + 2) ? last + 2 : last + 1;
-                    fall.movesOn = std::hypot(points[on].x - points[on - 1].x, points[on].y - points[on - 1].y) > StillSpeed * secondsTo(on);
-                } else if (last + 1 < count) {
-                    fall.end = points[last + 1].at;
-                }
-                if (const float sinks = from + (climbed - sinksBelow) / Gravity; rising && sinks < fall.end) fall.rises[fall.riseCount - 1].until = sinks;
-                return fall;
-            }
-
             // When the dash up to the point before this one ended, for one that halted the player on the ground.
             std::optional<float> HaltedAt(std::span<const TrackRecord> points, int at, const FallEvents& events) {
                 // The device's events come up to about this much before or after what the points say of it.
@@ -558,6 +466,96 @@ namespace MatchLedger::FightPose {
                 return DashEnd(points, at);
             }
         } // namespace
+
+        FallSpan FallAround(std::span<const TrackRecord> points, int index, float sinksBelow, const FallEvents& events) {
+            // Between the 0 of stepping off an edge and the 255 of the slowest jump.
+            constexpr float LeastLaunch = 100;
+            // A climb this much over what gravity leaves of the one before is a jump in the air or a push.
+            constexpr float LeastPush = 300;
+            // How long players mostly stand between two jumps, of the times no point caught them at it.
+            constexpr float BetweenJumps = 0.05f;
+            const int count = static_cast<int>(points.size());
+            const auto secondsTo = [&](int at) { return points[at].at - points[at - 1].at; };
+            const auto climbTo = [&](int at) { return (points[at].z - points[at - 1].z) / secondsTo(at); };
+            const auto joined = [&](int at) { return at > 0 && at < count && secondsTo(at) > 0 && secondsTo(at) <= LongestTrackGap; };
+            const auto slopeTo = [&](int at) { return joined(at) && !Falling(points[at]) && !Falling(points[at - 1]) ? climbTo(at) : 0.0f; };
+            int first = index, last = index;
+            while (joined(first) && Falling(points[first - 1]))
+                --first;
+            while (joined(last + 1) && Falling(points[last + 1]))
+                ++last;
+
+            FallSpan fall{points[first].at};
+            float climb = last > first ? climbTo(first + 1) + Gravity * secondsTo(first + 1) / 2 : 0;
+            const bool dashed = joined(first) && Charging(points[first - 1]);
+            if (dashed) {
+                if (joined(first - 1) && Charging(points[first - 2]) && joined(first + 1)) fall.start = DashEnd(points, first);
+                if (last == first) climb = 0;
+            } else if (joined(first)) {
+                const float slope = slopeTo(first - 1);
+                const float height = points[first].z - points[first - 1].z - slope * secondsTo(first);
+                // One point alone tells no speed: over the ground it is a jump's, under it a drop's.
+                if (last == first) climb = height > 0 ? std::sqrt((std::max)(JumpSpeed * JumpSpeed - 2 * Gravity * height, 0.0f)) : -std::sqrt(-2 * Gravity * height);
+                fall.start -= (std::min)(UntilGround(height, slope - climb), secondsTo(first));
+            }
+
+            // The climb from one middle between two points to the next.
+            float from = fall.start;
+            float climbed = climb + Gravity * (points[first].at - fall.start);
+            bool rising = climbed > LeastLaunch;
+            if (dashed) {
+                // A device leaves anything from all to nothing of its dash's speed (m_fPostChargeVelocityMult), and some
+                // float down after it, so only one who is seen climbing on still rises.
+                climbed = last > first ? climbTo(first + 1) : 0;
+                if (last > first) from = points[first + 1].at - secondsTo(first + 1) / 2;
+                rising = climbed > (std::max)(sinksBelow, 0.0f);
+            }
+            if (rising) fall.rises[fall.riseCount++] = {.from = fall.start, .jumped = !dashed && JumpAt(events, fall.start, climbed) != OwnJump::None};
+            for (int to = first + 1; to <= last; ++to) {
+                const float middle = points[to].at - secondsTo(to) / 2, climbing = climbTo(to);
+                const float left = climbed - Gravity * (middle - from);
+                float leaves = climbing;
+                // As it goes on from here. One who only brushes a step or a ledge while falling sinks on after it.
+                const float whole = to < last ? climbTo(to + 1) + Gravity * (secondsTo(to + 1) + secondsTo(to)) / 2 : climbing;
+                if ((std::min)(climbing, whole) > sinksBelow && climbing - left > LeastPush && fall.riseCount < FallSpan::MostRises) {
+                    // The more of it this stretch shows, the earlier in it the push came.
+                    const float share = whole > climbing ? (climbing - left) / (whole - left) : 1.0f;
+                    FallSpan::Rise rise{points[to].at - share * secondsTo(to)};
+                    const float gained = Gravity * (middle - rise.from);
+                    // One stretch alone tells no speed.
+                    const OwnJump jump = JumpAt(events, rise.from, to < last ? whole + gained : 0);
+                    rise.jumped = jump != OwnJump::None;
+                    // One who sinks and then jumps off the ground came down in between.
+                    if (jump == OwnJump::OffGround && left + gained < 0) {
+                        rise.landing = -(left + gained);
+                        rise.landed = rise.from - BetweenJumps / 2;
+                        rise.from += BetweenJumps / 2;
+                    }
+                    fall.rises[fall.riseCount++] = rise;
+                    rising = true;
+                    // Not its own climb, a part of which was before the push: the next stretch would seem another one.
+                    leaves = whole;
+                } else if (rising && climbing <= sinksBelow) {
+                    fall.rises[fall.riseCount - 1].until = from + (climbed - sinksBelow) / (climbed - climbing) * (middle - from);
+                    rising = false;
+                }
+                from = middle;
+                climbed = leaves;
+            }
+
+            if (joined(last + 1)) {
+                const float slope = slopeTo(last + 2);
+                if (last > first) climb = climbTo(last) - Gravity * secondsTo(last) / 2;
+                fall.end = points[last].at + (std::min)(UntilGround(points[last].z - points[last + 1].z + slope * secondsTo(last + 1), climb - slope), secondsTo(last + 1));
+                fall.landing = Gravity * (fall.end - points[last].at) - climb;
+                const int on = joined(last + 2) ? last + 2 : last + 1;
+                fall.movesOn = std::hypot(points[on].x - points[on - 1].x, points[on].y - points[on - 1].y) > StillSpeed * secondsTo(on);
+            } else if (last + 1 < count) {
+                fall.end = points[last + 1].at;
+            }
+            if (const float sinks = from + (climbed - sinksBelow) / Gravity; rising && sinks < fall.end) fall.rises[fall.riseCount - 1].until = sinks;
+            return fall;
+        }
 
         Falls FallsUntil(std::span<const TrackRecord> points, int index, float clock, float sinksBelow, const FallEvents& events) {
             // The landing's clip has played and given way to standing by then.

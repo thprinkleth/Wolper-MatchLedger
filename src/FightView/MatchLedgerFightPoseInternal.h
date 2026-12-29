@@ -480,6 +480,9 @@ namespace MatchLedger::FightPose::Detail {
     // What a stance that came into either viewpoint's tree at `since` shows standing: with the breaks the recording has, or
     // some drawn as the stance's node draws them.
     Standing StandingSince(const Clips& clips, const Stance& stance, const Doings& doings, bool firstPerson, float since, float clock);
+    // The fall a point is in. Its points only tell between which two of them it began and ended: when follows from how they
+    // fly there.
+    FallSpan FallAround(std::span<const TrackRecord> points, int index, float sinksBelow, const FallEvents& events);
     // A rise is over as the climb slows below `sinksBelow`: 0, or a fall node's pre-down velocity. A dash that moves as in
     // flight leaves the player falling, on the ground as well (TgPawn.EndPhysCharge). There a halting one is a fall for a
     // moment; one that goes on at a part of its speed comes down before the tree looks again.

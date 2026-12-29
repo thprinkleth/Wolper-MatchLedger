@@ -2373,16 +2373,18 @@ namespace MatchLedger::ChampionAssets::Detail {
             return found == slotsNamed.end() ? 0u : found->second;
         };
 
-        // Each gate's slots and the child it switches to for them, innermost first.
-        std::vector<std::pair<unsigned, int>> jumpGates;
-        const auto gatesAbove = [&](int additive, unsigned& stills, bool* fallStills, std::vector<std::pair<unsigned, int>>* switchesTo) {
+        // The gates above an additive with the child each turns to, innermost first.
+        using GatesTo = std::vector<std::pair<ChampionMoves::SlotGate, int>>;
+        const auto gatesAbove = [&](int additive, bool* fallStills) {
+            GatesTo above;
+            bool overPhysics = false;
             int at = additive;
             for (int step = 0; step < Deepest; ++step) {
                 const auto up = parents.find(at);
-                if (up == parents.end() || up->second.empty()) return;
+                if (up == parents.end() || up->second.empty()) break;
                 const auto [parent, slot] = up->second.front();
                 const auto* node = file.At(parent);
-                if (!node) return;
+                if (!node) break;
                 const auto childOf = [&](int child) {
                     const auto children = reader.Children(parent);
                     return child >= 0 && static_cast<std::size_t>(child) < children.size() ? children[static_cast<std::size_t>(child)].index : -1;
@@ -2392,17 +2394,18 @@ namespace MatchLedger::ChampionAssets::Detail {
                     file.ForEachStruct(Field(node->properties, "m_nodenametochildindex"), [&](const Members& entry) {
                         if (const int child = IntegerIn(Field(entry, "childindex"), 0); child != slot) byChild[child] |= bitsOf(file.NameIn(Field(entry, "nodename")));
                     });
-                    for (const auto& [child, bits] : byChild) {
-                        stills |= bits;
-                        if (switchesTo) switchesTo->emplace_back(bits, childOf(child));
-                    }
+                    constexpr float ClassDefault = 0.15f;
+                    const BlendTimes times(file, *node, ClassDefault);
+                    const bool anew = FlagIn(Field(node->properties, "bplayactivechild"), true);
+                    for (const auto& [child, bits] : byChild)
+                        if (bits) above.emplace_back(ChampionMoves::SlotGate{bits, true, times.Between(slot, child), times.Between(child, slot), anew, overPhysics}, childOf(child));
                 } else if (node->className == "tganimblendperbone" && slot == 0 && FlagIn(Field(node->properties, "m_bsetstrengthfromanimnode"), false)) {
                     unsigned bits = 0;
                     for (const auto& name : file.NamesIn(Field(node->properties, "m_strengthanimnodenamelist")))
                         bits |= bitsOf(name);
-                    stills |= bits;
-                    if (switchesTo) switchesTo->emplace_back(bits, childOf(1));
+                    if (bits) above.emplace_back(ChampionMoves::SlotGate{bits}, childOf(1));
                 } else if (fallStills && node->className.find("blendbyphysics") != std::string::npos) {
+                    overPhysics = true;
                     // The children's EPhysics, which the file keeps by name. Any without a child of its own takes the first.
                     auto kinds = file.NamesIn(Field(node->properties, "m_physicschildren"));
                     for (auto& kind : kinds)
@@ -2427,6 +2430,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 }
                 at = parent;
             }
+            return above;
         };
 
         for (const int index : file.Inside(tree.index, "tganimnodeblendanimsbydirection")) {
@@ -2435,7 +2439,8 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (first.empty()) first = file.NameIn(Field(anim, "animname"));
             });
             if (!first.starts_with("add_run")) continue;
-            gatesAbove(index, gates.stillsRun, &gates.fallStillsRun, nullptr);
+            for (const auto& gate : gatesAbove(index, &gates.fallStillsRun) | std::views::keys)
+                gates.overRun.push_back(gate);
             gates.read = true;
             break;
         }
@@ -2446,15 +2451,16 @@ namespace MatchLedger::ChampionAssets::Detail {
             return found == children.end() ? std::string() : reader.FirstClip(found->index).first;
         };
 
+        GatesTo jumpGates;
         for (const int index : file.Inside(tree.index, "tganimblendbyfall")) {
             if (!fallClip(index, "up").starts_with("add_jump")) continue;
-            gatesAbove(index, gates.stillsJump, nullptr, &jumpGates);
+            jumpGates = gatesAbove(index, nullptr);
             break;
         }
 
         // A gate's other child that holds a jump additive of its own plays it, and one that holds none stills the jump.
-        for (const auto& [slots, child] : jumpGates) {
-            ChampionMoves::JumpSwapNames swap{slots};
+        for (const auto& [gate, child] : jumpGates) {
+            ChampionMoves::JumpSwapNames swap{gate};
             const int fall = child >= 0 ? reader.FindNode(child, "tganimblendbyfall") : -1;
             if (const std::string up = fall >= 0 ? fallClip(fall, "up") : std::string(); up.starts_with("add_") && fallClip(fall, "uploop") != fallClip(fall, "none")) {
                 swap.up = up;

@@ -98,31 +98,10 @@ namespace MatchLedger::FightPose {
             }
         }
 
-        // How long the run additive has played since it began anew: it stops while the player stands, or is in the air where
-        // that takes it out of the tree too.
-        float RanFor(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, bool fallStillsRun, float since) {
-            float played = 0, stood = 0;
-            for (int at = index; at >= 0 && points[at].at + LongestTrackGap > since; --at) {
-                if (at + 1 == static_cast<int>(points.size())) continue;
-                const TrackRecord &from = points[at], &to = points[at + 1];
-                const float seconds = (std::min)(to.at, clock) - (std::max)(from.at, since);
-                if (seconds <= 0) continue;
-                if ((fallStillsRun && Falling(from)) || std::hypot(to.x - from.x, to.y - from.y) <= gait.above * (to.at - from.at)) {
-                    stood += seconds;
-                    continue;
-                }
-                // It plays on while it fades out.
-                played += seconds + (std::min)(stood, gait.toStand);
-                stood = 0;
-            }
-            return played;
-        }
-
-        // How far the physics node above the run additive (TgAnimNodeBlendByPhysics) has blended the run out for a fall or a dash.
-        float StilledByPhysics(std::span<const TrackRecord> points, int index, const Falls& falls, float clock, const ChampionMoves::HandGates& gates) {
-            constexpr std::size_t Running = 0, Stilled = 1;
-            // The node blends for less.
-            constexpr float Shows = 2;
+        // Tells `each` the stretches (from, to) from a moment on that the physics node above the run additive
+        // (TgAnimNodeBlendByPhysics) shows its still child for, in the air or on a dash, oldest first.
+        template<typename Each>
+        void EachStill(std::span<const TrackRecord> points, int index, float since, const ChampionMoves::HandGates& gates, const FallEvents& events, const Each& each) {
             // The recording names every physics but walking and falling.
             const auto stills = [&gates](const TrackRecord& point) {
                 if (Falling(point)) return gates.fallStillsRun;
@@ -130,30 +109,129 @@ namespace MatchLedger::FightPose {
                 return gates.dashStillsRun && !walks;
             };
             const auto joined = [points](int at) { return at > 0 && at < static_cast<int>(points.size()) && points[at].at - points[at - 1].at <= LongestTrackGap; };
-            // A change between two points, which the falls tell of where one of the two is in the air.
-            const auto changesTo = [&](int at) {
-                const float before = points[at - 1].at, after = points[at].at;
-                for (const FallSpan& fall : falls.All()) {
-                    const float moment = Falling(points[at]) ? fall.start : fall.end;
-                    if (Falling(points[at]) != Falling(points[at - 1]) && moment >= before && moment <= after) return moment;
+            // Between a point and the one before it: a dash's points tell no more than that.
+            const auto changes = [&](int at) { return stills(points[at - 1]) && stills(points[at]) ? points[at].at : (points[at - 1].at + points[at].at) / 2; };
+            float from = -FLT_MAX, to = -FLT_MAX;
+            const auto add = [&](float began, float ended) {
+                if (began > to) {
+                    if (to > from) each(from, to);
+                    from = began;
                 }
-                return (before + after) / 2;
+                to = (std::max)(to, ended);
             };
 
             // The point ahead tells of a change since the one the player is at.
             const int last = joined(index + 1) ? index + 1 : index;
-            int first = last;
-            while (joined(first) && clock - points[first].at < Shows)
-                --first;
-            BlendList<2> node(stills(points[first]) ? Stilled : Running);
-            for (int at = first + 1; at <= last; ++at) {
-                const bool still = stills(points[at]);
-                if (still == stills(points[at - 1])) continue;
-                const float moment = changesTo(at);
-                if (moment <= clock) node.Switch(still ? Stilled : Running, moment, gates.fallBlend);
+            const auto after = std::ranges::upper_bound(points.first(static_cast<std::size_t>(last) + 1), since, {}, &TrackRecord::at);
+            for (int at = (std::max)(static_cast<int>(after - points.begin()) - 1, 0); at <= last; ++at) {
+                if (!stills(points[at])) continue;
+                if (!Falling(points[at])) {
+                    add(joined(at) ? changes(at) : points[at].at, joined(at + 1) ? changes(at + 1) : points[at].at);
+                    continue;
+                }
+                const FallSpan fall = FallAround(points, at, 0, events);
+                float began = fall.start;
+                for (const FallSpan::Rise& rise : std::span(fall.rises).first(fall.riseCount)) {
+                    if (rise.landed == FLT_MAX) continue;
+                    add(began, rise.landed);
+                    began = rise.from;
+                }
+                add(began, fall.end);
+                while (at < last && points[at + 1].at < fall.end)
+                    ++at;
             }
+            if (to > from) each(from, to);
+        }
+
+        // How far the physics node above the run additive has blended the run out. Coming back into the tree, at inTree, it has
+        // its child in use whole at once (bForceChildFullWeightWhenBecomingRelevant).
+        float StilledByPhysics(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::HandGates& gates, const FallEvents& events, float inTree) {
+            constexpr std::size_t Running = 0, Stilled = 1;
+            // The node blends for less.
+            constexpr float Shows = 2;
+            BlendList<2> node(Running);
+            const auto turnTo = [&](std::size_t child, float at) {
+                if (at <= clock) node.Switch(child, at, at <= inTree ? 0 : gates.fallBlend);
+            };
+            EachStill(points, index, clock - Shows, gates, events, [&](float from, float to) {
+                turnTo(Stilled, from);
+                turnTo(Running, to);
+            });
             node.AdvanceTo(clock);
             return node.Weight(Stilled);
+        }
+
+        // How long the run additive has played since it began anew. Its time stands still while the nodes above it show none of
+        // it: the speed's, and over that the physics', which each blend it out over a time of their own. A player who comes
+        // back has a tree made anew.
+        float RanFor(std::span<const TrackRecord> points, int index, float clock, const ChampionMoves::Gait& gait, const ChampionMoves::HandGates& gates, const FallEvents& events, float since, float inTree) {
+            // Both nodes have blended by `since` from wherever they were.
+            const float start = (std::max)(inTree, since - gates.fallBlend - gait.toStand);
+            const auto after = std::ranges::upper_bound(points.first(static_cast<std::size_t>(index) + 1), start, {}, &TrackRecord::at);
+            int at = (std::max)(static_cast<int>(after - points.begin()) - 1, 0);
+            float now = start, played = 0, grounded = 1, running = 0;
+            const auto runTo = [&](float until, bool still) {
+                until = (std::min)(until, clock);
+                while (now < until) {
+                    while (at < index && points[at + 1].at <= now)
+                        ++at;
+                    const bool more = at + 1 < static_cast<int>(points.size());
+                    const float whole = more ? points[at + 1].at - points[at].at : 0;
+                    const bool going = more && std::hypot(points[at + 1].x - points[at].x, points[at + 1].y - points[at].y) > gait.above * whole;
+                    const float next = at < index ? (std::min)(until, points[at + 1].at) : until, seconds = next - now;
+                    if (!still && (now == start || grounded == 0)) running = going ? 1.0f : 0.0f;
+                    float shown = still ? (std::min)(seconds, grounded * gates.fallBlend) : seconds;
+                    if (!going) shown = (std::min)(shown, running * gait.toStand);
+                    played += (std::max)(0.0f, now + shown - (std::max)(now, since));
+                    running = std::clamp(running + (going ? seconds / gait.toRun : -seconds / gait.toStand), 0.0f, 1.0f);
+                    grounded = std::clamp(grounded + (still ? -seconds : seconds) / gates.fallBlend, 0.0f, 1.0f);
+                    if (whole > LongestTrackGap) played = 0;
+                    now = next;
+                }
+            };
+            EachStill(points, index, start, gates, events, [&](float from, float to) {
+                if (from <= start) grounded = 0;
+                runTo(from, false);
+                runTo(to, true);
+            });
+            runTo(clock, false);
+            return played;
+        }
+
+        // How far a gate has turned away from its additive, since when, since when what it turned to has played, and when it
+        // last turned back.
+        struct Turned {
+            float share = 0, from = -FLT_MAX, played = -FLT_MAX, back = -FLT_MAX;
+        };
+
+        // By when what a gate by node name names came and left, sorted here.
+        Turned TurnedOver(const ChampionMoves::SlotGate& gate, std::span<std::pair<float, float>> stays, float clock) {
+            constexpr std::size_t Onto = 0, Away = 1;
+            Turned turned;
+            BlendList<2> node(Onto);
+            float until = -FLT_MAX, before = -FLT_MAX;
+            std::ranges::sort(stays);
+            for (const auto& [from, to] : stays) {
+                if (from > clock) break;
+                if (from > until) {
+                    node.Switch(Onto, until, gate.back);
+                    node.Switch(Away, from, gate.in);
+                    turned.from = turned.played = from;
+                    turned.back = until;
+                } else if (gate.anew && from > before && to > until && until <= clock) {
+                    // Another it names takes over from the one that leaves, and what it turned to starts over.
+                    turned.played = until;
+                }
+                until = (std::max)(until, to);
+                before = from;
+            }
+            if (until <= clock) {
+                node.Switch(Onto, until, gate.back);
+                turned.back = until;
+            }
+            node.AdvanceTo(clock);
+            turned.share = node.Weight(Away);
+            return turned;
         }
 
         // The step response of first-order lags one after another, each closing on its target at its rate a second, as
@@ -320,10 +398,10 @@ namespace MatchLedger::FightPose {
         playOf(plays, TreeSlot::Support) = ShownOf(clips, SupportUsed(clips, moves.support, moves.tree, doings, doingsClock), doingsClock);
         playOf(plays, TreeSlot::Retrieve) = DrawShown(clips, moves.tree, toggle, motion, doings, doingsClock);
         const SlotNode::Plays weaponPlays = moves.splits.empty() ? SlotNode::Plays{} : plays;
-        const auto settle = [&](const SlotNode& on, const auto& part, SlotNode::Plays& each) {
-            AddAbilityPlays(each, clips, part.abilities, part.deviceSlots, part.tree, doings, points, doingsIndex, doingsClock);
-            return SettleAbilities(on, each, clips, part.abilities, part.tree, doings, points, doingsIndex, doingsClock);
-        };
+        const auto addAbilities = [&](const auto& part, SlotNode::Plays& each) { AddAbilityPlays(each, clips, part.abilities, part.deviceSlots, part.tree, doings, points, doingsIndex, doingsClock); };
+        const auto settle = [&](const SlotNode& on, const auto& part, SlotNode::Plays& each) { return SettleAbilities(on, each, clips, part.abilities, part.tree, doings, points, doingsIndex, doingsClock); };
+        addAbilities(moves, plays);
+        SlotNode::Plays newest = plays;
         const auto order = settle(node, moves, plays);
         // What a posture's own stance plays shows only in it, and under the clip into it: the first swing of Makoa's anchor
         // is over before he has raised it.
@@ -342,7 +420,8 @@ namespace MatchLedger::FightPose {
                 if (!before.on && !before.snapped && before.since < out) pose.Add({toggled.outro, (std::min)(at, out), 1 - into / toggled.turnBlend});
             }
         }
-        const Falls falls = FallsUntil(points, index, clock, 0, {doings.flash, doings.slot, moves.tree.haltingDashes});
+        const FallEvents fallEvents{doings.flash, doings.slot, moves.tree.haltingDashes};
+        const Falls falls = FallsUntil(points, index, clock, 0, fallEvents);
         // A moment on the doings' clock as the falls have it.
         const auto shownFrom = [&](float moment) { return moment - static_cast<float>(lead); };
         if (!climbing && moves.glide >= 0) {
@@ -384,6 +463,7 @@ namespace MatchLedger::FightPose {
                 playOf(own, TreeSlot::Reload) = reloadBy(split.tree);
                 playOf(own, TreeSlot::Retrieve) = DrawShown(clips, split.tree, toggle, motion, doings, doingsClock);
             }
+            addAbilities(split, own);
             const auto ownOrder = settle(ownNode, split, own);
             const auto shown = [](const ChainClip& play) { return play.weight > 0 ? std::tuple(play.clip, play.time, play.weight, play.shotWeight) : std::tuple(-1, 0.0f, 0.0f, 0.0f); };
             if (split.stands.clips.empty() && std::ranges::equal(own, plays, {}, shown, shown)) continue;
@@ -403,6 +483,7 @@ namespace MatchLedger::FightPose {
         // for a shot, as most do the jump.
         const auto& gates = moves.gates;
         using ChampionMoves::HandGates;
+        using ChampionMoves::SlotGate;
         // A gate names the nodes of the toggle's branch the clip shown is of: Viktor's shot down the sights is none of his
         // jump gate's. A shot keeps the branch it was fired on, and an ability's clip is always the switched-off branch's.
         const auto bitOf = [&](TreeSlot slot) {
@@ -420,10 +501,63 @@ namespace MatchLedger::FightPose {
                 if (slots & bitOf(static_cast<TreeSlot>(slot))) still += shares[slot];
             return (std::min)(still, 1.0f);
         };
-        const float runStill = gates.read ? stilledBy(gates.stillsRun) : stilledBy(HandGates::Bit(TreeSlot::Fire) | HandGates::Toggled(TreeSlot::Fire));
-        const float jumpStill = gates.read ? stilledBy(gates.stillsJump) : runStill;
-        float running = climbing ? 0 : 1 - runStill;
-        if (gates.fallStillsRun || gates.dashStillsRun) running *= 1 - StilledByPhysics(points, index, falls, clock, gates);
+        // What each slot played last by a moment, the weapon's shots and reloads however long ago.
+        const auto playedBy = [&](float moment) {
+            const auto before = Window(doings.flash, moment - LongestLook, moment);
+            const auto lastOf = [&](auto tells) {
+                const auto found = std::find_if(before.rbegin(), before.rend(), [&](const FlashRecord& record) { return record.player == doings.slot && tells(record); });
+                return found == before.rend() ? std::nullopt : std::optional(found->at);
+            };
+            SlotNode::Plays played;
+            if (const auto shot = lastOf([&](const FlashRecord& record) { return record.slot == WeaponSlot && (IsFire(record) || Is(record, EventCode::Start)); })) playOf(played, TreeSlot::Fire) = ClipOf(clips, LatestFire(clips, stance, moves.tree, toggle, doings, points, indexAt(*shot), *shot, &node), *shot);
+            if (const auto began = lastOf([](const FlashRecord& record) { return Is(record, EventCode::Reload); }))
+                if (const auto event = LatestReload(doings, points, indexAt(*began), *began)) playOf(played, TreeSlot::Reload) = ReloadShownAt(clips, moves.tree, stance.reload, *event, ReloadStateAt(moves.tree.reloads, toggle, motion, doings, *event, *began), *began);
+            AddAbilityPlays(played, clips, moves.abilities, moves.deviceSlots, moves.tree, doings, points, indexAt(moment), moment);
+            return played;
+        };
+        for (int slot = 1; slot < SlotNode::Children; ++slot) {
+            const bool ignored = plays[slot].clip < 0 && doingsClock < newest[slot].left + newest[slot].blendOut;
+            if (plays[slot].clip >= 0 || ignored) newest[slot] = plays[slot];
+        }
+        // Shots and reloads are only looked for as long as their clips could show, but a run that starts over goes on from
+        // them for longer.
+        const auto runsOnFrom = [&](TreeSlot slot) { return playOf(newest, slot).clip < 0 && std::ranges::any_of(gates.overRun, [&](const SlotGate& gate) { return gate.anew && gate.slots & bitOf(slot); }); };
+        if (const bool fires = runsOnFrom(TreeSlot::Fire), reloads = runsOnFrom(TreeSlot::Reload); fires || reloads) {
+            SlotNode::Plays earlier = playedBy(doingsClock);
+            if (fires) playOf(newest, TreeSlot::Fire) = playOf(earlier, TreeSlot::Fire);
+            if (reloads) playOf(newest, TreeSlot::Reload) = playOf(earlier, TreeSlot::Reload);
+        }
+
+        const auto turnedBy = [&](const SlotGate& gate) {
+            if (!gate.byName || !HasEvents(doings) || (postured && gate.slots & HandGates::Postured)) {
+                const float took = playOf(plays, acting).took;
+                return Turned{stilledBy(gate.slots), took, took};
+            }
+            // When what it names had the slot node, which its blend out is no part of (UAnimNode::IsSetActiveTarget).
+            std::array<std::pair<float, float>, 2 * HandGates::Children> stays{};
+            std::size_t count = 0;
+            const auto add = [&](const SlotNode::Plays& each) {
+                for (int slot = 1; slot < SlotNode::Children; ++slot)
+                    if (const ChainClip& play = each[slot]; play.clip >= 0 && gate.slots & bitOf(static_cast<TreeSlot>(slot))) stays[count++] = {play.took, (std::min)(play.left, node.TakenFrom(slot, play.started, play.left, doingsClock).at)};
+            };
+            if (gate.slots & HandGates::ToggledIdle) stays[count++] = {toggle.from, toggle.on ? FLT_MAX : toggle.until};
+            add(newest);
+            const Turned turned = TurnedOver(gate, std::span(stays).first(count), doingsClock);
+            if (turned.back >= turned.from || turned.share >= 1) return turned;
+            // What it turns from still shows a while and is as the play before left it.
+            add(playedBy(turned.from - SameMoment));
+            return TurnedOver(gate, std::span(stays).first(count), doingsClock);
+        };
+        const float unread = gates.read ? 0 : stilledBy(HandGates::Bit(TreeSlot::Fire) | HandGates::Toggled(TreeSlot::Fire));
+        // Since when the run and the physics node above it have been in the tree.
+        float running = climbing ? 0 : 1 - unread, ranSince = -FLT_MAX, physicsSince = -FLT_MAX;
+        for (const SlotGate& gate : gates.overRun) {
+            const Turned turned = turnedBy(gate);
+            running *= 1 - turned.share;
+            if (gate.anew) ranSince = (std::max)(ranSince, shownFrom(turned.back));
+            if (gate.overPhysics) physicsSince = (std::max)(physicsSince, shownFrom(turned.back));
+        }
+        if (gates.fallStillsRun || gates.dashStillsRun) running *= 1 - StilledByPhysics(points, index, clock, gates, fallEvents, physicsSince);
         // The toggles over the run and jump additives mostly hold no clip in or out: the additives of the stance switched to
         // come in as the toggle switches, while the clip into that stance still plays. Each is the difference from its own
         // stance's idle, and a toggled stance with none of its own keeps the usual ones over it, as Seris's stream does.
@@ -438,7 +572,7 @@ namespace MatchLedger::FightPose {
         if (running >= FaintestLayer) {
             Stance runs = usual;
             const float longAgo = clock - LongestLook;
-            float since = gates.groundAnew ? OnGroundSince(clips, FallNode(Stance{}, moves.fallBlends, longAgo), points, index, clock) : longAgo;
+            float since = (std::max)(ranSince, gates.groundAnew ? OnGroundSince(clips, FallNode(Stance{}, moves.fallBlends, longAgo), points, index, clock) : longAgo);
             float toggledSince = since;
             if (gates.toggleAnew) {
                 // Only the stance it switches to starts over. The run of the other one goes on as it fades out.
@@ -458,7 +592,7 @@ namespace MatchLedger::FightPose {
             const auto addRun = [&](const Stance& stance, int standing, float from, float weight) {
                 if (weight < FaintestLayer) return;
                 // Where nothing says since when, its place in the swing isn't known, and it goes by the clock.
-                const float played = from > longAgo ? RanFor(points, index, clock, usual.gait, gates.fallStillsRun, from) : clock;
+                const float played = from > longAgo ? RanFor(points, index, clock, usual.gait, gates, fallEvents, from, physicsSince) : clock;
                 AddHandRun(pose, clips, stance, standing, RunningAt(points, index, clock, stance.gait, !gates.fallStillsRun), played, weight);
             };
             const bool ownRuns = hasToggled && toggled.stance.run[0] >= 0 && toggled.stance.run != moves.stance.run;
@@ -467,20 +601,22 @@ namespace MatchLedger::FightPose {
             if (ownRuns) addRun(toggled.stance, toggled.stance.idle, toggledSince, running * toggledShare);
         }
         if (!climbing) {
+            // What stills the jump may swap in a jump of its own, as Viktor's shot does. The outermost gate decides.
+            float jumping = 1 - unread, jumpsSince = -FLT_MAX;
+            for (const auto& swap : std::views::reverse(moves.jumpSwaps)) {
+                const Turned turned = turnedBy(swap.gate);
+                if (swap.up >= 0 && swap.still >= 0) AddAir(pose, clips, FallNode(swap, shownFrom(turned.played)), falls, clock, jumping * turned.share, swap.still);
+                jumping *= 1 - turned.share;
+                jumpsSince = (std::max)(jumpsSince, shownFrom(turned.back));
+            }
             const bool ownAir = hasToggled && toggled.stance.jumpUp >= 0 && toggled.stance.jumpUp != moves.stance.jumpUp;
             const float usualShare = ownAir || toggled.stillsJump ? 1 - toggledShare : 1;
-            AddAir(pose, clips, FallNode(usual, moves.fallBlends), falls, clock, (1 - jumpStill) * usualShare, usual.idle);
+            AddAir(pose, clips, FallNode(usual, moves.fallBlends, jumpsSince), falls, clock, jumping * usualShare, usual.idle);
             // A jump toggle's clip on the way in plays first, for as long as the clip into the stance: the device starts
             // every toggle's transition with the one time.
             const float wayIn = !toggled.jumpAfterIntro || toggled.intro < 0 ? 0 : toggle.wayIn > 0 ? toggle.wayIn : SecondsOf(clips, toggled.intro);
-            if (ownAir) AddAir(pose, clips, FallNode(toggled.stance, moves.fallBlends, shownFrom(toggle.from + wayIn)), falls, clock, (1 - jumpStill) * toggledShareAfter(wayIn), toggled.stance.idle);
+            if (ownAir) AddAir(pose, clips, FallNode(toggled.stance, moves.fallBlends, shownFrom(toggle.from + wayIn)), falls, clock, jumping * toggledShareAfter(wayIn), toggled.stance.idle);
         }
-
-        // What stills the jump may swap in a jump of its own, as Viktor's shot does: the outermost gate naming the slot decides.
-        const ChampionMoves::JumpSwap* swap = nullptr;
-        for (const auto& each : moves.jumpSwaps)
-            if (each.slots & bitOf(acting)) swap = &each;
-        if (!climbing && swap && swap->up >= 0 && swap->still >= 0) AddAir(pose, clips, FallNode(*swap, shownFrom(playOf(plays, acting).took)), falls, clock, jumpStill, swap->still);
 
         // The aim offset that leads a turn wraps only some slots' clips: Lian's reload plays without it, and Koga's climb
         // node turns leading off (m_bDisableWeaponLeading).

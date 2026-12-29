@@ -415,14 +415,25 @@ namespace MatchLedger::ChampionMoves {
 
     using OwnDrawNames = OwnDrawOf<ReloadNames>;
 
+    // First person: a node above an additive that turns away from it while one of the slots it names plays, as bits of
+    // HandGates. A blend by bones turns as far as they show; one by node name (TgAnimBlendByNodeName) turns as the first of
+    // them takes the device-slot node and back as the last leaves it, each over a time of its own.
+    struct SlotGate {
+        unsigned slots = 0;
+        bool byName = false;
+        float in = 0, back = 0;
+        bool anew = false;        // What it turns back to starts over (bPlayActiveChild).
+        bool overPhysics = false; // Over the run's physics node too, which it takes out of the tree with the run.
+    };
+
     // First person: what the tree's nodes above its additives switch on, as bits of TreeSlot, or of a champion's own child of
-    // the device-slot node (DeviceSlot::child) taken as one. While a slot in stillsRun plays, the run additive (add_run_*)
-    // gives way to a still one, and the same for the jump additive (add_jump*, or add_fire_jump's few centimetres); a fall or a
-    // dash stills the run where the physics node above it says so. The weapon leads a turn only in the slots the tree wraps in
-    // its aim offset.
+    // the device-slot node (DeviceSlot::child) taken as one. The gates over the run additive (add_run_*) make it give way to a
+    // still one, as those over the jump's do (JumpSwapNames); a fall or a dash stills the run where the physics node above it
+    // says so. The weapon leads a turn only in the slots the tree wraps in its aim offset.
     struct HandGates {
         bool read = false;
-        unsigned stillsRun = 0, stillsJump = 0, leads = 0;
+        std::vector<SlotGate> overRun;
+        unsigned leads = 0;
         bool fallStillsRun = false;
         bool dashStillsRun = false;
         bool groundAnew = false; // The run starts over as that physics node returns to it (bPlayActiveChild).
@@ -447,19 +458,19 @@ namespace MatchLedger::ChampionMoves {
         static constexpr unsigned Postured = 1u;
     };
 
-    // One of the gates over the first-person jump additive, innermost first: the slots it names, and the jump its other
-    // branch plays instead while they do, as Viktor's shot swaps in add_fire_jump, add_fire_jump_apex and add_fire_land.
-    // Empty names where that branch holds still. These additives are the set's bare differences, which layer against the
-    // branch's still one (add_idle, its standing child) exactly as their whole-pose siblings do against the idle.
+    // One of the gates over the first-person jump additive, innermost first, and the jump its other branch plays instead while
+    // it is turned away, as Viktor's shot swaps in add_fire_jump, add_fire_jump_apex and add_fire_land. Empty names where that
+    // branch holds still. These additives are the set's bare differences, which layer against the branch's still one
+    // (add_idle, its standing child) exactly as their whole-pose siblings do against the idle.
     struct JumpSwapNames {
-        unsigned slots = 0;
+        SlotGate gate;
         std::string up, upLoop, down, land, still;
         FallBlends blends;
         bool jumpsOnly = false; // m_bJumpOnly: no fall that didn't begin with a jump moves it.
     };
 
     struct JumpSwap {
-        unsigned slots = 0;
+        SlotGate gate;
         int up = -1, upLoop = -1, down = -1, land = -1, still = -1;
         FallBlends blends;
         bool jumpsOnly = false; // As JumpSwapNames's.
