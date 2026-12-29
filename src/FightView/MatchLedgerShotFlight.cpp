@@ -179,13 +179,15 @@ namespace MatchLedger::ShotFlight {
             return speed > 0 && Dot(velocity, thrown) >= SameWay * speed * Length(thrown);
         }
 
-        // The ring's spawn of this shot, if the server sent it here: by the shooter, about when and where they threw it.
-        const ProjectileRecord* SpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& thrown, float gravity) {
+        // The ring's spawn of this shot, if the server sent it here: by the shooter, about when and where they threw it. One of
+        // its own mode comes before any other, as Pip's flask and his launcher's shot can leave in the same moment.
+        const ProjectileRecord* SpawnOf(std::span<const ProjectileRecord> ring, std::uint8_t shooter, float at, const Vector& thrown, const Ballistics& ballistics) {
             constexpr float Before = 0.2f, After = 0.25f;
+            const auto apart = [&](const ProjectileRecord& entry) { return std::pair((entry.fireMode & 0xffff) != ballistics.mode, std::abs(entry.at - at)); };
             const ProjectileRecord* best = nullptr;
             for (const auto& entry : Window(ring, at - Before, at + After)) {
-                if (entry.type != 0 || entry.player != shooter || !GoesAs(entry, thrown, gravity)) continue;
-                if (!best || std::abs(entry.at - at) < std::abs(best->at - at)) best = &entry;
+                if (entry.type != 0 || entry.player != shooter || !GoesAs(entry, thrown, ballistics.gravity)) continue;
+                if (!best || apart(entry) < apart(*best)) best = &entry;
             }
             return best;
         }
@@ -604,7 +606,7 @@ namespace MatchLedger::ShotFlight {
             const float shownAt = recordedAt - shot.lead;
             float launchAt = shownAt, ahead = shot.lead;
             const auto ring = shot.streams->Projectiles().View();
-            const ProjectileRecord* spawn = shot.burst.count > 1 ? BurstSpawnOf(ring, shot.shooter, record.at, aim, shot.burstIndex, shot.burst) : SpawnOf(ring, shot.shooter, record.at, velocity, ballistics.gravity);
+            const ProjectileRecord* spawn = shot.burst.count > 1 ? BurstSpawnOf(ring, shot.shooter, record.at, aim, shot.burstIndex, shot.burst) : SpawnOf(ring, shot.shooter, record.at, velocity, ballistics);
             if (spawn && shot.burst.count <= 1) spawn = InFiringOrder(ring, own.shots.View(), shot.index, shot.shooter, *spawn, velocity, ballistics.gravity);
             if (spawn) {
                 velocity = {spawn->vx, spawn->vy, spawn->vz};

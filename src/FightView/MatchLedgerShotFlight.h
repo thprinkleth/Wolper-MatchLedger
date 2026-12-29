@@ -32,6 +32,7 @@ namespace MatchLedger::ShotFlight {
 
     // What a projectile's class and fire mode say about its flight.
     struct Ballistics {
+        int mode = 0;      // The fire mode's ID, which the server sends with a spawn.
         float speed = 0;   // Along the aim.
         float gravity = 0; // Upward acceleration, negative for a fall. 0 flies straight.
         float drag = 0;    // The share of its speed the air takes from it each second, as from Mal'Damba's shots.

@@ -858,6 +858,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             const float classSpeed = classResource && !properties.contains(SpeedProperty) ? NumberIn(projectileClass, "speed", ProjectileSpeed) : speed;
             ShotFlight::Ballistics ballistics = BallisticsOf(projectile.is_object() ? projectile : Json::object(), projectileClass, properties, speed);
             if (!ballistics.hugsGround) ballistics.speed = classSpeed;
+            ballistics.mode = IntOf(mode, "DEVICE_MODE_ID");
             ballistics.changes = ChangesOf(call, mode, projectileClass, properties);
             // ATgProjectile::Initialize gives it its assembly's.
             if (const Json assembly = projectile.is_object() ? RowOf(call, "DATA_SET_ASSEMBLY_MESHES", "ASM_ID", IntOf(projectile, "ASM_ID")) : Json(); assembly.is_object()) {
