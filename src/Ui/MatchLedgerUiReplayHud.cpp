@@ -1116,6 +1116,18 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // Raum's soul armour: ticks in a dark box over the right of the health bar.
+        void ArmorBar(const HudStage& stage, const Playback::PanelBar& bar, double clock) {
+            constexpr float Left = 285, Top = 964.6f, Width = 201, Height = 59 * 0.425f;
+            const auto at = [&](float x, float y) { return ImVec2(stage.Left(x), stage.Bottom(y)); };
+            ImGui::GetWindowDrawList()->AddRectFilled(at(283, Top), at(485, 991.6f), UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 204), ImGui::GetStyle().Alpha));
+            const ImRect left(at(284, 965.6f), at(284 + (std::max)(1.0f, Width * bar.armor), 990.6f));
+            const auto tick = HudArt::Get(BloodTick(clock));
+            const float each = Width / static_cast<float>(bar.armorTicks);
+            for (int index = 0; index < bar.armorTicks; ++index)
+                HudPicture(tick, at(Left + std::floor(each * static_cast<float>(index)), Top), at(Left + std::floor(each * static_cast<float>(index + 1)), Top + Height), 1, false, left);
+        }
+
         bool PlayerPanelArt(const HudStage& stage, const Player& player, const FightHud& hud, bool blueTeam, double clock) {
             using HudArt::Piece;
             const Playback::BarShape& shape = hud.bar.shape;
@@ -1153,6 +1165,7 @@ namespace MatchLedger::Ui::Detail {
                 }
                 HealthTip(stage, shape, Left, Width, clock);
             }
+            if (hud.bar.armorTicks) ArmorBar(stage, hud.bar, clock);
 
             // The movie's Now and Max fields, as placed in the panel's group at (55, 1021.65), and over them the pair Torvald alone has.
             const auto field = [&](float left, float right, float lineTop, float em, HudAlign align, const std::string& text, ImU32 color) { HudFieldText(stage.Left(left), stage.Left(right), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * k, align, text, color); };

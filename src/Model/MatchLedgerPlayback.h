@@ -56,6 +56,7 @@ namespace MatchLedger::Playback {
     // How a bar divides up, each stretch as a share of its width, in the game's order from the left: health, blood,
     // shield, trail, then whatever is empty. Armour is a row of its own, and a part of health the game leaves out of the bar.
     struct BarShape {
+        static constexpr int PerTick = 250, MostTicks = 20;
         int ticks = 0; // 0 when there is no bar to draw.
         float health = 0, blood = 0, shield = 0, trail = 0;
         float armor = 0, armorRoom = 0;
@@ -69,7 +70,6 @@ namespace MatchLedger::Playback {
 
     // Armour that is blood belongs into the bar, which then never turns red.
     inline BarShape BarOf(const VitalsRecord& record, float trail, bool armorIsBlood) {
-        constexpr int PerTick = 250, MostTicks = 20;
         constexpr float LowHealth = 0.33f;
         const int shown = (std::max)(1, record.health - record.armor);
         const int blood = armorIsBlood ? record.armor : 0;
@@ -81,7 +81,7 @@ namespace MatchLedger::Playback {
         shape.low = !armorIsBlood && static_cast<float>(record.health) < LowHealth * static_cast<float>(record.maxHealth);
         if (record.health <= 0) return shape;
         const auto share = [whole](float value) { return std::clamp(value / static_cast<float>(whole), 0.0f, 1.0f); };
-        shape.ticks = std::clamp((whole + PerTick - 1) / PerTick, 1, MostTicks);
+        shape.ticks = std::clamp((whole + BarShape::PerTick - 1) / BarShape::PerTick, 1, BarShape::MostTicks);
         shape.health = share(static_cast<float>(shown));
         shape.blood = share(static_cast<float>(blood));
         shape.shield = share(static_cast<float>(record.shield));
@@ -96,6 +96,8 @@ namespace MatchLedger::Playback {
     struct PanelBar {
         BarShape shape;
         int points = 0, most = 0;
+        int armorTicks = 0;
+        float armor = 0; // The share of the most armour.
     };
 
     // Twice a frame the game takes (what is left * 5 + 0.1) * dt off the way to a new value (UIComponent_HealthBar_Player).
@@ -106,7 +108,8 @@ namespace MatchLedger::Playback {
         if (!target) return bar;
         const auto sharesOf = [armorIsBlood](const VitalsRecord& record) {
             const BarShape shape = BarOf(record, 0, armorIsBlood);
-            return std::array{shape.health, shape.blood, shape.shield, static_cast<float>(record.health + record.shield) / static_cast<float>((std::max)(1, record.maxHealth + record.shield))};
+            const float armor = static_cast<float>(record.armor) / static_cast<float>((std::max<int>)(1, record.maxArmor));
+            return std::array{shape.health, shape.blood, shape.shield, static_cast<float>(record.health + record.shield) / static_cast<float>((std::max)(1, record.maxHealth + record.shield)), armor};
         };
 
         const auto recent = Window(vitals, clock - SettledAfter, clock);
@@ -137,6 +140,8 @@ namespace MatchLedger::Playback {
         bar.shape.low = !armorIsBlood && shown[0] + bar.shape.armor < LowHealth * (1 - shown[2]);
         bar.most = target->maxHealth + target->shield;
         bar.points = static_cast<int>(std::round(shown[3] * static_cast<float>(bar.most)));
+        if (!armorIsBlood) bar.armorTicks = (std::min)((target->maxArmor + BarShape::PerTick - 1) / BarShape::PerTick, BarShape::MostTicks);
+        bar.armor = shown[4];
         return bar;
     }
 
