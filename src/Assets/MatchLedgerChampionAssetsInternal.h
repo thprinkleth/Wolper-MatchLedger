@@ -104,6 +104,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::map<Effects::Role, Row> roles;
         // Every row of the muzzle, loop and flight roles, in the table's order.
         std::map<Effects::Role, std::vector<Row>> whole;
+        std::vector<Row> ultimateFire; // Those of FireUlt, which Tyra's guns play in her ultimate in place of Fire.
         // Tracers lettered for the fire mode a weapon's script picks (TracerBeamA, TracerBeamB, ...), by letter, where the
         // weapon has no plain tracer.
         std::map<char, Row> modeTracers;
@@ -413,7 +414,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     // What sizes a projectile's model and what hangs on it: its row's scale, times its class's own where that sets one
     // (ATgProj_TigronChakram::SpawnClientEffects).
     float ProjectileScale(const Json& projectile, const ClassValues& projectileClass);
-    AssemblyEffects EffectsOfAssembly(const Call& call, int assembly, float scale, std::map<int, std::string>& names, const std::map<int, int>& swaps = {}, int slotValue = WeaponSlotValue, std::string_view scriptTracer = {});
+    AssemblyEffects EffectsOfAssembly(const Call& call, int assembly, float scale, std::map<int, std::string>& names, const std::map<int, int>& swaps = {}, int slotValue = WeaponSlotValue, std::string_view scriptTracer = {}, std::string_view loopGroup = "fireloop");
     // With a projectile, every mode that throws one throws that instead, as the device's GetProjectileIDOverride asks, and with a
     // radius its explosion has that one.
     std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf = {}, int projectileOverride = 0, float radiusOverride = 0);

@@ -358,6 +358,7 @@ namespace MatchLedger::ChampionAssets {
         struct Swapped {
             std::size_t ability = 0; // As ChampionMoves::AbilityChains.
             std::shared_ptr<const Effects::ShotEffects> effects, ownEffects;
+            std::vector<SocketRow> moreRows, ownMoreRows;
         };
 
         std::vector<Swapped> swapped; // The first whose ability is in use counts.
@@ -392,6 +393,8 @@ namespace MatchLedger::ChampionAssets {
         // Its loop shows only while it holds a player, and its beam ends on them through every pair of eyes: Seris's
         // Restore Soul (r_RestoreSoulTarget in TgWeaponMeshActor_OracleInhand), Terminus's beams.
         bool loopHoldsTarget = false;
+        // Its loop points where its owner looks for everyone else: Moji's spray.
+        bool loopFollowsAim = false;
         // Where the game starts a projectile of this weapon, from the shooter's eyes along their aim: ahead, right and up
         // in engine units (the device class's m_vProjectileSpawnOffset), and the other hand's for a weapon that throws
         // from each in turn (m_vProjectileSpawnOffset2 of a dual-wield class). None when the class can't be read.

@@ -246,13 +246,15 @@ namespace MatchLedger::ChampionAssets::Detail {
     constexpr std::string_view ChargedHammerGroup = "azaanprojimpactcharged";
     constexpr std::string_view GenericGroup = "generic1";
 
+    constexpr std::string_view FireLoopGroup = "fireloop";
+
     // The particle systems an assembly shows, by role, from its effect rows' display groups. Of several rows for one
     // role, the first with a system, as the game's FxGet takes one for a tracer or an impact. The groups it turns on
     // whole (FxActivateGroup: Fire, FireLoop, WhileFiring, AlwaysOn) show every row of the fire mode at once.
     // scriptTracer names a group the device's form script draws itself for each shot, whatever slot its rows name: it is
-    // the tracer then.
+    // the tracer then. loopGroup is the one its weapon actor loops, FireLoop but for Moji's.
 
-    AssemblyEffects EffectsOfAssembly(const Call& call, int assembly, float scale, std::map<int, std::string>& groupNames, const std::map<int, int>& swaps, int slotValue, std::string_view scriptTracer) {
+    AssemblyEffects EffectsOfAssembly(const Call& call, int assembly, float scale, std::map<int, std::string>& groupNames, const std::map<int, int>& swaps, int slotValue, std::string_view scriptTracer, std::string_view loopGroup) {
         static const std::map<std::string, Effects::Role, std::less<>> Roles = {{"alwayson", Effects::Role::Flight},
                                                                                 {"projectileexplosionhitwall", Effects::Role::Impact},
                                                                                 {"projectileexplosionhittarget", Effects::Role::Hit},
@@ -296,7 +298,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         for (const auto& effect : rows) {
             const std::string& name = nameOf(IntOf(effect, "DISPLAY_GROUP_RES_ID"));
             const bool scripted = !scriptTracer.empty() && name == scriptTracer;
-            const auto role = Roles.find(scripted ? std::string_view("tracer") : std::string_view(name));
+            const bool ultimateFire = name == "fireult";
+            if (name == FireLoopGroup && loopGroup != FireLoopGroup) continue;
+            const auto role = Roles.find(scripted ? "tracer" : ultimateFire ? "fire" : name == loopGroup ? FireLoopGroup : std::string_view(name));
             const auto plainRole = PlainImpactRoles.find(name);
             const char side = name == "muzzleflash" ? 'c' : name == "muzzleflashleft" ? 'l' : name == "muzzleflashright" ? 'r' : 0;
             const bool lettered = role == Roles.end() && name.size() == Lettered.size() + 1 && name.starts_with(Lettered) && std::isalpha(static_cast<unsigned char>(name.back()));
@@ -331,7 +335,9 @@ namespace MatchLedger::ChampionAssets::Detail {
             if (const auto mode = effect.find("DISPLAY_MODE"); mode != effect.end() && mode->is_number()) read.mode = mode->get<int>();
             read.slotted = slotted;
             read.flies = !scripted && name == "tracer";
-            if (whole) {
+            if (ultimateFire)
+                found.ultimateFire.push_back(std::move(read));
+            else if (whole) {
                 found.whole[role->second].push_back(read);
                 found.roles.try_emplace(role->second, std::move(read));
             } else if (lettered)
@@ -396,8 +402,10 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // What a weapon's form or its actor picks in place of the usual groups.
     struct Regrouped {
-        char tracer = 0;     // The tracer group of this letter, 0 for the usual one.
-        bool flashes = true; // Its Fire group for then has no flash.
+        char tracer = 0;           // The tracer group of this letter, 0 for the usual one.
+        bool flashes = true;       // Its Fire group for then has no flash.
+        bool ownFlashes = true;    // The same for the first-person model alone.
+        bool ultimateFire = false; // FireUlt for Fire.
         // Kinessa's in her ultimate (TgDeviceForm_KinessaInhand): the tracer two letters on (C, D), the numbered flash's _B and
         // the _B impacts.
         bool headhunter = false;
@@ -435,7 +443,8 @@ namespace MatchLedger::ChampionAssets::Detail {
             const AssemblyEffects::Row* first = nullptr;
             auto& systems = effects->roles[static_cast<std::size_t>(role)];
             auto& screen = effects->roles[static_cast<std::size_t>(Effects::Role::Screen)];
-            for (const auto& row : found->second) {
+            const bool ofUltimate = role == Effects::Role::Muzzle && by.ultimateFire && !from.ultimateFire.empty();
+            for (const auto& row : ofUltimate ? from.ultimateFire : found->second) {
                 if (row.mode >= 0 && row.mode != mode) continue;
                 if (!first) first = &row;
                 screen.insert(screen.end(), row.screen.begin(), row.screen.end());
@@ -448,7 +457,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         };
 
         const int mode = static_cast<int>(modeIndex);
-        const AssemblyEffects::Row* muzzle = by.flashes ? takeWhole(weapon, Effects::Role::Muzzle, mode) : nullptr;
+        const AssemblyEffects::Row* muzzle = by.flashes && (by.ownFlashes || !firstPerson) ? takeWhole(weapon, Effects::Role::Muzzle, mode) : nullptr;
         const auto place = static_cast<char>((std::min)(modeIndex, std::size_t{8}));
         const auto& numberedFlashes = by.headhunter ? weapon.ultimateFlashes : weapon.modeFlashes;
         if (const auto numbered = numberedFlashes.find(static_cast<char>('1' + place)); !muzzle && firstPerson && numbered != numberedFlashes.end()) {
@@ -580,6 +589,9 @@ namespace MatchLedger::ChampionAssets::Detail {
         std::optional<std::array<float, 3>> launch, otherLaunch;
         bool bothAtOnce = false;
         bool loopStaysOnHit = false;
+        // Moji's (TgWeaponMeshActor_RiderInhand) loops FireLoopB for her own eyes and FireAimedAlt for everyone else's, turned
+        // to where she looks. FireLoop and FireAimed are for the Moji from before her rework.
+        bool spraysAimed = false;
         Laying marks;
     };
 
@@ -596,6 +608,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (path.empty() || Lower(path) == "none") return start;
         const std::string actorClass = path.substr(path.rfind('.') + 1);
         start.loopStaysOnHit = Lower(actorClass) == "tgweaponmeshactor_orb" || Lower(actorClass) == "tgweaponmeshactor_yinginhand";
+        start.spraysAimed = Lower(actorClass) == "tgweaponmeshactor_riderinhand";
         try {
             std::vector<std::string> actorChain;
             const ClassValues ofActor = ReadDefaultsOfClass(call, actorClass, {"m_nnumtracerspershot"}, &actorChain);
@@ -724,7 +737,11 @@ namespace MatchLedger::ChampionAssets::Detail {
         const std::string formName = formRow.is_object() ? Lower(TextOf(formRow, "NAME")) : std::string();
         // What is swapped while an ability runs, by its place in ChampionMoves::AbilityChains.
         std::vector<std::pair<std::size_t, Regrouped>> swapped;
-        constexpr std::size_t FirstAbility = 1, Ultimate = 3;
+        constexpr std::size_t AlternateFire = 0, FirstAbility = 1, Ultimate = 3;
+        // TgDeviceForm_TyraUlt.StartFire.
+        if (formName.ends_with("tgdeviceform_tyrainhand")) swapped = {{Ultimate, {.ultimateFire = true}}};
+        // TgWeaponMeshActor_ADS: FireADS, where Octavia's rifle has a sound alone and every other weapon its usual flash.
+        if (formName.ends_with("tgdeviceform_commanderinhand")) swapped = {{AlternateFire, {.ownFlashes = false}}};
         if (formName.ends_with("tgdeviceform_kinessainhand")) swapped = {{Ultimate, {.headhunter = true}}};
         // TgDeviceForm_DemonStim: Talus's Overcharge.
         if (formName.ends_with("tgdeviceform_demoninhand")) swapped = {{FirstAbility, {.tracer = 'b', .flashes = false}}};
@@ -751,8 +768,16 @@ namespace MatchLedger::ChampionAssets::Detail {
             return *tracerProjectileSpeed;
         };
 
+        DeviceStart start;
+        try {
+            start = ReadDeviceStart(call, IntOf(device, "FORM_CLASS_RES_ID"));
+        } catch (const std::exception&) {
+            // Its projectiles start where a weapon is about held.
+        }
+
         const auto shownBy = [&](int model) {
-            AssemblyEffects effects = EffectsOfAssembly(call, model, 1, groupNames, swaps, slotValue, scriptTracer);
+            const std::string_view loop = !start.spraysAimed ? FireLoopGroup : model == ownModel ? "fireloopb" : "fireaimedalt";
+            AssemblyEffects effects = EffectsOfAssembly(call, model, 1, groupNames, swaps, slotValue, scriptTracer, loop);
             // The weapon's own form plays these, for its own shots alone: Ruckus's missiles leave his guns dark.
             if (borrows) effects.formFlashes.clear();
             return effects;
@@ -795,9 +820,9 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.ownSockets = std::move(look.sockets);
                 style.ownMoreRows = std::move(look.moreRows);
                 for (const auto& [ability, by] : swapped) {
-                    ShotStyle::Swapped looks{.ability = ability, .effects = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks, by).effects};
-                    if (hasOwn) looks.ownEffects = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks, by).effects;
-                    style.swapped.push_back(std::move(looks));
+                    ModeLook others = LookOfMode(weaponShown, ofProjectile, flies, modeIndex, false, classRows, weaponMarks, by);
+                    look = LookOfMode(own, ofProjectile, flies, modeIndex, true, classRows, weaponMarks, by);
+                    style.swapped.push_back({ability, std::move(others.effects), hasOwn ? std::move(look.effects) : nullptr, std::move(others.moreRows), std::move(look.moreRows)});
                 }
                 if (!style.blastlessTalents.empty()) {
                     classRows.plainImpacts = true;
@@ -811,17 +836,11 @@ namespace MatchLedger::ChampionAssets::Detail {
                 style.loopFadesWithDistance = restoreSoul;
                 style.loopHoldsTarget = holdsTarget;
                 style.loopTellsHits = lightningStaff;
+                style.loopFollowsAim = start.spraysAimed;
             } catch (const std::exception&) {
                 // The mode shows no effects.
             }
         };
-
-        DeviceStart start;
-        try {
-            start = ReadDeviceStart(call, IntOf(device, "FORM_CLASS_RES_ID"));
-        } catch (const std::exception&) {
-            // Its projectiles start where a weapon is about held.
-        }
 
         ShotFlight::Burst burst;
         try {

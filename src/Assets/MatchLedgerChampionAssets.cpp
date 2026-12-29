@@ -1480,12 +1480,17 @@ namespace MatchLedger::ChampionAssets {
                     for (const auto* effects : looks)
                         if (effects) Effects::Request(*effects, priority);
                 };
+                const auto requestRows = [priority](std::initializer_list<const std::vector<SocketRow>*> lists) {
+                    for (const auto* rows : lists)
+                        for (const auto& row : *rows)
+                            Effects::Request(row.systems, priority);
+                };
                 request({mode.effects.get(), mode.ownEffects.get(), mode.blastlessEffects.get()});
-                for (const auto& swapped : mode.swapped)
+                requestRows({&mode.moreRows, &mode.ownMoreRows});
+                for (const auto& swapped : mode.swapped) {
                     request({swapped.effects.get(), swapped.ownEffects.get()});
-                for (const auto* rows : {&mode.moreRows, &mode.ownMoreRows})
-                    for (const auto& row : *rows)
-                        Effects::Request(row.systems, priority);
+                    requestRows({&swapped.moreRows, &swapped.ownMoreRows});
+                }
             }
 
             // A projectile with nothing to draw stays null, as one still being read is.

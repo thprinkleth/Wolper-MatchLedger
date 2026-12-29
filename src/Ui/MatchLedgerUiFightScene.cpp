@@ -1002,7 +1002,7 @@ namespace MatchLedger::Ui::Detail {
         // A shot's flash: on the socket whose turn it is, with that socket's own row where it has one. Guns that take no turns
         // flash from the muzzle and from every other socket with a row. `hands` are the shooter's own where the picture draws
         // them, and carry what flashes on them.
-        void PlaceMuzzle(const Effects::ShotEffects& effects, const ChampionAssets::ShotStyle& style, bool own, const ChampionAssets::Hands* hands, std::size_t turn, Effects::Placement placed, const Position& otherwise, const std::function<std::optional<Position>(const std::string&)>& socketNow, FightShots& result) {
+        void PlaceMuzzle(const Effects::ShotEffects& effects, std::span<const ChampionAssets::SocketRow> moreRows, const ChampionAssets::ShotStyle& style, bool own, const ChampionAssets::Hands* hands, std::size_t turn, Effects::Placement placed, const Position& otherwise, const std::function<std::optional<Position>(const std::string&)>& socketNow, FightShots& result) {
             const auto playOn = [&](const std::string& socket, const std::vector<Effects::Placed>& systems) {
                 if (HasSocket(hands, socket)) {
                     for (const auto& system : systems)
@@ -1012,7 +1012,6 @@ namespace MatchLedger::Ui::Detail {
                 placed.at = EffectVector(socketNow(socket).value_or(otherwise));
                 PlaceSystems(systems, placed, result.effects);
             };
-            const auto& moreRows = own ? style.ownMoreRows : style.moreRows;
             const auto flashes = [](const ChampionAssets::SocketRow& row) { return row.role == Effects::Role::Muzzle; };
             if (!style.turnSockets.empty()) {
                 const std::string& socket = style.turnSockets[turn % style.turnSockets.size()];
@@ -1683,6 +1682,8 @@ namespace MatchLedger::Ui::Detail {
                 // For the clouds and crosses the beam leaves where it ends, which live 0.4 seconds.
                 constexpr float LeftBehind = 0.4f;
                 placed.targetBy = WayOf(*held, static_cast<float>(clock), LeftBehind);
+            } else if (style.loopFollowsAim && !own) {
+                target = {start.x + along.x, start.y + along.y, start.z + along.z};
             } else {
                 target = LoopEnd(s, fight, tracks, player, style, hit, aim, start, watched, static_cast<float>(clock));
             }
@@ -2151,7 +2152,11 @@ namespace MatchLedger::Ui::Detail {
                 constexpr float InstantShows = 7.5f;
                 if (style.kind == ChampionAssets::ShotKind::Line && age > InstantShows) continue;
                 const Effects::ShotEffects* effects = own && style.ownEffects ? style.ownEffects.get() : style.effects.get();
-                if (const auto* swapped = swappedAt(style, static_cast<float>(firedAt + usualLead))) effects = own && swapped->ownEffects ? swapped->ownEffects.get() : swapped->effects.get();
+                std::span<const ChampionAssets::SocketRow> moreRows = own ? style.ownMoreRows : style.moreRows;
+                if (const auto* swapped = swappedAt(style, static_cast<float>(firedAt + usualLead))) {
+                    effects = own && swapped->ownEffects ? swapped->ownEffects.get() : swapped->effects.get();
+                    moreRows = own ? swapped->ownMoreRows : swapped->moreRows;
+                }
                 const ChampionAssets::ShotSockets& sockets = own ? style.ownSockets : style.sockets;
                 const bool flashShows = !(own && ownWeaponHidden) && RoleShows(effects, Effects::Role::Muzzle, age);
                 Effects::Placement placed;
@@ -2214,7 +2219,7 @@ namespace MatchLedger::Ui::Detail {
                         if (muzzleShows) {
                             placed.seed = seed;
                             placed.forward = along;
-                            PlaceMuzzle(*effects, style, own, hands, index, placed, guessed, socketNow, result);
+                            PlaceMuzzle(*effects, moreRows, style, own, hands, index, placed, guessed, socketNow, result);
                         }
                         continue;
                     }
@@ -2231,7 +2236,7 @@ namespace MatchLedger::Ui::Detail {
                         if (tracerShows) PlaceTracer(effects, placed, socketAt(tracerSocket, firedAt, true).value_or(guessed), aim->end, tracerSpeed, result.effects);
                         if (muzzleShows) {
                             placed.forward = along;
-                            PlaceMuzzle(*effects, style, own, hands, index + each, placed, guessed, socketNow, result);
+                            PlaceMuzzle(*effects, moreRows, style, own, hands, index + each, placed, guessed, socketNow, result);
                         }
                     }
                     if (!hitShows) continue;
@@ -2275,7 +2280,7 @@ namespace MatchLedger::Ui::Detail {
                     // A burst flashes its fire with its first shot only.
                     if (flashShows && each == 0) {
                         placed.forward = EffectVector(aim->along);
-                        PlaceMuzzle(*effects, style, own, hands, index, placed, launch, socketNow, result);
+                        PlaceMuzzle(*effects, moreRows, style, own, hands, index, placed, launch, socketNow, result);
                     }
                     if (since < flight->shows) continue;
                     // A support device's fire shows only through its flight effects.
