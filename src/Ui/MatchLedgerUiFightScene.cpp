@@ -2601,16 +2601,21 @@ namespace MatchLedger::Ui::Detail {
     }
 
     namespace {
-        NumberLook LookOfHit(const Snapshot& s, const CombatRecord& record) {
+        // The game's numbers for a hit (UTgEffectDamage.SendDamageMessages): what it took of the shield and of the health, never
+        // more than was left. A crit or a headshot has both in one number, any other hit one for each.
+        template<typename Show>
+        void NumbersOfHit(const Snapshot& s, const CombatRecord& record, const Show& show) {
             constexpr std::uint8_t Crit = 1, Headshot = 2, Capped = 64;
-            if (record.flags & CombatShieldHit) return NumberLook::Shield;
-            if (record.flags & Capped) return NumberLook::Capped;
-            if (record.amount <= 0) return NumberLook::Immune;
-            if (record.flags & Headshot) return NumberLook::Headshot;
-            if (record.flags & Crit) return NumberLook::Crit;
+            if (record.flags & CombatShieldHit) return show(NumberLook::Shield, record.amount);
+            if (record.flags & Capped) return show(NumberLook::Capped, record.amount);
+            if (record.amount <= 0) return show(NumberLook::Immune, record.amount);
             const PlayerStreams* target = s.StreamsOf(PlayerOfSlot(s, record.target));
             const VitalsRecord* before = target ? LastAt(target->vitals.View(), std::nextafter(record.at, -FLT_MAX)) : nullptr;
-            return before && before->shield > 0 ? NumberLook::Shield : NumberLook::Damage;
+            const float shield = before ? (std::min)(record.amount, static_cast<float>(before->shield)) : 0;
+            const float health = before && before->health > 0 ? (std::min)(record.amount - shield, static_cast<float>(before->health)) : record.amount - shield;
+            if (record.flags & (Headshot | Crit)) return show(record.flags & Headshot ? NumberLook::Headshot : NumberLook::Crit, shield + health);
+            if (health > 0) show(NumberLook::Damage, health);
+            if (shield > 0) show(NumberLook::Shield, shield);
         }
 
         void TakeNumbers(const Snapshot& s, const Fight& fight, const std::map<int, FightPose::Track>& tracks, FightPicture& picture) {
@@ -2644,16 +2649,20 @@ namespace MatchLedger::Ui::Detail {
                 const Player* victim = PlayerById(s, target);
                 if (!onThing && (!victim || HiddenWhileFightRuns(s, fight, *victim))) continue;
                 if (source != picture.watching || target == picture.watching) continue;
-                if (hit && ++onDevice[{target, record->device}] > Playback::MostNumbersPerDevice) continue;
                 auto where = onThing ? std::nullopt : standing(target, record->at);
                 if (!where && KnownSpot({record->x, record->y, record->z})) where = Position{record->x, record->y, record->z};
                 if (!where) continue;
                 const auto seed = static_cast<std::uint64_t>(&*record - combat.data());
-                FightNumber number;
-                number.amount = static_cast<int>(std::lround(record->amount));
-                number.look = hit ? LookOfHit(s, *record) : NumberLook::Healing;
-                number.motion = hit ? Playback::DamageNumberAt(seed, age, record->amount) : Playback::HealingNumberAt(seed, age, record->amount);
-                placed(number, *where, onThing ? 0 : OverlayAnchorHeight);
+                const auto show = [&](NumberLook look, const Playback::NumberMotion& motion, float amount) { placed({.motion = motion, .look = look, .amount = static_cast<int>(std::lround(amount))}, *where, onThing ? 0 : OverlayAnchorHeight); };
+                if (!hit) {
+                    show(NumberLook::Healing, Playback::HealingNumberAt(seed, age, record->amount), record->amount);
+                    continue;
+                }
+                constexpr std::uint64_t ShieldSeeds = 1ull << 41;
+                NumbersOfHit(s, *record, [&](NumberLook look, float amount) {
+                    if (++onDevice[{target, record->device}] > Playback::MostNumbersPerDevice) return;
+                    show(look, Playback::DamageNumberAt(look == NumberLook::Shield ? seed | ShieldSeeds : seed, age, amount), amount);
+                });
             }
 
             // "CRIT!" when the eyes' own crit count steps, over whoever they hit last.
