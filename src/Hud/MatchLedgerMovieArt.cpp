@@ -43,6 +43,7 @@ namespace MatchLedger::MovieArt {
             std::size_t inFrame = 0;           // Which frame of what holds it, where an earlier one has another thing at its depth.
             std::size_t everyNth = 1;          // Of its frames, where those between look the same.
             bool plays = false;                // The clips in it play too, each from the frame it came in on.
+            std::string_view inFrameOver;      // The step of the path that inFrame's sprite holds, where it isn't the last.
         };
 
         struct Source {
@@ -204,7 +205,21 @@ namespace MatchLedger::MovieArt {
              true},
             {"hud.hudoverlays", "hud.", "UIHudMoji", {}, {}, 1, {}, {{"Bar1/#1"}, {"Bar1/Threshold"}, {"Bar1/Bar"}, {.path = "Bar1/Bar/#2", .everyFrame = true, .plays = true}}, false, {}, nullptr, false, {}, true},
             {"hud.hudoverlays", "hud.", "UIHudYagorath", {}, {}, 1, {}, {{"Bar1/#1"}, {"Bar1/Threshold"}, {"Bar1/Bar"}, {.path = "Bar1/Bar/#2", .everyFrame = true, .plays = true}, {"UltFire/#1", true}}, false, {}, nullptr, false, {}, true},
-            {"hud.hud", "hud.", "UIHudSkills", {}, {}, 1.5f, {}, {{"GenericMark_Player0", true}, {"GenericMark_Player0/VampireMark_Player_Enemy", true}, {"GenericMark_Player0/VampireMark_Player_Ally", true}}, true, "GenericMark_Player", nullptr, false, {}, true, true},
+            {"hud.hud",
+             "hud.",
+             "UIHudSkills",
+             {},
+             {},
+             1.5f,
+             {},
+             {{"GenericMark_Player0", true}, {"GenericMark_Player0/VampireMark_Player_Enemy", true}, {"GenericMark_Player0/VampireMark_Player_Ally", true}, {.path = "GenericMark_Player0/LexMarkPlayer/#1/#2", .everyFrame = true, .inFrame = 4, .inFrameOver = "LexMarkPlayer"}, {.path = "GenericMark_Player0/#2/SoulChargeIcon", .everyFrame = true, .inFrame = 5, .inFrameOver = "#2"}},
+             true,
+             "GenericMark_Player",
+             nullptr,
+             false,
+             {},
+             true,
+             true},
             {"worldoverlay.worldoverlay", "worldoverlay.", "Deployable", {}, {}, 1.5f, {}, {{"Carat/Pointer", true}, {"Carat/RightArc", true}, {"Carat/TopArc", true}, {"Carat/LeftArc", true}, {"Carat/IconTinted", true, false, 1, 5}, {.path = "Carat/IconTinted/Icons", .everyFrame = true, .inFrame = 4}, {.path = "Carat/IconTinted/Icons", .everyFrame = true, .inFrame = 2}}, false, {}, nullptr, false, {}, true},
             {"hud.hud", "hud.", "UIHudCenter", {}, {}, 1.5f, {}, {{"Projectiles/Projectile0/Pointer/Arrow", true}}, false, {}, nullptr, true, {}, true},
         }};
@@ -423,7 +438,7 @@ namespace MatchLedger::MovieArt {
             // The given frame of a sprite on the way to a part, or the first that has what the path names next.
             std::size_t FrameToward(int sprite, std::string_view rest, std::size_t frame) {
                 const std::string_view next = rest.substr(0, rest.find('/'));
-                if (Wanted().inFrame && next == rest) return Wanted().inFrame;
+                if (const Part& part = Wanted(); part.inFrame && next == (part.inFrameOver.empty() ? rest : part.inFrameOver)) return part.inFrame;
                 const Json& frames = Frames(sprite);
                 const auto has = [next](const Json& each) { return std::any_of(each.begin(), each.end(), [next](const Json& placed) { return NameOf(placed) == next; }); };
                 if (frame < frames.size() && has(frames[frame])) return frame;

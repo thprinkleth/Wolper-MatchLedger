@@ -257,12 +257,15 @@ namespace MatchLedger::MovieArt {
     } // namespace SprayBarParts
 
     // The first of UIHudSkills's signs beside the player's panel: a frame for each kind of mark, in the order of
-    // TgPawn.HudSkillsMarkTypes. Lillith's two, on opponents and on teammates, move and have parts of their own.
+    // TgPawn.HudSkillsMarkTypes. What moves in them has parts of its own: Lillith's two, on opponents and on teammates, and
+    // the flames of Omen's and Seris's.
     namespace PlayerMarksParts {
         enum : int {
             Sign,
             LillithEnemy,
             LillithAlly,
+            OmenFlames,
+            SerisFlames,
             Count
         };
     } // namespace PlayerMarksParts

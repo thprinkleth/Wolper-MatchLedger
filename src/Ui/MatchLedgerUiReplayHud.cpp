@@ -1084,17 +1084,20 @@ namespace MatchLedger::Ui::Detail {
         void MarkSigns(const HudStage& stage, std::span<const FightHud::Mark> marks) {
             namespace Parts = MovieArt::PlayerMarksParts;
             constexpr float Left = 389.1f, Top = 719.2f, Scale = 0.964f, FramesPerSecond = 30;
-            // Lillith's two and the pictures of their loops.
-            constexpr int EnemyType = 2, AllyType = 9, EnemyFrames = 29, AllyFrames = 35;
+            // The mark each part after the signs' own belongs to, and the pictures of its loop.
+            struct Loop {
+                int type = 0, frames = 1;
+            };
+            static constexpr std::array<Loop, Parts::Count - 1> Loops{{{2, 29}, {9, 35}, {5, 35}, {6, 13}}};
             constexpr std::array<ImVec2, 6> FromFirst{{{0, 0}, {71.4f, 0}, {143.7f, 0}, {27, -64.35f}, {99.35f, -64.35f}, {171.45f, -64.35f}}};
             if (std::ranges::all_of(marks, [](const FightHud::Mark& mark) { return !mark.type; })) return;
 
             for (const auto& layer : HudArt::MovieLayers(MovieArt::Art::PlayerMarks)) {
                 for (std::size_t place = 0; place < marks.size(); ++place) {
                     const FightHud::Mark& mark = marks[place];
-                    const int frame = static_cast<int>(mark.age * FramesPerSecond);
-                    const bool shown = layer.part == Parts::Sign ? layer.frame == mark.type - 1 : layer.part == Parts::LillithEnemy ? mark.type == EnemyType && layer.frame == frame % EnemyFrames : mark.type == AllyType && layer.frame == frame % AllyFrames;
-                    if (!shown) continue;
+                    const Loop loop = layer.part == Parts::Sign ? Loop{mark.type} : Loops[static_cast<std::size_t>(layer.part - 1)];
+                    const int frame = layer.part == Parts::Sign ? mark.type - 1 : static_cast<int>(mark.age * FramesPerSecond) % loop.frames;
+                    if (mark.type != loop.type || layer.frame != frame) continue;
                     const float left = Left + Scale * (layer.left + FromFirst[place].x), top = Top + Scale * (layer.top + FromFirst[place].y);
                     HudPicture(layer.picture, {stage.Left(left), stage.Bottom(top)}, {stage.Left(left + Scale * layer.picture.width), stage.Bottom(top + Scale * layer.picture.height)});
                 }
