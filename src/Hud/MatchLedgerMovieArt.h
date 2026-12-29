@@ -41,7 +41,8 @@ namespace MatchLedger::MovieArt {
         AcidJuice,
         PlayerMarks,
         WorldSigns,
-        ThreatArrow, // Red, yellow and white, of the first of UIHudCenter's Projectiles.
+        ThreatArrow,    // Red, yellow and white, of the first of UIHudCenter's Projectiles.
+        ValentinaScope, // SniperScope's parts in the look of one of Kinessa's skins, which has no pins.
         Count
     };
 

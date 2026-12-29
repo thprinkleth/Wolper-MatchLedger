@@ -387,6 +387,7 @@ namespace MatchLedger::Ui::Detail {
         float charging = -1;
         float chargeSeconds = 0; // What a full charge takes.
         float shot = -1;
+        bool valentina = false; // In the look of that skin of hers.
     };
 
     struct TeamTile {

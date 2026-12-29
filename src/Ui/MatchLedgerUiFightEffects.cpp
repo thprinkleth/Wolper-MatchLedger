@@ -178,6 +178,10 @@ namespace MatchLedger::Ui::Detail {
             if (mayLoad) ChampionAssets::RequestDeviceViews({&weapon, 1});
             scope.sniper = SniperMarksAt(flash, flashPlayer, fired, ChampionAssets::ReadDeviceView(weapon)->scopeChargeSeconds, at);
             scope.sniper->closed = closed;
+            // UIHudSniper goes by this skin's number itself.
+            constexpr int ValentinaSkin = 27295;
+            scope.sniper->valentina = player.skin == ValentinaSkin;
+            if (scope.sniper->valentina) HudArt::RequestMovieArt(MovieArt::Art::ValentinaScope);
             if (closed >= 0) return scope;
         }
 

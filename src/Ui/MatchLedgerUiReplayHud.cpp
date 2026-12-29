@@ -970,14 +970,22 @@ namespace MatchLedger::Ui::Detail {
         // it isn't known.
         void SniperOverlay(const SniperMarks& marks, int ammo, ImVec2 at, ImVec2 size) {
             namespace Parts = MovieArt::SniperParts;
-            const auto layers = HudArt::MovieLayers(MovieArt::Art::SniperScope);
+            // What the skins differ in: how large the frame starts and a shot makes it, and from and to which size the sign of a
+            // full charge grows.
+            struct Look {
+                ImVec2 frameMiddle, readyMiddle;
+                float openingFrame, shotFrame, readyFrom, readyGrown;
+            };
+            constexpr Look Usual{{960, 534.7f}, {960, 533.7f}, 800 / 1035.6f, 1060 / 1035.6f, 1, 3}, Valentina{{960, 536}, {960.8f, 525.7f}, 0.85f, 1.05f, 0.5f, 1};
+            const Look& look = marks.valentina ? Valentina : Usual;
+            const auto layers = HudArt::MovieLayers(marks.valentina ? MovieArt::Art::ValentinaScope : MovieArt::Art::SniperScope);
             if (layers.empty()) return;
-            constexpr float OpeningSeconds = 0.25f, OpeningFrame = 800 / 1035.6f;
+            constexpr float OpeningSeconds = 0.25f;
             constexpr float PinsAfter = 0.15f, OpeningPins = 400.0f / 960, PinSeconds = 0.1f, PinAlpha = 0.5f;
-            constexpr float ShotSeconds = 0.15f, ShotFrame = 1060 / 1035.6f, ShotCharge = 400.0f / 230;
+            constexpr float ShotSeconds = 0.15f, ShotCharge = 400.0f / 230;
             constexpr std::array<float, 4> ChargedBy{0.15f, 0.4f, 0.65f, 0.9f};
             constexpr float ChevronSeconds = 0.15f, ChevronWay = 54;
-            constexpr float ReadySeconds = 0.25f, ReadyGrown = 3;
+            constexpr float ReadySeconds = 0.25f;
             constexpr int RoundsPerBullet = 4;
             constexpr float SpentSeconds = 0.25f, SpentGrown = 2;
 
@@ -998,7 +1006,7 @@ namespace MatchLedger::Ui::Detail {
                     const float since = marks.opened - PinsAfter;
                     SceneLayer(grownAbout(960, 533.8f, std::lerp(OpeningPins, 1.0f, Tweened(since, OpeningSeconds))), layer, 0, 0, PinAlpha * Tweened(since - PinSeconds * static_cast<float>(part - Parts::Pins0), PinSeconds));
                 } else if (part == Parts::Frame) {
-                    SceneLayer(grownAbout(960, 534.7f, std::lerp(OpeningFrame, 1.0f, opened) * std::lerp(1.0f, ShotFrame, kick)), layer, 0, 0, opened);
+                    SceneLayer(grownAbout(look.frameMiddle.x, look.frameMiddle.y, std::lerp(look.openingFrame, 1.0f, opened) * std::lerp(1.0f, look.shotFrame, kick)), layer, 0, 0, opened);
                 } else if (part >= Parts::Bullet0 && part <= Parts::Bullet5) {
                     const int bullet = part - Parts::Bullet0, left = ammo < 0 ? RoundsPerBullet : ammo - RoundsPerBullet * bullet;
                     const bool spent = bullet == spentBullet;
@@ -1016,7 +1024,11 @@ namespace MatchLedger::Ui::Detail {
                 } else if (part == Parts::Ready) {
                     if (marks.chargeSeconds <= 0 || ready < 0 || ready >= ReadySeconds) continue;
                     const float grown = Tweened(ready, ReadySeconds);
-                    SceneOutlines(grownAbout(960, 533.7f, std::lerp(1.0f, ReadyGrown, grown)), *layer.outlines, 1 - grown);
+                    const SceneStage about = grownAbout(look.readyMiddle.x, look.readyMiddle.y, std::lerp(look.readyFrom, look.readyGrown, grown));
+                    if (layer.outlines)
+                        SceneOutlines(about, *layer.outlines, 1 - grown);
+                    else
+                        SceneLayer(about, layer, 0, 0, 1 - grown);
                 } else {
                     SceneLayer(stage, layer);
                 }
