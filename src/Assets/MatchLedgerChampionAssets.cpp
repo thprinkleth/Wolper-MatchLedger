@@ -222,12 +222,13 @@ namespace MatchLedger::ChampionAssets {
         }
 
         // A device's shots as a pair of skins shows them, since skins swap some of their effects, and with the projectile
-        // its script threw in place of its modes' own, 0 for theirs.
+        // its script threw in place of its modes' own and the radius of that one's explosion, 0 for theirs.
         struct WeaponKey {
             int device = 0, skin = 0, weaponSkin = 0, projectile = 0;
+            float radius = 0;
             auto operator<=>(const WeaponKey&) const = default;
             std::string Name() const {
-                return "weapon " + std::to_string(device) + " " + std::to_string(skin) + " " + std::to_string(weaponSkin) + (projectile ? " " + std::to_string(projectile) : std::string());
+                return "weapon " + std::to_string(device) + " " + std::to_string(skin) + " " + std::to_string(weaponSkin) + (projectile ? " " + std::to_string(projectile) + " " + std::to_string(radius) : std::string());
             }
         };
 
@@ -335,10 +336,10 @@ namespace MatchLedger::ChampionAssets {
                 }
             }
 
-            std::shared_ptr<const ShotStyle> ReadShot(int device, int mode, const Look& shooter, int projectile) {
+            std::shared_ptr<const ShotStyle> ReadShot(int device, int mode, const Look& shooter, int projectile, float radius) {
                 static const auto unknown = std::make_shared<const ShotStyle>();
                 static const auto none = std::make_shared<const ShotStyle>(ShotStyle{ShotKind::None});
-                const WeaponKey key{device, shooter.skin, shooter.weaponSkin, projectile};
+                const WeaponKey key{device, shooter.skin, shooter.weaponSkin, projectile, radius};
                 {
                     std::shared_lock lock(mutex_);
                     if (const auto weapon = weapons_.find(key); weapon != weapons_.end()) {
@@ -1440,7 +1441,7 @@ namespace MatchLedger::ChampionAssets {
 
             void LoadWeapon(const Call& call, const WeaponKey& weapon, unsigned generation, const std::optional<Look>& owner = std::nullopt) {
                 if (!Current(generation)) return;
-                auto modes = Baked::Kept<std::vector<ShotStyle>>(Baked::Key("weapon", weapon.device, weapon.skin, weapon.weaponSkin, weapon.projectile, owner), [&](std::vector<ShotStyle>& read) { read = ReadWeapon(call, weapon, owner); });
+                auto modes = Baked::Kept<std::vector<ShotStyle>>(Baked::Key("weapon", weapon.device, weapon.skin, weapon.weaponSkin, weapon.projectile, weapon.radius, owner), [&](std::vector<ShotStyle>& read) { read = ReadWeapon(call, weapon, owner); });
                 if (std::any_of(modes->begin(), modes->end(), [](const ShotStyle& mode) { return mode.pellets > 1; })) Pellets::ReadRandoms(GameExecutable());
                 std::scoped_lock lock(mutex_);
                 if (generation != generation_) return;
@@ -1463,7 +1464,7 @@ namespace MatchLedger::ChampionAssets {
                     classes = classes_;
                 }
                 try {
-                    modes = ReadFireModes(call, device, classes, {0, weapon.skin, weapon.weaponSkin, {}}, [&]() { return owner ? OwnerOf(call, device, *owner) : Owner{}; }, weapon.projectile);
+                    modes = ReadFireModes(call, device, classes, {0, weapon.skin, weapon.weaponSkin, {}}, [&]() { return owner ? OwnerOf(call, device, *owner) : Owner{}; }, weapon.projectile, weapon.radius);
                 } catch (const std::exception&) {
                     // Its shots draw nothing, and the view carries on without them.
                 }
@@ -2816,8 +2817,8 @@ namespace MatchLedger::ChampionAssets {
         Instance().RequestWeapons(shots, priority, true);
     }
 
-    std::shared_ptr<const ShotStyle> ReadShotStyle(int device, int mode, const Look& shooter, int projectile) {
-        return Instance().ReadShot(device, mode, shooter, projectile);
+    std::shared_ptr<const ShotStyle> ReadShotStyle(int device, int mode, const Look& shooter, int projectile, float radius) {
+        return Instance().ReadShot(device, mode, shooter, projectile, radius);
     }
 
     FireMode ReadFireMode(int id) {

@@ -1757,10 +1757,19 @@ namespace MatchLedger::Ui::Detail {
             return found != style.swapped.end() ? &*found : nullptr;
         }
 
-        // The look of the projectile the server spawned, where the device's script swapped the mode's own. Null where it didn't.
-        std::shared_ptr<const ChampionAssets::ShotStyle> SwappedStyle(const ChampionAssets::ShotStyle& mode, const ShotRecord& shot, const ChampionAssets::Look& shooter, const ShotFlight::Flight& flight) {
-            if (!flight.projectile || flight.projectile == mode.projectile) return nullptr;
-            return ChampionAssets::ReadShotStyle(shot.device, shot.mode, shooter, flight.projectile);
+        // The radius sent with a projectile of this fire mode's ID, where it isn't the mode's own, else 0.
+        float ChangedRadius(int modeId, float sent) {
+            constexpr float Same = 0.01f;
+            const auto usual = ChampionAssets::ReadFireMode(modeId).radius;
+            return usual && std::abs(sent - *usual) > Same ? sent : 0.0f;
+        }
+
+        // The look of the projectile the server spawned, where the device's script swapped the mode's own, or its thrower's
+        // talent or cards the radius of its explosion. Null where neither did.
+        std::shared_ptr<const ChampionAssets::ShotStyle> SwappedStyle(const ChampionAssets::ShotStyle& usual, int device, int mode, const ChampionAssets::Look& shooter, const ShotFlight::Flight& flight) {
+            const float radius = ChangedRadius(usual.ballistics.mode, flight.radius);
+            if (!radius && (!flight.projectile || flight.projectile == usual.projectile)) return nullptr;
+            return ChampionAssets::ReadShotStyle(device, mode, shooter, flight.projectile, radius);
         }
 
         // When a projectile is gone, in seconds of its flight. Evie's storm sits where the map stopped it for as long as the rest
@@ -2195,7 +2204,7 @@ namespace MatchLedger::Ui::Detail {
                     ShotFlight::Shot asked{s.streams, shooter, index, launch, thrown.end, style.ballistics, teams, recordedUntil, each, style.burst, static_cast<float>(lead), player->local, own && player->local};
                     const auto flight = ShotFlight::Find(asked);
                     if (!flight) continue;
-                    const auto swapped = SwappedStyle(style, shot, shooterLook, *flight);
+                    const auto swapped = SwappedStyle(style, shot.device, shot.mode, shooterLook, *flight);
                     const ChampionAssets::ShotStyle& flown = swapped && swapped->kind == ChampionAssets::ShotKind::Flying ? *swapped : style;
                     const Effects::ShotEffects* flownEffects = &flown == &style ? effects : own && flown.ownEffects ? flown.ownEffects.get() : flown.effects.get();
                     const float ends = GoneAfter(*flight, flown.ballistics);
@@ -2240,10 +2249,11 @@ namespace MatchLedger::Ui::Detail {
             for (const ServerShot& shot : Window(std::span(*spawned), static_cast<float>((std::max)(from, clock - ShotFlight::LongestFlight - EffectTailSeconds)), static_cast<float>((std::min)(to, clock)))) {
                 const Player* owner = PlayerById(s, ids[shot.owner]);
                 if (!owner || HiddenWhileFightRuns(s, fight, *owner)) continue;
-                const auto style = StyleOf(shot, *owner);
+                auto style = StyleOf(shot, *owner);
                 if (style->kind != ChampionAssets::ShotKind::Flying || style->ballistics.hugsGround) continue;
                 const auto flight = ShotFlight::Find({.streams = s.streams, .index = shot.index, .ballistics = style->ballistics, .recordedUntil = recordedUntil});
                 if (!flight) continue;
+                if (auto swapped = SwappedStyle(*style, shot.mode.device, shot.mode.mode, LookOf(*owner), *flight); swapped && swapped->kind == ChampionAssets::ShotKind::Flying) style = std::move(swapped);
                 const float since = static_cast<float>(clock) - shot.at, ends = GoneAfter(*flight, style->ballistics);
                 const Position& launch = flight->legs.front().from;
                 const FlownShot flying{*owner, shot.owner, *style, style->effects.get(), flight, launch, WayInFlight(*flight, 0, launch), since, ends, ViewTeamColor(s, *owner, viewersTeam), RelationTo(*owner, watching, viewersTeam), static_cast<std::uint32_t>(shot.index) * 2654435761u, ThrownWithBurst(s, *owner, shot.owner, *style, shot.at)};
@@ -2334,7 +2344,7 @@ namespace MatchLedger::Ui::Detail {
                 const float recordedUntil = s.active || s.following ? static_cast<float>(s.seconds) : FLT_MAX;
                 for (int each = 0; each < style.burst.count; ++each) {
                     const auto flight = ShotFlight::Find({s.streams, shooter, index, launch, BurstAim(*aim, each, style.burst).end, style.ballistics, teams, recordedUntil, each, style.burst, static_cast<float>(lead), player.local});
-                    const auto swapped = flight ? SwappedStyle(style, shot, look, *flight) : nullptr;
+                    const auto swapped = flight ? SwappedStyle(style, shot.device, shot.mode, look, *flight) : nullptr;
                     if (!flight || (swapped && swapped->kind == ChampionAssets::ShotKind::Unknown)) {
                         found.known = false;
                         continue;
@@ -3271,8 +3281,10 @@ namespace MatchLedger::Ui::Detail {
             std::uint64_t session = 0;
             std::array<std::size_t, StreamPlayers> shots{}, emotes{}, loadouts{}, points{}, effects{};
             std::array<std::array<std::size_t, AbilityEquipSlots.size()>, StreamPlayers> abilities{};
-            std::size_t deployables = 0, pieces = 0, serverShots = 0;
+            std::size_t deployables = 0, pieces = 0, serverShots = 0, projectiles = 0;
             std::vector<ChampionAssets::AbilityShots> devices, abilityShots;
+            // Whose projectiles, by ProjectileRecord::fireMode, came with which radius, until their fire mode is read.
+            std::vector<std::tuple<std::uint8_t, std::int32_t, float>> blasts;
             std::vector<int> weapons, loadoutDevices, statuses;
             std::vector<std::pair<int, int>> statusesOn; // With the slot of whoever had it, until their effects are asked for.
             std::vector<ChampionAssets::WornPiece> placed, pets;
@@ -3416,6 +3428,19 @@ namespace MatchLedger::Ui::Detail {
                 const ServerShot& shot = (*spawned)[state.serverShots];
                 if (const Player* owner = PlayerById(s, ids[shot.owner])) StyleOf(shot, *owner);
             }
+            const auto projectiles = s.streams->Projectiles().View();
+            for (std::size_t i = state.projectiles; i < projectiles.size(); ++i)
+                if (const ProjectileRecord& spawn = projectiles[i]; spawn.type == 0 && spawn.player < StreamPlayers && spawn.generic1 > 0) add(state.blasts, std::tuple{spawn.player, spawn.fireMode, spawn.generic1});
+            state.projectiles = projectiles.size();
+            std::erase_if(state.blasts, [&](const std::tuple<std::uint8_t, std::int32_t, float>& blast) {
+                const auto& [shooter, fired, sent] = blast;
+                const int modeId = fired & 0xffff, projectile = static_cast<int>(static_cast<std::uint32_t>(fired) >> 16);
+                const auto mode = ChampionAssets::ReadFireMode(modeId);
+                const Player* player = PlayerById(s, ids[shooter]);
+                if (!mode.known || !player) return false;
+                if (const float radius = ChangedRadius(modeId, sent)) ChampionAssets::ReadShotStyle(mode.device, mode.mode, LookOf(*player), projectile, radius);
+                return true;
+            });
         }
         ChampionAssets::RequestDeployables(placed);
         ChampionAssets::RequestPets(state.pets);

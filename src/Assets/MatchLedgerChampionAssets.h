@@ -432,13 +432,17 @@ namespace MatchLedger::ChampionAssets {
     // The mode is the number a fire event carries, counting from 0. Read with the shooter's skins, which swap some of the
     // effects, as asked for with RequestAbilityShotStyles; RequestShotStyles reads the unskinned look. Never null.
     // With a projectile, as the mode throws when its device's script swaps the mode's own for that one (Sha Lin's bow throws
-    // Crippling Arrow's while it is loaded), read the first time it is asked for: unknown until then.
-    std::shared_ptr<const ShotStyle> ReadShotStyle(int device, int mode, const Look& shooter = {}, int projectile = 0);
+    // Crippling Arrow's while it is loaded), and with a radius where that projectile's explosion has another than the mode's,
+    // read the first time it is asked for: unknown until then.
+    std::shared_ptr<const ShotStyle> ReadShotStyle(int device, int mode, const Look& shooter = {}, int projectile = 0, float radius = 0);
 
     // Whose fire mode one is and which of theirs, as ReadShotStyle takes it. No device for one the game doesn't have.
     struct FireMode {
         bool known = false; // False while being read.
         int device = 0, mode = 0;
+        // Of its projectile's explosion, in engine units, which the server sends with each. None while being read, and for an
+        // arrow of Sha Lin's, which comes with its speed there (TgProj_Greatbow.ApplySpawnParams).
+        std::optional<float> radius;
     };
 
     // By the ID that projectiles the server spawned carry, read the first time it is asked for.

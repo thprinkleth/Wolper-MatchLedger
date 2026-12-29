@@ -659,13 +659,19 @@ namespace MatchLedger::ChampionAssets::Detail {
         if (!device.is_object()) return {};
         const Json modes = FireModesOf(device);
         const auto mode = std::find_if(modes.begin(), modes.end(), [id](const Json& each) { return IntOf(each, "DEVICE_MODE_ID") == id; });
-        return {true, IntOf(device, "DEVICE_ID"), static_cast<int>(mode - modes.begin())};
+        FireMode found{true, IntOf(device, "DEVICE_ID"), static_cast<int>(mode - modes.begin())};
+        const Json projectile = RowOf(call, "DATA_SET_PROJECTILES", "DEVICE_PROJECTILE_ID", IntOf(rows.front(), "DEVICE_PROJECTILE_ID"));
+        const bool sendsSpeed = projectile.is_object() && Lower(ResourceName(call, IntOf(projectile, "CLASS_RES_ID"))).ends_with("tgproj_greatbow");
+        constexpr int RadiusProperty = 6;
+        constexpr float UnitsPerTableUnit = 16;
+        if (!sendsSpeed) found.radius = ModeValue(*mode, RadiusProperty) * UnitsPerTableUnit;
+        return found;
     }
 
     // One style for each of a weapon's fire modes, in the order fire events count them. Nothing
     // here knows a champion, so that a weapon nobody has looked at works the same. The shooter's skins swap effects and
     // the models of projectiles.
-    std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf, int projectileOverride) {
+    std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf, int projectileOverride, float radiusOverride) {
         constexpr int RangeProperty = 5, AccuracyProperty = 10, SpeedProperty = 46, FullDamageRangeProperty = 153, ShotsPerFire = 287, ClipProperty = 426, ProjectileType = 1;
         // Custom Value 1, which Vatu's Kunai row notes is the time between the shots of its burst.
         constexpr int BurstShotsApart = 1049;
@@ -858,6 +864,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             const float classSpeed = classResource && !properties.contains(SpeedProperty) ? NumberIn(projectileClass, "speed", ProjectileSpeed) : speed;
             ShotFlight::Ballistics ballistics = BallisticsOf(projectile.is_object() ? projectile : Json::object(), projectileClass, properties, speed);
             if (!ballistics.hugsGround) ballistics.speed = classSpeed;
+            if (radiusOverride > 0) ballistics.radius = radiusOverride;
             ballistics.mode = IntOf(mode, "DEVICE_MODE_ID");
             ballistics.changes = ChangesOf(call, mode, projectileClass, properties);
             // ATgProjectile::Initialize gives it its assembly's.

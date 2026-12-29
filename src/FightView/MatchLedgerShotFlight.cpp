@@ -592,7 +592,13 @@ namespace MatchLedger::ShotFlight {
         }
 
         Flight Work(const Shot& shot, const Collision* world) {
-            if (shot.shooter == NoStreamPlayer) return WorkSpawned(shot, world);
+            if (shot.shooter == NoStreamPlayer) {
+                const ProjectileRecord& spawn = shot.streams->Projectiles().View()[shot.index];
+                Flight flight = WorkSpawned(shot, world);
+                flight.projectile = SpawnedProjectileOf(spawn);
+                flight.radius = spawn.generic1;
+                return flight;
+            }
             const PlayerStreams& own = shot.streams->Of(shot.shooter);
             const ShotRecord& record = own.shots.View()[shot.index];
             Vector aim = Minus(shot.aimEnd, shot.start);
@@ -630,6 +636,7 @@ namespace MatchLedger::ShotFlight {
                 flight.ends = (std::max)(flight.ends + waits, 0.0f);
                 flight.shows = (std::max)(waits, 0.0f);
                 flight.projectile = SpawnedProjectileOf(*spawn);
+                if ((spawn->fireMode & 0xffff) == ballistics.mode) flight.radius = spawn->generic1;
                 if (!shot.asSent) LeaveWeapon(flight, shot.start);
                 return flight;
             };

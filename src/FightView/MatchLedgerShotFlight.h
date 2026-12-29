@@ -135,6 +135,9 @@ namespace MatchLedger::ShotFlight {
         // The projectile row the server spawned, from the ring, 0 where it holds no spawn of the shot. A device's script may
         // throw another than its mode's, as Sha Lin's bow throws Crippling Arrow's while it is loaded.
         int projectile = 0;
+        // What the server sent with that spawn for the radius of its explosion, which its thrower's talent and cards change
+        // (TgProj_Simulated.ApplySpawnParams; ChampionAssets::FireMode::radius). 0 where the ring holds no spawn of its mode.
+        float radius = 0;
         // From when on it is seen: one the server spawned shows only once word of that comes, unless it was made to leave the
         // weapon.
         float shows = 0;

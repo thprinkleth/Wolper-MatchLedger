@@ -413,8 +413,9 @@ namespace MatchLedger::ChampionAssets::Detail {
     // (ATgProj_TigronChakram::SpawnClientEffects).
     float ProjectileScale(const Json& projectile, const ClassValues& projectileClass);
     AssemblyEffects EffectsOfAssembly(const Call& call, int assembly, float scale, std::map<int, std::string>& names, const std::map<int, int>& swaps = {}, int slotValue = WeaponSlotValue, std::string_view scriptTracer = {});
-    // With a projectile, every mode that throws one throws that instead, as the device's GetProjectileIDOverride asks.
-    std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf = {}, int projectileOverride = 0);
+    // With a projectile, every mode that throws one throws that instead, as the device's GetProjectileIDOverride asks, and with a
+    // radius its explosion has that one.
+    std::vector<ShotStyle> ReadFireModes(const Call& call, int deviceId, ClassCache& classes, const Look& skins, const std::function<Owner()>& ownerOf = {}, int projectileOverride = 0, float radiusOverride = 0);
     FireMode FindFireMode(const Call& call, int id);
 
     // ---- Defined in MatchLedgerChampionPieces.cpp ----
