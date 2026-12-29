@@ -805,8 +805,14 @@ namespace MatchLedger::FightPose {
             if (ownEyes) AddShake(shakes.jump, clock - at, 1, 0, out);
         };
 
+        // Only a landing on foot has the game's word of one. A fall that ends in a dash, in flight or on a wall has none.
+        const auto landed = [&](float at) {
+            constexpr std::uint8_t LandingEffects = 8;
+            constexpr float Unsure = 0.1f;
+            return std::ranges::any_of(Window(doings.flash, at - Unsure, at + doings.lead + Unsure), [&](const FlashRecord& event) { return event.player == doings.slot && Is(event, EventCode::SpecialEffect) && event.slot == LandingEffects; });
+        };
         const auto land = [&](float at, float speed) {
-            if (speed > 0) AddShake(shakes.land, clock - at, std::clamp(speed / HardLandingSpeed, Weakest, 1.0f), static_cast<std::uint32_t>(at * 1000), out);
+            if (HasEvents(doings) ? landed(at) : speed > 0) AddShake(shakes.land, clock - at, std::clamp(std::abs(speed) / HardLandingSpeed, Weakest, 1.0f), static_cast<std::uint32_t>(at * 1000), out);
         };
 
         const Falls falls = FallsUntil(track.points, static_cast<int>(now - track.points.data()), clock, 0, {doings.flash, doings.slot});

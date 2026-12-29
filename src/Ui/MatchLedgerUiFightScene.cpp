@@ -3845,8 +3845,10 @@ namespace MatchLedger::Ui::Detail {
             if (mayLoad) ChampionAssets::RequestCameraShakes();
             const auto shakes = ChampionAssets::ReadCameraShakes();
             if (!shakes || !s.streams) return shake;
+            auto doings = DoingsOf(s, watching);
+            doings.lead = static_cast<float>(ActionsLead(s, watching));
             // TgPawn.Landed: only on foot.
-            if (!FightPose::MountedSince(own->second, clock)) FightPose::AddFalls(*shakes, own->second, DoingsOf(s, watching), clock, !outsideEyes, shake);
+            if (!FightPose::MountedSince(own->second, clock)) FightPose::AddFalls(*shakes, own->second, doings, clock, !outsideEyes, shake);
             const int slot = SlotOfPlayer(s, watching);
             const auto combat = s.streams->Combat().View();
             float longest = (std::max)({shakes->axeFirstHit.duration, shakes->axeHit.duration, shakes->shatterfall.duration, shakes->ownShatterfall.duration, shakes->revive.duration});
