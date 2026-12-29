@@ -161,13 +161,16 @@ namespace MatchLedger::MovieArt {
 
     // UIHudCenter's FernandoShield, which its VanguardShield is alike in all but when each part shows: the frame, whole and
     // broken, the broken shield beside it, the white behind the bar where the shield was just hit, and the bar, whole and
-    // broken.
+    // broken. TorvaldShield's have one look each.
     namespace ShieldBarParts {
         enum : int {
             Frame,
             BrokenSign,
             Damage,
             Shield,
+            TorvaldFrame,
+            TorvaldDamage,
+            TorvaldShield,
             Count
         };
     } // namespace ShieldBarParts

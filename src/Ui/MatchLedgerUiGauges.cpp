@@ -36,6 +36,19 @@ namespace MatchLedger::Ui::Detail {
             std::uint8_t mode = 0;
         };
 
+        // How far the white behind a shield's bar still reaches some seconds on, by UIComponent_ShieldBar's m_fDamageInterpSpeed
+        // and m_fMinDamageInterpSpeed.
+        float WhiteAfter(float white, float share, float seconds) {
+            constexpr float Falls = 4.5f, FallsLeast = 0.1f, Beyond = FallsLeast / Falls;
+            return (std::max)(share, share + (white - share + Beyond) * std::exp(-Falls * seconds) - Beyond);
+        }
+
+        // Its masks stand at frame 211 empty and 329 full, a degree a frame clockwise from 12 o'clock.
+        GaugeView::Wedge ShieldWedge(float share) {
+            constexpr float X = 946.4f, Y = 540.2f, Reach = 75, Empty = 210, Full = 328;
+            return {X, Y, Reach, 180, Empty + std::round((Full - Empty) * share)};
+        }
+
         // The mana of a shield's owner and what their gauge shows of it, from one change to the next. None comes back by itself
         // where the mana is recorded.
         class ShieldMana {
@@ -43,14 +56,11 @@ namespace MatchLedger::Ui::Detail {
             ShieldMana(const DeviceView& device, float perSecond, float from) : device_(device), perSecond_(perSecond), at_(from) {}
 
             void Go(float to) {
-                // UIComponent_ShieldBar's m_fDamageInterpSpeed and m_fMinDamageInterpSpeed.
-                constexpr float WhiteFalls = 4.5f, WhiteFallsLeast = 0.1f;
                 while (at_ < to) {
                     const auto [rate, until] = Refill();
                     const float end = (std::min)(to, until), before = share;
                     share = (std::min)(share + rate * (end - at_), 1.0f);
-                    constexpr float Beyond = WhiteFallsLeast / WhiteFalls;
-                    white = (std::max)(share, share + (white - share + Beyond) * std::exp(-WhiteFalls * (end - at_)) - Beyond);
+                    white = WhiteAfter(white, share, end - at_);
                     if (before <= Whole && share > Whole) Settle(at_ + (Whole - before) / rate);
                     at_ = end;
                     if (broken && (device_.manaShield == ManaShield::Khan ? share >= KhanMended : at_ >= brokenAt + device_.brokenSeconds)) broken = false;
@@ -265,11 +275,6 @@ namespace MatchLedger::Ui::Detail {
             }
             mana.Go(at);
 
-            // The masks stand at frame 211 empty and 329 full, a degree a frame clockwise from 12 o'clock.
-            const auto wedge = [](float share) {
-                constexpr float X = 946.4f, Y = 540.2f, Reach = 75, Empty = 210, Full = 328;
-                return GaugeView::Wedge{X, Y, Reach, 180, Empty + std::round((Full - Empty) * share)};
-            };
             GaugeView gauge{MovieArt::Art::ShieldBar};
             const bool khan = device.manaShield == ManaShield::Khan;
             if (khan && !recorded.empty()) {
@@ -286,7 +291,7 @@ namespace MatchLedger::Ui::Detail {
             }
             gauge.Show({Parts::Frame, look});
             if (mana.broken) gauge.Show({Parts::BrokenSign});
-            gauge.Show({Parts::Damage, 0, 1, wedge(mana.white)});
+            gauge.Show({Parts::Damage, 0, 1, ShieldWedge(mana.white)});
             float glow = 1;
             if (look) {
                 // The broken bar's own clip: 20 frames at 30 a second from 0.8 down to 0.5 and back, 0.8 of it in the picture.
@@ -294,7 +299,31 @@ namespace MatchLedger::Ui::Detail {
                 const float phase = std::fmod(at - mana.brokenAt, Seconds) / Seconds;
                 glow = (std::max)(Low, 1 - (1 - Low) * Slope * (std::min)(phase, 1 - phase));
             }
-            gauge.Show({Parts::Shield, look, glow, wedge(mana.share)});
+            gauge.Show({Parts::Shield, look, glow, ShieldWedge(mana.share)});
+            return gauge;
+        }
+
+        // UIComponent_TorvaldShieldBar, there for all of his life and filled by the shield he wears.
+        std::optional<GaugeView> WornShieldGauge(const Snapshot& s, const Player& player, const PlayerStreams& streams, float at) {
+            namespace Parts = MovieArt::ShieldBarParts;
+            constexpr float WhiteLasts = 2;
+            HudArt::RequestMovieArt(MovieArt::Art::ShieldBar);
+            const auto alive = LifeStart(s, player, streams, at);
+            if (!alive) return std::nullopt;
+            const auto shareOf = [](const VitalsRecord& vitals) { return vitals.maxShield ? (std::min)(static_cast<float>(vitals.shield) / static_cast<float>(vitals.maxShield), 1.0f) : 0.0f; };
+            const auto vitals = streams.vitals.View();
+            float since = (std::max)(*alive, at - WhiteLasts);
+            const auto* before = LastAt(vitals, since);
+            float share = before ? shareOf(*before) : 0, white = share;
+            for (const VitalsRecord& record : Window(vitals, since, at)) {
+                white = WhiteAfter(white, share, record.at - since);
+                share = shareOf(record);
+                since = record.at;
+            }
+            GaugeView gauge{MovieArt::Art::ShieldBar};
+            gauge.Show({Parts::TorvaldFrame});
+            gauge.Show({Parts::TorvaldDamage, 0, 1, ShieldWedge(WhiteAfter(white, share, at - since))});
+            gauge.Show({Parts::TorvaldShield, 0, 1, ShieldWedge(share)});
             return gauge;
         }
 
@@ -565,6 +594,7 @@ namespace MatchLedger::Ui::Detail {
             if (player.champion == "Moji") return SprayGauge(s, player, *streams, MovieArt::Art::FamiliarSpray, at, acting);
             if (player.champion == "Yagorath") return SprayGauge(s, player, *streams, MovieArt::Art::AcidJuice, at, acting);
         }
+        if (player.champion == "Torvald") return WornShieldGauge(s, player, *streams, at);
         const auto devices = HudArt::DevicesOf(player.profile);
         const DeviceView altFire = DeviceAt(*streams, AltFireEquip, LoadoutAltFire, devices.altFire, at, mayLoad);
         if (altFire.manaShield != ManaShield::None) return ShieldGauge(s, player, *streams, altFire, at, mayLoad);
