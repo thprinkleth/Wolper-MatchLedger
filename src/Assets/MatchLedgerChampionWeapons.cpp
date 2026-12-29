@@ -190,6 +190,7 @@ namespace MatchLedger::ChampionAssets::Detail {
         const bool falling = physics != values.end() && physics->second.is_string() && Lower(physics->second.get<std::string>()).find("falling") != std::string::npos;
         if (!falling) return flight;
         flight.gravity = GravityOf(values, properties);
+        if (OfClass(values, "tgproj_churchillward")) flight.bouncedGravity = WorldGravity * FallsTwice;
         if (FlagIn(values, "m_bneedsfrictionoverride", false)) flight.drag = NumberIn(values, "m_ffrictionoverride", 0) * FallsTwice;
         // Sha Lin's bow gives its arrow a speed and a share of gravity between two of the mode's custom values each, by how far
         // it is drawn (TgDevice_LongbowInhand).

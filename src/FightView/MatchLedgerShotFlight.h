@@ -45,6 +45,7 @@ namespace MatchLedger::ShotFlight {
         std::shared_ptr<const Changes> changes; // Null for most.
         // Off the map. 0 doesn't bounce; negative bounces until it comes to rest.
         int bounces = 0;
+        float bouncedGravity = 0;   // From its first bounce on, 0 for the same: Vivian's ward (TgProj_ChurchillWard.GetGravityZ).
         bool stopsOnFloors = false; // Bounces off walls alone (m_bExplodeOnFloor).
         float bounceDamping = 1;    // The share of its speed a bounce keeps.
         // Off a floor and off a wall, the share kept goes from the first to the second as the hit gets more glancing,

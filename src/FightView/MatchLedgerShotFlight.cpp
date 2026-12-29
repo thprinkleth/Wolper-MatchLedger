@@ -335,6 +335,9 @@ namespace MatchLedger::ShotFlight {
         Flight Followed(const Position& start, const Vector& velocity, std::span<const ProjectileRecord* const> bounces, const ProjectileRecord& stop, const Ballistics& ballistics, float launchAt, const Collision* world, const PlayerAt& playerAt, float ahead = 0) {
             constexpr float Step = 1.0f / 240, TimerReadLate = 0.15f;
             const float stopRead = stop.at - launchAt;
+            // One that sticks to the map bounces off players, shields and the walls in shut gates alone, as Kinessa's mine
+            // (TgProj_OppressorMine.ShouldHitBounce), and the drawn map has none of them.
+            if (ballistics.bounces == 0) world = nullptr;
             Ballistics between = ballistics;
             between.bounces = -1;
             between.range = 0;
@@ -390,6 +393,7 @@ namespace MatchLedger::ShotFlight {
                 const Leg& last = flight.legs.back();
                 const Vector before = StateOnLeg(last, until - last.start).velocity;
                 if (between.restSeconds > 0 && before[2] < 0 && bounce->vz > 0) land(until);
+                if (ballistics.bouncedGravity != 0) between.gravity = ballistics.bouncedGravity;
                 from = until;
                 moving = {bounce->vx, bounce->vy, bounce->vz};
                 const Vector turned{moving[0] - before[0], moving[1] - before[1], moving[2] - before[2]};
@@ -573,7 +577,8 @@ namespace MatchLedger::ShotFlight {
             ballistics.gravity = GravityAt(ballistics, Length(velocity));
             const ProjectileRecord* stop = StopOf(ring, spawn);
             if (!stop) return Simulate(start, velocity, ballistics, spawn.at, world, {}, {});
-            if (ballistics.bounces != 0) return Followed(start, velocity, BouncesOf(ring, spawn, *stop), *stop, ballistics, spawn.at, world, {});
+            const auto bounces = BouncesOf(ring, spawn, *stop);
+            if (ballistics.bounces != 0 || !bounces.empty()) return Followed(start, velocity, bounces, *stop, ballistics, spawn.at, world, {});
             Flight flight = Simulate(start, velocity, ballistics, spawn.at, nullptr, {}, {});
             EndNear(flight, {stop->x, stop->y, stop->z}, stop->player < StreamPlayers ? End::Player : End::World, stop->at - spawn.at);
             flight.struck = stop->player;
@@ -646,7 +651,8 @@ namespace MatchLedger::ShotFlight {
 
             if (spawn)
                 if (const auto* stop = StopOf(ring, *spawn)) {
-                    if (ballistics.bounces != 0) return spawned(Followed(start, velocity, BouncesOf(ring, *spawn, *stop), *stop, ballistics, launchAt, world, playerAt, ahead));
+                    const auto bounces = BouncesOf(ring, *spawn, *stop);
+                    if (ballistics.bounces != 0 || !bounces.empty()) return spawned(Followed(start, velocity, bounces, *stop, ballistics, launchAt, world, playerAt, ahead));
                     const Position recorded{stop->x, stop->y, stop->z};
                     float read = stop->at - launchAt;
                     // Of one that sticks the ring holds when it went off and where it stuck, unless it got to its range.
