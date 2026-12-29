@@ -522,12 +522,17 @@ namespace MatchLedger::ShotFlight {
         }
 
         // A bomb (Ballistics::becomes) whose flight is worked out to where it stuck, from there on: until its place in the
-        // recording's lists takes over, or until it goes off with no list of it in between. `struck` is the stream slot of the
-        // player it is on, -1 for none.
+        // recording's lists takes over, or until it goes off with no list of it in between. One the server set off in the air ends
+        // there. `struck` is the stream slot of the player it is on, -1 for none.
         Flight UntilSetOff(const Shot& shot, Flight flight, const Flight& free, float launchAt, const std::optional<float>& pressed, int struck) {
             // The lists are half a second apart: one that lay longer is in them.
             constexpr float MissedByLists = 0.75f;
-            if (const auto stuck = StuckAt(shot, flight, free, launchAt, pressed, struck)) {
+            // Its owner's own game sets off one in the air at the press itself, before the server's word of that and wherever the
+            // server's bomb had got to by then.
+            const float inAir = (std::max)(pressed.value_or(FLT_MAX) - shot.lead - launchAt, 0.0f);
+            const bool inOwnGame = shot.recorders && inAir < flight.ends;
+            if (flight.detonated && !inOwnGame) return flight;
+            if (const auto stuck = inOwnGame ? std::nullopt : StuckAt(shot, flight, free, launchAt, pressed, struck)) {
                 if (struck < 0) {
                     flight = free;
                     EndNear(flight, stuck->at, End::Placed, std::nullopt);
@@ -537,10 +542,8 @@ namespace MatchLedger::ShotFlight {
                 StayUntil(flight, stuck->since - launchAt, shot, launchAt, struck);
                 return flight;
             }
-            // Its owner's own game sets off one in the air at the press itself, before the server's word of that.
-            if (const float inAir = pressed.value_or(FLT_MAX) - shot.lead - launchAt; !flight.recorded && inAir < flight.ends) {
-                const float at = (std::max)(inAir, 0.0f);
-                EndAt(flight, at, StateAt(flight, at).at, End::Range);
+            if (inOwnGame || (!flight.recorded && inAir < flight.ends)) {
+                EndAt(flight, inAir, StateAt(flight, inAir).at, End::Range);
                 flight.detonated = true;
                 return flight;
             }
@@ -665,8 +668,8 @@ namespace MatchLedger::ShotFlight {
                         EndNear(free, recorded, onPlayer ? End::Player : End::World, read, ahead);
                         free.struck = stop->player;
                         free.detonated = stop->type == ExplodedSpecial;
-                        if (stuck || (ballistics.becomes && !free.detonated)) return stopped(std::move(free), onPlayer ? stop->player : -1);
-                        if (ballistics.becomes) free.end = End::Range; // Set off in the air.
+                        if (ballistics.becomes && free.detonated) free.end = End::Range; // Set off in the air.
+                        if (stuck || ballistics.becomes) return stopped(std::move(free), onPlayer ? stop->player : -1);
                         return spawned(std::move(free));
                     }
                 }
