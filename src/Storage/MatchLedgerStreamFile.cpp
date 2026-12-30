@@ -261,8 +261,11 @@ namespace MatchLedger::StreamFile {
         constexpr std::uint32_t LzmaSmallest = 9 | LZMA_PRESET_EXTREME;
         // Only compares one way of storing a run against another.
         constexpr std::uint32_t LzmaQuick = 1;
-        // The largest matches found nothing more with a larger dictionary, at ever more memory.
-        constexpr std::uint32_t LzmaLargestDictionary = 16u * 1024 * 1024;
+        // The largest matches found nothing more with a larger dictionary, and compressing takes about twelve times its
+        // size in memory while the game loads the lobby.
+        constexpr std::uint32_t LzmaLargestDictionary = 8u * 1024 * 1024;
+        // What earlier builds compressed with.
+        constexpr std::uint32_t LzmaLargestReadDictionary = 16u * 1024 * 1024;
 
         constexpr std::byte RunAsIs{0};
         constexpr std::byte RunPredicted{1};
@@ -270,6 +273,8 @@ namespace MatchLedger::StreamFile {
         // A match's streams take a few thousand trials. A file with far more streams or fields than any build writes
         // would otherwise keep compaction going for hours.
         constexpr std::size_t MostPredictionTrials = std::size_t{1} << 16;
+        // Trying whole runs took half the time of a compaction and chose no better.
+        constexpr std::size_t MostTriedRecords = 2048;
 
         lzma_options_lzma LzmaOptions(std::uint32_t preset, std::size_t bytes) {
             lzma_options_lzma options{};
@@ -295,10 +300,10 @@ namespace MatchLedger::StreamFile {
         }
 
         bool LzmaDecode(std::span<const std::byte> in, std::span<std::byte> out) {
-            // The encoder's dictionary is no larger than its input or LzmaLargestDictionary, so neither is any distance it used.
+            // The encoder's dictionary is no larger than its input or LzmaLargestReadDictionary, so neither is any distance it used.
             lzma_options_lzma options{};
             lzma_lzma_preset(&options, LzmaQuick);
-            options.dict_size = static_cast<std::uint32_t>(std::clamp<std::size_t>(out.size(), LZMA_DICT_SIZE_MIN, LzmaLargestDictionary));
+            options.dict_size = static_cast<std::uint32_t>(std::clamp<std::size_t>(out.size(), LZMA_DICT_SIZE_MIN, LzmaLargestReadDictionary));
             const lzma_filter filters[] = {{LZMA_FILTER_LZMA1, &options}, {LZMA_VLI_UNKNOWN, nullptr}};
 
             std::size_t read = 0;
@@ -348,6 +353,21 @@ namespace MatchLedger::StreamFile {
                 std::memcpy(records.data() + n * recordBytes + field * 4, &values[n], 4);
         }
 
+        void PredictField(std::span<const std::byte> records, std::size_t recordBytes, std::size_t field, std::uint8_t order, std::byte* planes) {
+            std::vector<std::uint32_t> values(records.size() / recordBytes);
+            ReadField(records, recordBytes, field, values);
+            Difference(values, order);
+            PutPlanes(values, planes);
+        }
+
+        std::vector<std::byte> PredictFields(std::span<const std::byte> records, std::size_t recordBytes, std::span<const std::byte> orders) {
+            std::vector<std::byte> predicted(records.size());
+            const std::size_t fieldBytes = records.size() / recordBytes * 4;
+            for (std::size_t field = 0; field < orders.size(); ++field)
+                PredictField(records, recordBytes, field, std::to_integer<std::uint8_t>(orders[field]), predicted.data() + field * fieldBytes);
+            return predicted;
+        }
+
         // Rewrites a run of records field by field when that compresses better, and says how in `how`. Each field takes
         // trial compressions from `trials`; a run that needs more than are left stays as it is.
         void Predict(std::span<std::byte> records, std::size_t recordBytes, std::size_t& trials, std::vector<std::byte>& how) {
@@ -360,32 +380,29 @@ namespace MatchLedger::StreamFile {
             }
             trials -= cost;
 
-            std::vector<std::uint32_t> values(count);
-            std::vector<std::byte> planes(count * 4);
-            std::vector<std::byte> predicted(records.size());
+            const std::size_t tried = (std::min)(count, MostTriedRecords);
+            const auto sample = records.subspan((count - tried) / 2 * recordBytes, tried * recordBytes);
+            std::vector<std::byte> planes(tried * 4);
             std::vector<std::byte> orders(fields);
             for (std::size_t field = 0; field < fields; ++field) {
                 std::size_t smallest = SIZE_MAX;
                 for (std::uint8_t order = 0; order <= HighestOrder; ++order) {
-                    ReadField(records, recordBytes, field, values);
-                    Difference(values, order);
-                    PutPlanes(values, planes.data());
-
+                    PredictField(sample, recordBytes, field, order, planes.data());
                     const auto size = LzmaQuickSize(planes);
-                    if (size >= smallest) continue;
+                    if (size >= smallest) break;
                     smallest = size;
                     orders[field] = std::byte{order};
-                    std::memcpy(predicted.data() + field * planes.size(), planes.data(), planes.size());
                 }
             }
 
-            if (LzmaQuickSize(predicted) >= LzmaQuickSize(records)) {
+            if (LzmaQuickSize(PredictFields(sample, recordBytes, orders)) >= LzmaQuickSize(sample)) {
                 how.push_back(RunAsIs);
                 return;
             }
 
             how.push_back(RunPredicted);
             how.insert(how.end(), orders.begin(), orders.end());
+            const auto predicted = PredictFields(records, recordBytes, orders);
             std::memcpy(records.data(), predicted.data(), records.size());
         }
 
