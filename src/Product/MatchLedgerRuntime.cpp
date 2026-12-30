@@ -899,7 +899,7 @@ namespace MatchLedger::Runtime {
 
             for (int i = 0; i < roster.count; ++i) {
                 auto* pri = static_cast<ATgRepInfo_Player*>(roster.data[i]);
-                if (!LiveAs(pri, repInfoPlayerClass) || pri->bDeleteMe || pri->bOnlySpectator) continue;
+                if (!LiveAs(pri, repInfoPlayerClass) || pri->bDeleteMe || pri->bOnlySpectator || !GameContext::TakesPart(*pri)) continue;
 
                 auto* pawn = pri->r_PawnOwner;
                 if (!LiveAs(pawn, pawnCharacterClass)) {
