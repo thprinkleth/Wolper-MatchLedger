@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <cstdint>
 
@@ -7,7 +8,9 @@
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerFightProbe.h"
 #include "Ui/MatchLedgerUi.h"
+#include "Ui/MatchLedgerUiKeys.h"
 #include "src/Game/GameContext.h"
+#include "src/Overlay/UiWidgets.h"
 #include "src/Runtime/BuildConfig.h"
 #include "src/Runtime/ProductExtension.h"
 #include "src/Runtime/ProductUiSupport.h"
@@ -15,6 +18,7 @@
 #include "src/State/OverlayState.h"
 
 namespace {
+    namespace Keys = MatchLedger::Ui::Keys;
 
     std::atomic<HWND> hostWindow{nullptr};
 
@@ -56,6 +60,44 @@ namespace {
         const bool closeMenu = MatchLedger::Ui::Render();
         ImGui::PopID();
         return ProductExtension::Rendered | ProductExtension::WidePage | (closeMenu ? ProductExtension::CloseMenu : 0);
+    }
+
+    std::uint32_t RenderKeybinds(ImGuiContext* context, int accent, ImGuiMemAllocFunc allocate, ImGuiMemFreeFunc free, void* data) {
+        if (!context) return 0;
+        ProductUiSupport::ImGuiHostContext host(context, accent, allocate, free, data);
+        ImGui::PushID("MatchLedgerBinds");
+        const auto row = [](const char* label, int action, const char* help = nullptr) { UiWidgets::KeybindRow(label, Keys::SettingName(action), Keys::Binding(action), help, UiWidgets::HotkeyKind::Page); };
+        UiWidgets::BeginSection("Replay");
+        row("Play or pause", Keys::PlayPause);
+        row("Jump back", Keys::PreviousMoment, "To the kill, fight or round before this moment.");
+        row("Jump ahead", Keys::NextMoment, "To the next kill, fight or round.");
+        row("Slow down", Keys::Slower, "One step slower with each press, down to 0.25x.");
+        row("Fast forward", Keys::Faster, "One step faster with each press, up to 4x.");
+        row("Photo mode", Keys::PhotoMode, "Pauses and clears the screen for a picture. Press it again to leave.");
+        UiWidgets::EndSection();
+        UiWidgets::BeginSection("Replay camera");
+        row("Fly forward", Keys::FlyForward);
+        row("Fly back", Keys::FlyBack);
+        row("Fly left", Keys::FlyLeft);
+        row("Fly right", Keys::FlyRight);
+        row("Fly up", Keys::FlyUp);
+        row("Fly down", Keys::FlyDown);
+        row("Fly faster while held", Keys::FlyFaster);
+        row("Fly slower while held", Keys::FlySlower);
+        UiWidgets::EndSection();
+        UiWidgets::BeginSection("Watch a player", "Shows the replay in full screen through a player's eyes. Their keys are on the cards at the top of the replay.");
+        const auto team = [](const char* label, const std::array<const char*, Keys::WatchedPerTeam>& players, int first) {
+            std::array<UiWidgets::KeySlot, Keys::WatchedPerTeam> slots{};
+            for (std::size_t place = 0; place < slots.size(); ++place)
+                slots[place] = {players[place], &Keys::Binding(first + static_cast<int>(place))};
+            UiWidgets::KeybindsRow(label, Keys::SettingName(first), slots.data(), static_cast<int>(slots.size()), UiWidgets::HotkeyKind::Page);
+        };
+        team("Left team", {"Watch left player 1", "Watch left player 2", "Watch left player 3", "Watch left player 4", "Watch left player 5"}, Keys::WatchFirst);
+        team("Right team", {"Watch right player 1", "Watch right player 2", "Watch right player 3", "Watch right player 4", "Watch right player 5"}, Keys::WatchFirst + Keys::WatchedPerTeam);
+        row("Back to the free camera", Keys::LeaveEyes);
+        UiWidgets::EndSection();
+        ImGui::PopID();
+        return ProductUiSupport::RebindResult();
     }
 
     void RenderOverlay(ImGuiContext* context, ImGuiMemAllocFunc allocate, ImGuiMemFreeFunc free, void* data, bool) {
@@ -103,6 +145,7 @@ namespace {
         .shouldCaptureInput = MatchLedger::Ui::FlyingCaptureInput,
         .renderOverlay = RenderOverlay,
         .renderTab = Render,
+        .renderKeybinds = RenderKeybinds,
     };
 
 } // namespace

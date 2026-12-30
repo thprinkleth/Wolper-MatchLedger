@@ -17,6 +17,7 @@
 #include "Anticheat/DeviceCatalogue.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerText.h"
+#include "Ui/MatchLedgerUiKeys.h"
 #include "src/Overlay/ChampionPortraits.h"
 #include "src/State/StreamerMode.h"
 
@@ -2261,6 +2262,17 @@ namespace MatchLedger::Ui::Detail {
             return sizes;
         }
 
+        // The key that watches a player, in the corner of their card.
+        void WatchKey(ImVec2 corner, std::size_t side, std::size_t index, float rounding) {
+            if (index >= Keys::WatchedPerTeam) return;
+            const std::string key = Keys::Hint(Keys::WatchFirst + static_cast<int>(side * Keys::WatchedPerTeam + index), "");
+            if (key.empty()) return;
+            constexpr float TextScale = 0.62f;
+            const float height = std::round(ImGui::GetTextLineHeight() * TextScale + 2), width = (std::max)(height, std::round(TextWidth(key, true, TextScale) + 4));
+            ImGui::GetWindowDrawList()->AddRectFilled(corner, {corner.x + width, corner.y + height}, UiColor::ScaleAlpha(Palette::WindowBg, ImGui::GetStyle().Alpha * 0.85f), rounding, ImDrawFlags_RoundCornersTopLeft | ImDrawFlags_RoundCornersBottomRight);
+            CenterText(corner.x, width, corner.y + 1, key, Palette::TextMuted, true, TextScale);
+        }
+
     } // namespace
 
     void TeamRowOver(const Snapshot& s, const FightPicture& picture, std::size_t side, float x, float y, bool fromRight, bool keys) {
@@ -2273,7 +2285,6 @@ namespace MatchLedger::Ui::Detail {
         auto* draw = ImGui::GetWindowDrawList();
         const float alpha = ImGui::GetStyle().Alpha, line = ImGui::GetTextLineHeight(), p = sizes.portrait;
         const ImU32 team = SideColor(side);
-        constexpr std::size_t KeysPerSide = 5;
         for (std::size_t index = 0; index < tiles.size(); ++index) {
             const TeamTile& tile = tiles[index];
             const Player* player = PlayerById(s, tile.player);
@@ -2290,12 +2301,7 @@ namespace MatchLedger::Ui::Detail {
             }
             if (tile.player == picture.watching) draw->AddRect({icon.x + 1, icon.y + 1}, {iconEnd.x - 1, iconEnd.y - 1}, UiColor::ScaleAlpha(Palette::Accent, alpha), PortraitRounding(p), ImDrawFlags_None, 2);
             if (keys) fightCards.push_back({ImRect(icon, {iconEnd.x, at.y + sizes.height}), tile.player});
-            if (keys && index < KeysPerSide) {
-                const std::string key = std::to_string((side * KeysPerSide + index + 1) % 10);
-                const float keyScale = 0.62f, keySize = std::round(line * keyScale + 2);
-                draw->AddRectFilled(icon, {icon.x + keySize, icon.y + keySize}, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.85f), PortraitRounding(p) * 0.6f, ImDrawFlags_RoundCornersTopLeft | ImDrawFlags_RoundCornersBottomRight);
-                CenterText(icon.x, keySize, icon.y + 1, key, Palette::TextMuted, true, keyScale);
-            }
+            if (keys) WatchKey(icon, side, index, PortraitRounding(p) * 0.6f);
             if (tile.streak.kills) StreakBadge({icon.x + p * 0.875f, icon.y + p * 0.16f}, p / 80, tile, picture.clock);
             if (!sizes.details || tile.hidden) continue;
             const float barTop = iconEnd.y + 3;
@@ -2442,7 +2448,6 @@ namespace MatchLedger::Ui::Detail {
         const auto health = HudArt::Get(left ? Piece::TeamHealthBlue : Piece::TeamHealthRed), healthTip = HudArt::Get(left ? Piece::TeamHealthTipBlue : Piece::TeamHealthTipRed);
         auto* draw = ImGui::GetWindowDrawList();
         const float k = stage.scale, alpha = ImGui::GetStyle().Alpha, ascent = MovieAscent(HudFace::SemiBold);
-        constexpr std::size_t KeysPerSide = 5;
         const float plateLeft = left ? stage.Left(0) : stage.Right(1375);
         HudPicture(HudArt::Get(left ? Piece::TeamPlateBlue : Piece::TeamPlateRed), {plateLeft, stage.Top(5)}, {plateLeft + 545 * k, stage.Top(95)});
         for (std::size_t index = 0; index < tiles.size(); ++index) {
@@ -2462,12 +2467,7 @@ namespace MatchLedger::Ui::Detail {
             }
             if (tile.player == picture.watching) draw->AddRect(boxFrom, boxTo, UiColor::ScaleAlpha(Palette::Accent, alpha), 0, ImDrawFlags_None, 2);
             if (keys) fightCards.push_back({ImRect(boxFrom, at(80, 70)), tile.player});
-            if (keys && index < KeysPerSide) {
-                const std::string key = std::to_string((side * KeysPerSide + index + 1) % 10);
-                const float keyScale = 0.62f, keySize = std::round(ImGui::GetTextLineHeight() * keyScale + 2);
-                draw->AddRectFilled(boxFrom, {boxFrom.x + keySize, boxFrom.y + keySize}, UiColor::ScaleAlpha(Palette::WindowBg, alpha * 0.85f));
-                CenterText(boxFrom.x, keySize, boxFrom.y + 1, key, Palette::TextMuted, true, keyScale);
-            }
+            if (keys) WatchKey(boxFrom, side, index, 0);
             if (tile.hidden) continue;
             draw->AddRectFilled(at(0, 57), at(80, 70), UiColor::ScaleAlpha(box, alpha));
             draw->AddRectFilled(at(1, 58), at(79, 69), UiColor::ScaleAlpha(well, alpha));

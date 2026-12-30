@@ -44,6 +44,7 @@
 #include "Ui/MatchLedgerUiAbilitySquares.h"
 #include "Ui/MatchLedgerUiClipExport.h"
 #include "Ui/MatchLedgerUiFightDeaths.h"
+#include "Ui/MatchLedgerUiKeys.h"
 #include "Ui/MatchLedgerUiOutlines.h"
 #include "Ui/MatchLedgerUiOwnActions.h"
 #include "Ui/MatchLedgerUiScreenEffects.h"
@@ -531,6 +532,13 @@ namespace MatchLedger::Ui::Detail {
             return dx != 0 || dy != 0;
         }
 
+        void FlyWithKeys() {
+            constexpr float LongestStep = 0.05f;
+            const auto axis = [](Keys::Action more, Keys::Action less) { return (Keys::Held(more) ? 1.0f : 0.0f) - (Keys::Held(less) ? 1.0f : 0.0f); };
+            const float boost = Keys::Held(Keys::FlyFaster) ? 3.0f : Keys::Held(Keys::FlySlower) ? 0.25f : 1.0f;
+            FightView::Fly(fightCamera, axis(Keys::FlyForward, Keys::FlyBack), axis(Keys::FlyRight, Keys::FlyLeft), axis(Keys::FlyUp, Keys::FlyDown), fightFlySpeed * boost * (std::min)(ImGui::GetIO().DeltaTime, LongestStep));
+        }
+
         void FlyCamera(bool steer) {
             FightProbe::Timed fightProbeFly(FightProbe::Current().fly);
             const auto& io = ImGui::GetIO();
@@ -565,16 +573,14 @@ namespace MatchLedger::Ui::Detail {
             const ImGuiMouseButton dragButton = flyDrag.holding ? flyDrag.button : (io.MouseDown[ImGuiMouseButton_Right] ? ImGuiMouseButton_Right : ImGuiMouseButton_Left);
             ImVec2 dragDelta;
             if (StepLockedDrag(flyDrag, draggingCanvas, dragButton, dragDelta)) FightView::Look(fightCamera, dragDelta.x, dragDelta.y);
-            const auto axis = [](ImGuiKey more, ImGuiKey less) { return (ImGui::IsKeyDown(more) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(less) ? 1.0f : 0.0f); };
-            constexpr float SlowestSpeed = 50, FastestSpeed = 8000, SpeedPerWheelStep = 1.2f, ZoomPerWheelStep = 0.93f, LongestStep = 0.05f;
+            constexpr float SlowestSpeed = 50, FastestSpeed = 8000, SpeedPerWheelStep = 1.2f, ZoomPerWheelStep = 0.93f;
             if (!floatingOverTimeline && io.MouseWheel != 0) {
                 if (photoMode)
                     photoFieldOfView = std::clamp(photoFieldOfView * std::pow(ZoomPerWheelStep, io.MouseWheel), NarrowestPhotoFieldOfView, WidestFreeFieldOfView);
                 else
                     fightFlySpeed = std::clamp(fightFlySpeed * std::pow(SpeedPerWheelStep, io.MouseWheel), SlowestSpeed, FastestSpeed);
             }
-            const float boost = ImGui::IsKeyDown(ImGuiKey_LeftShift) ? 3.0f : ImGui::IsKeyDown(ImGuiKey_LeftCtrl) ? 0.25f : 1.0f;
-            FightView::Fly(fightCamera, axis(ImGuiKey_W, ImGuiKey_S), axis(ImGuiKey_D, ImGuiKey_A), axis(ImGuiKey_E, ImGuiKey_Q), fightFlySpeed * boost * (std::min)(io.DeltaTime, LongestStep));
+            FlyWithKeys();
         }
 
     } // namespace
@@ -670,17 +676,15 @@ namespace MatchLedger::Ui::Detail {
             previewCapturingKeys.store(false, std::memory_order_relaxed);
         }
         if ((hovered || active) && steer) {
-            const auto axis = [](ImGuiKey more, ImGuiKey less) { return (ImGui::IsKeyDown(more) ? 1.0f : 0.0f) - (ImGui::IsKeyDown(less) ? 1.0f : 0.0f); };
-            constexpr float SlowestSpeed = 50, FastestSpeed = 8000, SpeedPerWheelStep = 1.2f, LongestStep = 0.05f;
+            constexpr float SlowestSpeed = 50, FastestSpeed = 8000, SpeedPerWheelStep = 1.2f;
             if (io.MouseWheel != 0) {
-                if (io.MouseDown[ImGuiMouseButton_Left] || ImGui::IsKeyDown(ImGuiKey_W) || ImGui::IsKeyDown(ImGuiKey_A) || ImGui::IsKeyDown(ImGuiKey_S) || ImGui::IsKeyDown(ImGuiKey_D)) {
+                if (io.MouseDown[ImGuiMouseButton_Left] || Keys::Held(Keys::FlyForward) || Keys::Held(Keys::FlyLeft) || Keys::Held(Keys::FlyBack) || Keys::Held(Keys::FlyRight)) {
                     fightFlySpeed = std::clamp(fightFlySpeed * std::pow(SpeedPerWheelStep, io.MouseWheel), SlowestSpeed, FastestSpeed);
                 } else {
                     FightView::Zoom(fightCamera, io.MouseWheel);
                 }
             }
-            const float boost = ImGui::IsKeyDown(ImGuiKey_LeftShift) ? 3.0f : ImGui::IsKeyDown(ImGuiKey_LeftCtrl) ? 0.25f : 1.0f;
-            FightView::Fly(fightCamera, axis(ImGuiKey_W, ImGuiKey_S), axis(ImGuiKey_D, ImGuiKey_A), axis(ImGuiKey_E, ImGuiKey_Q), fightFlySpeed * boost * (std::min)(io.DeltaTime, LongestStep));
+            FlyWithKeys();
         }
 
         const bool activeDrag = steer && active && (io.MouseDown[ImGuiMouseButton_Left] || io.MouseDown[ImGuiMouseButton_Right]);

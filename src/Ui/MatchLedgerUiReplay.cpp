@@ -1,5 +1,6 @@
 #include "Ui/MatchLedgerUi.h"
 #include "Ui/MatchLedgerUiClipExport.h"
+#include "Ui/MatchLedgerUiKeys.h"
 #include "Ui/MatchLedgerUiReplayHud.h"
 
 #ifdef _WIN32
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <map>
 #include <numbers>
 #include <optional>
@@ -180,7 +182,7 @@ namespace MatchLedger::Ui {
             float CaptureButtons(const Snapshot& s, float right, float y, ImVec2 size, float gap, bool available) {
                 available = available && !PlayIntroRuns();
                 right -= size.x;
-                if (TransportButton("##photo", TransportIcon::Photo, {right, y}, size, available && !ClipExport::HasView(), photoMode, photoMode ? "Leave photo mode (P)" : "Photo mode (P)")) TogglePhotoMode(s);
+                if (TransportButton("##photo", TransportIcon::Photo, {right, y}, size, available && !ClipExport::HasView(), photoMode, Keys::Tip(photoMode ? "Leave photo mode" : "Photo mode", Keys::PhotoMode).c_str())) TogglePhotoMode(s);
                 if (!ClipExport::Offered()) return right;
 
                 right -= gap + size.x;
@@ -496,11 +498,11 @@ namespace MatchLedger::Ui {
                 const float buttonHeight = (std::min)(height - 8, std::round((std::max)(font * 1.45f, 22.0f)) - 4), buttonY = std::round(at.y + (height - buttonHeight) * 0.5f);
                 const float stepWidth = std::round(buttonHeight * 1.25f), playWidth = std::round(buttonHeight * 1.48f), buttonGap = 4;
                 float x = at.x + pad;
-                if (TransportButton("##back", TransportIcon::Prev, {x, buttonY}, {stepWidth, buttonHeight}, true, false, "Back (Left arrow)")) Skip(s, fight, fights, false);
+                if (TransportButton("##back", TransportIcon::Prev, {x, buttonY}, {stepWidth, buttonHeight}, true, false, Keys::Tip("Back", Keys::PreviousMoment).c_str())) Skip(s, fight, fights, false);
                 x += stepWidth + buttonGap;
-                if (TransportButton("##play", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, buttonY}, {playWidth, buttonHeight}, true, true, fightPlaying ? "Pause (Space)" : "Play (Space)")) TogglePlaying(s, fight);
+                if (TransportButton("##play", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, buttonY}, {playWidth, buttonHeight}, true, true, Keys::Tip(fightPlaying ? "Pause" : "Play", Keys::PlayPause).c_str())) TogglePlaying(s, fight);
                 x += playWidth + buttonGap;
-                if (TransportButton("##ahead", TransportIcon::Next, {x, buttonY}, {stepWidth, buttonHeight}, true, false, "Ahead (Right arrow)")) Skip(s, fight, fights, true);
+                if (TransportButton("##ahead", TransportIcon::Next, {x, buttonY}, {stepWidth, buttonHeight}, true, false, Keys::Tip("Ahead", Keys::NextMoment).c_str())) Skip(s, fight, fights, true);
                 x += stepWidth + gap * 1.5f;
 
                 float right = CaptureButtons(s, at.x + width - pad, buttonY, {stepWidth, buttonHeight}, buttonGap, true) - gap;
@@ -588,7 +590,7 @@ namespace MatchLedger::Ui {
                 const float playWidth = std::round(buttonHeight * 1.48f);
 
                 float x = at.x + pad;
-                if (TransportButton("##play", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, buttonY}, {playWidth, buttonHeight}, true, true, fightPlaying ? "Pause (Space)" : "Play (Space)")) TogglePlaying(s, fight);
+                if (TransportButton("##play", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {x, buttonY}, {playWidth, buttonHeight}, true, true, Keys::Tip(fightPlaying ? "Pause" : "Play", Keys::PlayPause).c_str())) TogglePlaying(s, fight);
                 x += playWidth + gap;
 
                 const auto [from, to] = FightWindow(fight);
@@ -625,7 +627,13 @@ namespace MatchLedger::Ui {
 #endif
 
             // Over what takes up the picture's `foot`. Left out where it would run past `left`.
-            void KeysOver(const ImRect& area, const char* keys, float left, float foot) {
+            void KeysOver(const ImRect& area, std::initializer_list<std::string> hints, float left, float foot) {
+                std::string keys;
+                for (const std::string& hint : hints) {
+                    if (hint.empty()) continue;
+                    if (!keys.empty()) keys += "  /  ";
+                    keys += hint;
+                }
                 constexpr float TextScale = 0.78f;
                 const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale, pad = std::round(font * 0.5f), inset = std::round(font * 0.5f);
                 const float width = TextWidth(keys, false, TextScale) + 2, height = std::round(line + font * 0.4f);
@@ -720,7 +728,7 @@ namespace MatchLedger::Ui {
                 const bool free = !fightWatching;
                 const float degrees = free ? photoFieldOfView : fightPicture.camera.fieldOfView;
                 float share = std::clamp((degrees - NarrowestPhotoFieldOfView) / Range, 0.0f, 1.0f);
-                if (rows.Row("Field of view", std::to_string(std::lround(degrees)) + "\xC2\xB0", share, 0, free ? nullptr : "Press F to leave their eyes.")) photoFieldOfView = std::round(NarrowestPhotoFieldOfView + share * Range);
+                if (rows.Row("Field of view", std::to_string(std::lround(degrees)) + "\xC2\xB0", share, 0, free ? nullptr : Keys::Tip("Leave their eyes first", Keys::LeaveEyes).c_str())) photoFieldOfView = std::round(NarrowestPhotoFieldOfView + share * Range);
             }
 
             void FocusRow(PhotoRows& rows, const char* whyOff) {
@@ -792,7 +800,7 @@ namespace MatchLedger::Ui {
                 TimelineOver(s, fight, fights, events, FightMoments(s, fight), fightPicture, area);
                 if (floatingOverTimeline) KeepPhotoControls();
                 const float settingsRight = PhotoSettingsOver(area);
-                if (!fightPicture.watching) KeysOver(area, "Drag to look  /  WASD, Q/E to fly  /  Shift faster, Ctrl slower  /  Scroll to zoom  /  P or Esc to leave", settingsRight, TimelineFoot());
+                if (!fightPicture.watching) KeysOver(area, {"Drag to look", Keys::FlyHint(), Keys::Hint(Keys::FlyFaster, " faster"), Keys::Hint(Keys::FlySlower, " slower"), "Scroll to zoom", Keys::Hint(Keys::PhotoMode, " or ") + "Esc to leave"}, settingsRight, TimelineFoot());
                 LoadingOverPicture(area.Min, area.GetSize(), frame);
                 ImGui::PopStyleVar();
             }
@@ -922,7 +930,7 @@ namespace MatchLedger::Ui {
                     // The timeline's buttons may just have closed it.
                     if (choosingClip && ClipExport::Choosing(s)) ClipOver(s, area, section);
                     // Fading out, the keys no longer do anything.
-                    if (!playerOnly && Flying() && !fightPicture.watching && !fightPicture.heardThrough && !intro) KeysOver(area, "Hold Left or Right click + drag to look  /  WASD, Q/E to fly  /  Shift boost  /  Click a player for POV  /  P for photo mode  /  Esc to close", area.Min.x, foot);
+                    if (!playerOnly && Flying() && !fightPicture.watching && !fightPicture.heardThrough && !intro) KeysOver(area, {"Hold Left or Right click + drag to look", Keys::FlyHint(), Keys::Hint(Keys::FlyFaster, " boost"), "Click a player for POV", Keys::Hint(Keys::PhotoMode, " for photo mode"), "Esc to close"}, area.Min.x, foot);
                     LoadingOverPicture({area.Min.x, teamsFoot}, {area.GetWidth(), area.Max.y - teamsFoot}, frame);
                     FrameRateLabel({area.Min.x, topFoot});
                     const bool pointing = overView && !floatingOverTimeline;
@@ -1210,19 +1218,19 @@ namespace MatchLedger::Ui {
                 // Escape leaves these before it closes the menu.
                 if (Flying() || clipChoosing.load(std::memory_order_relaxed)) ImGui::SetKeyOwner(ImGuiKey_Escape, ImGui::GetID("##escape"));
                 if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal()) return;
-                const auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
-                if (pressed(ImGuiKey_Minus) || pressed(ImGuiKey_KeypadSubtract)) StepSpeed(-1);
-                if (pressed(ImGuiKey_Equal) || pressed(ImGuiKey_KeypadAdd)) StepSpeed(1);
-                if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_RightArrow)) Skip(s, fight, fights, pressed(ImGuiKey_RightArrow));
+                if (Keys::Pressed(Keys::Slower)) StepSpeed(-1);
+                if (Keys::Pressed(Keys::Faster)) StepSpeed(1);
+                if (Keys::Pressed(Keys::PreviousMoment)) Skip(s, fight, fights, false);
+                if (Keys::Pressed(Keys::NextMoment)) Skip(s, fight, fights, true);
                 // Any flying key leaves the eyes, alive or dead, and flies on in the same frame, in the small view too while
                 // it takes the keys.
-                constexpr std::array<ImGuiKey, 7> LeaveKeys{ImGuiKey_F, ImGuiKey_W, ImGuiKey_A, ImGuiKey_S, ImGuiKey_D, ImGuiKey_Q, ImGuiKey_E};
-                const auto leaving = [&] { return fightWatching && std::any_of(LeaveKeys.begin(), LeaveKeys.end(), pressed); };
-                const bool photoKey = !playerOnly && pressed(ImGuiKey_P) && !PlayIntroRuns();
+                constexpr std::array<Keys::Action, 7> LeaveKeys{Keys::LeaveEyes, Keys::FlyForward, Keys::FlyLeft, Keys::FlyBack, Keys::FlyRight, Keys::FlyDown, Keys::FlyUp};
+                const auto leaving = [&] { return fightWatching && std::any_of(LeaveKeys.begin(), LeaveKeys.end(), Keys::Pressed); };
+                const bool photoKey = !playerOnly && Keys::Pressed(Keys::PhotoMode) && !PlayIntroRuns();
                 if (!Flying()) {
                     if (PreviewCaptureActive() && leaving()) LeaveEyes();
                     if (photoKey && FightView::Supported() && !ClipExport::HasView() && FightHasHeight(s, fight)) TogglePhotoMode(s);
-                    if (pressed(ImGuiKey_Escape)) ClipExport::StopChoosing();
+                    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ClipExport::StopChoosing();
                     return;
                 }
                 const auto rows = TeamRows(s);
@@ -1230,12 +1238,10 @@ namespace MatchLedger::Ui {
                     if (player.id != fightWatching && CanWatch(s, fight, player)) WatchPlayer(s, fight, player.id);
                 };
 
-                constexpr std::array<ImGuiKey, 10> Digits{ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5, ImGuiKey_6, ImGuiKey_7, ImGuiKey_8, ImGuiKey_9, ImGuiKey_0};
-                constexpr std::size_t KeysPerSide = 5;
-                for (std::size_t index = 0; index < Digits.size(); ++index) {
-                    const auto& row = rows[index / KeysPerSide];
-                    if (pressed(Digits[index]) && index % KeysPerSide < row.size()) watch(*row[index % KeysPerSide]);
-                }
+                int action = Keys::WatchFirst;
+                for (const auto& row : rows)
+                    for (std::size_t place = 0; place < Keys::WatchedPerTeam; ++place)
+                        if (Keys::Pressed(action++) && place < row.size()) watch(*row[place]);
                 if (leaving()) LeaveEyes();
                 if (photoKey) TogglePhotoMode(s);
             }
@@ -1606,11 +1612,11 @@ namespace MatchLedger::Ui {
                 const float ty = tAt.y + padY;
                 if (TransportButton("##prevReplay", TransportIcon::Prev, {tx, ty}, {stepBtnW, btnH}, hasJumps, false, "Previous fight or play")) StepReplay(s, fights, false);
                 tx += stepBtnW + btnGap;
-                const bool playPressed = TransportButton("##playReplay", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {tx, ty}, {playBtnW, btnH}, true, true, fightPlaying ? "Pause playback (Space)" : "Play playback (Space)");
+                const bool playPressed = TransportButton("##playReplay", fightPlaying ? TransportIcon::Pause : TransportIcon::Play, {tx, ty}, {playBtnW, btnH}, true, true, Keys::Tip(fightPlaying ? "Pause" : "Play", Keys::PlayPause).c_str());
                 tx += playBtnW + btnGap;
                 if (TransportButton("##nextReplay", TransportIcon::Next, {tx, ty}, {stepBtnW, btnH}, hasJumps, false, "Next fight or play")) StepReplay(s, fights, true);
                 tx += stepBtnW + gap;
-                if (playPressed || (!ImGui::GetIO().WantTextInput && !ImGui::GetTopMostPopupModal() && ImGui::IsKeyPressed(ImGuiKey_Space, false))) TogglePlaying(s, *fight);
+                if (playPressed || (!ImGui::GetIO().WantTextInput && !ImGui::GetTopMostPopupModal() && Keys::Pressed(Keys::PlayPause))) TogglePlaying(s, *fight);
 
                 const std::string speedStr = SpeedText(fightSpeed);
                 const float speedLabelW = TextWidth("0.25x", true, 0.86f) + 4.0f;
@@ -1869,7 +1875,7 @@ namespace MatchLedger::Ui {
                 return;
             }
             if (!Flying()) TakeMouse();
-            if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false)) TogglePlaying(s, *fight);
+            if (!ImGui::GetIO().WantTextInput && Keys::Pressed(Keys::PlayPause)) TogglePlaying(s, *fight);
 
             FightMap3D(s, *fight, fights, FightEvents(s, *fight), {0, 0}, ImGui::GetIO().DisplaySize);
             if (!watchPending || !fightPictureShows) return;
@@ -1907,53 +1913,16 @@ namespace MatchLedger::Ui {
         // Never hide the cursor in big picture or preview: let the menu cursor stay visible.
         if (message == WM_SETCURSOR) return false;
 
-        const auto isPreviewFlightKey = [](unsigned long long vkey) {
-            switch (vkey) {
-                case 'W':
-                case 'A':
-                case 'S':
-                case 'D':
-                case 'Q':
-                case 'E':
-                case VK_SHIFT:
-                case VK_LSHIFT:
-                case VK_RSHIFT:
-                case VK_CONTROL:
-                case VK_LCONTROL:
-                case VK_RCONTROL:
-                    return true;
-                default:
-                    return false;
-            }
+        const auto shouldCaptureVKey = [&](unsigned long long vkey) {
+            const int key = static_cast<int>(vkey);
+            if (preview && Keys::Has(Keys::FlyForward, Keys::LeaveEyes, key)) return true;
+            return transport && (Keys::Has(Keys::PlayPause, Keys::PhotoMode, key) || (key == VK_ESCAPE && clipChoosing.load(std::memory_order_relaxed)));
         };
 
-        const auto isTransportKey = [](unsigned long long vkey) {
-            switch (vkey) {
-                case VK_SPACE:
-                case VK_LEFT:
-                case VK_RIGHT:
-                case VK_OEM_MINUS:
-                case VK_OEM_PLUS:
-                case VK_SUBTRACT:
-                case VK_ADD:
-                case 'P':
-                    return true;
-                case VK_ESCAPE:
-                    return clipChoosing.load(std::memory_order_relaxed);
-                default:
-                    return false;
-            }
-        };
-
-        const auto isTransportChar = [](unsigned long long ch) { return ch == ' ' || ch == '-' || ch == '+' || ch == '=' || ch == 'p' || ch == 'P'; };
-        const auto shouldCaptureVKey = [&](unsigned long long vkey) { return (preview && isPreviewFlightKey(vkey)) || (transport && isTransportKey(vkey)); };
-
-        if (message == WM_KEYDOWN) return flying || shouldCaptureVKey(wParam);
-        if (message == WM_CHAR) {
-            if (flying) return true;
-            const unsigned upper = static_cast<unsigned>(wParam >= 'a' && wParam <= 'z' ? wParam - ('a' - 'A') : wParam);
-            return (preview && isPreviewFlightKey(upper)) || (transport && isTransportChar(wParam));
-        }
+        // What a key types follows it, so the one goes where the other went.
+        static bool capturedKey = false;
+        if (message == WM_KEYDOWN) return capturedKey = flying || shouldCaptureVKey(wParam);
+        if (message == WM_CHAR) return flying || capturedKey;
         if (message == WM_SYSKEYDOWN) return flying && wParam != VK_F4 && wParam != VK_RETURN;
         if (message == WM_SYSCHAR) return flying && wParam != '\r';
         if (message != WM_INPUT) return false;

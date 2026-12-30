@@ -7,7 +7,9 @@
 #include "Storage/MatchLedgerLiveUpload.h"
 #endif
 #include "Ui/MatchLedgerUi.h"
+#include "Ui/MatchLedgerUiKeys.h"
 #include "ext/json.hpp"
+#include "src/Input/InputBinding.h"
 #include "src/Settings/Settings.h"
 
 namespace {
@@ -82,6 +84,13 @@ namespace {
     }
 #endif
 
+    void LoadKeys(const Json& keybinds) {
+        for (int action = 0; action < MatchLedger::Ui::Keys::Count; ++action) {
+            const auto saved = keybinds.find(MatchLedger::Ui::Keys::SettingName(action));
+            if (saved != keybinds.end() && saved->is_number_integer() && InputBinding::IsValidCode(saved->get<int>())) MatchLedger::Ui::Keys::Binding(action) = saved->get<int>();
+        }
+    }
+
     void Reset() {
         MatchLedger::Runtime::SetRecording(true);
         MatchLedger::Ui::SetShowDeathRecap(false);
@@ -99,6 +108,7 @@ namespace {
         MatchLedger::Ui::SetAsTheySawIt(false);
         MatchLedger::Ui::SetClipExportSettings({});
         MatchLedger::Ui::SetSetupDone(false);
+        MatchLedger::Ui::Keys::Reset();
         MatchLedger::Quality::SetPreset(MatchLedger::Quality::Preset::MatchGame);
         MatchLedger::Quality::SetCustomLevels({});
         MatchLedger::SoundPlayer::SetVolume(MatchLedger::SoundPlayer::DefaultVolume);
@@ -108,6 +118,7 @@ namespace {
     }
 
     void Load(const Json& root) {
+        if (const auto keybinds = root.find("keybinds"); keybinds != root.end() && keybinds->is_object()) LoadKeys(*keybinds);
         try {
             const Json& features = root.at("features");
             if (features.contains("matchLedgerRecording")) MatchLedger::Runtime::SetRecording(features.at("matchLedgerRecording").get<bool>());
@@ -140,7 +151,10 @@ namespace {
         }
     }
 
-    void Save(Json&, Json& features, Json&) {
+    void Save(Json&, Json& features, Json& keybinds) {
+        for (int action = 0; action < MatchLedger::Ui::Keys::Count; ++action)
+            keybinds[MatchLedger::Ui::Keys::SettingName(action)] = MatchLedger::Ui::Keys::Binding(action);
+
         features["matchLedgerRecording"] = MatchLedger::Runtime::Recording();
         features["matchLedgerDeathRecap"] = MatchLedger::Ui::ShowDeathRecap();
         features["matchLedgerRoundCard"] = MatchLedger::Ui::ShowRoundCard();
