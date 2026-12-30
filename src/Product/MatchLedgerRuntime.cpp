@@ -261,6 +261,7 @@ namespace MatchLedger::Runtime {
         int gameObjectIndex = -1;
         double startTime = 0.0;
         double lastTime = 0.0;
+        double timeLapseUntil = 0.0;
         int lastElapsed = 0;
         std::uint64_t nextSession = 0;
         ULONGLONG lastPoll = 0;
@@ -841,6 +842,7 @@ namespace MatchLedger::Runtime {
             idleCapture.Reset();
             needSession = false;
             startTime = time;
+            timeLapseUntil = 0.0;
             lastNames = 0;
             lastPublish = 0;
             playerIdentities = {};
@@ -1245,6 +1247,24 @@ namespace MatchLedger::Runtime {
             }
         }
 
+        // Whether everyone is still shown as they were a while ago.
+        bool ShowsThePast(double time) {
+            // A time lapse ends before everyone has been sent as they are now, and even a short one has to leave a gap in the tracks.
+            if (LiveAs(GameContext::LocalController, playerControllerClass) && GameContext::InTimeLapse()) timeLapseUntil = time + LongestTrackGap;
+            return time < timeLapseUntil;
+        }
+
+        // The past is recorded already. Only what was playing as it began still ends.
+        void PassTimeLapse() {
+            ownCapture.Reset();
+            for (const auto& heard : SoundCapture::Take()) {
+                if (heard.kind == SoundKind::End || heard.kind == SoundKind::StopPlaying) soundFiler.File(model, std::span(&heard, 1), {}, 0, startTime);
+            }
+            for (const auto& [id, player] : model.View().players)
+                model.BreakObservation(id);
+            model.Track();
+        }
+
         void MaybePublish(ULONGLONG now) {
             const auto currentPublished = published.load(std::memory_order_relaxed);
             const auto& currentView = model.View();
@@ -1315,6 +1335,11 @@ namespace MatchLedger::Runtime {
             model.SetTime((std::max)(0.0, time - startTime), world->TimeDilation, game->ElapsedTime);
             const double timeRate = model.View().timeRate;
             if (!model.View().matchId && !model.View().replay) model.SetMatchId(GameContext::PublicMatchId());
+            if (ShowsThePast(time)) {
+                PassTimeLapse();
+                MaybePublish(GetTickCount64());
+                return;
+            }
 
             const auto tickClock = [&](std::int64_t ticks) { return model.View().seconds - std::clamp(static_cast<double>(pollTicks - ticks) / static_cast<double>(ticksPerSecond) * timeRate, 0.0, polled); };
             for (const auto& aim : polledAims) {
