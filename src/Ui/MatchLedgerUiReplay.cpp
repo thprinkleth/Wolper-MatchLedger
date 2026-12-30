@@ -1207,6 +1207,8 @@ namespace MatchLedger::Ui {
             }
 
             void SpectatorKeys(const Snapshot& s, const Fight& fight, const std::vector<Fight>& fights) {
+                // Escape leaves these before it closes the menu.
+                if (Flying() || clipChoosing.load(std::memory_order_relaxed)) ImGui::SetKeyOwner(ImGuiKey_Escape, ImGui::GetID("##escape"));
                 if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal()) return;
                 const auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
                 if (pressed(ImGuiKey_Minus) || pressed(ImGuiKey_KeypadSubtract)) StepSpeed(-1);
