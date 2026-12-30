@@ -38,6 +38,7 @@ namespace MatchLedger::Archive {
         std::string champion;
         bool together = false;                   // On the local player's team, or the first team without one.
         Detection flag = Detection::Unavailable; // What the cheat check found, where it flagged them.
+        int teamPlace = 0;                       // Player::teamPlace.
     };
 
     // One saved match as History lists it.

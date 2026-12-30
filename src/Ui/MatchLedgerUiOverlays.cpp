@@ -199,7 +199,7 @@ namespace MatchLedger::Ui::Detail {
             if (x + icon > right) return x;
             CardPortrait(card, s, p, {x, std::round(centerY - icon * 0.5f)}, icon);
             x += icon + gap;
-            const std::string name = PlayerName(p);
+            const std::string name = PlayerName(s, p);
             const float width = (std::min)(right - x, TextWidth(name, true, Small) + 2);
             TextAt({x, LineTop(centerY, Small)}, width, name, NameColor(p), true, Small);
             return x + width + gap;
@@ -219,11 +219,11 @@ namespace MatchLedger::Ui::Detail {
             CardPortrait(card, s, p, {x, std::round(centerY - size * 0.5f)}, size);
             const float textX = x + size + gap, textWidth = width - size - gap;
             if (detail.empty()) {
-                TextAt({textX, LineTop(centerY, Body)}, textWidth, PlayerName(p), NameColor(p), true, Body);
+                TextAt({textX, LineTop(centerY, Body)}, textWidth, PlayerName(s, p), NameColor(p), true, Body);
                 return;
             }
             const float font = ImGui::GetFontSize();
-            TextAt({textX, centerY - font * Body - 1}, textWidth, PlayerName(p), NameColor(p), true, Body);
+            TextAt({textX, centerY - font * Body - 1}, textWidth, PlayerName(s, p), NameColor(p), true, Body);
             TextAt({textX, centerY + 1}, textWidth, detail, detailColor ? detailColor : card.palette.textMuted, false, Small);
         }
 
@@ -504,7 +504,7 @@ namespace MatchLedger::Ui::Detail {
             TextAt({x, valueY}, width, DetectionLabel(worst->combat.detection), DetectionColor(worst->combat.detection), true, Body);
             const float lineY = valueY + font * Body + 3.0f * u, icon = std::round(18.0f * u);
             CardPortrait(card, s, *worst, {x, lineY}, icon);
-            TextAt({x + icon + 6.0f * u, lineY + (icon - font * Small) * 0.5f}, width - icon - 6.0f * u, PlayerName(*worst), card.palette.text, true, Small);
+            TextAt({x + icon + 6.0f * u, lineY + (icon - font * Small) * 0.5f}, width - icon - 6.0f * u, PlayerName(s, *worst), card.palette.text, true, Small);
         }
 
         void RoundCard(const Snapshot& s, const Player& local) {
@@ -565,7 +565,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& note : RoundNotes(s, local)) {
                     const float centerY = noteY + noteHeight * 0.5f, textX = notesX + pad + icon + 10.0f * u, textWidth = notesWidth - pad * 2 - icon - 10.0f * u;
                     CardPortrait(card, s, *note.player, {notesX + pad, std::round(centerY - icon * 0.5f)}, icon);
-                    TextAt({textX, centerY - font * Body - 1}, textWidth, PlayerName(*note.player), NameColor(*note.player), true, Body);
+                    TextAt({textX, centerY - font * Body - 1}, textWidth, PlayerName(s, *note.player), NameColor(*note.player), true, Body);
                     if (note.other)
                         LineWithPlayer(card, s, textX, centerY + 1 + font * Small * 0.5f, textWidth, note.text, *note.other, note.after);
                     else
@@ -595,7 +595,7 @@ namespace MatchLedger::Ui::Detail {
                     if (first.empty()) continue;
                     const float lineTop = valueY + font * Body + 3.0f * u, icon = std::round(18.0f * u);
                     CardPortrait(card, s, *first.front(), {x, lineTop}, icon);
-                    TextAt({x + icon + 6.0f * u, lineTop + (icon - font * Small) * 0.5f}, width - icon - 6.0f * u, PlayerName(*first.front()), NameColor(*first.front()), true, Small);
+                    TextAt({x + icon + 6.0f * u, lineTop + (icon - font * Small) * 0.5f}, width - icon - 6.0f * u, PlayerName(s, *first.front()), NameColor(*first.front()), true, Small);
                 }
                 const float checkX = bottom.x + pad + cellWidth * 3;
                 card.draw->AddLine({checkX - pad, bottom.y}, {checkX - pad, bottom.y + leadersHeight}, card.palette.hairline, 1.0f);

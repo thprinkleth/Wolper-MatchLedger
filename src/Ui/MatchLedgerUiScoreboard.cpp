@@ -50,7 +50,7 @@ namespace MatchLedger::Ui::Detail {
         float NameWidth(const Snapshot& s) {
             float widest = 0;
             for (const auto& [id, p] : s.players) {
-                float width = TextWidth(PlayerName(p), true);
+                float width = TextWidth(PlayerName(s, p), true);
                 if (p.local) width += TextWidth("you", false, 0.92f) + Px(8);
                 widest = (std::max)(widest, width);
             }
@@ -152,7 +152,7 @@ namespace MatchLedger::Ui::Detail {
 
             std::string others;
             for (const auto& [id, other] : s.players)
-                if (other.queueGroup == p.queueGroup && id != p.id) others += (others.empty() ? "In a party with " : ", ") + PlayerName(other);
+                if (other.queueGroup == p.queueGroup && id != p.id) others += (others.empty() ? "In a party with " : ", ") + PlayerName(s, other);
             HoverTooltip(at, {layout.padding + layout.portrait, layout.rowHeight}, others);
         }
 
@@ -185,7 +185,7 @@ namespace MatchLedger::Ui::Detail {
             float x = at.x + layout.padding;
             TeamPortrait(s, p, {x, at.y + (layout.rowHeight - layout.portrait) * 0.5f}, layout.portrait);
             x += layout.portrait + layout.gap;
-            WhoCell(p, {x, at.y}, layout.name, layout.rowHeight);
+            WhoCell(s, p, {x, at.y}, layout.name, layout.rowHeight);
             x += layout.name + layout.gap;
             LoadoutCells(s, p, layout, x, at.y);
 

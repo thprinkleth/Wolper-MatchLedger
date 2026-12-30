@@ -77,7 +77,7 @@ namespace MatchLedger::Ui::Detail {
             layout.groupHeight = Px(28);
             float widest = 0;
             for (const auto& [id, p] : s.players)
-                widest = (std::max)(widest, TextWidth(PlayerName(p), true) + (p.local ? TextWidth("you", false, 0.92f) + Px(8) : 0.0f));
+                widest = (std::max)(widest, TextWidth(PlayerName(s, p), true) + (p.local ? TextWidth("you", false, 0.92f) + Px(8) : 0.0f));
             layout.name = std::clamp(widest + Px(10), Px(120), Px(240));
             return layout;
         }
@@ -107,7 +107,7 @@ namespace MatchLedger::Ui::Detail {
 
             const float right = end.x - layout.padding;
             TeamPortrait(s, p, {at.x + layout.padding, at.y + (layout.rowHeight - layout.portrait) * 0.5f}, layout.portrait);
-            WhoCell(p, {at.x + layout.NameLeft(), at.y}, layout.name, layout.rowHeight);
+            WhoCell(s, p, {at.x + layout.NameLeft(), at.y}, layout.name, layout.rowHeight);
 
             auto* draw = ImGui::GetWindowDrawList();
             const float dot = Px(4);

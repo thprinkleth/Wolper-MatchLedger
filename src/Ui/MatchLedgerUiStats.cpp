@@ -114,7 +114,7 @@ namespace MatchLedger::Ui::Detail {
             ImGui::SetCursorScreenPos({at.x, at.y + layout.teamHeight});
         }
 
-        void PlayerRow(const Player& p, std::size_t row, const std::vector<StatColumn>& columns, const TableLayout& layout, float width) {
+        void PlayerRow(const Snapshot& s, const Player& p, std::size_t row, const std::vector<StatColumn>& columns, const TableLayout& layout, float width) {
             const auto at = ImGui::GetCursorScreenPos();
             const float line = ImGui::GetTextLineHeight();
             const float textY = at.y + (layout.rowHeight - line) * 0.5f;
@@ -130,7 +130,7 @@ namespace MatchLedger::Ui::Detail {
             const float icon = Px(26);
             Portrait(p.champion, {at.x + layout.padding, at.y + (layout.rowHeight - icon) * 0.5f}, icon);
             const float nameX = at.x + layout.padding + icon + Px(10);
-            WhoCell(p, {nameX, at.y}, at.x + layout.nameWidth - nameX - Px(10), layout.rowHeight);
+            WhoCell(s, p, {nameX, at.y}, at.x + layout.nameWidth - nameX - Px(10), layout.rowHeight);
 
             const float inset = Px(3);
             for (std::size_t index = 0; index < columns.size(); ++index) {
@@ -214,7 +214,7 @@ namespace MatchLedger::Ui::Detail {
                 if (rows.empty()) continue;
                 TeamRow(s, team, isFirst, columns, layout);
                 for (std::size_t row = 0; row < rows.size(); ++row)
-                    PlayerRow(*rows[row], row, columns, layout, inner);
+                    PlayerRow(s, *rows[row], row, columns, layout, inner);
             }
             ImGui::Dummy({inner, Px(6)});
         }

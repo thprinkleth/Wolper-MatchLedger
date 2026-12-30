@@ -91,11 +91,11 @@ namespace MatchLedger::Ui::Detail {
             const float textWidth = at.x + width - textX;
             const auto [note, noteColor] = HistoryLine(s, p);
             if (note.empty()) {
-                WhoCell(p, {textX, at.y}, textWidth, portrait, 1.45f);
+                WhoCell(s, p, {textX, at.y}, textWidth, portrait, 1.45f);
             } else {
                 const float nameHeight = line * 1.45f;
                 const float top = at.y + (portrait - nameHeight - Px(3) - line * 0.85f) * 0.5f;
-                WhoCell(p, {textX, top}, textWidth, nameHeight, 1.45f);
+                WhoCell(s, p, {textX, top}, textWidth, nameHeight, 1.45f);
                 const float noteY = top + nameHeight + Px(3);
                 TextAt({textX, noteY}, textWidth, note, noteColor, false, 0.85f);
                 if (TextWidth(note, false, 0.85f) > textWidth) HoverTooltip({textX, noteY}, {textWidth, line}, note);
@@ -257,7 +257,7 @@ namespace MatchLedger::Ui::Detail {
                     if (ImGui::IsItemHovered()) {
                         if (recorded) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                         const bool exports = recorded && ClipExport::Offered() && !ClipExport::Unavailable(s);
-                        const std::string tooltip = "Killed by " + PlayerName(*by) + " at " + Duration(killedAt()) + (recorded ? "\nClick for the killcam." : "") + (exports ? "\nRight-click to save it as a clip." : "");
+                        const std::string tooltip = "Killed by " + PlayerName(s, *by) + " at " + Duration(killedAt()) + (recorded ? "\nClick for the killcam." : "") + (exports ? "\nRight-click to save it as a clip." : "");
                         UiWidgets::Tooltip(tooltip.c_str());
                         if (exports && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ExportDeath(s, killedAt(), by->id);
                     }
@@ -268,15 +268,15 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // Shortens the name until the button's label fits.
-        std::string WatchLabel(const Player& p, float room) {
-            std::string name = PlayerName(p);
+        std::string WatchLabel(const Snapshot& s, const Player& p, float room) {
+            std::string name = PlayerName(s, p);
             const float padding = ImGui::GetFontSize() * 1.6f;
             while (!name.empty() && TextWidth("Watch as " + name + "...", true) + padding > room) {
                 name.pop_back();
                 while (!name.empty() && (static_cast<unsigned char>(name.back()) & 0xC0) == 0x80)
                     name.pop_back();
             }
-            return name == PlayerName(p) ? "Watch as " + name : "Watch as " + name + "...";
+            return name == PlayerName(s, p) ? "Watch as " + name : "Watch as " + name + "...";
         }
 
         // Report and Watch as, ending at `right`. Returns their left edge.
@@ -284,7 +284,7 @@ namespace MatchLedger::Ui::Detail {
             const float frame = ImGui::GetFrameHeight();
             const float gap = Px(10);
             const float watchRoom = (std::min)(Px(230), room);
-            const std::string label = WatchLabel(p, watchRoom);
+            const std::string label = WatchLabel(s, p, watchRoom);
             const float watchWidth = (std::min)(watchRoom, TextWidth(label, true) + ImGui::GetFontSize() * 1.6f);
             const bool recorded = ShowsWholeMatch(s);
             ImGui::SetCursorScreenPos({right - watchWidth, y});
@@ -343,7 +343,7 @@ namespace MatchLedger::Ui::Detail {
             const float actionsLeft = Actions(s, p, left + inner, at.y + padTop, inner * 0.5f);
             const RosterHit roster = Roster(s, {left, at.y + padTop}, barHeight, actionsLeft - columnGap, p.id);
             if (const Player* other = roster.hovered) {
-                UiWidgets::Tooltip((PlayerName(*other) + "  (" + ChampionName(*other) + ")").c_str());
+                UiWidgets::Tooltip((PlayerName(s, *other) + "  (" + ChampionName(*other) + ")").c_str());
                 if (roster.clicked) SelectPlayer(*other);
             }
 
@@ -572,7 +572,7 @@ namespace MatchLedger::Ui::Detail {
                     const auto at = ImGui::GetCursorScreenPos();
                     const float textY = at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
                     Portrait(recipient.player->champion, {at.x, at.y + (rowHeight - icon) * 0.5f}, icon);
-                    TextAt({at.x + icon + Px(10), textY}, nameWidth, PlayerName(*recipient.player), Palette::Text, false, 0.96f);
+                    TextAt({at.x + icon + Px(10), textY}, nameWidth, PlayerName(s, *recipient.player), Palette::Text, false, 0.96f);
                     const float barX = at.x + icon + nameWidth + Px(20);
                     Bar({barX, at.y + (rowHeight - Px(6)) * 0.5f}, at.x + width - valueWidth - Px(10) - barX, recipient.healing, top, Palette::TextMuted, Px(6));
                     RightText(at.x + width, textY, Number(recipient.healing), Palette::Text, false, 0.96f);
@@ -870,7 +870,7 @@ namespace MatchLedger::Ui::Detail {
                 const float barY = centre - barHeight * 0.5f;
                 const float textY = centre - line * 0.5f;
                 Portrait(other.champion, {at.x + iconLeft, centre - icon * 0.5f}, icon);
-                TextAt({at.x + iconLeft + icon + gap, textY}, nameWidth, PlayerName(other), Palette::Text, false, 0.96f);
+                TextAt({at.x + iconLeft + icon + gap, textY}, nameWidth, PlayerName(s, other), Palette::Text, false, 0.96f);
                 const float middle = at.x + barsLeft + half;
                 const float taken = span * static_cast<float>(row.taken.damage / largest);
                 const float dealt = span * static_cast<float>(row.dealt.damage / largest);

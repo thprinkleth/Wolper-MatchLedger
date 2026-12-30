@@ -1553,6 +1553,20 @@ namespace MatchLedger::Ui::Detail {
             return flag == Detection::Suspicious || flag == Detection::Cheater;
         }
 
+        // Streamer mode numbers them as PlayerName does in the match itself.
+        std::string RowPlayerName(const Archive::MatchRow& row, const Archive::RowPlayer& player) {
+            if (!StreamerMode::Hides(player.name)) return player.name;
+
+            std::vector<const Archive::RowPlayer*> ordered;
+            for (const Archive::RowPlayer& other : row.players)
+                ordered.push_back(&other);
+            std::ranges::stable_sort(ordered, {}, &Archive::RowPlayer::teamPlace);
+            std::vector<StreamerMode::LineupPlayer> match;
+            for (const Archive::RowPlayer* other : ordered)
+                match.push_back({other->name, other->together});
+            return StreamerMode::PlayerName(player.name, false, player.together, match);
+        }
+
         // The match's two teams as rows of small portraits, yours first with you at its head. The player the filter
         // or the search found is ringed in the accent, a flagged one in the cheat check's colour.
         void Lineup(const Archive::MatchRow& row, std::size_t found, ImVec2 at, float size) {
@@ -1560,7 +1574,8 @@ namespace MatchLedger::Ui::Detail {
             const float alpha = ImGui::GetStyle().Alpha;
             const float rounding = PortraitRounding(size);
             float x = at.x;
-            const auto portrait = [&](const std::string& champion, const std::string& name, ImU32 team, ImU32 ring, bool flagged) {
+            // `other` is null for you.
+            const auto portrait = [&](const std::string& champion, const Archive::RowPlayer* other, ImU32 team, ImU32 ring, bool flagged) {
                 const ImVec2 corner(x, at.y);
                 x += size + LineupGap();
                 if (champion.empty())
@@ -1569,6 +1584,8 @@ namespace MatchLedger::Ui::Detail {
                     Portrait(champion, corner, size);
                 draw->AddRectFilled({corner.x + rounding * 0.6f, corner.y + size - 2}, {corner.x + size - rounding * 0.6f, corner.y + size}, UiColor::ScaleAlpha(team, alpha), 1);
                 if (ring) draw->AddRect({corner.x - 2, corner.y - 2}, {corner.x + size + 2, corner.y + size + 2}, UiColor::ScaleAlpha(ring, alpha), rounding + 2, 0, 2);
+                if (!ImGui::IsMouseHoveringRect(corner, {corner.x + size, corner.y + size})) return;
+                const std::string name = other ? RowPlayerName(row, *other) : "You";
                 const std::string shown = name.empty() ? champion : name;
                 if (!shown.empty()) HoverTooltip(corner, {size, size}, flagged ? shown + "\nFlagged by the cheat check" : shown);
             };
@@ -1578,10 +1595,10 @@ namespace MatchLedger::Ui::Detail {
                     if (other.together != together) continue;
                     const bool flagged = IsFlagged(other.flag);
                     const ImU32 ring = index == found ? Palette::Accent : flagged ? DetectionColor(other.flag) : 0;
-                    portrait(other.champion, StreamerMode::PlayerName(other.name), together ? AllyColor : EnemyColor, ring, flagged);
+                    portrait(other.champion, &other, together ? AllyColor : EnemyColor, ring, flagged);
                 }
             };
-            if (!row.champion.empty()) portrait(row.champion, "You", AllyColor, 0, false);
+            if (!row.champion.empty()) portrait(row.champion, nullptr, AllyColor, 0, false);
             side(true);
             x += LineupTeamGap() - LineupGap();
             side(false);
@@ -1869,7 +1886,7 @@ namespace MatchLedger::Ui::Detail {
                             const std::string day = byDay ? std::string{} : ShortDay(row.finishedAt);
                             std::string when = (day.empty() ? day : day + "  /  ") + ClockTime(row.finishedAt) + "  /  " + Duration(row.seconds);
                             if (!showLineup && row.flagged) when += "  /  " + std::to_string(row.flagged) + " flagged";
-                            if (!showLineup && item->player != NoRow) when += "  /  " + StreamerMode::PlayerName(row.players[item->player].name);
+                            if (!showLineup && item->player != NoRow) when += "  /  " + RowPlayerName(row, row.players[item->player]);
                             TextAt({at.x + textX, secondY}, mapRight - textX, when, Palette::TextMuted, false, 0.85f);
                             if (isViewing) ViewingTag({at.x + textX + TextWidth(when, false, 0.85f) + Px(10), secondY}, at.x + mapRight);
 

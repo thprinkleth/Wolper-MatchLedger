@@ -91,7 +91,7 @@ namespace MatchLedger::Ui::Detail {
             for (std::size_t index = 0; index < shown; ++index) {
                 const ImVec2 cell(at.x + static_cast<float>(index) * (size + gap), at.y);
                 TeamPortrait(s, *victims[index], cell, size);
-                HoverTooltip(cell, {size, size}, PlayerName(*victims[index]));
+                HoverTooltip(cell, {size, size}, PlayerName(s, *victims[index]));
             }
             if (shown == victims.size()) return;
             const ImVec2 cell(at.x + static_cast<float>(shown) * (size + gap), at.y);
@@ -161,7 +161,7 @@ namespace MatchLedger::Ui::Detail {
             PanelLabel({textX, top}, "Play of the game", PotgGold);
             TextAt({textX, top + line * 0.89f + Px(4)}, room, PlayName(*play), Palette::Text, true, 1.7f);
             const float byY = top + line * 0.89f + Px(4) + line * 1.7f + Px(4);
-            const std::string name = PlayerName(player);
+            const std::string name = PlayerName(s, player);
             const float nameWidth = (std::min)(room, TextWidth(name, true) + 2);
             TextAt({textX, byY}, nameWidth, name, TeamColor(s, player), true);
             TextAt({textX + nameWidth + Px(6), byY}, room - nameWidth - Px(6), "at " + Duration(play->start), Palette::TextMuted);
@@ -210,7 +210,7 @@ namespace MatchLedger::Ui::Detail {
             pin.player = &KnownPlayer(s, play.player);
             pin.ofMatch = ofMatch;
             pin.round = round;
-            pin.name = PlayerName(*pin.player);
+            pin.name = PlayerName(s, *pin.player);
             pin.time = Duration(play.start);
             pin.caption = ofMatch ? "Play of the game" : round ? "Best of round " + std::to_string(round) : std::string();
             pin.victims = Victims(s, play);

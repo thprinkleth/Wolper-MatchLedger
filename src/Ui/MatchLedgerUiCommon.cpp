@@ -167,8 +167,23 @@ namespace MatchLedger::Ui::Detail {
         return std::to_string(p.scores.kills) + " / " + std::to_string(p.scores.deaths) + " / " + std::to_string(p.scores.assists);
     }
 
-    std::string PlayerName(const Player& p) {
-        return StreamerMode::PlayerName(p.name.empty() ? "Player " + std::to_string(p.id) : p.name, p.local);
+    namespace {
+        std::string KnownName(const Player& p) {
+            return p.name.empty() ? "Player " + std::to_string(p.id) : p.name;
+        }
+    } // namespace
+
+    std::string PlayerName(const Snapshot& s, const Player& p) {
+        const std::string name = KnownName(p);
+        if (p.local || !StreamerMode::Hides(name)) return StreamerMode::PlayerName(name, p.local);
+
+        std::vector<StreamerMode::LineupPlayer> match;
+        const auto rows = TeamRows(s);
+        for (const bool ally : {true, false}) {
+            for (const Player* other : rows[ally ? 0 : 1])
+                if (!other->local) match.push_back({KnownName(*other), ally});
+        }
+        return StreamerMode::PlayerName(name, false, p.team == Sides(s).first, match);
     }
 
     std::string DisplayMapName(std::string internal) {
@@ -335,7 +350,7 @@ namespace MatchLedger::Ui::Detail {
             if (flagged)
                 Reports::ReportPlayer(match, p.id);
             else {
-                reportDraft = ReportDraft{match, p.id, PlayerName(p)};
+                reportDraft = ReportDraft{match, p.id, PlayerName(*match, p)};
                 ImGui::OpenPopupEx(ReportSheetId);
             }
         }
@@ -596,7 +611,7 @@ namespace MatchLedger::Ui::Detail {
         TeamPortrait(s, p, {at.x, center - icon * 0.5f}, icon);
         const float textX = at.x + icon + IconGap, textWidth = width - icon - IconGap;
         const float nameY = block ? center - line - 1 : center - line * 0.5f;
-        const std::string name = PlayerName(p);
+        const std::string name = PlayerName(s, p);
         const float dotRoom = Flagged(p) ? 12.0f : 0.0f;
         const float nameWidth = (std::min)(textWidth - dotRoom, TextWidth(name, true) + 2);
         TextAt({textX, nameY}, nameWidth, name, NameColor(p), true);
@@ -608,15 +623,15 @@ namespace MatchLedger::Ui::Detail {
         return std::round(pixels * ImGui::GetFontSize() / 13.5f);
     }
 
-    void WhoCell(const Player& p, ImVec2 at, float width, float height, float scale) {
+    void WhoCell(const Snapshot& s, const Player& p, ImVec2 at, float width, float height, float scale) {
         const float line = ImGui::GetTextLineHeight();
         const float top = at.y + (height - line * scale) * 0.5f;
         // Streamer mode already names the local player "You".
         if (!p.local || StreamerMode::Hides(p.name, true)) {
-            TextAt({at.x, top}, width, PlayerName(p), NameColor(p), true, scale);
+            TextAt({at.x, top}, width, PlayerName(s, p), NameColor(p), true, scale);
             return;
         }
-        const std::string name = PlayerName(p);
+        const std::string name = PlayerName(s, p);
         const float youWidth = TextWidth("you", false, 0.92f) + 2;
         const float nameWidth = (std::min)(TextWidth(name, true, scale) + 2, (std::max)(0.0f, width - youWidth - Px(6)));
         TextAt({at.x, top}, nameWidth, name, Palette::Text, true, scale);
@@ -654,7 +669,7 @@ namespace MatchLedger::Ui::Detail {
 
     void PlayerTooltip(const Snapshot& s, const Player& p, bool inView) {
         UiWidgets::BeginTooltip();
-        const std::string name = PlayerName(p);
+        const std::string name = PlayerName(s, p);
         const float icon = LineIcon(), nameWidth = TextWidth(name, true) + 2;
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::Dummy({icon + IconGap + nameWidth, icon});
@@ -672,7 +687,7 @@ namespace MatchLedger::Ui::Detail {
         }
         if (x + icon < end) TeamPortrait(s, p, {x, center - icon * 0.5f}, icon);
         x += icon + 5;
-        const std::string name = PlayerName(p);
+        const std::string name = PlayerName(s, p);
         TextAt({x, at.y}, end - x, name, NameColor(p), true, scale);
         x += TextWidth(name, true, scale) + 4;
         if (!after.empty()) TextAt({x, at.y}, end - x, after, color, false, scale);

@@ -4708,7 +4708,7 @@ namespace MatchLedger::Ui::Detail {
                     }
                     if (mate) {
                         viewTarget = mate->id;
-                        picture.spectating = PlayerName(*mate);
+                        picture.spectating = PlayerName(s, *mate);
                     }
                 } else {
                     if (recorded && recorded->target != watching) recorded.reset();

@@ -1560,7 +1560,7 @@ namespace MatchLedger::Ui {
                 const RosterHit roster = Roster(s, barAt, barHeight, rightX, fightWatching ? fightWatching : selected);
                 if (const Player* player = roster.hovered) {
                     const bool watchable = show3D && CanWatch(s, *fight, *player);
-                    std::string tip = PlayerName(*player) + "  (" + ChampionName(*player) + ")";
+                    std::string tip = PlayerName(s, *player) + "  (" + ChampionName(*player) + ")";
                     if (watchable) tip += "\nClick for first-person view";
                     UiWidgets::Tooltip(tip.c_str());
                     if (roster.clicked) {

@@ -106,7 +106,7 @@ namespace MatchLedger::Archive {
             const int ownTeam = local ? local->team : s.players.empty() ? -1 : s.players.begin()->second.team;
             for (const auto& [id, p] : s.players) {
                 // Bots and players without an account have a negative ID, new in each match.
-                if (!p.local && (!p.name.empty() || !p.champion.empty())) row.players.push_back({id, p.name, Text::Lower(p.name) + (id > 0 ? " " + std::to_string(id) : std::string{}), p.champion, p.team == ownTeam, Flagged(p) ? p.combat.detection : Detection::Unavailable});
+                if (!p.local && (!p.name.empty() || !p.champion.empty())) row.players.push_back({id, p.name, Text::Lower(p.name) + (id > 0 ? " " + std::to_string(id) : std::string{}), p.champion, p.team == ownTeam, Flagged(p) ? p.combat.detection : Detection::Unavailable, p.teamPlace});
                 if (!Flagged(p)) continue;
                 ++row.flagged;
                 row.worstFlag = (std::max)(row.worstFlag, p.combat.detection);

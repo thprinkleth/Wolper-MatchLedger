@@ -204,7 +204,7 @@ namespace MatchLedger::Ui::Detail {
     std::string Units(double units);
     std::string Speed(double units);
     std::string Kda(const Player& p);
-    std::string PlayerName(const Player& p);
+    std::string PlayerName(const Snapshot& s, const Player& p);
     std::string DisplayMapName(std::string internal);
     std::string MapName(const Snapshot& s);
     const Player* LocalPlayer(const Snapshot& s);
@@ -249,7 +249,7 @@ namespace MatchLedger::Ui::Detail {
     // The match pages' sizes, as pixels at a 13.5 px font.
     float Px(float pixels);
     // The name with "you" after it, centred in `height`. The portrait beside it names the champion.
-    void WhoCell(const Player& p, ImVec2 at, float width, float height, float scale = 1.0f);
+    void WhoCell(const Snapshot& s, const Player& p, ImVec2 at, float width, float height, float scale = 1.0f);
     // Kills strong, deaths and assists after them, ending at `right`.
     void KdaText(const Player& p, float right, float y);
     // The match pages' panels: a card's ground and light rim (UiWidgets::BeginCard) under content laid out by hand.
