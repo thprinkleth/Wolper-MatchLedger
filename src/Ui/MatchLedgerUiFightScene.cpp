@@ -3373,7 +3373,8 @@ namespace MatchLedger::Ui::Detail {
         for (const auto& [id, player] : s.players) {
             champions.push_back(player.profile);
             deathCards.push_back(player.deathCard);
-            portraits.emplace_back(player.profile, player.champion);
+            // A match that hasn't begun has no champion names yet, and a portrait is only looked for once.
+            if (!player.champion.empty()) portraits.emplace_back(player.profile, player.champion);
             const PlayerStreams* streams = s.streams ? s.StreamsOf(id) : nullptr;
             if (!streams) continue;
             for (const auto& stream : streams->abilities)

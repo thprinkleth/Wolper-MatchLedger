@@ -32,6 +32,10 @@ namespace MatchLedger::Runtime {
         return nullptr;
     }
 
+    std::shared_ptr<const Snapshot> Upcoming() {
+        return nullptr;
+    }
+
     void SetRecording(bool) {}
 
     bool Recording() {

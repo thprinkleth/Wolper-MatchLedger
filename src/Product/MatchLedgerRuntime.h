@@ -17,6 +17,10 @@ namespace MatchLedger::Runtime {
 #endif
     std::shared_ptr<const Snapshot> Read();
 
+    // Any thread. The match about to be played, from its draft until it begins, for what can be loaded ahead: the session
+    // it will have, its map and whoever's look is known so far, with nothing recorded. Null without one, or while not recording.
+    std::shared_ptr<const Snapshot> Upcoming();
+
     // Any thread. Counts from the next match on. While off, matches are followed for their stats alone.
     void SetRecording(bool recording);
     bool Recording();

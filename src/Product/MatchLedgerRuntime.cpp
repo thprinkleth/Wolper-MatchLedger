@@ -27,6 +27,7 @@
 #include "src/Game/ChampionNames.h"
 #include "src/Game/GameContext.h"
 #include "src/Game/LobbyUpdates.h"
+#include "src/Game/MapNames.h"
 #include "src/Platform/ReadableMemory.h"
 #include "src/State/OverlayState.h"
 
@@ -37,7 +38,7 @@ namespace MatchLedger::Runtime {
         std::atomic<DWORD> ownerThread{0};
         std::atomic<bool> recording{true};
         std::atomic<int> gameHealFeedMode{1};
-        std::atomic<std::shared_ptr<const Snapshot>> published;
+        std::atomic<std::shared_ptr<const Snapshot>> published, upcoming;
         Model model;
 
         // Capture-only player identity resolver; PRI addresses are tokens, never dereferenced outside capture.
@@ -894,14 +895,27 @@ namespace MatchLedger::Runtime {
             return 0;
         }
 
-        bool CollectRoster(AGameReplicationInfo* game, bool namesDue, RosterPass& out) {
+        // Nothing while the game's list can't be read.
+        std::optional<std::span<APlayerReplicationInfo* const>> Roster(const AGameReplicationInfo* game) {
             ArrayView<APlayerReplicationInfo*> roster{};
             std::memcpy(&roster, &game->PRIArray, sizeof(roster));
-            if (roster.count < 0 || roster.count > static_cast<int>(MaximumPlayers) || roster.capacity < roster.count || (roster.count && !memory.IsReadable(roster.data, roster.count * sizeof(*roster.data)))) return false;
+            if (roster.count < 0 || roster.count > static_cast<int>(MaximumPlayers) || roster.capacity < roster.count || (roster.count && !memory.IsReadable(roster.data, roster.count * sizeof(*roster.data)))) return std::nullopt;
+            return std::span<APlayerReplicationInfo* const>(roster.data, static_cast<std::size_t>(roster.count));
+        }
 
-            for (int i = 0; i < roster.count; ++i) {
-                auto* pri = static_cast<ATgRepInfo_Player*>(roster.data[i]);
-                if (!LiveAs(pri, repInfoPlayerClass) || pri->bDeleteMe || pri->bOnlySpectator || !GameContext::TakesPart(*pri)) continue;
+        // The player's info where it is of someone taking part, else null.
+        ATgRepInfo_Player* Participant(APlayerReplicationInfo* info) {
+            auto* pri = static_cast<ATgRepInfo_Player*>(info);
+            return LiveAs(pri, repInfoPlayerClass) && !pri->bDeleteMe && !pri->bOnlySpectator && GameContext::TakesPart(*pri) ? pri : nullptr;
+        }
+
+        bool CollectRoster(AGameReplicationInfo* game, bool namesDue, RosterPass& out) {
+            const auto infos = Roster(game);
+            if (!infos) return false;
+
+            for (auto* info : *infos) {
+                auto* pri = Participant(info);
+                if (!pri) continue;
 
                 auto* pawn = pri->r_PawnOwner;
                 if (!LiveAs(pawn, pawnCharacterClass)) {
@@ -1508,6 +1522,107 @@ namespace MatchLedger::Runtime {
             gameHealFeedMode.store(std::clamp(settings->nHealFeedMode, 0, 2), std::memory_order_relaxed);
         }
 
+        // The match about to be played, as far as it is known.
+        struct NextMatch {
+            struct Entry {
+                LobbyUpdates::Pick look;
+                int team = -1;
+                bool local = false;
+
+                bool operator==(const Entry&) const = default;
+            };
+
+            std::string map;
+            std::map<int, Entry> players;
+
+            bool operator==(const NextMatch&) const = default;
+        };
+
+        // The draft names the map and what each ally who has locked in will wear.
+        std::optional<NextMatch> ReadDraft() {
+            static bool drafting = false;
+            // The last lobby is kept until the next one's first update, which can come after its draft has opened.
+            static std::uint64_t pastLobby = 0;
+            const bool draftingNow = GameContext::isInDraft.load(std::memory_order_acquire);
+            const std::uint64_t lobby = LobbyUpdates::LobbyId();
+            if (std::exchange(drafting, draftingNow) && !draftingNow) pastLobby = lobby;
+            if (!draftingNow || lobby == pastLobby) return std::nullopt;
+
+            const auto draft = LobbyUpdates::CurrentDraft();
+            NextMatch next;
+            if (draft) next.map = MapNames::Package(draft->map);
+            if (next.map.empty()) return std::nullopt;
+            for (const auto& [id, pick] : draft->locked)
+                next.players[id].look = pick;
+            return next;
+        }
+
+        // Its world has everyone's champion and skins with their info, enemies' too, long before their pawns are in sight.
+        std::optional<NextMatch> ReadWorld() {
+            auto* world = GameContext::WorldInfo;
+            if (!GameContext::isInGame.load(std::memory_order_acquire) || !LiveAs(world, worldInfoClass) || world->bDeleteMe) return std::nullopt;
+            auto* game = world->GRI;
+            if (!LiveAs(game, gameRepInfoClass) || game->bDeleteMe || game->bMatchHasBegun || game->bMatchIsOver || Practice(game) || LiveAs(GameContext::LocalController, demoRecSpectatorClass)) return std::nullopt;
+            const auto infos = Roster(game);
+            if (!infos) return std::nullopt;
+
+            NextMatch next;
+            next.map = ReadMapName(world);
+            for (auto* info : *infos) {
+                auto* pri = Participant(info);
+                if (!pri || pri->r_nProfileId <= 0 || pri->r_nSkinId < 0 || pri->r_nWeaponSkinId < 0) continue;
+                auto* team = pri->r_TaskForce;
+                next.players[pri->PlayerID] = {
+                    {pri->r_nProfileId, pri->r_nSkinId, pri->r_nWeaponSkinId, pri->r_nMountSkinId},
+                    LiveAs(team, repInfoTaskForceClass) && !team->bDeleteMe ? team->TeamIndex : -1,
+                    pri == GameContext::ReplicationInfo,
+                };
+            }
+            return next;
+        }
+
+        void LookAhead(ULONGLONG now) {
+            // Connecting and the loading screen come between the draft and the match's world, and tell of neither.
+            constexpr ULONGLONG Interval = 250, LongestGap = 30000;
+            static ULONGLONG lastLook = 0, lastKnown = 0;
+            static std::optional<NextMatch> known;
+            if (now - lastLook < Interval) return;
+            lastLook = now;
+
+            auto next = ReadDraft();
+            if (model.View().active || !recording.load(std::memory_order_relaxed)) {
+                next.reset();
+            } else {
+                if (!next) next = ReadWorld();
+                if (next)
+                    lastKnown = now;
+                else if (now - lastKnown < LongestGap)
+                    return;
+            }
+            if (next == known) return;
+            known = std::move(next);
+            if (!known) {
+                upcoming.store(nullptr, std::memory_order_release);
+                return;
+            }
+
+            auto match = std::make_shared<Snapshot>();
+            match->session = nextSession + 1;
+            match->map = known->map;
+            match->streams = std::make_shared<Streams>();
+            for (const auto& [id, entry] : known->players) {
+                Player& player = match->players[id];
+                player.id = id;
+                player.team = entry.team;
+                player.local = entry.local;
+                player.profile = entry.look.champion;
+                player.skin = entry.look.skin;
+                player.weaponSkin = entry.look.weaponSkin;
+                player.mountSkin = entry.look.mountSkin;
+            }
+            upcoming.store(std::move(match), std::memory_order_release);
+        }
+
     } // namespace
 
     void Update(const ProductRuntimeContext::Update&, HWND window) {
@@ -1545,6 +1660,7 @@ namespace MatchLedger::Runtime {
         // In the menu already, as only the lobby before a match names the parties.
         LobbyUpdates::EnsureInstalled();
         Poll();
+        LookAhead(now);
     }
 
     void SetRecording(const bool value) {
@@ -1561,6 +1677,10 @@ namespace MatchLedger::Runtime {
 
     std::shared_ptr<const Snapshot> Read() {
         return published.load(std::memory_order_acquire);
+    }
+
+    std::shared_ptr<const Snapshot> Upcoming() {
+        return upcoming.load(std::memory_order_acquire);
     }
 
     std::filesystem::path CookedFolder() {
