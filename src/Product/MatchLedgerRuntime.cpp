@@ -433,13 +433,19 @@ namespace MatchLedger::Runtime {
             return result.empty() ? "Current match" : result;
         }
 
-        // A body this game made up by itself, as a killcam mod does. It borrows a player's info for as long as it is shown.
-        bool StandIn(ATgPawn* pawn) {
-            return LiveAs(pawn, pawnCharacterClass) && pawn->RemoteRole.GetValue() == ENetRole::ROLE_None;
+        // Of a live pawn: whether this game made up the body by itself, as a killcam mod does. It borrows a player's info for
+        // as long as it is shown.
+        bool StandIn(const ATgPawn* pawn) {
+            return pawn->RemoteRole.GetValue() == ENetRole::ROLE_None;
+        }
+
+        // Of a live pawn.
+        bool OfPlayer(const ATgPawn* pawn) {
+            return !pawn->bDeleteMe && !pawn->r_CloneParentPRI && pawn->r_nPawnId > 0 && !StandIn(pawn);
         }
 
         bool PlayerPawn(ATgPawn* pawn) {
-            return LiveAs(pawn, pawnCharacterClass) && !pawn->bDeleteMe && !pawn->r_CloneParentPRI && pawn->r_nPawnId > 0 && pawn->RemoteRole.GetValue() != ENetRole::ROLE_None;
+            return LiveAs(pawn, pawnCharacterClass) && OfPlayer(pawn);
         }
 
         PlayerIdentity Identity(ATgRepInfo_Player* pri, ATgPawn* pawn = nullptr) {
@@ -896,8 +902,13 @@ namespace MatchLedger::Runtime {
                 if (!LiveAs(pri, repInfoPlayerClass) || pri->bDeleteMe || pri->bOnlySpectator) continue;
 
                 auto* pawn = pri->r_PawnOwner;
-                if (StandIn(pawn)) pawn = OwnBody(pri);
-                if (!PlayerPawn(pawn) || pawn->PlayerReplicationInfo != pri) pawn = nullptr;
+                if (!LiveAs(pawn, pawnCharacterClass)) {
+                    pawn = nullptr;
+                } else if (StandIn(pawn)) {
+                    pawn = OwnBody(pri);
+                } else if (!OfPlayer(pawn) || pawn->PlayerReplicationInfo != pri) {
+                    pawn = nullptr;
+                }
 
                 const int id = playerIdentities.Resolve(Identity(pri, pawn));
                 if (!id || out.WasSeen(id)) continue;
@@ -908,6 +919,7 @@ namespace MatchLedger::Runtime {
                 if (pawn) pawnPlayers.Set(pawn->r_nPawnId, player->id);
 
                 auto& meta = GetCachedRosterMeta(id);
+                const bool newPawn = meta.pawn != pawn;
                 meta.pawn = pawn;
                 if (namesDue || player->name.empty()) {
                     ArrayView<wchar_t> nameView{};
@@ -944,7 +956,7 @@ namespace MatchLedger::Runtime {
 
                 if (pawn && !avatar && player->eyeHeight <= 0.0 && std::isfinite(pawn->BaseEyeHeight) && pawn->BaseEyeHeight > 0.0f) player->eyeHeight = pawn->BaseEyeHeight;
 
-                const bool lookRead = pawn && !avatar && pawn->r_nProfileId > 0 && pawn->r_nSkinId >= 0 && pawn->r_nWeaponSkinId >= 0 && pawn->r_nMountSkinId >= 0;
+                const bool lookRead = pawn && !avatar && (namesDue || newPawn || player->profile <= 0) && pawn->r_nProfileId > 0 && pawn->r_nSkinId >= 0 && pawn->r_nWeaponSkinId >= 0 && pawn->r_nMountSkinId >= 0;
                 if (lookRead && (player->profile != pawn->r_nProfileId || player->skin != pawn->r_nSkinId || player->weaponSkin != pawn->r_nWeaponSkinId || player->mountSkin != pawn->r_nMountSkinId)) {
                     if (player->profile > 0 && player->profile != pawn->r_nProfileId && Practice(game)) needSession = true;
                     player->profile = pawn->r_nProfileId;
@@ -955,10 +967,12 @@ namespace MatchLedger::Runtime {
 
                 if (lookRead && pawn->r_nDeathStampSkinId > 0) player->deathStamp = pawn->r_nDeathStampSkinId;
                 if (lookRead && pawn->r_nDeathCardId > 0) player->deathCard = pawn->r_nDeathCardId;
-                if (pri->r_nEquippedTitleId > 0) player->title = pri->r_nEquippedTitleId;
-                if (pri->r_nLevel > 0) player->level = pri->r_nLevel;
                 static_assert(offsetof(ATgRepInfo_Player, r_eVoicePref) == 0x1028);
-                if (pri->r_eVoicePref.A > 0) player->voicePref = pri->r_eVoicePref.A;
+                if (namesDue) {
+                    if (pri->r_nEquippedTitleId > 0) player->title = pri->r_nEquippedTitleId;
+                    if (pri->r_nLevel > 0) player->level = pri->r_nLevel;
+                    if (pri->r_eVoicePref.A > 0) player->voicePref = pri->r_eVoicePref.A;
+                }
 
                 auto* team = pri->r_TaskForce;
                 if (LiveAs(team, repInfoTaskForceClass) && !team->bDeleteMe) {
@@ -1417,8 +1431,10 @@ namespace MatchLedger::Runtime {
             if (tgLive) {
                 static GameReads::ClassName scoreScene{"UIHudScore"};
                 auto* const hud = GameContext::isInGame.load(std::memory_order_acquire) ? static_cast<ATgClientHUD*>(GameContext::LocalHud) : nullptr;
-                const float setupLeft = hud && hud->m_pMovie ? GameReads::ReadRoundSetupTimer(hud->m_pMovie, scoreScene) : 0.0f;
-                model.SetRoundState(tg->r_bRoundEnding, tg->r_bSpawnGatesOpen || tg->r_bAttackersSpawnGatesOpen || tg->r_bDefendersSpawnGatesOpen, tg->r_bSpawnGatesOpenedAtLeastOnce, setupLeft);
+                const bool gatesOpen = tg->r_bSpawnGatesOpen || tg->r_bAttackersSpawnGatesOpen || tg->r_bDefendersSpawnGatesOpen;
+                // Finding the scene takes a walk over all of the HUD's.
+                const float setupLeft = !gatesOpen && hud && hud->m_pMovie ? GameReads::ReadRoundSetupTimer(hud->m_pMovie, scoreScene) : 0.0f;
+                model.SetRoundState(tg->r_bRoundEnding, gatesOpen, tg->r_bSpawnGatesOpenedAtLeastOnce, setupLeft);
                 // While they are dead the row may be of the player they watch.
                 if (namesDue && hud && hud->m_pMovie && watchedController && roster.localPawn->Health > 0) NameLoadout(hud->m_pMovie, roster);
             }
