@@ -1335,6 +1335,7 @@ namespace MatchLedger::MapLook {
             std::atomic<bool> whole{true};
             const auto readImages = [&] {
                 for (std::size_t i = next.fetch_add(1); i < images.size() && whole.load(); i = next.fetch_add(1)) {
+                    GameFiles::RestIfBusy();
                     if (auto image = Baked::Find<StoredImage>(kept.Image(i))) {
                         images[i] = std::move(*image);
                     } else {
@@ -1342,7 +1343,8 @@ namespace MatchLedger::MapLook {
                     }
                 }
             };
-            std::array<std::future<void>, 4> others;
+            constexpr std::size_t MostOthers = 4;
+            std::vector<std::future<void>> others(GameFiles::GivesWay() ? 0 : MostOthers);
             for (auto& other : others)
                 other = std::async(std::launch::async, readImages);
             const auto scene = Baked::Find<Scene>(kept.Rest());
@@ -1436,7 +1438,11 @@ namespace MatchLedger::MapLook {
                     std::scoped_lock lock(mutex_);
                     if (wanted_ != map || wantedLimits_ != limits || (done_ == map && doneLimits_ == limits)) return;
                 }
-                Result result = LoadUntil(call, map, limits, [this, &map, limits] { return !Wanted(map, limits); }, &progress);
+                const auto cancelled = [this, &map, limits] {
+                    GameFiles::RestIfBusy();
+                    return !Wanted(map, limits);
+                };
+                Result result = LoadUntil(call, map, limits, cancelled, &progress);
                 std::scoped_lock lock(mutex_);
                 if (wanted_ != map || wantedLimits_ != limits) return;
                 result_.scene = std::move(result.scene);

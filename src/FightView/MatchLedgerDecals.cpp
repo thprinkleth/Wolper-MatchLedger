@@ -100,6 +100,10 @@ namespace MatchLedger::Decals {
     } // namespace
 
     Surfaces::Surfaces(const MapLook::Scene& scene) {
+        std::size_t corners = 0;
+        for (const MapLook::Draw& draw : scene.draws)
+            if (draw.takesDecals) corners += draw.indexCount;
+        triangles_.reserve(corners / 3);
         for (const MapLook::Draw& draw : scene.draws) {
             if (!draw.takesDecals || draw.indexCount == 0) continue;
             const auto source = std::span(scene.indices).subspan(draw.firstIndex, draw.indexCount);

@@ -1,13 +1,8 @@
 #include "Assets/MatchLedgerChampionAssetsInternal.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -17,7 +12,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 #include "Product/MatchLedgerRuntime.h"
@@ -445,22 +439,6 @@ namespace MatchLedger::ChampionAssets::Detail {
 
         call("package.close", {{"path", package}});
         return index;
-    }
-
-    // The tool hands an export's bytes over only through a file, one per thread as reads run on two tools.
-    std::optional<std::vector<std::uint8_t>> ExtractExport(const Call& call, const std::string& package, std::size_t index) {
-#ifdef _WIN32
-        const std::filesystem::path file = std::filesystem::temp_directory_path() / (L"wolper-script-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetCurrentThreadId()) + L".bin");
-#else
-        const std::filesystem::path file = std::filesystem::temp_directory_path() / ("wolper-script-" + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + ".bin");
-#endif
-        if (!call("object.extract", {{"path", package}, {"index", index}, {"out", GameFiles::Utf8(file)}}).error.empty()) return std::nullopt;
-        std::ifstream in(file, std::ios::binary);
-        std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        in.close();
-        std::error_code ignored;
-        std::filesystem::remove(file, ignored);
-        return bytes;
     }
 
     namespace {

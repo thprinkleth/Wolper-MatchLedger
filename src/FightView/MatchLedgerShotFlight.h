@@ -160,8 +160,16 @@ namespace MatchLedger::ShotFlight {
             Light = 2
         };
 
-        // Triangles as three corners each, in engine units, with the Stops of each. Without a list all of them stop shots.
-        explicit Collision(std::vector<std::array<float, 9>> triangles, std::span<const std::uint32_t> stops = {});
+        // In engine units.
+        struct Triangle {
+            // Three corners, one after the other.
+            explicit Triangle(const std::array<float, 9>& corners, std::uint32_t stops = Shots);
+
+            float corner[3], edge1[3], edge2[3];
+            std::uint32_t stops;
+        };
+
+        explicit Collision(std::vector<Triangle> triangles);
         struct Hit {
             float fraction = 0;
             std::array<float, 3> normal{};
@@ -183,11 +191,6 @@ namespace MatchLedger::ShotFlight {
         struct Node {
             float low[3], high[3];
             std::uint32_t first = 0, count = 0; // count 0: an inner node whose children are first and first + 1.
-        };
-
-        struct Triangle {
-            float corner[3], edge1[3], edge2[3];
-            std::uint32_t stops = Shots;
         };
 
         // Visits the triangles whose nodes, grown by `reach` along each axis, the segment enters before `nearest`, nearer

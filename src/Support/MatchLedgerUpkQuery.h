@@ -1,20 +1,14 @@
 #pragma once
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
-#include <filesystem>
-#include <functional>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <thread>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Support/MatchLedgerText.h"
 
@@ -149,26 +143,11 @@ namespace MatchLedger::UpkQuery {
         return FindObject(call, row.at("NAME").get<std::string>(), objectClass);
     }
 
-    // Extracts an export through UpkTool into a temporary file, calls reader(tempPath), and removes the file.
-    template<class Reader>
-    auto ExtractExport(const Call& call, const std::string& package, int index, const wchar_t* tag, Reader&& reader) {
-        std::error_code ec;
-#ifdef _WIN32
-        const std::filesystem::path temp = std::filesystem::temp_directory_path(ec) / (std::wstring(tag) + L"_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetCurrentThreadId()) + L".bin");
-#else
-        const std::filesystem::path temp = std::filesystem::temp_directory_path(ec) / (std::wstring(tag) + L"_" + std::to_wstring(std::hash<std::thread::id>{}(std::this_thread::get_id())) + L".bin");
-#endif
-
-        struct Cleanup {
-            std::filesystem::path path;
-            ~Cleanup() {
-                std::error_code ignored;
-                std::filesystem::remove(path, ignored);
-            }
-        } cleanup{temp};
-
-        Ask(call, "object.extract", {{"path", package}, {"index", index}, {"output", GameFiles::Utf8(temp)}});
-        return reader(temp);
+    // An export's bytes as its package holds them.
+    inline std::optional<std::vector<std::uint8_t>> ExtractExport(const Call& call, const std::string& package, std::size_t index) {
+        auto reply = call("object.extract", {{"path", package}, {"index", index}});
+        if (!reply.error.empty() || reply.payloads.empty()) return std::nullopt;
+        return std::move(reply.payloads.front());
     }
 
     // UpkTool JSON property list ({name, value: {t, v}}) readers.

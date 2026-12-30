@@ -262,14 +262,15 @@ Out main(In input) {
         class Loader {
         public:
             // Without the shaders, only what is imported can be asked.
-            Loader(const std::filesystem::path& path, const Quality::TextureSizing& sizing, int materialQuality, Look& look, bool withShaders = true, bool skyLight = false, const std::filesystem::path& loadedEarlier = {}) : sizing_(sizing), materialQuality_(materialQuality), skyLight_(skyLight), look_(look) {
-                if (!package_.Open(path)) throw std::runtime_error("its package could not be opened");
+            Loader(const std::filesystem::path& path, const Quality::TextureSizing& sizing, int materialQuality, Look& look, bool withShaders = true, bool skyLight = false, const std::filesystem::path& loadedEarlier = {})
+                : opened_(GameFiles::OpenPackage(path)), package_(opened_ ? *opened_ : throw std::runtime_error("its package could not be opened")), sizing_(sizing), materialQuality_(materialQuality), skyLight_(skyLight), look_(look) {
                 if ((package_.version & 0xFFFF) != PackageVersion) throw std::runtime_error("the game's files have changed");
                 packageName_ = Lower(GameFiles::Utf8(path.stem()));
-                if (!loadedEarlier.empty() && earlier_.Open(loadedEarlier) && (earlier_.version & 0xFFFF) == PackageVersion) {
+                if (!loadedEarlier.empty()) earlier_ = GameFiles::OpenPackage(loadedEarlier);
+                if (earlier_ && (earlier_->version & 0xFFFF) == PackageVersion) {
                     earlierName_ = Lower(GameFiles::Utf8(loadedEarlier.stem()));
-                    for (std::size_t i = 0; i < earlier_.exports.size(); ++i)
-                        if (earlier_.ClassName(earlier_.exports[i]) == "texture2d") earlierTextures_.try_emplace(Lower(earlier_.ObjectPath(earlier_.exports[i])), static_cast<int>(i));
+                    for (std::size_t i = 0; i < earlier_->exports.size(); ++i)
+                        if (earlier_->ClassName(earlier_->exports[i]) == "texture2d") earlierTextures_.try_emplace(Lower(earlier_->ObjectPath(earlier_->exports[i])), static_cast<int>(i));
                 }
                 bool read = false;
                 for (std::size_t i = 0; i < package_.exports.size(); ++i) {
@@ -287,11 +288,12 @@ Out main(In input) {
                 }
                 if (!read && withShaders) throw std::runtime_error("its package's shaders could not be read");
                 // Startup's effect materials have theirs in the script package, whose classes name them.
-                GamePackage::Package scripts;
-                if (!withShaders || packageName_ != "startup" || !scripts.Open(path.parent_path() / L"TgGame.upk")) return;
-                for (std::size_t i = 0; i < scripts.exports.size(); ++i) {
-                    if (scripts.ClassName(scripts.exports[i]) != "shadercache") continue;
-                    if (const auto data = scripts.ExportData(i)) Shaders::ReadCache(*data, scripts.names, maps_);
+                if (!withShaders || packageName_ != "startup") return;
+                const auto scripts = GameFiles::OpenPackage(path.parent_path() / L"TgGame.upk");
+                if (!scripts) return;
+                for (std::size_t i = 0; i < scripts->exports.size(); ++i) {
+                    if (scripts->ClassName(scripts->exports[i]) != "shadercache") continue;
+                    if (const auto data = scripts->ExportData(i)) Shaders::ReadCache(*data, scripts->names, maps_);
                 }
             }
 
@@ -399,14 +401,14 @@ Out main(In input) {
             std::string NameOf(TextureRef texture) const {
                 if (!texture) return "nothing";
                 if (texture.fetched) return "fetched " + std::to_string(texture.index);
-                return (texture.earlier ? earlier_ : package_).exports[static_cast<std::size_t>(texture.index)].name;
+                return (texture.earlier ? *earlier_ : package_).exports[static_cast<std::size_t>(texture.index)].name;
             }
 
             std::optional<StoredImage> ReadImage(TextureRef texture, const Quality::TextureSizing& sizing, std::size_t face = 0, const std::optional<Objects::TextureLod>& sizedBy = std::nullopt) {
                 SharedFiles& shared = Shared();
                 std::scoped_lock lock(shared.mutex);
                 if (texture.fetched) return Decoded(shared.fetched[static_cast<std::size_t>(texture.index)], face, sizing);
-                GamePackage::Package& package = texture.earlier ? earlier_ : package_;
+                const GamePackage::Package& package = texture.earlier ? *earlier_ : package_;
                 const auto data = package.ExportData(static_cast<std::size_t>(texture.index));
                 return data ? shared.textures.Read(package, texture.earlier ? earlierName_ : packageName_, package.exports[static_cast<std::size_t>(texture.index)], *data, sizing, sizedBy) : std::nullopt;
             }
@@ -663,9 +665,10 @@ Out main(In input) {
                 return {};
             }
 
-            GamePackage::Package package_;
+            std::shared_ptr<const GamePackage::Package> opened_;
+            const GamePackage::Package& package_;
             std::string packageName_;
-            GamePackage::Package earlier_;
+            std::shared_ptr<const GamePackage::Package> earlier_;
             std::string earlierName_;
             std::unordered_map<std::string, int> earlierTextures_; // By lowercase path; empty with no earlier package.
             Quality::TextureSizing sizing_;

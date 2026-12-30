@@ -311,6 +311,79 @@ namespace MatchLedger::ChampionModel {
             if (look) look->materials = std::move(materials);
         }
 
+        // With the sections and the look in Body's order.
+        bool DrawnByLook(const ChampionLook::Look* look, std::size_t section) {
+            return look && look->materials[section].pixelShader >= 0;
+        }
+
+        // The rest of what the sections the look doesn't draw are lit with, made once for those that share a material.
+        void AddLitImages(Body& body, Glb::MaterialImages& images, const ChampionLook::Look* look) {
+            std::map<int, Section> litOf;
+            std::set<int> halvedNormals;
+            const auto keep = [&body](Image image) {
+                if (image.mips.empty()) return -1;
+                body.images.push_back(std::move(image));
+                return static_cast<int>(body.images.size()) - 1;
+            };
+
+            for (std::size_t at = 0; at < body.sections.size(); ++at) {
+                if (DrawnByLook(look, at)) continue;
+                Section& section = body.sections[at];
+                const int material = section.slot;
+                auto lit = litOf.find(material);
+                if (lit == litOf.end()) {
+                    Section made;
+                    // Another material gives these images other meanings, or has none.
+                    if (section.shading.character || section.shading.secondMaster) {
+                        made.normal = images.Normal(material);
+                        // At half size, as the other two: from where the view stands the rest can't be told, and it is three quarters of the memory.
+                        if (made.normal >= 0 && body.images[static_cast<std::size_t>(made.normal)].mips.size() > 1 && halvedNormals.insert(made.normal).second) body.images[static_cast<std::size_t>(made.normal)].mips.erase(body.images[static_cast<std::size_t>(made.normal)].mips.begin());
+                    }
+                    if (section.shading.secondMaster) {
+                        // Its first mask's blue sets the highlight's power, as 3 + 37 x blue.
+                        const Image specular = images.Parameter(material, "specular"), mask = images.Parameter(material, "mask_01");
+                        made.specular = keep(Combined(specular, mask, [](const std::uint8_t* color, const std::uint8_t* first, std::uint8_t* out) {
+                            std::copy_n(color, 3, out);
+                            out[3] = first[2];
+                        }));
+                    } else if (section.shading.character) {
+                        // The character material's parameters by the names the game gives them: the first mask's blue picks the
+                        // tighter highlight, its red is metal and its green glows; the second's green takes the rim and its blue is skin.
+                        const Image specular = images.Parameter(material, "specular"), mask = images.Parameter(material, "rgbmask"), secondMask = images.Parameter(material, "rgbmask 2");
+                        made.specular = keep(Combined(specular, mask, [](const std::uint8_t* color, const std::uint8_t* first, std::uint8_t* out) {
+                            std::copy_n(color, 3, out);
+                            out[3] = first[2];
+                        }));
+                        made.masks = keep(Combined(mask, secondMask, [](const std::uint8_t* first, const std::uint8_t* second, std::uint8_t* out) {
+                            out[0] = first[0];
+                            out[1] = first[1];
+                            out[2] = second[1];
+                            out[3] = second[2];
+                        }));
+                    }
+                    lit = litOf.emplace(material, std::move(made)).first;
+                }
+                section.normal = lit->second.normal;
+                section.specular = lit->second.specular;
+                section.masks = lit->second.masks;
+            }
+        }
+
+        // Where the look draws a section, its own image is only for a device that refuses the look's shaders: a small copy
+        // does, for a small part of the memory.
+        void ShrinkCoveredImages(Body& body, const ChampionLook::Look& look) {
+            constexpr unsigned Largest = 64;
+            std::vector<bool> drawn(body.images.size(), false);
+            for (std::size_t at = 0; at < body.sections.size(); ++at) {
+                if (DrawnByLook(&look, at)) continue;
+                const Section& section = body.sections[at];
+                for (const int image : {section.image, section.normal, section.specular, section.masks})
+                    if (image >= 0) drawn[static_cast<std::size_t>(image)] = true;
+            }
+            for (std::size_t i = 0; i < drawn.size(); ++i)
+                if (!drawn[i]) std::erase_if(body.images[i].mips, [](const Mip& mip) { return (std::max)(mip.width, mip.height) > Largest; });
+        }
+
         // The files carry no tangents. Each vertex takes the image's directions across the triangles drawn with it.
         void AddTangents(Body& body) {
             std::vector<std::array<float, 6>> sums(body.vertices.size());
@@ -366,9 +439,7 @@ namespace MatchLedger::ChampionModel {
         // Primitives usually share one set of vertices and differ in their indices.
         std::map<int, std::uint32_t> firstVertexOf;
         Glb::MaterialImages images(glb, body->images);
-        // What each material is lit with, made once for the sections that share it.
-        std::map<int, Section> litOf;
-        std::set<int> halvedNormals;
+        std::map<int, Shading> shadings; // By material.
         std::vector<std::string> sectionMaterials;
         const auto add = [&](const Json& primitive) {
             const auto& attributes = primitive.at("attributes");
@@ -419,49 +490,11 @@ namespace MatchLedger::ChampionModel {
             section.slot = material;
             section.onDemand = demandedIn != nullptr;
             const std::string& drawnIn = demandedIn ? *demandedIn : name;
-            auto lit = litOf.find(material);
-            if (lit == litOf.end()) {
-                Section made;
-                if (shadingOf) made.shading = shadingOf(drawnIn);
-                const auto keep = [&body](Image image) {
-                    if (image.mips.empty()) return -1;
-                    body->images.push_back(std::move(image));
-                    return static_cast<int>(body->images.size()) - 1;
-                };
-                // Another material gives these images other meanings, or has none.
-                if (made.shading.character || made.shading.secondMaster) {
-                    made.normal = images.Normal(material);
-                    // At half size, as the other two: from where the view stands the rest can't be told, and it is three quarters of the memory.
-                    if (made.normal >= 0 && body->images[static_cast<std::size_t>(made.normal)].mips.size() > 1 && halvedNormals.insert(made.normal).second) body->images[static_cast<std::size_t>(made.normal)].mips.erase(body->images[static_cast<std::size_t>(made.normal)].mips.begin());
-                }
-                if (made.shading.secondMaster) {
-                    // Its first mask's blue sets the highlight's power, as 3 + 37 x blue.
-                    const Image specular = images.Parameter(material, "specular"), mask = images.Parameter(material, "mask_01");
-                    made.specular = keep(Combined(specular, mask, [](const std::uint8_t* color, const std::uint8_t* first, std::uint8_t* out) {
-                        std::copy_n(color, 3, out);
-                        out[3] = first[2];
-                    }));
-                } else if (made.shading.character) {
-                    // The character material's parameters by the names the game gives them: the first mask's blue picks the
-                    // tighter highlight, its red is metal and its green glows; the second's green takes the rim and its blue is skin.
-                    const Image specular = images.Parameter(material, "specular"), mask = images.Parameter(material, "rgbmask"), secondMask = images.Parameter(material, "rgbmask 2");
-                    made.specular = keep(Combined(specular, mask, [](const std::uint8_t* color, const std::uint8_t* first, std::uint8_t* out) {
-                        std::copy_n(color, 3, out);
-                        out[3] = first[2];
-                    }));
-                    made.masks = keep(Combined(mask, secondMask, [](const std::uint8_t* first, const std::uint8_t* second, std::uint8_t* out) {
-                        out[0] = first[0];
-                        out[1] = first[1];
-                        out[2] = second[1];
-                        out[3] = second[2];
-                    }));
-                }
-                lit = litOf.emplace(material, std::move(made)).first;
+            if (shadingOf) {
+                auto shading = shadings.find(material);
+                if (shading == shadings.end()) shading = shadings.emplace(material, shadingOf(drawnIn)).first;
+                section.shading = shading->second;
             }
-            section.normal = lit->second.normal;
-            section.specular = lit->second.specular;
-            section.masks = lit->second.masks;
-            section.shading = lit->second.shading;
             section.firstIndex = static_cast<std::uint32_t>(body->indices.size());
             const int indexAccessor = primitive.at("indices").get<int>();
             const int indexType = root.at("accessors").at(indexAccessor).at("componentType").get<int>();
@@ -482,6 +515,8 @@ namespace MatchLedger::ChampionModel {
             add(primitive);
         const std::shared_ptr<ChampionLook::Look> look = lookOf ? lookOf(sectionMaterials) : nullptr;
         ArrangeSections(*body, look.get());
+        AddLitImages(*body, images, look.get());
+        if (look) ShrinkCoveredImages(*body, *look);
         body->look = look;
         if (body->sections.empty()) throw std::runtime_error("empty");
         AddTangents(*body);

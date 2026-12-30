@@ -372,9 +372,8 @@ namespace MatchLedger::HudArt {
         // Checks GameUI_SF directly before falling back to a workspace search.
         std::optional<UpkQuery::Found> FindItemMovie(const Call& call) {
             const std::filesystem::path path = Runtime::CookedFolder() / HudPackage;
-            GamePackage::Package package;
-            if (package.Open(path)) {
-                if (const auto index = MovieArt::FindExport(package, ItemMovie)) {
+            if (const auto package = GameFiles::OpenPackage(path)) {
+                if (const auto index = MovieArt::FindExport(*package, ItemMovie)) {
                     return UpkQuery::Found{GameFiles::Utf8(path), static_cast<int>(*index)};
                 }
             }
@@ -434,7 +433,7 @@ namespace MatchLedger::HudArt {
             }
 
             for (const std::string& file : likely) {
-                auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / file, {&texture, 1});
+                auto images = GameFiles::ReadTextures(Runtime::CookedFolder() / file, {&texture, 1});
                 if (const auto image = images.find(texture); image != images.end()) return std::move(image->second);
             }
             return std::nullopt;
@@ -563,7 +562,7 @@ namespace MatchLedger::HudArt {
                 for (const auto& [key, texture] : wanted) {
                     names.push_back(texture);
                 }
-                auto images = GamePackage::ReadTextures(MovieArt::PathFromUtf8(package), names);
+                auto images = GameFiles::ReadTextures(MovieArt::PathFromUtf8(package), names);
                 // Devices can share an icon, so each takes a copy.
                 for (const auto& [key, texture] : wanted) {
                     const auto image = images.find(texture);
@@ -612,7 +611,7 @@ namespace MatchLedger::HudArt {
                 std::string name = Text::Lower(movie.at("NAME").get<std::string>());
                 name = name.substr(name.rfind('\\') + 1);
                 const std::string texture = "deathcards." + name.substr(0, name.find('.')) + "_i1";
-                auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / HudPackage, {&texture, 1});
+                auto images = GameFiles::ReadTextures(Runtime::CookedFolder() / HudPackage, {&texture, 1});
                 if (const auto image = images.find(texture); image != images.end()) art = WithLevels(std::move(image->second), 0, 0);
 
                 State& state = Shared();
@@ -662,7 +661,7 @@ namespace MatchLedger::HudArt {
                 names.reserve(wanted.size());
                 for (const auto& [key, texture] : wanted)
                     names.push_back(texture);
-                auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / (package + ".upk"), names);
+                auto images = GameFiles::ReadTextures(Runtime::CookedFolder() / (package + ".upk"), names);
                 for (const auto& [key, texture] : wanted) {
                     const auto image = images.find(texture);
                     Finish(key, image == images.end() ? std::nullopt : WithLevels(WithoutLetterbox(image->second), 0, 0, LoadoutArtWidest));
@@ -689,7 +688,7 @@ namespace MatchLedger::HudArt {
 
         void ReadMapPicture(Key key) {
             const std::string name = MapPictures::Sources[static_cast<std::size_t>(key.second)].texture;
-            const auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / (std::string(MapPictures::Package) + ".upk"), {&name, 1});
+            const auto images = GameFiles::ReadTextures(Runtime::CookedFolder() / (std::string(MapPictures::Package) + ".upk"), {&name, 1});
             const auto image = images.find(name);
             if (image == images.end()) {
                 Finish(key, std::nullopt);
@@ -706,7 +705,7 @@ namespace MatchLedger::HudArt {
             for (const auto& piece : Pieces) {
                 names.emplace_back(piece.texture);
             }
-            auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / HudPackage, names);
+            auto images = GameFiles::ReadTextures(Runtime::CookedFolder() / HudPackage, names);
             for (std::size_t index = 0; index < Pieces.size(); ++index) {
                 const auto image = images.find(Pieces[index].texture);
                 if (Pieces[index].whitened && image != images.end())
@@ -919,7 +918,7 @@ namespace MatchLedger::HudArt {
 
         if (wanted.empty()) return;
         GameFiles::RunAside([wanted = std::move(wanted), textures = std::move(textures)] {
-            const auto images = GamePackage::ReadTextures(Runtime::CookedFolder() / HudPackage, textures);
+            const auto images = GameFiles::ReadTextures(Runtime::CookedFolder() / HudPackage, textures);
             for (std::size_t each = 0; each < wanted.size(); ++each) {
                 const auto image = images.find(textures[each]);
                 Finish(wanted[each], image == images.end() ? std::nullopt : WithLevels(image->second, 0, 0, IconWidest));
@@ -1001,19 +1000,24 @@ namespace MatchLedger::HudArt {
         }
 
         GameFiles::RunAside([art] {
-            const GameFiles::Call call = GameFiles::CallFromAside();
-            std::vector<MovieArt::Layer> sourceLayers;
-            try {
-                sourceLayers = MovieArt::Read(call, Runtime::CookedFolder() / HudPackage, art);
-            } catch (const std::exception&) {
+            const std::string key = Baked::Key("movie art", art);
+            auto source = Baked::Find<std::vector<MovieArt::Layer>>(key);
+            if (!source) {
+                source = std::make_shared<std::vector<MovieArt::Layer>>();
+                const Baked::Steady steady;
+                try {
+                    *source = MovieArt::Read(GameFiles::CallFromAside(), Runtime::CookedFolder() / HudPackage, art);
+                } catch (const std::exception&) {
+                }
+                if (steady) Baked::Keep<std::vector<MovieArt::Layer>>(key, std::make_shared<const std::vector<MovieArt::Layer>>(*source));
             }
 
             std::vector<MovieLayer> layers;
             std::vector<std::optional<Decoded>> decoded;
-            layers.reserve(sourceLayers.size());
-            decoded.reserve(sourceLayers.size());
+            layers.reserve(source->size());
+            decoded.reserve(source->size());
 
-            for (MovieArt::Layer& src : sourceLayers) {
+            for (MovieArt::Layer& src : *source) {
                 MovieLayer layer;
                 layer.left = src.left;
                 layer.top = src.top;

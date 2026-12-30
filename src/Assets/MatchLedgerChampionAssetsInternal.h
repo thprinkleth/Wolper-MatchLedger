@@ -31,6 +31,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     using GameFiles::Call;
     using Text::Lower;
     using UpkQuery::Ask;
+    using UpkQuery::ExtractExport;
     using UpkQuery::FindObject;
     using UpkQuery::FindResource;
     using UpkQuery::FloatOf;
@@ -230,9 +231,7 @@ namespace MatchLedger::ChampionAssets::Detail {
             }
         };
 
-        explicit PackageFile(const std::string& path) {
-            if (!package_.Open(std::filesystem::path(std::u8string(path.begin(), path.end())))) throw std::runtime_error("A package could not be read.");
-        }
+        explicit PackageFile(const std::string& path) : opened_(GameFiles::OpenPackage(std::filesystem::path(std::u8string(path.begin(), path.end())))), package_(opened_ ? *opened_ : throw std::runtime_error("A package could not be read.")) {}
 
         // Null for one that can't be read.
         const Object* At(int index) {
@@ -310,7 +309,8 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
 
     private:
-        GamePackage::Package package_;
+        std::shared_ptr<const GamePackage::Package> opened_;
+        const GamePackage::Package& package_;
         std::map<int, std::unique_ptr<Object>> objects_;
     };
 

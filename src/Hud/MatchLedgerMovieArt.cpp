@@ -511,8 +511,7 @@ namespace MatchLedger::MovieArt {
 
         // Reads the export directly when GamePackage can open the UPK, otherwise falls back to UpkTool.
         std::optional<std::size_t> MovieIndex(const GameFiles::Call& call, const std::filesystem::path& path, std::string_view movie) {
-            GamePackage::Package package;
-            if (package.Open(path)) return FindExport(package, movie);
+            if (const auto package = GameFiles::OpenPackage(path)) return FindExport(*package, movie);
 
             const auto found = call("workspace.search", {{"query", movie}, {"class", "swfmovie"}, {"exact", true}});
             if (!found.error.empty()) return std::nullopt;
@@ -620,7 +619,7 @@ namespace MatchLedger::MovieArt {
                 names.push_back(texture);
             }
 
-            auto textures = GamePackage::ReadTextures(packagePath, names);
+            auto textures = GameFiles::ReadTextures(packagePath, names);
             std::map<int, SwfShapes::Bitmap> bitmaps;
             for (const auto& [bitmap, texture] : wanted) {
                 const auto found = textures.find(texture);

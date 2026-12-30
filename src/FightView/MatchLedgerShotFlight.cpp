@@ -7,7 +7,6 @@
 #include <cmath>
 #include <map>
 #include <mutex>
-#include <numeric>
 #include <tuple>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "FightView/MatchLedgerMapLook.h"
@@ -859,37 +858,38 @@ namespace MatchLedger::ShotFlight {
         }
     } // namespace
 
-    Collision::Collision(std::vector<std::array<float, 9>> input, std::span<const std::uint32_t> stops) : id_(NextCollision()) {
+    Collision::Triangle::Triangle(const std::array<float, 9>& corners, std::uint32_t what) : stops(what) {
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            corner[axis] = corners[axis];
+            edge1[axis] = corners[3 + axis] - corners[axis];
+            edge2[axis] = corners[6 + axis] - corners[axis];
+        }
+    }
+
+    Collision::Collision(std::vector<Triangle> triangles) : id_(NextCollision()), triangles_(std::move(triangles)) {
         constexpr std::uint32_t LeafSize = 4;
-        const std::size_t count = input.size();
-        std::vector<std::uint32_t> order(count);
-        std::iota(order.begin(), order.end(), 0u);
-        std::vector<std::array<float, 3>> centers(count);
-        for (std::size_t i = 0; i < count; ++i)
-            for (int axis = 0; axis < 3; ++axis)
-                centers[i][axis] = (input[i][axis] + input[i][3 + axis] + input[i][6 + axis]) / 3;
-        nodes_.reserve(count / 2 + 1);
+        // Three times its middle.
+        const auto center = [](const Triangle& triangle, int axis) { return triangle.corner[axis] * 3 + triangle.edge1[axis] + triangle.edge2[axis]; };
         nodes_.push_back({});
         struct Pending {
             std::uint32_t node, begin, end;
         };
 
-        std::vector<Pending> stack{{0, 0, static_cast<std::uint32_t>(count)}};
+        std::vector<Pending> stack{{0, 0, static_cast<std::uint32_t>(triangles_.size())}};
         while (!stack.empty()) {
             const Pending job = stack.back();
             stack.pop_back();
             Node node{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
             float centerLow[3] = {1e30f, 1e30f, 1e30f}, centerHigh[3] = {-1e30f, -1e30f, -1e30f};
             for (std::uint32_t i = job.begin; i < job.end; ++i) {
-                const auto& triangle = input[order[i]];
-                for (int corner = 0; corner < 3; ++corner)
-                    for (int axis = 0; axis < 3; ++axis) {
-                        node.low[axis] = (std::min)(node.low[axis], triangle[corner * 3 + axis]);
-                        node.high[axis] = (std::max)(node.high[axis], triangle[corner * 3 + axis]);
-                    }
+                const Triangle& triangle = triangles_[i];
                 for (int axis = 0; axis < 3; ++axis) {
-                    centerLow[axis] = (std::min)(centerLow[axis], centers[order[i]][axis]);
-                    centerHigh[axis] = (std::max)(centerHigh[axis], centers[order[i]][axis]);
+                    const float corner = triangle.corner[axis], edge1 = triangle.edge1[axis], edge2 = triangle.edge2[axis];
+                    const float middle = center(triangle, axis);
+                    node.low[axis] = (std::min)(node.low[axis], corner + (std::min)(0.0f, (std::min)(edge1, edge2)));
+                    node.high[axis] = (std::max)(node.high[axis], corner + (std::max)(0.0f, (std::max)(edge1, edge2)));
+                    centerLow[axis] = (std::min)(centerLow[axis], middle);
+                    centerHigh[axis] = (std::max)(centerHigh[axis], middle);
                 }
             }
 
@@ -903,7 +903,7 @@ namespace MatchLedger::ShotFlight {
                 continue;
             }
             const std::uint32_t middle = job.begin + (job.end - job.begin) / 2;
-            std::nth_element(order.begin() + job.begin, order.begin() + middle, order.begin() + job.end, [&](std::uint32_t a, std::uint32_t b) { return centers[a][axis] < centers[b][axis]; });
+            std::nth_element(triangles_.begin() + job.begin, triangles_.begin() + middle, triangles_.begin() + job.end, [&](const Triangle& a, const Triangle& b) { return center(a, axis) < center(b, axis); });
             node.first = static_cast<std::uint32_t>(nodes_.size());
             node.count = 0;
             nodes_[job.node] = node;
@@ -914,11 +914,6 @@ namespace MatchLedger::ShotFlight {
         }
 
         nodes_.shrink_to_fit();
-        triangles_.reserve(count);
-        for (const std::uint32_t index : order) {
-            const auto& t = input[index];
-            triangles_.push_back({{t[0], t[1], t[2]}, {t[3] - t[0], t[4] - t[1], t[5] - t[2]}, {t[6] - t[0], t[7] - t[1], t[8] - t[2]}, stops.empty() ? Shots : stops[index]});
-        }
     }
 
     std::size_t Collision::Bytes() const {
@@ -1065,10 +1060,15 @@ namespace MatchLedger::ShotFlight {
             return material.blend == MapLook::Blend::Opaque && !material.twoSided;
         };
 
-        std::vector<std::array<float, 9>> triangles;
-        std::vector<std::uint32_t> stops;
+        const auto stops = [&solid](const MapLook::Draw& draw) -> std::uint32_t { return (solid(draw) ? Collision::Shots : 0) | (draw.stopsLight ? Collision::Light : 0); };
+
+        std::size_t count = 0;
+        for (const auto& draw : scene.draws)
+            if (stops(draw)) count += draw.indexCount / 3;
+        std::vector<Collision::Triangle> triangles;
+        triangles.reserve(count);
         for (const auto& draw : scene.draws) {
-            const std::uint32_t stopped = (solid(draw) ? Collision::Shots : 0) | (draw.stopsLight ? Collision::Light : 0);
+            const std::uint32_t stopped = stops(draw);
             if (!stopped) continue;
             for (std::uint32_t i = 0; i + 2 < draw.indexCount; i += 3) {
                 std::array<float, 9> triangle{};
@@ -1081,17 +1081,15 @@ namespace MatchLedger::ShotFlight {
                     }
                     std::copy_n(scene.vertices[static_cast<std::size_t>(vertex)].position, 3, triangle.begin() + corner * 3);
                 }
-                if (!inside) continue;
-                triangles.push_back(triangle);
-                stops.push_back(stopped);
+                if (inside) triangles.emplace_back(triangle, stopped);
             }
         }
-        return std::make_shared<const Collision>(std::move(triangles), stops);
+        return std::make_shared<const Collision>(std::move(triangles));
     }
 
     std::shared_ptr<const Collision> CollisionOf(const MapScene::Scene& scene) {
         constexpr float UnitsPerMetre = 100;
-        std::vector<std::array<float, 9>> triangles;
+        std::vector<Collision::Triangle> triangles;
         for (const auto& batch : scene.batches) {
             if (batch.image >= 0 && static_cast<std::size_t>(batch.image) < scene.images.size() && scene.images[batch.image].cutout) continue;
             for (std::uint32_t i = 0; i + 2 < batch.indexCount; i += 3) {
@@ -1103,11 +1101,10 @@ namespace MatchLedger::ShotFlight {
                     triangle[corner * 3 + 1] = p[2] * UnitsPerMetre;
                     triangle[corner * 3 + 2] = p[1] * UnitsPerMetre;
                 }
-                triangles.push_back(triangle);
+                triangles.emplace_back(triangle, Collision::Shots | Collision::Light);
             }
         }
-        const std::vector<std::uint32_t> stops(triangles.size(), Collision::Shots | Collision::Light);
-        return std::make_shared<const Collision>(std::move(triangles), stops);
+        return std::make_shared<const Collision>(std::move(triangles));
     }
 
     Flight Simulate(const Position& from, const std::array<double, 3>& velocity, const Ballistics& ballistics, float launchAt, const Collision* world, std::span<const int> targets, const PlayerAt& playerAt) {
@@ -1237,10 +1234,11 @@ namespace MatchLedger::ShotFlight {
     void UseMap(const std::string& map, std::shared_ptr<const MapLook::Scene> scene) {
         if (scene)
             Instance().UseMap(map, [scene = std::move(scene)] {
+                const auto trianglesOf = [](const auto& corners) { return std::vector<Collision::Triangle>(corners.begin(), corners.end()); };
                 auto camera = std::make_shared<CameraWalls>();
-                camera->always = std::make_shared<const Collision>(scene->cameraStops);
+                camera->always = std::make_shared<const Collision>(trianglesOf(scene->cameraStops));
                 for (const auto& wall : scene->switchedWalls)
-                    camera->switched.push_back({wall.level, wall.exportIndex, wall.gate, wall.team, Collision(wall.triangles)});
+                    camera->switched.push_back({wall.level, wall.exportIndex, wall.gate, wall.team, Collision(trianglesOf(wall.triangles))});
                 return MapCollision{CollisionOf(*scene), std::move(camera)};
             });
     }

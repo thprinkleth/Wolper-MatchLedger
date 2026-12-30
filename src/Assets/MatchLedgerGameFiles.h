@@ -10,17 +10,18 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 #include "ext/json.hpp"
+#include "src/Game/GamePackage.h"
 #include "src/Game/UpkTool.h"
 
-// Reads the player's own game files through Tempest's tool (UpkTool). Background threads run the jobs, two
-// while a match is played and more outside one, taking turns on one open copy of the tool, which stays open
-// while jobs are waiting and for 5 seconds after. Three copies side by side loaded slower than one and took
+// Reads the player's own game files through Tempest's tool (UpkTool). Background threads run the jobs, one
+// while a match is played or expected and more outside one, taking turns on one open copy of the tool, which stays
+// open while jobs are waiting and for 5 seconds after. Three copies side by side loaded slower than one and took
 // far more memory.
-// The tool's answers to reads are kept on disk for the current game files, so a load seen before
-// never starts the tool. What loads make of those answers is kept beside them (FindBaked), so a load seen before
-// doesn't work it out again either.
+// The tool's answers to reads are kept on disk for the current game files, all but the largest in game, and what loads
+// make of them is kept beside them (FindBaked), so a load seen before neither starts the tool nor works it out again.
 namespace MatchLedger::GameFiles {
     using Reply = UpkTool::Reply;
     using Call = std::function<Reply(const char* method, const nlohmann::json& params)>;
@@ -45,8 +46,16 @@ namespace MatchLedger::GameFiles {
         Idle    // Only once nothing else waits: reading ahead of any need.
     };
 
-    // Any thread. Background work takes fewer threads while this holds, as the game shares the PC with it.
+    // Any thread.
     bool MatchIsPlayed();
+    // Any thread. While a match is played or expected (ExpectMatch), background work gives way to the game: it takes one
+    // thread with the tool and one aside, below the game's priority, and little memory, and on a PC the game leaves
+    // nothing to spare it rests for as long as it works, so that its loads take longer there.
+    bool GivesWay();
+    // From a match's draft until it begins.
+    void ExpectMatch(bool expected);
+    // For a job that works long without a call, now and then: the rest it owes while it gives way.
+    void RestIfBusy();
 
     // Safe on any thread: the job runs on one of the tool's background threads, beside any other job, so what jobs
     // share goes under a lock. Whatever a job points at must never be destroyed.
@@ -88,6 +97,11 @@ namespace MatchLedger::GameFiles {
     // exports a map goes into progress->within. Null stops it.
     void ReportExportTo(LoadProgress* progress);
     std::string Utf8(const std::filesystem::path& path);
+    // One of the game's packages, read without the tool. The last few asked for are shared while jobs run, as the loads of
+    // one champion ask for the same a dozen times. Null for one that can't be read. Any thread.
+    std::shared_ptr<const GamePackage::Package> OpenPackage(const std::filesystem::path& path);
+    // GamePackage::ReadTextures of one opened so.
+    std::unordered_map<std::string, GamePackage::Image> ReadTextures(const std::filesystem::path& path, std::span<const std::string> names);
     // Whether a mod changed this package of the game's, a path as the tool gives it, and whether one changed any: the
     // launcher keeps the original of each file its mods change. Never in the browser.
     bool ChangedByMod(std::string_view package);

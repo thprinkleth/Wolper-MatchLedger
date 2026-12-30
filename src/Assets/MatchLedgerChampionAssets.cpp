@@ -43,21 +43,19 @@ namespace MatchLedger::ChampionAssets {
 
         ChampionModel::ShadingOf ShadingFrom(const Found& mesh) {
             struct Instances {
-                GamePackage::Package package;
+                std::shared_ptr<const GamePackage::Package> package;
                 std::map<std::string, std::size_t> byPath;
-                std::mutex mutex;
             };
 
-            const auto instances = std::make_shared<Instances>();
-            if (!instances->package.Open(MaterialPackage(mesh))) return {};
-            const auto& exports = instances->package.exports;
+            const auto instances = std::make_shared<Instances>(Instances{GameFiles::OpenPackage(MaterialPackage(mesh)), {}});
+            if (!instances->package) return {};
+            const auto& exports = instances->package->exports;
             for (std::size_t i = 0; i < exports.size(); ++i)
-                if (instances->package.ClassName(exports[i]).starts_with("materialinstance")) instances->byPath.emplace(Lower(instances->package.ObjectPath(exports[i])), i);
+                if (instances->package->ClassName(exports[i]).starts_with("materialinstance")) instances->byPath.emplace(Lower(instances->package->ObjectPath(exports[i])), i);
             return [instances](const std::string& material) {
                 constexpr int DeepestChain = 8;
                 ChampionModel::Shading shading;
-                std::scoped_lock lock(instances->mutex);
-                auto& package = instances->package;
+                const GamePackage::Package& package = *instances->package;
                 std::vector<PackageObjects::Material> chain;
                 // The material the instances are of, when the chain reaches one: in this package or named from another.
                 std::string root;

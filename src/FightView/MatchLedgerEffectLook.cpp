@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -22,6 +21,7 @@
 #include "Assets/MatchLedgerPackageObjects.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerText.h"
+#include "Support/MatchLedgerUpkQuery.h"
 #include "src/Game/GamePackage.h"
 
 namespace MatchLedger::EffectLook {
@@ -189,7 +189,7 @@ Out main(In input) {
     namespace {
         struct Opened {
             std::string name; // The file's stem, lowercase, as texture files name it.
-            std::unique_ptr<GamePackage::Package> own;
+            std::shared_ptr<const GamePackage::Package> own;
             const GamePackage::Package* package = nullptr;
             const Fetched* fetched = nullptr; // For Startup: the exports read through the tool.
             Catalogue materials, textures;
@@ -330,10 +330,10 @@ Out main(In input) {
                 if (const auto known = opened_.find(key); known != opened_.end()) return known->second.get();
                 auto opened = std::make_unique<Opened>();
                 opened->name = Lower(GameFiles::Utf8(file.stem()));
-                opened->own = std::make_unique<GamePackage::Package>();
+                opened->own = GameFiles::OpenPackage(file);
                 opened->package = opened->own.get();
                 Opened* result = nullptr;
-                if (opened->own->Open(file) && (opened->own->version & 0xFFFF) == PackageVersion) {
+                if (opened->own && (opened->own->version & 0xFFFF) == PackageVersion) {
                     result = opened.get();
                     Catalogue(*result, key);
                 }
@@ -757,22 +757,14 @@ Out main(In input) {
     }
 
     namespace {
-        // A system's own package, read for its materials' parents and textures that live in Startup.
-        struct HomePackage {
-            GamePackage::Package package;
-            Catalogue materials, textures;
-            bool read = false;
-        };
-
         // What has been read of Startup through the tool, kept until Forget. Its tables and caches are read once.
         struct StartupState {
             std::mutex mutex;
             bool tried = false;
             std::shared_ptr<const StartupTable> table;
             std::map<std::size_t, std::shared_ptr<const Shaders::Bytes>> exports, pngs;
-            // The latest systems' own packages, the last used last: a fight's effects come from a few, and opening one
-            // costs more than the rest of a system's fetch.
-            std::vector<std::pair<std::string, std::unique_ptr<HomePackage>>> homes;
+            // The materials of the systems' own packages, read for their parents and textures that live in Startup.
+            std::map<std::string, Catalogue> homes;
         };
 
         StartupState& StartupKept() {
@@ -780,36 +772,9 @@ Out main(In input) {
             return *state;
         }
 
-        // Under state's lock.
-        HomePackage& HomeOf(StartupState& state, const std::string& path) {
-            constexpr std::size_t HomesKept = 8;
-            auto& homes = state.homes;
-            if (const auto found = std::find_if(homes.begin(), homes.end(), [&path](const auto& each) { return each.first == path; }); found != homes.end()) {
-                std::rotate(found, found + 1, homes.end());
-                return *homes.back().second;
-            }
-            auto home = std::make_unique<HomePackage>();
-            home->read = home->package.Open(fs::path(std::u8string(path.begin(), path.end()))) && (home->package.version & 0xFFFF) == PackageVersion;
-            if (home->read) AddToCatalogues(home->package, home->materials, home->textures, nullptr);
-            if (homes.size() == HomesKept) homes.erase(homes.begin());
-            homes.emplace_back(path, std::move(home));
-            return *homes.back().second;
-        }
-
-        // An export's bytes through a file the tool writes, as it has no other way to hand them over.
         std::shared_ptr<const Shaders::Bytes> Extract(const GameFiles::Call& call, const std::string& package, std::size_t index) {
-            static const fs::path file = fs::temp_directory_path() / (L"wolper-effect-" + std::to_wstring(GetCurrentProcessId()) + L".bin");
-            const auto reply = call("object.extract", {{"path", package}, {"index", index}, {"out", GameFiles::Utf8(file)}});
-            if (!reply.error.empty()) return nullptr;
-            std::ifstream in(file, std::ios::binary | std::ios::ate);
-            if (!in) return nullptr;
-            auto bytes = std::make_shared<Shaders::Bytes>(static_cast<std::size_t>((std::max<std::streamoff>)(in.tellg(), 0)));
-            in.seekg(0);
-            in.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
-            in.close();
-            std::error_code ignored;
-            fs::remove(file, ignored);
-            return bytes;
+            auto bytes = UpkQuery::ExtractExport(call, package, index);
+            return bytes ? std::make_shared<const Shaders::Bytes>(std::move(*bytes)) : nullptr;
         }
 
         // A package's tables as the tool lists them.
@@ -928,32 +893,36 @@ Out main(In input) {
             fetched->pngs[index] = known->second;
         };
 
-        HomePackage& kept = HomeOf(state, homePackage);
-        GamePackage::Package& home = kept.package;
+        const auto home = GameFiles::OpenPackage(fs::path(std::u8string(homePackage.begin(), homePackage.end())));
+        const auto [ofHome, isNew] = state.homes.try_emplace(homePackage);
+        if (isNew && home && (home->version & 0xFFFF) == PackageVersion) {
+            Catalogue textures;
+            AddToCatalogues(*home, ofHome->second, textures, nullptr);
+        }
         for (const std::string& name : materials) {
             // As the loader's Named finds it.
             std::optional<std::size_t> inHome, at;
             for (const std::string& key : {Lower(name), LastName(Lower(name))}) {
                 if (inHome || at) break;
-                inHome = under(kept.materials, key);
+                if (home) inHome = under(ofHome->second, key);
                 if (!inHome) at = under(table.materials, key);
             }
             for (int depth = 0; depth < 16 && (inHome || at); ++depth) {
                 if (inHome) {
-                    const auto& entry = home.exports[*inHome];
-                    const auto data = home.ExportData(*inHome);
-                    const auto object = data ? Objects::ReadMaterial(home, entry, *data, IsInstance(home.ClassName(entry)), materialQuality) : std::nullopt;
+                    const auto& entry = home->exports[*inHome];
+                    const auto data = home->ExportData(*inHome);
+                    const auto object = data ? Objects::ReadMaterial(*home, entry, *data, IsInstance(home->ClassName(entry)), materialQuality) : std::nullopt;
                     if (!object) break;
                     for (const auto& [unused, texture] : object->textures)
-                        if (const auto index = importOf(home, texture, table.textures)) textureOf(*index);
+                        if (const auto index = importOf(*home, texture, table.textures)) textureOf(*index);
                     for (const std::int32_t texture : object->uniformTextures)
-                        if (const auto index = importOf(home, texture, table.textures)) textureOf(*index);
+                        if (const auto index = importOf(*home, texture, table.textures)) textureOf(*index);
                     if (object->parent == 0) break;
                     if (object->parent > 0) {
                         inHome = static_cast<std::size_t>(object->parent) - 1;
                     } else {
                         inHome = std::nullopt;
-                        at = importOf(home, object->parent, table.materials);
+                        at = importOf(*home, object->parent, table.materials);
                     }
                     continue;
                 }
