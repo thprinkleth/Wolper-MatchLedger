@@ -457,7 +457,7 @@ namespace MatchLedger::Archive {
                         const auto woken = [this] { return dirty_ || wakeUp_; };
                         const bool waiting = !toCompact_.empty() || !saving_.empty();
                         if (waiting) wake_.wait_for(lock, Retry, woken);
-                        if (!woken() && !waiting && recovered_) {
+                        if (!woken() && !waiting) {
                             running_ = false;
                             return;
                         }
@@ -483,6 +483,8 @@ namespace MatchLedger::Archive {
                     if (SaveWaiting()) refresh = true;
 
                     if (refresh) RefreshSummary();
+                    // Seconds of work and a lot of memory, which can wait for the match to end. Saving it comes by here again.
+                    if (GameFiles::MatchIsPlayed()) continue;
                     // Opens every recording, so only once the saved matches are there to see.
                     if (!std::exchange(recovered_, true) && RemoveLeftovers()) RefreshSummary();
                     CompactQueued();
