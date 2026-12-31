@@ -1621,7 +1621,9 @@ namespace MatchLedger::Ui {
                 const std::string speedStr = SpeedText(fightSpeed);
                 const float speedLabelW = TextWidth("0.25x", true, 0.86f) + 4.0f;
                 const float sliderW = std::clamp(inner * 0.24f, font * 5.2f, font * 8.2f);
-                float tRight = CaptureButtons(s, tAt.x + inner - padX, ty, {stepBtnW, btnH}, btnGap, show3D) - btnGap;
+                // Legacy keeps the original scrubber width. Fullscreen still offers capture, and an open clip needs its exit.
+                float tRight = tAt.x + inner - padX;
+                if (!LegacyStyle() || ClipExport::Choosing(s) || ClipExport::Working()) tRight = CaptureButtons(s, tRight, ty, {stepBtnW, btnH}, btnGap, show3D) - btnGap;
                 tRight -= speedLabelW;
                 CenterText(tRight, speedLabelW, tAt.y + (transportH - line * 0.86f) * 0.5f, speedStr, fightSpeed == 2 ? Palette::TextMuted : Palette::Text, true, 0.86f);
                 tRight -= sliderW + 4.0f;

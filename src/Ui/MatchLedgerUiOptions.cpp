@@ -542,6 +542,11 @@ namespace MatchLedger::Ui {
 
         void OptionsPage(bool* recording) {
             UiWidgets::BeginColumns("settings", 2, ImGui::GetFontSize() * 22);
+            UiWidgets::BeginSection("Match Ledger");
+            static constexpr const char* styles[] = {"Current", "Legacy"};
+            int style = LegacyStyle() ? 1 : 0;
+            if (UiWidgets::SegmentedRow("ledgerStyle", "Style", styles, 2, &style, "Legacy restores the Overview, Stats and History pages from version 5.5.0.")) SetLegacyStyle(style == 1);
+            UiWidgets::EndSection();
             MatchCardsSection();
             if (FightView::Supported()) KillcamAndPlaysSection();
 #ifdef _WIN32
@@ -687,6 +692,14 @@ namespace MatchLedger::Ui {
     } // namespace Detail
 
     using namespace Detail;
+
+    bool LegacyStyle() {
+        return legacyStyle.load(std::memory_order_relaxed);
+    }
+
+    void SetLegacyStyle(bool legacy) {
+        legacyStyle.store(legacy, std::memory_order_relaxed);
+    }
 
     bool SetupDone() {
         return setupDone.load(std::memory_order_relaxed);

@@ -1,4 +1,5 @@
 #include "Ui/MatchLedgerUiCommon.h"
+#include "Ui/MatchLedgerUiLegacy.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -115,6 +116,7 @@ namespace MatchLedger::Ui::Detail {
             float height = 0;
             // A new search or order starts at the top of what it found.
             bool atTop = false;
+            bool legacy = false;
         };
 
         MatchList matchList;
@@ -192,16 +194,20 @@ namespace MatchLedger::Ui::Detail {
             return true;
         }
 
-        void BuildMatchList(float rowHeight, float dayHeight) {
+        void BuildMatchList(float rowHeight, float dayHeight, bool legacy = false) {
+            const MatchFilter empty;
+            const auto& filter = legacy ? empty : matchFilter;
+            const int sort = legacy ? 0 : historySort;
+            const bool ascending = !legacy && historyAscending;
             const std::string needle = Text::Lower(std::string_view(matchSearch));
-            if (matchList.from == archive && matchList.filter == matchFilter && matchList.needle == needle && matchList.unfinished == showUnfinished && matchList.sort == historySort && matchList.ascending == historyAscending && matchList.deleted == deletedMatches.size() && matchList.rowHeight == rowHeight) return;
+            if (matchList.from == archive && matchList.legacy == legacy && matchList.filter == filter && matchList.needle == needle && matchList.unfinished == showUnfinished && matchList.sort == sort && matchList.ascending == ascending && matchList.deleted == deletedMatches.size() && matchList.rowHeight == rowHeight) return;
 
             const auto& rows = archive->matches;
             if (matchList.from != archive) {
                 std::erase_if(deletedMatches, [&rows](const fs::path& path) { return std::none_of(rows.begin(), rows.end(), [&path](const Archive::MatchRow& row) { return row.path == path; }); });
             }
-            const bool searched = matchList.filter != matchFilter || matchList.needle != needle || matchList.unfinished != showUnfinished || matchList.sort != historySort || matchList.ascending != historyAscending;
-            matchList = {archive, matchFilter, needle, showUnfinished, historySort, historyAscending, deletedMatches.size(), rowHeight, {}, 0, 0, searched};
+            const bool searched = matchList.filter != filter || matchList.needle != needle || matchList.unfinished != showUnfinished || matchList.sort != sort || matchList.ascending != ascending;
+            matchList = {archive, filter, needle, showUnfinished, sort, ascending, deletedMatches.size(), rowHeight, {}, 0, 0, searched, legacy};
 
             struct Found {
                 std::size_t row;
@@ -213,22 +219,22 @@ namespace MatchLedger::Ui::Detail {
                 if (!showUnfinished && row.result == Result::Unknown) continue;
                 if (std::find(deletedMatches.begin(), deletedMatches.end(), row.path) != deletedMatches.end()) continue;
                 std::size_t player = NoRow;
-                if (PassesFilter(row, player) && Matches(row, needle, player)) found.push_back({index, player});
+                if ((legacy || PassesFilter(row, player)) && Matches(row, needle, player)) found.push_back({index, player});
             }
 
             // The saved matches come newest first, and those level on a figure stay so. A match watched without
             // playing has no figures and goes last.
-            const MatchFigure* figure = SortedFigure(historySort);
+            const MatchFigure* figure = SortedFigure(sort);
             if (figure) {
-                std::stable_sort(found.begin(), found.end(), [&rows, figure](const Found& a, const Found& b) {
+                std::stable_sort(found.begin(), found.end(), [&rows, figure, ascending](const Found& a, const Found& b) {
                     const Archive::MatchRow& left = rows[a.row];
                     const Archive::MatchRow& right = rows[b.row];
                     if (left.champion.empty() || right.champion.empty()) return !left.champion.empty() && right.champion.empty();
                     const double leftValue = figure->value(left);
                     const double rightValue = figure->value(right);
-                    return historyAscending ? leftValue < rightValue : leftValue > rightValue;
+                    return ascending ? leftValue < rightValue : leftValue > rightValue;
                 });
-            } else if (historyAscending) {
+            } else if (ascending) {
                 std::reverse(found.begin(), found.end());
             }
 
@@ -248,13 +254,13 @@ namespace MatchLedger::Ui::Detail {
                     matchList.items[dayItem].wins += row.result == Result::Win;
                     matchList.items[dayItem].losses += row.result == Result::Loss;
                 }
-                const int picture = HudArt::MapPictureOf(row.map);
+                const int picture = legacy ? -1 : HudArt::MapPictureOf(row.map);
                 if (picture >= 0 && std::find(pictures.begin(), pictures.end(), picture) == pictures.end()) pictures.push_back(picture);
                 matchList.items.push_back({match.row, {}, matchList.height, rowHeight, match.player, 0, 0, picture});
                 matchList.height += rowHeight;
                 ++matchList.matches;
             }
-            HudArt::RequestMapPictures(pictures, HudArt::MapCut::Band);
+            if (!legacy) HudArt::RequestMapPictures(pictures, HudArt::MapCut::Band);
         }
 
         // Shows a saved match from its summary; its movement follows once the worker has read it. A followed match has no
@@ -1932,6 +1938,146 @@ namespace MatchLedger::Ui::Detail {
         }
 
     } // namespace
+
+    void Legacy::SavedMatchesCard(ImVec2 size) {
+        if (UiWidgets::BeginCard("history", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            const float inner = ImGui::GetContentRegionAvail().x, font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight();
+            const float frame = ImGui::GetFrameHeight();
+            const auto top = ImGui::GetCursorScreenPos();
+            const float openFolderW = TextWidth("Open folder", true) + font * 1.4f;
+            const char* toggleLabel = "Show unfinished";
+            const float toggleWidth = frame * 1.9f, labelWidth = TextWidth(toggleLabel, false) + 2;
+            const float toggleX = top.x + inner - toggleWidth, labelX = toggleX - font * 0.45f - labelWidth;
+            const float folderX = labelX - font * 0.9f - openFolderW;
+            const float titleWidth = TextWidth("Saved matches", true) + 4;
+            TextAt({top.x, top.y + (frame - line) * 0.5f}, titleWidth, "Saved matches", Palette::Text, true);
+            // How many there are, and any file that could not be read, sit beside the title, so the table below
+            // never moves for them.
+            const std::size_t unreadable = archive->unreadable;
+            std::string note = archive->loaded ? Number(static_cast<double>(archive->matches.size())) : std::string{};
+            if (unreadable) note += "  /  " + std::to_string(unreadable) + (unreadable == 1 ? " file could not be read" : " files could not be read");
+            if (folderX > top.x + titleWidth + font * 2) TextAt({top.x + titleWidth + font * 0.6f, top.y + (frame - line) * 0.5f}, folderX - top.x - titleWidth - font * 1.2f, note, unreadable ? Palette::Warning : Palette::TextFaint, false, 0.85f);
+            ImGui::SetCursorScreenPos({folderX, top.y});
+            if (UiWidgets::Button("Open folder", {openFolderW, frame})) OpenFolder();
+            TextAt({labelX, top.y + (frame - line) * 0.5f}, labelWidth, toggleLabel, Palette::TextMuted);
+            ImGui::SetCursorScreenPos({toggleX, top.y});
+            UiWidgets::ToggleSwitch("showUnfinished", &showUnfinished);
+            ImGui::SetCursorScreenPos({top.x, top.y + frame});
+            ImGui::Dummy({inner, 4});
+            UiWidgets::SearchField("matchSearch", "Find a match by map, champion, player or ID", matchSearch, sizeof(matchSearch));
+            ImGui::Dummy({inner, 4});
+            // The rows stop short of the scroll bar, with their header above them.
+            const float tableWidth = inner - ScrollGutter();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const auto& io = ImGui::GetIO();
+            const float rowHeight = std::round(font * 2.85f), dayHeight = std::round(font * 1.9f);
+            BuildMatchList(rowHeight, dayHeight, true);
+            const auto& rows = archive->matches;
+            if (!archive->loaded) {
+                UiWidgets::Caption("Loading matches...");
+            } else if (rows.empty()) {
+                UiWidgets::Notice(UiWidgets::Tone::Neutral, "No saved matches yet", "Finished matches show up here.");
+            } else if (!matchList.matches && !*matchSearch) {
+                UiWidgets::Notice(UiWidgets::Tone::Neutral, "No finished matches", "Turn on Show unfinished to list matches without a result.");
+            } else if (!matchList.matches) {
+                UiWidgets::Notice(UiWidgets::Tone::Neutral, "No match found", "No saved match has that map, date, champion, result, player or ID.");
+            } else {
+                const float openWidth = font * 4.2f, deleteWidth = font * 4.2f, actionWidth = openWidth + deleteWidth + 6;
+                // A narrow table stacks the numbers rather than drop the champion's name.
+                const bool wideTable = tableWidth >= font * 38;
+                const float colGap = font * 0.8f, championWidth = font * 6.8f, kdaWidth = font * 5.2f, numberWidth = wideTable ? font * 3.8f : 0, flaggedWidth = wideTable ? font * 3.5f : 0;
+                const float kdaRight = tableWidth - actionWidth - colGap - (wideTable ? colGap * 2 + flaggedWidth + numberWidth : 0), numberRight = kdaRight + colGap + numberWidth, flaggedRight = numberRight + colGap + flaggedWidth;
+                const float championX = kdaRight - kdaWidth - colGap - championWidth;
+                const auto header = ImGui::GetCursorScreenPos();
+                TextAt({header.x + 8, header.y}, championX - colGap - 8, "Match", Palette::TextFaint, true, 0.85f);
+                TextAt({header.x + championX, header.y}, championWidth, "Your champion", Palette::TextFaint, true, 0.85f);
+                RightText(header.x + kdaRight, header.y, wideTable ? "K / D / A" : "K / D / A, damage", Palette::TextFaint, true, 0.85f);
+                if (wideTable) {
+                    RightText(header.x + numberRight, header.y, "Damage", Palette::TextFaint, true, 0.85f);
+                    RightText(header.x + flaggedRight, header.y, "Flagged", Palette::TextFaint, true, 0.85f);
+                }
+                ImGui::Dummy({inner, line + 2});
+                std::optional<std::size_t> toDelete;
+                std::optional<std::pair<std::size_t, Page>> toOpen;
+                if (BeginScrollList("rows")) {
+                    auto* listDraw = ImGui::GetWindowDrawList();
+                    const bool listHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                    if (std::exchange(matchList.atTop, false)) ImGui::SetScrollY(0);
+                    const ImVec2 origin = ImGui::GetCursorScreenPos();
+                    // Only the lines in view are drawn, however long the history is.
+                    const float viewTop = ImGui::GetWindowPos().y - origin.y, viewBottom = viewTop + ImGui::GetWindowHeight();
+                    const auto& items = matchList.items;
+                    auto item = std::partition_point(items.begin(), items.end(), [viewTop](const ListedItem& listed) { return listed.top + listed.height < viewTop; });
+                    for (; item != items.end() && item->top <= viewBottom; ++item) {
+                        const ImVec2 at(origin.x, origin.y + item->top);
+                        if (item->row == NoRow) {
+                            TextAt({at.x + 8, at.y + dayHeight - line - 4}, tableWidth - 8, item->day, Palette::TextMuted, true, 0.85f);
+                            continue;
+                        }
+                        const auto& row = rows[item->row];
+                        const auto result = row.result;
+                        const bool isViewing = archived && archivedPath == row.path;
+                        const bool rowHovered = listHovered && io.MousePos.x >= at.x && io.MousePos.x < at.x + tableWidth && io.MousePos.y >= at.y && io.MousePos.y < at.y + rowHeight;
+                        if (isViewing)
+                            listDraw->AddRectFilled({at.x, at.y + 1}, {at.x + tableWidth, at.y + rowHeight - 1}, UiColor::ScaleAlpha(UiColor::Lerp(Palette::BoxBg, Palette::Accent, 0.14f), alpha), Metrics::ControlRounding);
+                        else if (rowHovered)
+                            listDraw->AddRectFilled({at.x, at.y + 1}, {at.x + tableWidth, at.y + rowHeight - 1}, UiColor::ScaleAlpha(Palette::BoxHover, alpha), Metrics::ControlRounding);
+                        Hairline(at, tableWidth);
+                        const float textY = at.y + (rowHeight - line) * 0.5f;
+                        const char* resultText = ResultLabel(result);
+                        const ImU32 resultTint = result == Result::Unknown ? Palette::Raised : ResultColor(result);
+                        const ImU32 resultTextCol = result == Result::Unknown ? Palette::TextMuted : ResultColor(result);
+                        const float firstY = at.y + rowHeight * 0.5f - line - 1, secondY = at.y + rowHeight * 0.5f + 2;
+                        const float pillY = at.y + rowHeight * 0.5f - PillHeight(0.76f) - 1;
+                        const float resultWidth = DrawPill({at.x + 8, pillY}, resultText, resultTextCol, resultTint, result == Result::Unknown ? 0.35f : 0.16f, result != Result::Unknown, 0.76f);
+                        float mapX = at.x + 12 + resultWidth + font * 0.35f;
+                        if (result != Result::Unknown && row.points >= 0) {
+                            const std::string score = std::to_string(row.points) + " : " + std::to_string(row.otherPoints);
+                            const float scoreWidth = TextWidth(score, true) + 2;
+                            TextAt({mapX, firstY}, scoreWidth, score, Palette::Text, true);
+                            mapX += scoreWidth + font * 0.5f;
+                        }
+                        TextAt({mapX, firstY}, (std::max)(0.0f, at.x + championX - colGap - mapX), DisplayMapName(row.map), Palette::Text, true);
+                        std::string when = ClockTime(row.finishedAt) + "  /  " + Duration(row.seconds);
+                        if (!wideTable && row.flagged) when += "  /  " + std::to_string(row.flagged) + " flagged";
+                        if (item->player != NoRow) when += "  /  " + RowPlayerName(row, row.players[item->player]);
+                        TextAt({at.x + 8, secondY}, championX - colGap - 8, when, Palette::TextMuted, false, 0.85f);
+                        if (!row.champion.empty()) {
+                            const std::string kda = std::to_string(row.kills) + " / " + std::to_string(row.deaths) + " / " + std::to_string(row.assists);
+                            ChampionCell(row.champion, row.champion, {at.x + championX, at.y}, championWidth, rowHeight);
+                            if (wideTable) {
+                                RightText(at.x + kdaRight, textY, kda, Palette::Text, true);
+                                RightText(at.x + numberRight, textY, Compact(static_cast<double>(row.damage)), Palette::Text, true);
+                            } else {
+                                RightText(at.x + kdaRight, firstY, kda, Palette::Text, true);
+                                RightText(at.x + kdaRight, secondY, Compact(static_cast<double>(row.damage)), Palette::TextMuted, false, 0.85f);
+                            }
+                        }
+                        if (wideTable) RightText(at.x + flaggedRight, textY, row.flagged ? std::to_string(row.flagged) : "--", row.flagged ? DetectionColor(row.worstFlag) : Palette::TextFaint, true);
+                        const float actionX = at.x + tableWidth - actionWidth, buttonY = at.y + (rowHeight - frame) * 0.5f;
+                        ImGui::PushID(static_cast<int>(item->row));
+                        // The whole row opens the match; the buttons beside it go straight to its replay or remove it.
+                        ImGui::SetCursorScreenPos(at);
+                        if (ImGui::InvisibleButton("##openRow", {(std::max)(0.0f, actionX - at.x - 6), rowHeight})) toOpen = {item->row, Scoreboard};
+                        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        ImGui::SetCursorScreenPos({actionX, buttonY});
+                        if (UiWidgets::Button("Replay", {actionWidth - frame - 6, frame})) toOpen = {item->row, Replay};
+                        ImGui::SetCursorScreenPos({actionX + actionWidth - frame, buttonY});
+                        if (UiWidgets::HoldButton("##delete", UiWidgets::Icon::Delete, DeleteHoldSeconds, "Hold to delete this match")) toDelete = item->row;
+                        ImGui::PopID();
+                    }
+                    ImGui::SetCursorScreenPos(origin);
+                    ImGui::Dummy({tableWidth, matchList.height});
+                    if (!archive->complete) UiWidgets::Caption("Reading older matches...");
+                }
+                EndScrollList();
+                // After the list, since both replace the matches it was reading.
+                if (toOpen) OpenSaved(rows[toOpen->first], toOpen->second);
+                if (toDelete) DeleteMatch(rows[*toDelete]);
+            }
+        }
+        UiWidgets::EndCard();
+    }
 
     void HistoryPage() {
         const float height = BeginCardsToFoot();

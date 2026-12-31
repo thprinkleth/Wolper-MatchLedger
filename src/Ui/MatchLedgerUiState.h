@@ -188,6 +188,7 @@ namespace MatchLedger::Ui::Detail {
     inline std::atomic<int> playIntro{1};
     inline std::atomic<bool> worldViewReplaced{false};
     // The first-open sheet that asks how much to show during a match was answered.
+    inline std::atomic<bool> legacyStyle{false};
     inline std::atomic<bool> setupDone{false};
     // The interface's size as the overlay last drew at it, which a module that doesn't own the
     // overlay can't read otherwise. Until then, as saved.

@@ -53,6 +53,8 @@ namespace MatchLedger::Ui {
     bool ShowPlayOfTheRound();
     void SetShowPlayOfTheRound(bool show);
     // Whether the first-open sheet that asks how much to show was answered.
+    bool LegacyStyle();
+    void SetLegacyStyle(bool legacy);
     bool SetupDone();
     void SetSetupDone(bool done);
     // Play camera style: 0 classic (first-person), 1 balanced, 2 cinematic, 3 random per play.

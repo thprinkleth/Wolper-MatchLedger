@@ -107,6 +107,7 @@ namespace {
         MatchLedger::Ui::SetFreeFieldOfView(120);
         MatchLedger::Ui::SetAsTheySawIt(false);
         MatchLedger::Ui::SetClipExportSettings({});
+        MatchLedger::Ui::SetLegacyStyle(false);
         MatchLedger::Ui::SetSetupDone(false);
         MatchLedger::Ui::Keys::Reset();
         MatchLedger::Quality::SetPreset(MatchLedger::Quality::Preset::MatchGame);
@@ -140,6 +141,7 @@ namespace {
             if (features.contains("matchLedgerFreeCameraFov")) MatchLedger::Ui::SetFreeFieldOfView(features.at("matchLedgerFreeCameraFov").get<float>());
             if (features.contains("matchLedgerAsTheySawIt")) MatchLedger::Ui::SetAsTheySawIt(features.at("matchLedgerAsTheySawIt").get<bool>());
             if (features.contains("matchLedgerClipExport") && features.at("matchLedgerClipExport").is_object()) MatchLedger::Ui::SetClipExportSettings(ClipSettingsFrom(features.at("matchLedgerClipExport")));
+            if (features.contains("matchLedgerLegacyStyle") && features.at("matchLedgerLegacyStyle").is_boolean()) MatchLedger::Ui::SetLegacyStyle(features.at("matchLedgerLegacyStyle").get<bool>());
             if (features.contains("matchLedgerSetupDone")) MatchLedger::Ui::SetSetupDone(features.at("matchLedgerSetupDone").get<bool>());
             if (features.contains("matchLedgerViewQuality") && features.at("matchLedgerViewQuality").is_string()) MatchLedger::Quality::SetPreset(QualityFromName(features.at("matchLedgerViewQuality").get<std::string>()));
             if (features.contains("matchLedgerViewQualityLevels") && features.at("matchLedgerViewQualityLevels").is_object()) MatchLedger::Quality::SetCustomLevels(QualityLevelsFrom(features.at("matchLedgerViewQualityLevels")));
@@ -170,6 +172,7 @@ namespace {
         features["matchLedgerFreeCameraFov"] = MatchLedger::Ui::FreeFieldOfView();
         features["matchLedgerAsTheySawIt"] = MatchLedger::Ui::AsTheySawIt();
         features["matchLedgerClipExport"] = ClipSettingsJson(MatchLedger::Ui::ClipExportSettings());
+        features["matchLedgerLegacyStyle"] = MatchLedger::Ui::LegacyStyle();
         features["matchLedgerSetupDone"] = MatchLedger::Ui::SetupDone();
         features["matchLedgerViewQuality"] = QualityName(MatchLedger::Quality::CurrentPreset());
         features["matchLedgerViewQualityLevels"] = QualityLevelsJson(MatchLedger::Quality::CustomLevels());

@@ -2,6 +2,7 @@
 #include "Ui/MatchLedgerUiClipExport.h"
 #include "Ui/MatchLedgerUiCommon.h"
 #include "Ui/MatchLedgerUiFightScene.h"
+#include "Ui/MatchLedgerUiLegacy.h"
 
 #include <algorithm>
 #include <cmath>
@@ -319,12 +320,14 @@ namespace MatchLedger::Ui {
         if (!std::exchange(firstPageChosen, true) && !hasLive && !archived) page = History;
 
         // The menu's search reads the settings alone, and opens them for a result.
-        UiWidgets::SearchViews(PageNames, PageCount, &page);
+        const bool legacy = LegacyStyle();
+        if (!legacy) UiWidgets::SearchViews(PageNames, PageCount, &page);
+        const int view = legacy ? Legacy::SearchPage() : page;
         bool recording = Runtime::Recording();
         if (UiWidgets::ReadingForSearch()) {
-            if (page == Options) OptionsPage(&recording);
+            if (view == Options) OptionsPage(&recording);
 #ifdef _WIN32
-            if (page == Streaming) StreamingPage(recording);
+            if (view == Streaming) StreamingPage(recording);
 #endif
             return false;
         }
@@ -337,7 +340,11 @@ namespace MatchLedger::Ui {
         if (archived) PlayOfTheGame::Request(archived);
         if (s) SelectDefault(*s);
 
-        Header(s, recording);
+        page = view;
+        if (legacy)
+            Legacy::Header(s, recording);
+        else
+            Header(s, recording);
         s = shownMatch;
         if (previousPage != page) {
             ImGui::SetScrollY(0);
@@ -353,7 +360,10 @@ namespace MatchLedger::Ui {
 
         const bool showsMatch = s && !s->players.empty();
         if (page == History) {
-            HistoryPage();
+            if (legacy)
+                Legacy::HistoryPage();
+            else
+                HistoryPage();
         } else if (page == Record) {
             RecordPage();
 #ifdef _WIN32
@@ -367,16 +377,22 @@ namespace MatchLedger::Ui {
         } else {
             // The plays are scored on the worker, for the Plays page and the replay's arrows.
             if (!archived && hasLive && (page == Plays || page == Replay)) PlayOfTheGame::Request(live);
-            if (page == Scoreboard || page == Players) RequestLoadoutArt(*s);
+            if (!legacy && (page == Scoreboard || page == Players)) RequestLoadoutArt(*s);
             switch (page) {
                 case Scoreboard:
-                    ScoreboardPage(*s);
+                    if (legacy)
+                        Legacy::OverviewPage(*s);
+                    else
+                        ScoreboardPage(*s);
                     break;
                 case Players:
                     PlayersPage(*s);
                     break;
                 case AllStats:
-                    StatsPage(*s);
+                    if (legacy)
+                        Legacy::StatsPage(*s);
+                    else
+                        StatsPage(*s);
                     break;
                 case Plays:
                     PlaysPage(*s);
