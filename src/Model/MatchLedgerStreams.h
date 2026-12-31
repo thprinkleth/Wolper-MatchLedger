@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "src/Game/FireModes.h"
+
 // A recording stored as streams of fixed-size absolute records in time order,
 // allowing random-access state lookup without replaying earlier history.
 namespace MatchLedger {
@@ -181,10 +183,9 @@ namespace MatchLedger {
         std::uint32_t flags;
     };
 
-    // The server flashes one projectile shot twice when the shooter's spawn request arrives after its own fire
-    // (TgDevice.ProjectileFire, then the queued spawn). Recorders since 2026-11-08 omit the duplicate and set
-    // ShotRepeatsLeftOut; older files have duplicates marked ShotRepeat on load.
-    constexpr float LongestFlashRead = 0.25f;
+    // Recorders since 2026-11-08 omit the second flash of a twice-flashed shot (FireModes::RepeatedShots) and set
+    // ShotRepeatsLeftOut; older files have it marked ShotRepeat on load.
+    using FireModes::LongestFlashRead;
 
     enum ShotFlag : std::uint8_t {
         ShotRepeatsLeftOut = 1,

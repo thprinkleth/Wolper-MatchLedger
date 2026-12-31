@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "Anticheat/DeviceCatalogue.h"
-#include "Anticheat/FireModeMetadata.h"
+#include "src/Game/FireModes.h"
 
 namespace MatchLedger::ChampionAssets::Detail {
 
@@ -863,7 +863,7 @@ namespace MatchLedger::ChampionAssets::Detail {
                 if (value != property.end() && value->is_number()) properties[IntOf(property, "PROP_ID")] = value->get<float>();
             }
             const float range = properties.contains(RangeProperty) ? properties[RangeProperty] : 0, speed = properties.contains(SpeedProperty) ? properties[SpeedProperty] * UnitsPerTableUnit : 0;
-            const auto fire = LocalAnticheat::Capture::DecodeClientFireMode(IntOf(mode, "ATTACK_TYPE_VALUE_ID"), false, 0, 0);
+            const auto fire = FireModes::DecodeClientMode(IntOf(mode, "ATTACK_TYPE_VALUE_ID"), 0, 0);
             ShotStyle style{ShotKind::None};
             int projectileId = IntOf(mode, "DEVICE_PROJECTILE_ID");
             // Willo's seedling goes off into seedlings of a mode that fires none by its attack type.

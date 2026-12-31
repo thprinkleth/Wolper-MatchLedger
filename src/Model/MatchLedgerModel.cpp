@@ -777,41 +777,12 @@ namespace MatchLedger {
     }
 
     void Model::AddPrimaryVolley(int player, double at, unsigned projectiles, bool instant) {
-        auto& state = GetTrackState(player);
-        if (state.volleyCount == state.volleys.size()) {
-            std::move(state.volleys.begin() + 1, state.volleys.end(), state.volleys.begin());
-            --state.volleyCount;
-        }
-
-        state.volleys[state.volleyCount++] = {at, 0.0, (std::max)(projectiles, 1u), 0, instant};
+        GetTrackState(player).primaryVolleys.Shot(at, projectiles, instant);
     }
 
     void Model::CountPrimaryHit(Player& player, int id, double at) {
-        constexpr double LandingSeconds = 0.15;
         auto* state = FindTrackState(id);
-        if (!state || !state->volleyCount) return;
-
-        const auto end = state->volleys.begin() + static_cast<std::ptrdiff_t>(state->volleyCount);
-        const auto kept = std::remove_if(state->volleys.begin(), end, [at](const Volley& v) { return at - v.firedAt > (v.instant ? 1.0 : 10.0); });
-        state->volleyCount = static_cast<std::size_t>(kept - state->volleys.begin());
-
-        const auto activeEnd = state->volleys.begin() + static_cast<std::ptrdiff_t>(state->volleyCount);
-        auto landing = activeEnd;
-        for (auto v = state->volleys.begin(); v != activeEnd; ++v) {
-            if (v->hits && at - v->firstHitAt <= LandingSeconds) landing = v;
-        }
-
-        // Hit rate counts volleys, so a volley's later hits only keep it from taking the next one's.
-        if (landing != activeEnd && landing->hits < landing->projectiles) {
-            ++landing->hits;
-            return;
-        }
-
-        const auto unhit = std::find_if(landing == activeEnd ? state->volleys.begin() : std::next(landing), activeEnd, [](const Volley& v) { return !v.hits; });
-        if (unhit == activeEnd) return;
-        unhit->hits = 1;
-        unhit->firstHitAt = at;
-        ++player.primaryHits;
+        if (state && state->primaryVolleys.Hit(at).hit) ++player.primaryHits;
     }
 
     void Model::Track() {

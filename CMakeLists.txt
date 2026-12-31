@@ -144,7 +144,6 @@ wolper_add_product(
     PACKAGE WOLPER-MATCH-LEDGER.tempest ALL_IN_ONE PUBLIC
     COMPOSITION_SOURCE "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerProductComposition.cpp"
     EXTRA_SOURCES
-        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Capture/MatchLedgerFireModes.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Capture/MatchLedgerGameReads.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Capture/MatchLedgerIdleCapture.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Capture/MatchLedgerOwnCapture.cpp"

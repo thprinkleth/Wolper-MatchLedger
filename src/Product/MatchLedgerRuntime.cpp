@@ -11,7 +11,6 @@
 #include <span>
 #include <vector>
 #include "Audio/MatchLedgerSoundCapture.h"
-#include "Capture/MatchLedgerFireModes.h"
 #include "Capture/MatchLedgerGameReads.h"
 #include "Capture/MatchLedgerIdleCapture.h"
 #include "Capture/MatchLedgerOwnCapture.h"
@@ -25,6 +24,7 @@
 #include "Support/MatchLedgerText.h"
 #include "Ui/MatchLedgerUi.h"
 #include "src/Game/ChampionNames.h"
+#include "src/Game/FireModes.h"
 #include "src/Game/GameContext.h"
 #include "src/Game/LobbyUpdates.h"
 #include "src/Game/MapNames.h"
@@ -146,12 +146,6 @@ namespace MatchLedger::Runtime {
             AimVector direction;
         };
 
-        struct SlotEvent {
-            std::int64_t sequence = -1;
-            bool opens = false;
-            double readAt = 0.0;
-        };
-
         struct Shooter {
             int id = 0;
             AimTracker aim;
@@ -159,7 +153,7 @@ namespace MatchLedger::Runtime {
             float recoilAppliedAt = 0.0f;
             const ATgPawn* ringPawn = nullptr;
             int ringObject = -1;
-            std::array<SlotEvent, EquipSlots> lastOfSlot{};
+            std::array<FireModes::RepeatedShots, EquipSlots> repeatedShots{};
 
             void Reset(int playerId) {
                 id = playerId;
@@ -168,7 +162,7 @@ namespace MatchLedger::Runtime {
                 recoilAppliedAt = 0.0f;
                 ringPawn = nullptr;
                 ringObject = -1;
-                lastOfSlot.fill({});
+                repeatedShots.fill({});
             }
         };
 
@@ -678,19 +672,6 @@ namespace MatchLedger::Runtime {
             return LiveAs(fire, deviceFireClass) ? fire : nullptr;
         }
 
-        bool RepeatedFire(ATgPawn* pawn, std::int64_t earlier, std::int64_t sequence, bool earlierOpens, double readSpan, int device) {
-            const auto a = static_cast<std::size_t>(earlier % RingSize);
-            const auto b = static_cast<std::size_t>(sequence % RingSize);
-            const auto packed = static_cast<std::uint32_t>(pawn->r_nFlashEvent[b]);
-            if (static_cast<EventCode>((packed >> 16) & 0xffu) != EventCode::Fire || pawn->r_nFlashEvent[a] != pawn->r_nFlashEvent[b]) return false;
-
-            const float refire = pawn->r_vFlashRefireTime[b];
-            if (pawn->r_nFlashFireInfo[a] != pawn->r_nFlashFireInfo[b] || pawn->r_vFlashRefireTime[a] != refire || !(refire > readSpan) || (!earlierOpens && !(refire > LongestFlashRead))) return false;
-
-            const auto metadata = FireModes::Read(memory, pawn, static_cast<int>(packed & 0xffu), device, static_cast<int>((packed >> 8) & 0xffu));
-            return !(metadata.valid && metadata.type == static_cast<int>(EWeaponFireType::EWFT_InstantHit));
-        }
-
         Position ShotEnd(const GameReads::RingEntry& ring, bool multi, float range) {
             constexpr float TypicalRange = 4800.0f;
             const auto& location = ring.location;
@@ -1091,14 +1072,10 @@ namespace MatchLedger::Runtime {
             std::array<bool, RingSize> repeats{};
 
             const bool ringContinuous = shooter.ringPawn == pawn && shooter.ringObject == pawn->ObjectInternalInteger && baselinesBefore == player.baselines && droppedBefore == player.dropped;
-            if (!ringContinuous) shooter.lastOfSlot.fill({});
+            // A poll without events starts over too, so that recordings keep the shots they always had.
+            if (!ringContinuous || count == 0) shooter.repeatedShots.fill({});
             shooter.ringPawn = pawn;
             shooter.ringObject = pawn->ObjectInternalInteger;
-
-            auto& lastOfSlot = shooter.lastOfSlot;
-            for (auto& last : lastOfSlot) {
-                if (last.sequence >= 0 && (last.sequence >= range.first || range.last - last.sequence >= RingSize)) last = {};
-            }
 
             for (auto sequence = range.first; sequence <= range.last; ++sequence) {
                 const auto packed = static_cast<std::uint32_t>(pawn->r_nFlashEvent[sequence % RingSize]);
@@ -1106,14 +1083,9 @@ namespace MatchLedger::Runtime {
                 const unsigned equip = packed & 0xffu;
                 if (equip >= EquipSlots) continue;
 
-                auto& last = lastOfSlot[equip];
-                const auto earlier = last.sequence;
-                const double span = earlier >= range.first ? sinceLastPoll : time - last.readAt + sinceLastPoll;
-                const bool repeat = earlier >= 0 && RepeatedFire(pawn, earlier, sequence, last.opens, span, (range.changedDevices & (std::uint64_t{1} << equip)) ? 0 : sample.devices[equip]);
+                const int device = (range.changedDevices & (std::uint64_t{1} << equip)) ? 0 : sample.devices[equip];
+                const bool repeat = shooter.repeatedShots[equip].Take(memory, pawn, sequence, range.last, device, time, sinceLastPoll);
                 repeats[static_cast<std::size_t>(sequence - range.first)] = repeat;
-                last.opens = earlier >= 0 && static_cast<EventCode>((static_cast<std::uint32_t>(pawn->r_nFlashEvent[earlier % RingSize]) >> 16) & 0xffu) == EventCode::Start;
-                last.sequence = sequence;
-                last.readAt = time;
                 if (equip == 1 && !repeat && (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti)) ++primaryFires;
                 if (code == EventCode::FireMulti) newestMulti = sequence;
             }
@@ -1164,9 +1136,8 @@ namespace MatchLedger::Runtime {
                     if (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti) {
                         const bool nativeRay = code == EventCode::FireMulti;
                         const auto metadata = FireModes::Read(memory, pawn, 1, event.device, static_cast<int>(mode));
-                        const bool instant = metadata.valid && metadata.type == static_cast<int>(EWeaponFireType::EWFT_InstantHit);
-                        auto projectiles = static_cast<unsigned>(std::clamp(metadata.shotsPerFire, 1, 64));
-                        if (nativeRay) projectiles = (std::max)(projectiles, std::clamp(event.packed >> 24, 1u, 64u));
+                        const bool instant = metadata.Instant();
+                        const unsigned projectiles = metadata.Projectiles(event.packed, nativeRay);
                         ++firesRead;
 
                         if (event.device > 0) {

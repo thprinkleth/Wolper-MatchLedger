@@ -39,7 +39,7 @@ In Siege Alpha (`TgGame_Paladins_ChaosSiege`) the server plays the killcam and t
 
 ## Abilities and movement
 
-Current native event layout: StartFire 0x12, Fire 0x03, FireNoSim 0x11, FireMulti 0x14, Cooldown 0x05, CooldownComplete 0x06, Interrupt 0x07/0x18, StopFire 0x08, Reload 0x58. The cheat check's flash decoder provides corroborating evidence for these event codes. Match Ledger owns its match analytics and reads fire-mode metadata itself (`Capture/MatchLedgerFireModes`); the cheat check, in its private repository, judges card timing from the same events.
+Current native event layout: StartFire 0x12, Fire 0x03, FireNoSim 0x11, FireMulti 0x14, Cooldown 0x05, CooldownComplete 0x06, Interrupt 0x07/0x18, StopFire 0x08, Reload 0x58. The cheat check's flash decoder provides corroborating evidence for these event codes. Match Ledger owns its match analytics and reads fire-mode metadata itself (the shared `runtime/src/Game/FireModes`); the cheat check, in its private repository, judges card timing from the same events.
 
 Ability slots are 2 (ultimate), 3 (Q), 4 (F), and 16 (alternate fire). Primary fire is slot 1. Cards, talents, passive ultimate charge (slot 15), and support devices are excluded. StartFire records an attempt. First Fire/FireNoSim/FireMulti or Cooldown confirms one observed use per activation; later channel fires and cooldown messages in that activation do not add another. CooldownComplete/new StartFire reset the cycle. Missing event history resets the decoder; changed loadout slots suppress ambiguous actions but preserve independently attributed combat payloads. This remains an observed activation heuristic, not a universal count of successful spell effects. Missing device IDs are excluded and counted as unresolved.
 

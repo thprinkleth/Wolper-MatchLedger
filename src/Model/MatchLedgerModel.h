@@ -14,39 +14,17 @@
 #include "Model/MatchLedgerAim.h"
 #include "Model/MatchLedgerHealSources.h"
 #include "Model/MatchLedgerStreams.h"
+#include "src/Game/FlashEvents.h"
 
 namespace MatchLedger {
+    using FlashEvents::EventCode;
+    using FlashEvents::RingSize;
+
     constexpr std::size_t MaximumPlayers = 64;
-    constexpr int RingSize = 32;
     constexpr int EquipSlots = 49;
     constexpr int ScoreSlots = 23;
     // Measured in the Shooting Range: 800 engine units covered 50 range markers of ~0.22 m each.
     constexpr double MetresPerUnit = 50 * 0.22 / 800;
-
-    // Event byte values verified in docs/NativeTelemetry.md.
-    enum class EventCode : unsigned {
-        Targeting = 0x01, // The same as a player takes aim with an ability and as they stop.
-        BuildUp = 0x02,
-        Fire = 0x03,
-        Hit = 0x04,
-        Cooldown = 0x05,
-        CooldownComplete = 0x06,
-        Interrupt = 0x07,
-        Stop = 0x08,
-        FireNoSim = 0x11,
-        Start = 0x12,
-        FireMulti = 0x14,
-        InterruptAlternate = 0x18,
-        KillOrAssist = 0x19,
-        Teleport = 0x30,      // TgPawn.PlayTeleportFx, its type in the slot: odd as the player leaves a place, even as they come out.
-        SpecialEffect = 0x32, // One of the player's own, its number in the slot: 6 a jump, 7 a jump in the air, 8 a landing, 9 out of a portal.
-        Healed = 0x35,
-        Generic1 = 0x50, // What the device's own class makes of it (TgDeviceForm.Generic1).
-        DamageReceived = 0x55,
-        Reload = 0x58,
-        PawnGeneric1 = 0x59, // What the champion's own pawn script makes of it (TgPawn.PawnGeneric1Flashed).
-        PawnGeneric2 = 0x5a
-    };
 
     struct Scores {
         int damage = 0;
@@ -685,21 +663,12 @@ namespace MatchLedger {
             int healerBot = 0;
         };
 
-        struct Volley {
-            double firedAt = 0;
-            double firstHitAt = 0;
-            unsigned projectiles = 1;
-            unsigned hits = 0;
-            bool instant = false;
-        };
-
         struct PlayerTrackState {
             int id = 0;
             Cursor cursor{};
             LifeCursor life{};
             WalkedCell lastCell{};
-            std::array<Volley, 32> volleys{};
-            std::size_t volleyCount = 0;
+            FlashEvents::VolleyHits primaryVolleys;
         };
 
         class WalkedCellSet {
