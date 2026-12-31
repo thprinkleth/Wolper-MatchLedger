@@ -1246,7 +1246,8 @@ namespace MatchLedger::GameFiles {
             std::error_code error;
             for (fs::recursive_directory_iterator at(CacheRoot(name), error), end; !error && at != end; at.increment(error)) {
                 std::error_code gone;
-                const std::uintmax_t size = at->file_size(gone);
+                // Asked of the file: the folder's own listing lags behind for one still open.
+                const std::uintmax_t size = fs::file_size(at->path(), gone);
                 if (!gone) total += size;
             }
         }
