@@ -22,7 +22,8 @@ namespace MatchLedger::Ui::Detail {
         bool PlayerArea(const Player& player, ImVec2 at, ImVec2 size) {
             ImGui::SetCursorScreenPos(at);
             ImGui::PushID(player.id);
-            if (ImGui::InvisibleButton("##player", size)) OpenPlayer(player.id);
+            // On the press, as an opening card moves its rows from under the pointer before the release.
+            if (ImGui::InvisibleButton("##player", size, ImGuiButtonFlags_PressedOnClick)) OpenPlayer(player.id);
             ImGui::PopID();
             const bool hovered = ImGui::IsItemHovered();
             if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -175,7 +176,7 @@ namespace MatchLedger::Ui::Detail {
 
             const ImVec2 mouse = ImGui::GetMousePos();
             int pointed = -1;
-            if (ImGui::IsWindowHovered()) {
+            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
                 if (rest.card >= 0 && rest.bounds.Contains(mouse)) pointed = rest.card;
                 for (int i = 0; i < count && pointed < 0; ++i)
                     if (ImRect(origin(i), {origin(i).x + cell, origin(i).y + height}).Contains(mouse)) pointed = i;
