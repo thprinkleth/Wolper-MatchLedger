@@ -8,142 +8,210 @@
 #include <utility>
 #include <vector>
 
-#include "src/Overlay/ChampionPortraits.h"
-
 namespace MatchLedger::Ui::Detail {
 
     namespace {
         constexpr const char* Groups[] = {"Fighting", "Helping", "Staying alive", "Aim and activity", "Rankings"};
         constexpr int GroupCount = static_cast<int>(std::size(Groups));
 
-        std::string PodiumValue(const Category& c, const Player& p) {
-            return std::string_view(c.title) == "Distance" ? Distance(p.distance) : CategoryText(c, p, false);
+        std::string RankedValue(const Category& c, const Player& p) {
+            return std::string_view(c.title) == "Distance" ? Distance(p.distance) : CategoryText(c, p, true);
         }
 
-        void Winner(const Snapshot& s, const RankingCategory& category, const Player* player, ImVec2 at, float width, float height, float hover) {
-            const auto& c = category.stat;
-            const float pad = (std::min)(Px(14), std::round(height * 0.1f));
-            const float alpha = ImGui::GetStyle().Alpha;
-            const float right = at.x + width;
-            const float bottom = at.y + height;
+        // Opens the player on a click and returns whether they are pointed at.
+        bool PlayerArea(const Player& player, ImVec2 at, ImVec2 size) {
+            ImGui::SetCursorScreenPos(at);
+            ImGui::PushID(player.id);
+            if (ImGui::InvisibleButton("##player", size)) OpenPlayer(player.id);
+            ImGui::PopID();
+            const bool hovered = ImGui::IsItemHovered();
+            if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            return hovered;
+        }
+
+        constexpr std::size_t PodiumPlaces = 3;
+
+        // The first three on their steps, the second to the left of the first and the third to the right.
+        void Podium(const Snapshot& s, const RankingCategory& category, const std::vector<const Player*>& ranked, ImVec2 at, float width, float height) {
+            struct Place {
+                std::size_t number;
+                // Shares of the podium's height.
+                float step;
+                float portrait;
+                float tint;
+                float valueScale;
+            };
+            constexpr Place Places[PodiumPlaces] = {{2, 0.39f, 0.40f, 0.30f, 1.05f}, {1, 0.51f, 0.49f, 0.46f, 1.25f}, {3, 0.32f, 0.35f, 0.20f, 1.0f}};
+            constexpr float EmptyTint = 0.05f;
             auto* draw = ImGui::GetWindowDrawList();
-            const auto tint = UiColor::Lerp(Palette::BoxBg, category.color, 0.18f + hover * 0.1f);
-            draw->AddRectFilled(at, {right, bottom}, UiColor::ScaleAlpha(tint, alpha), Metrics::CardRounding, ImDrawFlags_RoundCornersTop);
-            float textWidth = width - pad * 2;
-            if (player) {
-                if (const auto portrait = ChampionPortraits::Get(player->champion)) {
-                    const float size = height;
-                    const float left = right - size;
-                    const float top = at.y;
-                    draw->AddImageRounded(portrait, {left, top}, {right, bottom}, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), Metrics::CardRounding, ImDrawFlags_RoundCornersTopRight);
-                    const auto solid = UiColor::ScaleAlpha(tint, alpha);
-                    const auto clear = UiColor::ScaleAlpha(tint, 0);
-                    draw->AddRectFilledMultiColor({left, top}, {left + size * 0.55f, bottom}, solid, clear, clear, solid);
-                    textWidth = left - at.x - pad + size * 0.12f;
+            const float alpha = ImGui::GetStyle().Alpha;
+            const float font = ImGui::GetFontSize();
+            const float gap = Px(4);
+            const float seat = std::floor((width - gap * 2) / PodiumPlaces);
+            const float bottom = at.y + height;
+            float left = at.x;
+            for (const auto& place : Places) {
+                const Player* player = place.number <= ranked.size() ? ranked[place.number - 1] : nullptr;
+                const float top = std::round(bottom - height * place.step);
+                const float portrait = std::round((std::min)(height * place.portrait, seat * 0.86f));
+                const bool hovered = player && PlayerArea(*player, {left, top - portrait}, {seat, bottom - top + portrait});
+                const ImU32 ground = UiColor::Lerp(Palette::BoxBg, category.color, player ? place.tint + (hovered ? 0.08f : 0.0f) : EmptyTint);
+                draw->AddRectFilled({left, top}, {left + seat, bottom}, UiColor::ScaleAlpha(ground, alpha), Metrics::ControlRounding, ImDrawFlags_RoundCornersTop);
+                if (player) {
+                    const float pictureX = std::round(left + (seat - portrait) * 0.5f);
+                    Portrait(player->champion, {pictureX, top - portrait}, portrait, ImDrawFlags_RoundCornersTop);
+                    draw->AddRectFilled({pictureX, top - Px(2)}, {pictureX + portrait, top}, UiColor::ScaleAlpha(TeamColor(s, *player), alpha));
+                    const std::string name = PlayerName(s, *player);
+                    const float inner = seat - Px(6);
+                    const float nameScale = std::clamp((inner - 2) / TextWidth(name, true), 0.75f, 0.88f);
+                    CenterText(left + Px(3), inner, top + Px(6), name, NameColor(*player), true, nameScale);
+                    CenterText(left + Px(3), inner, top + Px(6) + font * 1.15f, RankedValue(category.stat, *player), Palette::Text, true, place.valueScale);
                 }
+                left += seat + gap;
             }
-
-            const float x = at.x + pad;
-            TextAt({x, at.y + pad}, textWidth, c.title, category.color, true, 1.12f);
-            if (!player) {
-                TextAt({x, at.y + height * 0.45f}, textWidth, "No qualifying players yet", Palette::TextMuted);
-                if (c.note) TextAt({x, bottom - pad - ImGui::GetFontSize()}, textWidth, c.note, Palette::TextMuted);
-                return;
-            }
-
-            const auto value = PodiumValue(c, *player);
-            TextAt({x, at.y + height * 0.5f - ImGui::GetFontSize() * 1.14f}, textWidth, value, Palette::Text, true, 2.15f);
-            const float y = bottom - pad - PillHeight();
-            const float badge = DrawPill({x, y}, "#1", Palette::Text, TeamColor(s, *player), 0.65f, true);
-            TextAt({x + badge + Px(7), y + (PillHeight() - ImGui::GetFontSize()) * 0.5f}, textWidth - badge - Px(7), PlayerName(s, *player), NameColor(*player), true);
         }
 
-        void RunnerUp(const Snapshot& s, const RankingCategory& category, const Player& player, int place, double best, ImVec2 at, float width, float height, float hover) {
-            const float pad = Px(14);
-            const float center = at.y + height * 0.5f;
-            const float portrait = (std::min)(Px(35), height - Px(8));
-            const float top = center - portrait * 0.5f;
-            const float x = at.x + pad + Px(26);
-            const float textX = x + portrait + Px(10);
-            const float right = at.x + width - pad;
-            const auto& c = category.stat;
-            const auto value = PodiumValue(c, player);
-            if (hover > 0.01f) ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + width, at.y + height}, UiColor::ScaleAlpha(category.color, 0.10f * hover * ImGui::GetStyle().Alpha), Metrics::ControlRounding);
-            TextAt({at.x + pad, center - ImGui::GetFontSize() * 0.5f}, Px(24), place == 2 ? "#2" : "#3", Palette::TextMuted, true, 0.9f);
-            TeamPortrait(s, player, {x, top}, portrait);
-            const float y = center - Px(13);
-            TextAt({textX, y}, right - textX - TextWidth(value, true) - Px(8), PlayerName(s, player), NameColor(player), true);
-            RightText(right, y, value, category.color, true);
-            Bar({textX, center + Px(8)}, right - textX, c.value(player), best, category.color, Px(4));
+        // Everyone behind the podium: a line of portraits with their values, which `open` turns into a row for each.
+        void Runners(const Snapshot& s, const RankingCategory& category, const std::vector<const Player*>& ranked, ImVec2 at, float width, float icon, float stripHeight, float row, float open) {
+            constexpr std::size_t RunnersInFullMatch = 7;
+            constexpr float StripScale = 0.78f;
+            const auto between = [open](float shut, float opened) { return shut + (opened - shut) * open; };
+            const float step = width / static_cast<float>((std::max)(RunnersInFullMatch, ranked.size() - PodiumPlaces));
+            const float line = ImGui::GetTextLineHeight();
+            const float rankWidth = Px(22);
+            const float nameX = at.x + rankWidth + icon + Px(8);
+            for (std::size_t i = PodiumPlaces; i < ranked.size(); ++i) {
+                const Player& player = *ranked[i];
+                const auto index = static_cast<float>(i - PodiumPlaces);
+                const ImVec2 from(at.x + between(step * index, 0), at.y + between(0, row * index));
+                const ImVec2 size(between(step, width), between(stripHeight, row));
+                if (PlayerArea(player, from, size)) ImGui::GetWindowDrawList()->AddRectFilled({from.x - Px(4), from.y}, {from.x + size.x + Px(4), from.y + size.y}, UiColor::ScaleAlpha(Palette::Fill, ImGui::GetStyle().Alpha), Metrics::ControlRounding);
+                const float portraitX = std::round(from.x + between((step - icon) * 0.5f, rankWidth));
+                TeamPortrait(s, player, {portraitX, std::round(from.y + between(0, (row - icon) * 0.5f))}, icon);
+
+                const std::string value = RankedValue(category.stat, player);
+                const float scale = between(StripScale, 1);
+                const float shutX = at.x + step * (index + 0.5f) - TextWidth(value, true, StripScale) * 0.5f;
+                const float valueX = between(shutX, at.x + width - TextWidth(value, true) - 2);
+                TextAt({valueX, from.y + between(icon + Px(2), (row - line) * 0.5f)}, TextWidth(value, true, scale) + 2, value, UiColor::Lerp(Palette::TextMuted, Palette::Text, open), true, scale);
+
+                // A name comes in as its portrait gets out of its way.
+                const float detail = UiColor::Clamp01(open * 2 - 1) * UiColor::Clamp01(1 - (portraitX - at.x - rankWidth) / Px(16));
+                if (detail <= 0) continue;
+                const float textY = from.y + (size.y - line) * 0.5f;
+                TextAt({at.x, textY}, rankWidth, std::to_string(i + 1), UiColor::ScaleAlpha(Palette::TextMuted, detail), true);
+                TextAt({nameX, textY}, valueX - nameX - Px(8), PlayerName(s, player), UiColor::ScaleAlpha(NameColor(player), detail), true);
+            }
         }
 
-        void Podium(const Snapshot& s, const RankingCategory& category, ImVec2 at, float width, float height) {
-            const auto& c = category.stat;
-            const auto leaders = Ranked(s, c, MaximumPlayers, false);
-            const float banner = std::round((std::min)(height * 0.52f, width * 0.44f));
-            const float row = (height - banner - Px(8)) * 0.5f;
-            ImGui::PushID(c.title);
-            bool showStandings = false;
-            if (leaders.empty()) Winner(s, category, nullptr, at, width, banner, 0);
-            for (int i = 0; i < (std::min)(3, static_cast<int>(leaders.size())); ++i) {
-                const auto& player = *leaders[i];
-                const ImVec2 origin(at.x, i == 0 ? at.y : at.y + banner + Px(4) + (i - 1) * row);
-                ImGui::PushID(i);
-                ImGui::SetCursorScreenPos(origin);
-                if (ImGui::InvisibleButton("##player", {width, i == 0 ? banner : row})) OpenPlayer(player.id);
-                const bool hovered = ImGui::IsItemHovered();
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) showStandings = true;
-                if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                const float hover = SmoothAnimation(ImGui::GetItemID(), hovered ? 1.0f : 0.0f, 18.0f);
-                if (i == 0)
-                    Winner(s, category, &player, origin, width, banner, hover);
-                else
-                    RunnerUp(s, category, player, i + 1, c.value(*leaders.front()), origin, width, row, hover);
-                ImGui::PopID();
+        // One category's podium with everyone else under it. Opened, the card grows down over what is below it, and moves
+        // up by what would pass `lowest`. Returns where it stands.
+        ImRect RankingCard(const Snapshot& s, const RankingCategory& category, const std::vector<const Player*>& ranked, ImVec2 at, float width, float height, float lowest, float open) {
+            const float pad = Px(12);
+            const float icon = Px(24);
+            const float font = ImGui::GetFontSize();
+            const float stripHeight = icon + font * 1.1f;
+            const float runners = static_cast<float>(ranked.size()) - PodiumPlaces;
+            const float shutPart = height - stripHeight;
+            float row = 0;
+            if (open > 0) {
+                row = std::floor((std::min)(Px(29), (lowest - ImGui::GetWindowPos().y - shutPart) / runners));
+                const float grown = shutPart + row * runners;
+                at.y -= (std::max)(0.0f, at.y + grown - lowest) * open;
+                height += (grown - height) * open;
+            }
+
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            const ImVec2 end(at.x + width, at.y + height);
+            if (open > 0) {
+                UiWidgets::DrawShadow(draw, at, end, Metrics::CardRounding, 0.5f * open * alpha);
+                draw->AddRectFilled(at, end, UiColor::ScaleAlpha(UiColor::Lerp(Palette::BoxBg, Palette::Popup, open), alpha), Metrics::CardRounding);
             }
             PanelRim(at, {width, height});
-            ImGui::PopID();
+            const float left = at.x + pad;
+            const float inner = width - pad * 2;
+            const Category& c = category.stat;
+            TextAt({left, at.y + Px(10)}, inner, c.title, category.color, true, 1.08f);
+            if (c.note) RightText(end.x - pad, at.y + Px(11), c.note, Palette::TextMuted, false, 0.85f);
 
-            if (!showStandings) return;
-            ImGui::BeginTooltip();
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(category.color), "%s", c.title);
-            if (c.note) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", c.note);
-            }
-
-            const float rowWidth = Px(250);
-            const float rankWidth = Px(22);
-            const float rowHeight = LineIcon() + 2;
-            int rank = 0;
-            for (const auto* player : leaders) {
-                const auto pos = ImGui::GetCursorScreenPos();
-                const float y = pos.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
-                const auto value = CategoryText(c, *player, true);
-                TextAt({pos.x, y}, rankWidth, std::to_string(++rank), Palette::TextMuted, true);
-                PlayerCell(s, *player, {pos.x + rankWidth, pos.y}, rowWidth - rankWidth - TextWidth(value, true) - Px(10), rowHeight);
-                RightText(pos.x + rowWidth, y, value, category.color, true);
-                ImGui::Dummy({rowWidth, rowHeight});
-            }
-            ImGui::EndTooltip();
+            const float podiumBottom = at.y + shutPart - pad - Px(8);
+            const float podiumRoom = podiumBottom - at.y - Px(10) - font * 1.5f;
+            const float podiumHeight = (std::max)(podiumRoom * 0.88f, (std::min)(podiumRoom, Px(118)));
+            Podium(s, category, ranked, {left, podiumBottom - podiumHeight}, inner, podiumHeight);
+            if (runners > 0) Runners(s, category, ranked, {left, podiumBottom + Px(8)}, inner, icon, stripHeight, row, open);
+            return {at, end};
         }
 
+        // Resting on a card opens it, so passing over does nothing.
         void Rankings(const Snapshot& s, float available) {
+            constexpr float RestSeconds = 0.4f;
+            struct Rest {
+                int card = -1;
+                float seconds = 0;
+                ImRect bounds;
+            };
+            static Rest rest;
+
             const auto categories = RankingCategories();
+            const int count = static_cast<int>(categories.size());
             const auto at = ImGui::GetCursorScreenPos();
             const float gap = Px(14);
             const float width = ScrollInner() - Px(20);
             const int columns = std::clamp(static_cast<int>((width + gap) / (Px(222) + gap)), 1, 4);
             const float cell = std::floor((width - gap * (columns - 1)) / columns);
-            const int count = static_cast<int>(categories.size());
             const int rows = (count + columns - 1) / columns;
-            const float height = std::clamp(std::floor((available - gap) / rows - gap), Px(163), Px(280));
-            for (int i = 0; i < count; ++i) {
-                const ImVec2 origin(at.x + Px(10) + (cell + gap) * (i % columns), at.y + gap + (height + gap) * (i / columns));
-                if (ImGui::IsRectVisible(origin, {origin.x + cell, origin.y + height})) Podium(s, categories[i], origin, cell, height);
+            const float height = std::clamp(std::floor((available - gap) / rows - gap), Px(205), Px(280));
+            const float contentHeight = (height + gap) * rows;
+            // Cards stay above the dock, wherever the page is scrolled to.
+            const float lowest = at.y + (std::min)(contentHeight, ImGui::GetScrollY() + available);
+            const auto origin = [&](int i) { return ImVec2(at.x + Px(10) + (cell + gap) * (i % columns), at.y + gap + (height + gap) * (i / columns)); };
+
+            const ImVec2 mouse = ImGui::GetMousePos();
+            int pointed = -1;
+            if (ImGui::IsWindowHovered()) {
+                if (rest.card >= 0 && rest.bounds.Contains(mouse)) pointed = rest.card;
+                for (int i = 0; i < count && pointed < 0; ++i)
+                    if (ImRect(origin(i), {origin(i).x + cell, origin(i).y + height}).Contains(mouse)) pointed = i;
             }
+            if (pointed != rest.card)
+                rest = {pointed};
+            else
+                rest.seconds += ImGui::GetIO().DeltaTime;
+
+            struct Card {
+                std::vector<const Player*> ranked;
+                float open;
+            };
+            std::vector<Card> cards;
+            cards.reserve(categories.size());
+            for (int i = 0; i < count; ++i) {
+                auto ranked = Ranked(s, categories[i].stat, MaximumPlayers, false);
+                const bool opens = i == rest.card && rest.seconds >= RestSeconds && ranked.size() > PodiumPlaces;
+                cards.push_back({std::move(ranked), OpenProgress(ImGui::GetID(i), opens)});
+            }
+
+            // An open card takes the pointer before the others, and is drawn over them.
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->ChannelsSplit(2);
+            for (const bool opened : {true, false}) {
+                draw->ChannelsSetCurrent(opened ? 1 : 0);
+                for (int i = 0; i < count; ++i) {
+                    if ((cards[i].open > 0) != opened) continue;
+                    ImGui::PushID(i);
+                    const ImRect bounds = RankingCard(s, categories[i], cards[i].ranked, origin(i), cell, height, lowest, cards[i].open);
+                    if (i == rest.card) rest.bounds = bounds;
+                    if (opened) {
+                        // Keeps the pointer from the cards underneath.
+                        ImGui::SetCursorScreenPos(bounds.Min);
+                        ImGui::InvisibleButton("##ground", bounds.GetSize());
+                    }
+                    ImGui::PopID();
+                }
+            }
+            draw->ChannelsMerge();
             ImGui::SetCursorScreenPos(at);
-            ImGui::Dummy({width, (height + gap) * rows});
+            ImGui::Dummy({width, contentHeight});
         }
 
         bool Counts(const Category& c, const Player& p) {

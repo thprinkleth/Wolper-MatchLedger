@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "Model/MatchLedgerCombat.h"
@@ -721,6 +722,61 @@ namespace MatchLedger::Ui::Detail {
 
         TextAt(at, width - noteWidth - 10, title, Palette::Text, true);
         ImGui::Dummy({width, ImGui::GetTextLineHeightWithSpacing()});
+    }
+
+    namespace {
+        // A CSS cubic-bezier timing curve: how far along it is once `x` of the time has gone.
+        float CubicBezier(float x1, float y1, float x2, float y2, float x) {
+            const auto along = [](float a, float b, float t) {
+                const float u = 1.0f - t;
+                return 3.0f * u * u * t * a + 3.0f * u * t * t * b + t * t * t;
+            };
+            float low = 0.0f;
+            float high = 1.0f;
+            for (int step = 0; step < 20; ++step) {
+                const float t = (low + high) * 0.5f;
+                (along(x1, x2, t) < x ? low : high) = t;
+            }
+            return along(y1, y2, (low + high) * 0.5f);
+        }
+
+        struct Morph {
+            float from = 0;
+            float to = 0;
+            double start = 0;
+        };
+
+        // Both ways it leaves at once and lands softly; closing takes less time.
+        float MorphValue(const Morph& morph, double now) {
+            // Turning back part of the way covers less ground, so it takes less time.
+            const float seconds = (morph.to > morph.from ? 0.5f : 0.3f) * (0.4f + 0.6f * std::fabs(morph.to - morph.from));
+            const float t = UiColor::Clamp01(static_cast<float>((now - morph.start) / seconds));
+            if (t >= 1.0f) return morph.to;
+            return morph.from + (morph.to - morph.from) * CubicBezier(0.05f, 0.7f, 0.1f, 1.0f, t);
+        }
+
+        std::unordered_map<ImGuiID, Morph> morphs;
+
+    } // namespace
+
+    float OpenProgress(ImGuiID id, bool open) {
+        const float target = open ? 1.0f : 0.0f;
+        const double now = ImGui::GetTime();
+        // Started a frame back, so the frame of the click already moves.
+        const double start = now - OverlayMenuTheme::FrameDelta();
+        auto found = morphs.find(id);
+        if (found == morphs.end()) {
+            if (!open) return 0.0f;
+            found = morphs.emplace(id, Morph{0.0f, 1.0f, start}).first;
+        }
+        Morph& morph = found->second;
+        if (morph.to != target) morph = {MorphValue(morph, now), target, start};
+        const float progress = OverlayMenuTheme::ReduceMotion() ? target : MorphValue(morph, now);
+        if (!open && progress <= 0.0f) {
+            morphs.erase(found);
+            return 0.0f;
+        }
+        return progress;
     }
 
     void Stats(const std::vector<Stat>& values, int preferredColumns, float width) {

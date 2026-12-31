@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <numeric>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -733,61 +732,8 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
-        // A CSS cubic-bezier timing curve: how far along it is once `x` of the time has gone.
-        float CubicBezier(float x1, float y1, float x2, float y2, float x) {
-            const auto along = [](float a, float b, float t) {
-                const float u = 1.0f - t;
-                return 3.0f * u * u * t * a + 3.0f * u * t * t * b + t * t * t;
-            };
-            float low = 0.0f;
-            float high = 1.0f;
-            for (int step = 0; step < 20; ++step) {
-                const float t = (low + high) * 0.5f;
-                (along(x1, x2, t) < x ? low : high) = t;
-            }
-            return along(y1, y2, (low + high) * 0.5f);
-        }
-
-        struct Morph {
-            float from = 0;
-            float to = 0;
-            double start = 0;
-        };
-
-        // Both ways it leaves at once and lands softly; closing takes less time.
-        float MorphValue(const Morph& morph, double now) {
-            // Turning back part of the way covers less ground, so it takes less time.
-            const float seconds = (morph.to > morph.from ? 0.5f : 0.3f) * (0.4f + 0.6f * std::fabs(morph.to - morph.from));
-            const float t = UiColor::Clamp01(static_cast<float>((now - morph.start) / seconds));
-            if (t >= 1.0f) return morph.to;
-            return morph.from + (morph.to - morph.from) * CubicBezier(0.05f, 0.7f, 0.1f, 1.0f, t);
-        }
-
-        // The opponent whose row is open onto its abilities, and each row opening or closing.
+        // The opponent whose row is open onto its abilities.
         int openOpponent = -1;
-        std::unordered_map<int, Morph> morphs;
-
-        // How far open a row is, from 0 to 1, on its way toward open or shut.
-        float OpenProgress(int opponent) {
-            const bool open = opponent == openOpponent;
-            const float target = open ? 1.0f : 0.0f;
-            const double now = ImGui::GetTime();
-            // Started a frame back, so the frame of the click already moves.
-            const double start = now - OverlayMenuTheme::FrameDelta();
-            auto found = morphs.find(opponent);
-            if (found == morphs.end()) {
-                if (!open) return 0.0f;
-                found = morphs.emplace(opponent, Morph{0.0f, 1.0f, start}).first;
-            }
-            Morph& morph = found->second;
-            if (morph.to != target) morph = {MorphValue(morph, now), target, start};
-            const float progress = OverlayMenuTheme::ReduceMotion() ? target : MorphValue(morph, now);
-            if (!open && progress <= 0.0f) {
-                morphs.erase(found);
-                return 0.0f;
-            }
-            return progress;
-        }
 
         void OpponentsBody(const Snapshot& s, const Player& p, float width) {
             auto rows = Matchups(s, p);
@@ -859,7 +805,7 @@ namespace MatchLedger::Ui::Detail {
                 } else {
                     ImGui::Dummy({width, rowHeight});
                 }
-                const float progress = split ? OpenProgress(other.id) : 0.0f;
+                const float progress = split ? OpenProgress(ImGui::GetID(other.id), openOpponent == other.id) : 0.0f;
                 const float openHeight = progress > 0 ? AbilityLinesHeight(dealtParts, takenParts) + Px(10) : 0.0f;
                 // The row's box grows with the morph and pushes the rows below along with it.
                 const ImVec2 boxMin(at.x - Px(8), at.y);

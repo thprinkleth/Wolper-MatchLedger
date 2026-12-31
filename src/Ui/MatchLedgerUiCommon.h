@@ -290,6 +290,8 @@ namespace MatchLedger::Ui::Detail {
     const char* SideName(const Snapshot& s, bool first);
     void Bar(ImVec2 at, float width, double value, double maximum, ImU32 color, float height = 4, bool fromRight = false);
     void CardTitle(const std::string& title, const char* note = nullptr);
+    // How far open something that opens in place is, from 0 to 1, on its way toward open or shut.
+    float OpenProgress(ImGuiID id, bool open);
     void Stats(const std::vector<Stat>& values, int preferredColumns, float width = 0);
     float TitleWithControl(const std::string& title, float controlWidth);
     void SelectPlayer(const Player& p);
