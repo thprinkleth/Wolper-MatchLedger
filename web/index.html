@@ -19,12 +19,13 @@
 <canvas id="canvas" tabindex="-1"></canvas>
 <div id="status" role="status"></div>
 <div id="drop">Drop the match to open it</div>
+<script src="game-folder-hold.js"></script>
 <script src="game-folder-page.js"></script>
 <script>
-  // Match Ledger's page: the game folder first, then the viewer. A match comes from a ?recording= link or is dropped
-  // on the page as its .wls file. Its stats may also come apart from it, as older builds and the report site keep them:
-  // from ?stats=, as a .json, or in the site's replay.zip. The viewer saves it in the page's storage and opens it, and History keeps it as the game's does. With
-  // ?live=, the match is followed while it is streamed instead (Match Ledger Live).
+  // Match Ledger's page: the viewer starts while the game folder is being found. A match comes from a ?recording= link
+  // or is dropped on the page as its .wls file. Its stats may also come apart from it, as older builds and the report
+  // site keep them: from ?stats=, as a .json, or in the site's replay.zip. The viewer saves it in the page's storage for
+  // the visit and opens it. With ?live=, the match is followed while it is streamed instead (Match Ledger Live).
   const status = document.getElementById('status');
   const drop = document.getElementById('drop');
   const say = (text) => { status.textContent = text || ''; };
@@ -67,7 +68,7 @@
     // 'shown' with the first picture, 'loaded' with nothing left to load.
     onLoadState: (state) => {
       tell(state);
-      if (state === 'loaded') keepNext();
+      if (state === 'loaded' && !warm) WolperGameFolder.loaded().then(keepNext);
     },
     onGraphicsFailed: () => warm ? giveUp('failed') : WolperGameFolder.notice('The 3D view stopped',
       'The browser lost the graphics card, as after a driver update or reset, or when the computer switches graphics cards. ' +
@@ -76,12 +77,12 @@
 
   // The replays the page was told come next (`?next=`, a JSON list of {recording, stats, watch}) are loaded one after
   // another in a frame nobody sees, once this one has nothing left to load and while the page has the game folder:
-  // what they read and convert is kept, so each opens as a replay seen before does. A load takes a few gigabytes of
-  // memory and most of a few cores for half a minute, so not on a computer with under eight processors or 8 GB.
+  // what they read is kept, so each opens as a replay seen before does. A load takes a few gigabytes of memory and
+  // most of a few cores for half a minute, so not on a computer with under eight processors or 8 GB.
   const MostKeptAhead = 3;
   async function keepNext() {
     // With the storage full, nothing they load would be kept, and each would cost a first visit's memory.
-    if (warm || !query.get('next') || !WolperGameFolder.hasFolder() || WolperGameFolder.storageFull) return;
+    if (!query.get('next') || !WolperGameFolder.hasFolder() || WolperGameFolder.storageFull) return;
     if (navigator.hardwareConcurrency < 8 || navigator.deviceMemory < 8) return;
     let next = [];
     try {
@@ -234,8 +235,10 @@
     const linux = /linux|x11|cros/i.test(platform);
     const firefox = /Firefox\//.test(agent);
     const flags = /Edg\//.test(agent) ? 'edge://flags' : 'chrome://flags';
+    const safari = !firefox && !/Chrom/.test(agent);
     const turnOn = firefox
       ? 'In Firefox, open about:config, set dom.webgpu.enabled to true (and, if this still shows, gfx.webgpu.ignore-blocklist too), then reload.'
+      : safari ? 'Safari has it from version 26: update macOS, or use Chrome.'
       : `Turn on ${flags}/#enable-unsafe-webgpu${linux ? ` and ${flags}/#enable-vulkan` : ''}, restart the browser and reload.`;
     if (!navigator.gpu) return ['This browser doesn’t draw WebGPU yet', 'The replay is drawn with WebGPU. ' + turnOn];
     const adapter = await navigator.gpu.requestAdapter({powerPreference: 'high-performance'}).catch(() => null);
@@ -243,7 +246,7 @@
     if (!adapter.features.has('texture-compression-bc'))
       return ['This graphics card can’t show the game’s textures', 'The game’s textures need BC texture compression, which desktop and laptop graphics cards have but phones and tablets don’t.'];
     if (typeof Atomics.waitAsync !== 'function')
-      return ['Update your browser', 'The replay needs Chrome or Edge 113, or Firefox 145, or newer.'];
+      return ['Update your browser', 'The replay needs Chrome or Edge 113, Firefox 145, Safari 26, or newer.'];
     if (!self.crossOriginIsolated)
       return ['Reload the report', 'The page was opened before the site could show replays. Reloading it lets the replay start.'];
     return null;
@@ -253,10 +256,12 @@
     const stop = await problem();
     if (stop) return warm ? giveUp('failed') : WolperGameFolder.notice(...stop);
     WolperGameFolder.onNoFolder = () => giveUp('no-folder');
-    if (!(await WolperGameFolder.ready())) return giveUp('no-folder');
+    // The viewer, its reader and the match load while the folder is being chosen, and wait for it.
+    const folder = WolperGameFolder.ready();
     if (live) followLive();
     else bringInLinks();
     document.body.appendChild(document.createElement('script')).src = 'matchledger.js';
+    if (!(await folder)) giveUp('no-folder');
   })();
 </script>
 </html>

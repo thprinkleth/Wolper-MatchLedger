@@ -63,7 +63,6 @@ namespace MatchLedger::Effects {
                 if (id <= 0 || static_cast<std::size_t>(id) > names_.size()) return;
                 const std::string key = "effect " + std::to_string(generation_) + " " + std::to_string(id);
                 if (!entries_.try_emplace(id).second) {
-                    // Priorities count up from the most pressing.
                     if (const auto waiting = waiting_.find(id); waiting != waiting_.end() && priority < waiting->second) {
                         waiting->second = priority;
                         GameFiles::Promote(key, priority);
@@ -111,7 +110,7 @@ namespace MatchLedger::Effects {
                 std::scoped_lock lock(mutex_);
                 if (generation != generation_) return std::nullopt;
                 const auto waiting = waiting_.find(id);
-                if (waiting == waiting_.end()) return GameFiles::Priority::Normal;
+                if (waiting == waiting_.end()) return GameFiles::Priority::Effects;
                 const GameFiles::Priority priority = waiting->second;
                 waiting_.erase(waiting);
                 return priority;
@@ -130,7 +129,7 @@ namespace MatchLedger::Effects {
                 const Baked::Steady steady;
                 // A system a picture shows now is built ahead of the work waiting aside: tens of milliseconds against a
                 // champion's bake of hundreds.
-                const auto aside = *priority == GameFiles::Priority::Urgent ? &GameFiles::RunAsideFirst : &GameFiles::RunAside;
+                const auto aside = *priority == GameFiles::Priority::ShownEffects ? &GameFiles::RunAsideFirst : &GameFiles::RunAside;
                 if (name.starts_with(DecalPrefix)) {
                     if (!limits.decals) return Publish(id, generation, nullptr);
                     std::optional<DecalFiles> decal;

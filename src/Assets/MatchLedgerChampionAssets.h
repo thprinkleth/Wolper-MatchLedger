@@ -424,9 +424,8 @@ namespace MatchLedger::ChampionAssets {
         std::vector<int> hitGroups;
     };
 
-    // Starts reading each weapon's fire modes from the game's tables, by default ahead of any models waiting.
-    // The models of their projectiles follow, behind any champion's, and their effects. Read ahead of need (Idle),
-    // those effects wait for an idle tool too, until asked for again in turn.
+    // Starts reading each weapon's fire modes from the game's tables, by default for the HUD of the player a picture watches.
+    // The models of their projectiles follow, behind any champion's, and their effects.
     void RequestShotStyles(std::span<const int> devices, GameFiles::Priority priority = GameFiles::Priority::Urgent);
     // An ability's or support device's shots with the champion it belongs to. A device with no model of its own is drawn
     // with its owner's held weapon's effect rows for the device's slot (Lian's Presence beam on her rifle), and a support
@@ -437,7 +436,7 @@ namespace MatchLedger::ChampionAssets {
         auto operator<=>(const AbilityShots&) const = default;
     };
 
-    void RequestAbilityShotStyles(std::span<const AbilityShots> shots, GameFiles::Priority priority = GameFiles::Priority::Urgent);
+    void RequestAbilityShotStyles(std::span<const AbilityShots> shots, GameFiles::Priority priority = GameFiles::Priority::ShownEffects);
     // The mode is the number a fire event carries, counting from 0. Read with the shooter's skins, which swap some of the
     // effects, as asked for with RequestAbilityShotStyles; RequestShotStyles reads the unskinned look. Never null.
     // With a projectile, as the mode throws when its device's script swaps the mode's own for that one (Sha Lin's bow throws
@@ -860,7 +859,7 @@ namespace MatchLedger::ChampionAssets {
         float mostReloadLeft = FLT_MAX;
     };
 
-    // Ahead of any models waiting, like shot styles, unless read ahead of need.
+    // Ahead of anything waiting by default, like shot styles.
     void RequestDeviceViews(std::span<const int> devices, GameFiles::Priority priority = GameFiles::Priority::Urgent);
     // Never null: an unknown one until it is read.
     std::shared_ptr<const DeviceView> ReadDeviceView(int device);
@@ -1141,7 +1140,7 @@ namespace MatchLedger::ChampionAssets {
     };
 
     // From the game's tables and the sockets of the meshes the rows hang on, behind any model waiting. Asking again does nothing.
-    void RequestAbilityEffects(const Look& look, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    void RequestAbilityEffects(const Look& look, GameFiles::Priority priority = GameFiles::Priority::ShownEffects);
     // Null while being read.
     std::shared_ptr<const AbilityEffects> ReadAbilityEffects(const Look& look);
 
@@ -1190,8 +1189,8 @@ namespace MatchLedger::ChampionAssets {
         LocksMovement = 8   // Rooted or crippled: the movement abilities.
     };
 
-    // Behind anything the tool is doing. Asking again only brings one read ahead of need forward.
-    void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority = GameFiles::Priority::Normal);
+    // Asking again only brings one that still waits forward.
+    void RequestStatusLooks(std::span<const int> groups, GameFiles::Priority priority = GameFiles::Priority::ShownEffects);
     // At a champion's AbilityEffects::effectSize, which the systems' CharacterSize parameter takes, and as it shows of someone
     // who wears the look's skins, which can swap the effect for one of their own (DATA_SET_SKIN_FX_XREF). Never null: an
     // unknown one until it is read.

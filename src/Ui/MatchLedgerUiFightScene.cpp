@@ -30,6 +30,7 @@
 #include "Anticheat/EquipPoints.h"
 #include "Anticheat/FlashEventLayout.h"
 #include "Assets/MatchLedgerObjectiveMap.h"
+#include "FightView/MatchLedgerEffectLook.h"
 #include "FightView/MatchLedgerFightAim.h"
 #include "FightView/MatchLedgerFightPayload.h"
 #include "FightView/MatchLedgerMapEffects.h"
@@ -206,7 +207,7 @@ namespace MatchLedger::Ui::Detail {
             if (found == known.end()) {
                 const auto view = ChampionAssets::ReadDeviceView(weapon->device);
                 if (!view->known) {
-                    ChampionAssets::RequestDeviceViews({&weapon->device, 1}, GameFiles::Priority::Normal);
+                    ChampionAssets::RequestDeviceViews({&weapon->device, 1}, GameFiles::Priority::FirstPerson);
                     return 0;
                 }
                 found = known.emplace(weapon->device, view->swings).first;
@@ -1731,7 +1732,7 @@ namespace MatchLedger::Ui::Detail {
                     auto systems = style.effects->Of(Effects::Role::Loop);
                     for (auto& each : systems)
                         each.system = Effects::WithParameters(each.system, {&unfaded, 1});
-                    Effects::Request(systems, GameFiles::Priority::Urgent);
+                    Effects::Request(systems);
                     for (std::uint32_t slots = reached; slots; slots &= slots - 1) {
                         const int slot = std::countr_zero(slots);
                         const auto* track = TrackOfSlot(s, tracks, slot);
@@ -1769,7 +1770,7 @@ namespace MatchLedger::Ui::Detail {
                 if (!told.empty()) {
                     for (auto& each : systems)
                         each.system = Effects::WithParameters(each.system, told);
-                    Effects::Request(systems, GameFiles::Priority::Urgent);
+                    Effects::Request(systems);
                 }
                 if (HasSocket(hands, on))
                     std::erase_if(systems, [&](const Effects::Placed& each) {
@@ -3442,10 +3443,13 @@ namespace MatchLedger::Ui::Detail {
         looks.reserve(players.size());
         for (const auto& [away, player] : players)
             looks.push_back(LookOf(*player));
-        if (models) ChampionAssets::Request(looks);
+        if (models) {
+            for (const auto& look : looks)
+                ChampionAssets::RequestHands(look, GameFiles::Priority::FirstPerson);
+            ChampionAssets::Request(looks);
+        }
         const bool championsRead = std::none_of(looks.begin(), looks.end(), [](const auto& look) { return ChampionAssets::Read(look).status == ChampionAssets::Status::Loading; });
-        // In turn as each champion is read, not left for an idle tool behind every emote and hand: most killcams show
-        // someone riding back from spawn.
+        // As each champion is read: most killcams show someone riding back from spawn.
         for (const auto& [away, player] : players)
             ChampionAssets::RequestMount(LookOf(*player), player->mountSkin);
         if (!s.streams || (!models && !championsRead)) return;
@@ -3476,6 +3480,10 @@ namespace MatchLedger::Ui::Detail {
             state = {};
             state.streams = s.streams;
             state.session = s.session;
+#ifndef _WIN32
+            // No load is kept baked here, so every effect needs what this takes a second or two to read.
+            GameFiles::Run(EffectLook::ReadAhead, GameFiles::Priority::FirstPerson);
+#endif
         }
 
         const auto ids = s.streams->PlayerIds();
@@ -3524,7 +3532,7 @@ namespace MatchLedger::Ui::Detail {
             state.points[slot] = track.points.size();
         }
 
-        // A polymorph can be over in half a second: read right behind the champions, ahead of all their effects.
+        if (models) ChampionAssets::RequestDeviceViews(state.loadoutDevices, GameFiles::Priority::FirstPerson);
         ChampionAssets::Request(state.shapes);
         std::vector<std::shared_ptr<const ChampionModel::Body>> bodies;
         const auto addBody = [&bodies](const std::shared_ptr<const ChampionModel::Body>& body) {
@@ -3558,7 +3566,7 @@ namespace MatchLedger::Ui::Detail {
         }
         for (const auto& [away, player] : players) {
             const auto look = LookOf(*player);
-            ChampionAssets::RequestAbilityEffects(look);
+            ChampionAssets::RequestAbilityEffects(look, GameFiles::Priority::Effects);
             const auto effects = ChampionAssets::ReadAbilityEffects(look);
             if (!effects) continue;
             ChampionAssets::RequestOverlay(effects->ultimateSheen.material);
@@ -3602,10 +3610,30 @@ namespace MatchLedger::Ui::Detail {
             if (pieces[i].kind >= static_cast<std::uint8_t>(PieceKind::Pet) && pieces[i].bot > 0) add(state.pets, ChampionAssets::WornPiece{pieces[i].bot, pieces[i].skin});
         state.pieces = pieces.size();
 
-        // In turn: what the picture shows now asks for its own ahead of these.
-        constexpr auto InTurn = GameFiles::Priority::Normal;
+        // What the picture shows now asks for its own ahead of these. First those seen through someone's eyes.
+        constexpr auto InTurn = GameFiles::Priority::Effects;
+        if (models) Effects::Request(ownViewEffects, InTurn);
+        ChampionAssets::RequestAbilityShotStyles(state.devices, InTurn);
+        if (models) {
+            ChampionAssets::RequestShotStyles(state.weapons, InTurn);
+            ChampionAssets::RequestStatusLooks(state.statuses, InTurn);
+            ChampionAssets::RequestCameraShakes();
+            Effects::Request(std::span(&IceShattering(), 1), InTurn);
+            Effects::Request(std::span(&PortalBurst(), 1), InTurn);
+            Effects::Request(CommonScreenEffects(), InTurn);
+            // A status can be over before what it shows is read, as the leaps of Tiberius's ultimate.
+            std::erase_if(state.statusesOn, [&](const std::pair<int, int>& status) {
+                const Player* player = PlayerById(s, ids[status.second]);
+                const auto effects = player ? ChampionAssets::ReadAbilityEffects(LookOf(*player)) : nullptr;
+                if (!effects) return false;
+                const auto look = ChampionAssets::ReadStatusLook(status.first, effects->effectSize);
+                for (const auto& system : look->systems)
+                    Effects::Request(std::span(&system.placed, 1), InTurn);
+                Effects::Request(look->onScreen, InTurn);
+                return look->known;
+            });
+        }
         Effects::Request(abilityEffects, InTurn);
-        // An ability's shot shows for a few seconds at most, as Evie's ice storm, too short to wait for an idle tool to read it.
         if (models) {
             ChampionAssets::RequestAbilityShotStyles(state.abilityShots, InTurn);
             for (const auto spawned = ServerShotsOf(s).all; state.serverShots < spawned->size(); ++state.serverShots) {
@@ -3644,34 +3672,9 @@ namespace MatchLedger::Ui::Detail {
             for (int heat = 1; heat <= MostFireHeat; ++heat)
                 Effects::Request(FireOf(look->spots, spread->radius, heat), InTurn);
         }
-        constexpr auto Ahead = GameFiles::Priority::Idle;
-        if (models)
-            for (const auto& look : looks)
-                ChampionAssets::RequestHands(look, Ahead);
         if (!championsRead) return;
 
-        // What looking through someone's eyes needs, so the first look through them has nothing left to read.
-        if (models) {
-            ChampionAssets::RequestDeviceViews(state.loadoutDevices, Ahead);
-            ChampionAssets::RequestStatusLooks(state.statuses, Ahead);
-            ChampionAssets::RequestShotStyles(state.weapons, Ahead);
-            ChampionAssets::RequestCameraShakes();
-            Effects::Request(std::span(&IceShattering(), 1), Ahead);
-            Effects::Request(std::span(&PortalBurst(), 1), Ahead);
-            Effects::Request(CommonScreenEffects(), Ahead);
-            Effects::Request(ownViewEffects, Ahead);
-            // A status can be over before what it shows is read, as the leaps of Tiberius's ultimate.
-            std::erase_if(state.statusesOn, [&](const std::pair<int, int>& status) {
-                const Player* player = PlayerById(s, ids[status.second]);
-                const auto effects = player ? ChampionAssets::ReadAbilityEffects(LookOf(*player)) : nullptr;
-                if (!effects) return false;
-                const auto look = ChampionAssets::ReadStatusLook(status.first, effects->effectSize);
-                for (const auto& system : look->systems)
-                    Effects::Request(std::span(&system.placed, 1), Ahead);
-                Effects::Request(look->onScreen, Ahead);
-                return look->known;
-            });
-        }
+        constexpr auto Ahead = GameFiles::Priority::Idle;
         for (const auto& [away, player] : players) {
             const auto look = LookOf(*player);
             const int slot = slotOf(player->id);
@@ -3704,12 +3707,11 @@ namespace MatchLedger::Ui::Detail {
             if (own->possessedBot) {
                 const ChampionAssets::Look pawn{own->possessedBot, player->weaponSkin, 0, {}};
                 ChampionAssets::Request(std::array{pawn});
-                ChampionAssets::RequestAbilityEffects(pawn);
+                ChampionAssets::RequestAbilityEffects(pawn, InTurn);
             }
             look.inPieces = own->fallsToPieces;
             if (look.inPieces) ChampionAssets::Request(std::array{look});
         }
-        ChampionAssets::RequestAbilityShotStyles(state.devices, Ahead);
     }
 
     namespace {
@@ -3773,7 +3775,7 @@ namespace MatchLedger::Ui::Detail {
 
             void operator()(const ChampionAssets::SocketEffect& effect, float age, float activeFor, std::uint32_t seed, float told = 1) {
                 const auto loaded = Effects::Read(effect.placed.system);
-                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1), GameFiles::Priority::Urgent);
+                if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
                 if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
                 const auto socket = hands.sockets.find(effect.socket);
                 if (socket == hands.sockets.end()) return;
@@ -3810,7 +3812,7 @@ namespace MatchLedger::Ui::Detail {
                     if (!span) continue;
                     const auto [since, activeFor] = *span;
                     const auto loaded = Effects::Read(effect.effect.placed.system);
-                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1), GameFiles::Priority::Urgent);
+                    if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&effect.effect.placed, 1));
                     if (loaded.system && Effects::Over(*loaded.system, clock - since, activeFor)) continue;
                     if (effect.ofShots && ShotsShow(doings, picture.hands->look, true, equip, use.start, (std::min)(clock, use.end), *effect.ofShots)) continue;
                     const auto seed = seedOf(seedBase + each, since);

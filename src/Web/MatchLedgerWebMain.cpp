@@ -86,22 +86,41 @@ namespace {
         if (Module.onMatchImported) Module.onMatchImported(problem ? UTF8ToString(problem) : null, unsaved != 0);
     });
 
-    void MountFolders() {
-        Web::MountPageStorage("/cache");
-        const int gameFiles = game_folder_mount("/game");
-        LoadSettings();
-        start.store(gameFiles > 0 ? Start::Mounted : Start::NoGameFolder, std::memory_order_release);
+    std::string LocalTime(std::time_t time) {
+        std::tm local{};
+        localtime_r(&time, &local);
+        char stamp[32]{};
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &local);
+        return stamp;
     }
 
     // As the report site names a match it hands out: the local time it arrived, then its session, so History lists
     // the newest first and two copies of one match never share a name.
     std::string ImportName(double session) {
-        const std::time_t now = std::time(nullptr);
-        std::tm local{};
-        localtime_r(&now, &local);
-        char stamp[32]{};
-        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &local);
-        return std::string(stamp) + "_" + std::to_string(session > 0.0 ? static_cast<std::uint64_t>(session) : 0);
+        return LocalTime(std::time(nullptr)) + "_" + std::to_string(session > 0.0 ? static_cast<std::uint64_t>(session) : 0);
+    }
+
+    // The page brings a match along each time it is opened, so a saved one is of no use after its visit. Those of the
+    // last day stay, as another page may be showing one.
+    void DropPastVisits() {
+        constexpr std::time_t Day = 24 * 60 * 60;
+        const std::string dayAgo = LocalTime(std::time(nullptr) - Day);
+        std::vector<std::filesystem::path> past;
+        std::error_code ignored;
+        for (const auto& entry : std::filesystem::directory_iterator(MatchLedger::Storage::Directory(), ignored))
+            if (entry.path().filename().string() < dayAgo) past.push_back(entry.path());
+        for (const auto& match : past)
+            std::filesystem::remove(match, ignored);
+        // Where older builds kept what loads had worked out.
+        std::filesystem::remove_all("/cache/match-ledger/tool-cache", ignored);
+    }
+
+    void MountFolders() {
+        Web::MountPageStorage("/cache");
+        const int gameFiles = game_folder_mount("/game");
+        LoadSettings();
+        start.store(gameFiles > 0 ? Start::Mounted : Start::NoGameFolder, std::memory_order_release);
+        DropPastVisits();
     }
 
     // Reads a match just saved back, as History lists it.

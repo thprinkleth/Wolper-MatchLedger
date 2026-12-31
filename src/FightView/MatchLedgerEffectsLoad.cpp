@@ -1276,15 +1276,28 @@ namespace MatchLedger::Effects::Detail {
                 Json lods = Json::array();
                 if (const auto found = emitter.find("lods"); found != emitter.end() && found->is_array()) lods.swap(*found);
                 bool on = false;
+                std::size_t taken = lods.size(); // The level the last split has: moved there, it is null here.
                 for (std::size_t level = 0; level < count && !lods.empty(); ++level) {
                     // One with fewer levels stays at its last.
-                    Json& lod = lods[(std::min)(first + level, lods.size() - 1)];
+                    const std::size_t at = (std::min)(first + level, lods.size() - 1);
                     const unsigned bit = 1u << level;
-                    const bool wasOn = std::exchange(on, Flag(Field(Properties(Child(lod, "props")), "benabled"), true));
+                    const bool wasOn = std::exchange(on, Flag(Field(Properties(Child(lods[at], "props")), "benabled"), true));
                     if (level > 0 && !on) continue;
-                    if (level > 0 && wasOn && (lod.is_null() || AlikeLevels(split.back()["lods"][0], lod))) {
+                    // One that came without modules has those of the level before it.
+                    std::size_t made = at;
+                    while (made > 0 && lods[made].is_object() && !lods[made].contains("modules"))
+                        --made;
+                    if (level > 0 && wasOn && (made == taken || AlikeLevels(split.back()["lods"][0], lods[made]))) {
                         split.back()["levels"] = split.back()["levels"].get<unsigned>() | bit;
                         continue;
+                    }
+                    Json lod;
+                    if (lods[at].is_object()) {
+                        Json props = std::move(lods[at]["props"]);
+                        lod = made == taken ? split.back()["lods"][0] : std::move(lods[made]);
+                        lod["props"] = std::move(props);
+                        lods[at] = Json();
+                        taken = at;
                     }
                     Json own = emitter;
                     own["levels"] = bit;
@@ -1319,12 +1332,12 @@ namespace MatchLedger::Effects::Detail {
                     call("package.close", {{"path", package}});
             }
         } closer{call, opened};
-        auto reply = call("particle.system", {{"path", found->package}, {"index", found->index}});
+        auto reply = call("particle.system", {{"path", found->package}, {"index", found->index}, {"shareLevels", true}});
         if (!reply.error.empty()) return std::nullopt;
         if (LacksEmitters(reply.result)) {
             const std::string startup = GameFiles::Utf8(Runtime::CookedFolder() / L"Startup.upk");
             opened.insert(startup);
-            auto whole = call("particle.system", {{"path", startup}, {"object", name}});
+            auto whole = call("particle.system", {{"path", startup}, {"object", name}, {"shareLevels", true}});
             if (whole.error.empty()) {
                 found->package = startup;
                 reply = std::move(whole);

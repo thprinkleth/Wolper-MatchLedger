@@ -377,7 +377,7 @@ namespace MatchLedger::FightView {
                 readiedAsked_ = true;
                 ChampionAssets::Request(readied_.models);
                 for (const auto& look : readied_.hands)
-                    ChampionAssets::RequestHands(look, GameFiles::Priority::Normal);
+                    ChampionAssets::RequestHands(look, GameFiles::Priority::FirstPerson);
             }
 
             StageProbe::Mark(context_.Get(), "readied-targets");

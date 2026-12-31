@@ -223,9 +223,9 @@ namespace MatchLedger::SoundEngine {
                 priority);
         }
 
-        // In two chains of one sound at a time, so that what the picture waits for, a map's or a champion's reading,
-        // never queues behind a match's worth of sounds, while two readers can take them.
-        constexpr int AheadChains = 2;
+        // In a few chains of one sound at a time, so that what the picture waits for, a map's or a champion's reading,
+        // never queues behind a match's worth of sounds, while every reader can take them.
+        constexpr int AheadChains = 4;
 
         void FetchAhead() {
             std::uint32_t medium = 0;

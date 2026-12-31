@@ -20,8 +20,9 @@
 // while a match is played or expected and more outside one, taking turns on one open copy of the tool, which stays
 // open while jobs are waiting and for 5 seconds after. Three copies side by side loaded slower than one and took
 // far more memory.
-// The tool's answers to reads are kept on disk for the current game files, all but the largest in game, and what loads
+// In game, the tool's answers to reads are kept on disk for the current game files, all but the largest, and what loads
 // make of them is kept beside them (FindBaked), so a load seen before neither starts the tool nor works it out again.
+// In the browser each load does both, from the game's files kept there.
 namespace MatchLedger::GameFiles {
     using Reply = UpkTool::Reply;
     using Call = std::function<Reply(const char* method, const nlohmann::json& params)>;
@@ -40,10 +41,16 @@ namespace MatchLedger::GameFiles {
         }
     };
 
+    // From the most pressing on. Each waits until none of those before it do, so a match loads its map, then what is seen
+    // through a player's eyes, then the players, then their effects.
     enum class Priority : std::uint8_t {
-        Urgent, // Ahead of those waiting, after the one running.
-        Normal, // In turn.
-        Idle    // Only once nothing else waits: reading ahead of any need.
+        Urgent, // The latest first: the map, and what the eyes a picture looks through need.
+        FirstPerson,
+        Normal,       // Models in the third person, and what has no place of its own.
+        ShownEffects, // The latest first: those a picture has now.
+        Effects,
+        Idle, // Reading ahead of any need.
+        Count
     };
 
     // Any thread.
@@ -62,7 +69,7 @@ namespace MatchLedger::GameFiles {
     // Reading is what a loading bar says while it runs, as "Loading mounts". A waiting job with a key can be brought
     // forward by Promote.
     void Run(Job job, Priority priority = Priority::Normal, const char* reading = nullptr, std::string key = {});
-    // Moves the job of this key, if it hasn't started, to wait in turn or ahead: an idle one to either, one in turn ahead.
+    // Moves the job of this key, if it still waits at a less pressing priority, to this one.
     void Promote(const std::string& key, Priority priority);
     // The tool's jobs so far, for how far a load has got: all are done when finished reaches posted.
     struct Backlog {

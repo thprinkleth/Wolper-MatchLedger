@@ -841,7 +841,7 @@ namespace MatchLedger::HudArt {
 
         if (readPieces) GameFiles::RunAside(ReadPieces);
         if (!bots.empty() || !icons.empty()) {
-            GameFiles::Run([bots = std::move(bots), icons = std::move(icons)](const Call& call) { ReadChampionsAndIcons(call, bots, icons); }, GameFiles::Priority::Normal, "Loading HUD icons");
+            GameFiles::Run([bots = std::move(bots), icons = std::move(icons)](const Call& call) { ReadChampionsAndIcons(call, bots, icons); }, GameFiles::Priority::FirstPerson, "Loading HUD icons");
         }
     }
 
@@ -946,7 +946,7 @@ namespace MatchLedger::HudArt {
                 for (const int item : wanted)
                     ReadDeathCard(call, item);
             },
-            GameFiles::Priority::Normal, "Loading HUD icons");
+            GameFiles::Priority::FirstPerson, "Loading HUD icons");
     }
 
     DeathCard DeathCardOf(int item) {

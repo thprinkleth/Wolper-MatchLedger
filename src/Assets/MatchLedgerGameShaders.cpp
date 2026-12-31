@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string_view>
 #include <unordered_set>
 #include "Assets/MatchLedgerMaterialUtil.h"
@@ -760,41 +763,73 @@ namespace MatchLedger::GameShaders {
             return static_cast<bool>(file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size)));
         }
 
+        // Where a store holds each shader's code.
+        struct StoreTable {
+            std::vector<StoreRequest> shaders; // By guid.
+            Bytes chunks;                      // Each chunk's offset and stored size.
+        };
+
+        std::shared_ptr<const StoreTable> ReadTable(std::ifstream& file, std::uint64_t fileSize) {
+            Bytes head;
+            if (!ReadRange(file, fileSize, 0, 16, head)) return nullptr;
+            Reader header(head);
+            const auto version = header.Read<std::uint32_t>(), platform = header.Read<std::uint32_t>(), chunkBytes = header.Read<std::uint32_t>();
+            const std::size_t entries = header.ReadSize();
+            if (header.Failed() || version != StoreVersion || platform != StorePlatform || chunkBytes != StoreChunkBytes) return nullptr;
+            if (entries > (fileSize - 16) / StoreEntryBytes) return nullptr;
+            Bytes rows;
+            if (!ReadRange(file, fileSize, 16, entries * StoreEntryBytes, rows)) return nullptr;
+
+            Bytes countBytes;
+            const std::uint64_t chunkTable = 16 + entries * StoreEntryBytes;
+            if (!ReadRange(file, fileSize, chunkTable, 4, countBytes)) return nullptr;
+            std::uint32_t chunkCount = 0;
+            std::memcpy(&chunkCount, countBytes.data(), 4);
+            if (chunkCount > (fileSize - chunkTable - 4) / 8) return nullptr;
+            auto table = std::make_shared<StoreTable>();
+            if (!ReadRange(file, fileSize, chunkTable + 4, std::size_t{chunkCount} * 8, table->chunks)) return nullptr;
+
+            table->shaders.resize(entries);
+            for (std::size_t i = 0; i < entries; ++i) {
+                Reader row(rows, i * StoreEntryBytes);
+                StoreRequest& shader = table->shaders[i];
+                shader.guid = ReadGuid(row);
+                shader.chunk = row.Read<std::uint32_t>();
+                shader.offset = row.Read<std::uint32_t>();
+                shader.size = row.Read<std::uint32_t>();
+            }
+            std::sort(table->shaders.begin(), table->shaders.end(), [](const StoreRequest& a, const StoreRequest& b) { return a.guid.bytes < b.guid.bytes; });
+            return table;
+        }
+
+        // Read once and kept: a load asks the stores a few shaders at a time, hundreds of times over, and the tables are
+        // 6 MB of the files.
+        std::shared_ptr<const StoreTable> SharedTable(const std::filesystem::path& path, std::ifstream& file, std::uint64_t fileSize) {
+            static std::mutex mutex;
+            static auto& tables = *new std::map<std::filesystem::path, std::shared_ptr<const StoreTable>>;
+            std::scoped_lock lock(mutex);
+            auto& table = tables[path];
+            if (!table) table = ReadTable(file, fileSize);
+            return table;
+        }
+
         bool ReadStore(const std::filesystem::path& path, std::unordered_set<Guid, GuidHash>& remaining, std::unordered_map<Guid, Bytes, GuidHash>& code) {
             std::ifstream file(path, std::ios::binary | std::ios::ate);
             if (!file) return false;
             const auto fileSize = static_cast<std::uint64_t>((std::max<std::streamoff>)(file.tellg(), 0));
-            Bytes head;
-            if (!ReadRange(file, fileSize, 0, 16, head)) return false;
-            Reader header(head);
-            const auto version = header.Read<std::uint32_t>(), platform = header.Read<std::uint32_t>(), chunkBytes = header.Read<std::uint32_t>();
-            const std::size_t entries = header.ReadSize();
-            if (header.Failed() || version != StoreVersion || platform != StorePlatform || chunkBytes != StoreChunkBytes) return false;
-            if (entries > (fileSize - 16) / StoreEntryBytes) return false;
-            Bytes table;
-            if (!ReadRange(file, fileSize, 16, entries * StoreEntryBytes, table)) return false;
+            const auto table = SharedTable(path, file, fileSize);
+            if (!table) return false;
             std::vector<StoreRequest> requests;
-            for (std::size_t i = 0; i < entries && !remaining.empty(); ++i) {
-                Reader entry(table, i * StoreEntryBytes);
-                const Guid guid = ReadGuid(entry);
-                if (remaining.erase(guid) == 0) continue;
-                StoreRequest request;
-                request.guid = guid;
-                request.chunk = entry.Read<std::uint32_t>();
-                request.offset = entry.Read<std::uint32_t>();
-                request.size = entry.Read<std::uint32_t>();
-                requests.push_back(request);
+            for (auto wanted = remaining.begin(); wanted != remaining.end();) {
+                const auto found = std::lower_bound(table->shaders.begin(), table->shaders.end(), *wanted, [](const StoreRequest& shader, const Guid& guid) { return shader.guid.bytes < guid.bytes; });
+                if (found == table->shaders.end() || found->guid != *wanted) {
+                    ++wanted;
+                    continue;
+                }
+                requests.push_back(*found);
+                wanted = remaining.erase(wanted);
             }
-            if (requests.empty()) return true;
-
-            Bytes countBytes;
-            const std::uint64_t chunkTable = 16 + entries * StoreEntryBytes;
-            if (!ReadRange(file, fileSize, chunkTable, 4, countBytes)) return false;
-            std::uint32_t chunkCount = 0;
-            std::memcpy(&chunkCount, countBytes.data(), 4);
-            if (chunkCount > (fileSize - chunkTable - 4) / 8) return false;
-            Bytes chunkEntries;
-            if (!ReadRange(file, fileSize, chunkTable + 4, std::size_t{chunkCount} * 8, chunkEntries)) return false;
+            const std::size_t chunkCount = table->chunks.size() / 8;
 
             // Code spans chunks in store order, and several shaders share one: asking in that order reads each once.
             std::sort(requests.begin(), requests.end(), [](const StoreRequest& a, const StoreRequest& b) { return a.chunk != b.chunk ? a.chunk < b.chunk : a.offset < b.offset; });
@@ -804,7 +839,7 @@ namespace MatchLedger::GameShaders {
                 if (index == loaded) return true;
                 if (index >= chunkCount) return false;
                 loaded = UINT32_MAX;
-                Reader row(chunkEntries, std::size_t{index} * 8);
+                Reader row(table->chunks, std::size_t{index} * 8);
                 const auto offset = row.Read<std::uint32_t>(), size = row.Read<std::uint32_t>();
                 chunk.clear();
                 if (!ReadRange(file, fileSize, offset, size, compressed) || !GamePackage::DecompressChunk(compressed, 0, chunk)) return false;

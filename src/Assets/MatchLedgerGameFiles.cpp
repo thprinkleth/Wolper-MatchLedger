@@ -4,10 +4,6 @@
 #include <windows.h>
 
 #include <objbase.h>
-#else
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #endif
 
 #include <algorithm>
@@ -55,8 +51,8 @@ namespace MatchLedger::GameFiles {
 
         using Tool = UpkTool::Session;
 
-        void InBackground(std::function<void()> work) {
 #ifdef _WIN32
+        void InBackground(std::function<void()> work) {
             auto* moved = new std::function<void()>(std::move(work));
             const auto run = [](PTP_CALLBACK_INSTANCE, void* context) {
                 const std::unique_ptr<std::function<void()>> owned(static_cast<std::function<void()>*>(context));
@@ -69,9 +65,6 @@ namespace MatchLedger::GameFiles {
             if (TrySubmitThreadpoolCallback(run, moved, nullptr)) return;
             (*moved)();
             delete moved;
-#else
-            std::thread(std::move(work)).detach();
-#endif
         }
 
         // How many pieces hundreds of megabytes, as a map's record, are taken in side by side: going through that
@@ -221,7 +214,6 @@ namespace MatchLedger::GameFiles {
             std::shared_ptr<Pack> OpenPack(std::uint32_t generation, bool toAdd) const {
                 auto pack = std::make_shared<Pack>();
                 pack->generation = generation;
-#ifdef _WIN32
                 const DWORD access = toAdd ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
                 const DWORD share = toAdd ? FILE_SHARE_READ | FILE_SHARE_DELETE : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
                 const DWORD disposition = toAdd ? OPEN_ALWAYS : OPEN_EXISTING;
@@ -229,12 +221,6 @@ namespace MatchLedger::GameFiles {
                 if (!pack->data) return nullptr;
                 if (!toAdd) return pack;
                 pack->index = FileUtil::FileHandle(CreateFileW(IndexPath(folder_, generation).c_str(), GENERIC_READ | FILE_APPEND_DATA, share, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-#else
-                pack->data = FileUtil::FileHandle(open(PackPath(folder_, generation).c_str(), toAdd ? O_RDWR | O_CREAT : O_RDONLY, 0644));
-                if (!pack->data) return nullptr;
-                if (!toAdd) return pack;
-                pack->index = FileUtil::FileHandle(open(IndexPath(folder_, generation).c_str(), O_RDWR | O_APPEND | O_CREAT, 0644));
-#endif
                 return pack->index ? pack : nullptr;
             }
 
@@ -304,7 +290,6 @@ namespace MatchLedger::GameFiles {
                 return true;
             }
 
-#ifdef _WIN32
             // The packs are opened for overlapped use, so reads on several threads don't queue behind each other on the handle.
             template<typename Start>
             static bool AtOffset(HANDLE file, std::uint64_t offset, std::size_t size, const Start& start) {
@@ -335,29 +320,6 @@ namespace MatchLedger::GameFiles {
                 });
                 return whole.load(std::memory_order_relaxed);
             }
-#else
-            static bool ReadWide(int file, std::uint64_t offset, std::span<std::uint8_t> into) {
-                return ReadAt(file, offset, into);
-            }
-
-            static bool ReadAt(int file, std::uint64_t offset, std::span<std::uint8_t> into) {
-                for (std::size_t done = 0; done < into.size();) {
-                    const auto got = pread(file, into.data() + done, into.size() - done, static_cast<off_t>(offset + done));
-                    if (got <= 0) return false;
-                    done += static_cast<std::size_t>(got);
-                }
-                return true;
-            }
-
-            static bool WriteAt(int file, std::uint64_t offset, std::span<const std::uint8_t> bytes) {
-                for (std::size_t done = 0; done < bytes.size();) {
-                    const auto wrote = pwrite(file, bytes.data() + done, bytes.size() - done, static_cast<off_t>(offset + done));
-                    if (wrote <= 0) return false;
-                    done += static_cast<std::size_t>(wrote);
-                }
-                return true;
-            }
-#endif
 
             bool InNewest(std::uint64_t hash) {
                 const auto place = PlaceOf(hash);
@@ -374,23 +336,10 @@ namespace MatchLedger::GameFiles {
                 if (ReadAt(from.pack->data.Get(), from.offset, record)) Append(hash, record);
             }
 
-            // In the browser another page of the site may add to the same pack, as two replays open at once or one
-            // loaded ahead beside the one watched, so each adds at the file's own end. Two adds at once can still land
-            // on the same bytes: the one overwritten reads as not kept and is made again.
-            void FindNewestEnd() {
-#ifndef _WIN32
-                if (std::uint64_t size = 0; FileUtil::SizeOf(newest_->data.Get(), size)) newestEnd_ = size;
-#endif
-            }
-
             void Append(std::uint64_t hash, const std::vector<std::uint8_t>& record) {
                 LetGoOfLeavingWhenDue();
                 if (!Adds(hash)) return;
-                FindNewestEnd();
-                if (newestEnd_ && newestEnd_ + record.size() > generationBytes_) {
-                    if (!StartNewPack()) return;
-                    FindNewestEnd();
-                }
+                if (newestEnd_ && newestEnd_ + record.size() > generationBytes_ && !StartNewPack()) return;
                 if (!WriteAt(newest_->data.Get(), newestEnd_, record)) return;
                 const IndexEntry entry{hash, newestEnd_, record.size()};
                 if (!FileUtil::WriteAll(newest_->index.Get(), &entry, sizeof(entry))) return;
@@ -436,13 +385,8 @@ namespace MatchLedger::GameFiles {
                     std::unique_lock lock(placesMutex_);
                     std::erase_if(places_, [&gone](const auto& each) { return each.second.pack == gone; });
                 }
-#ifdef _WIN32
                 DeleteFileW(PackPath(folder_, gone->generation).c_str());
                 DeleteFileW(IndexPath(folder_, gone->generation).c_str());
-#else
-                unlink(PackPath(folder_, gone->generation).c_str());
-                unlink(IndexPath(folder_, gone->generation).c_str());
-#endif
             }
 
             const fs::path folder_;
@@ -461,7 +405,6 @@ namespace MatchLedger::GameFiles {
             bool adding_ = false;
         };
 
-#ifdef _WIN32
         std::uint64_t HashStamp(std::uint64_t hash, const WIN32_FIND_DATAW& found) {
             hash = Hash(hash, found.cFileName, std::wcslen(found.cFileName) * sizeof(wchar_t));
             hash = Hash(hash, &found.nFileSizeLow, sizeof(found.nFileSizeLow));
@@ -511,17 +454,6 @@ namespace MatchLedger::GameFiles {
         std::unordered_set<std::string> ReadChangedByMods() {
             return {};
         }
-
-        // The browser's reader stamps its code with the game folder's listing, which only it can see.
-        std::optional<std::uint64_t> GameStamp(std::string_view layout) {
-            const std::uint64_t reader = UpkTool::ReaderStamp();
-            return Hash(Hash(HashStart, &reader, sizeof(reader)), layout.data(), layout.size());
-        }
-
-        // The page's own storage (the origin private file system), mounted at /cache.
-        fs::path CacheRoot(const char* name) {
-            return fs::path("/cache/match-ledger") / name;
-        }
 #endif
 
         // Read once: the launcher changes the game's files only before it starts the game.
@@ -530,6 +462,13 @@ namespace MatchLedger::GameFiles {
             return names;
         }
 
+        // Whether a method's answers depend only on the game's files, so that one asked for again needn't come from the tool.
+        bool AnswersStay(std::string_view method) {
+            static constexpr std::string_view Reads[] = {"object.get", "texture.preview", "material.preview", "workspace.search", "map.scene", "mcts.find", "mcts.rowFull", "mcts.rows", "mcts.usages", "swf.bytes", "swf.tree", "swf.info", "swf.timeline", "package.open", "package.names", "wolper.wem"};
+            return std::find(std::begin(Reads), std::end(Reads), method) != std::end(Reads);
+        }
+
+#ifdef _WIN32
         // The folder under root for what is kept under this stamp, made if need be. Every other folder there goes, in the
         // background: one of an older layout holds thousands of files.
         fs::path FolderOfStamp(const fs::path& root, std::optional<std::uint64_t> stamp) {
@@ -548,22 +487,10 @@ namespace MatchLedger::GameFiles {
             return current;
         }
 
-        // The tool's answers to reads that depend only on the game's files, kept on disk across sessions. A folder holds
-        // the answers for one set of game files and one reader build, so an update or a different mod set starts a new one.
+        // The tool's answers that stay, kept on disk across sessions. A folder holds the answers for one set of game files
+        // and one reader build, so an update or a different mod set starts a new one.
         class ReplyCache {
         public:
-            static bool Keeps(std::string_view method) {
-                static constexpr std::string_view Reads[] = {"object.get", "texture.preview", "material.preview", "workspace.search", "map.scene", "mcts.find", "mcts.rowFull", "mcts.rows", "mcts.usages", "swf.bytes", "swf.tree", "swf.info", "swf.timeline", "package.open", "package.names", "wolper.wem"};
-                if (std::find(std::begin(Reads), std::end(Reads), method) != std::end(Reads)) return true;
-#ifdef _WIN32
-                return false;
-#else
-                // Nearly all the bytes of a load's answers. In game what loads make of them is kept instead (BakedStore).
-                static constexpr std::string_view Large[] = {"object.extract", "mesh.preview", "anim.preview", "particle.system"};
-                return std::find(std::begin(Large), std::end(Large), method) != std::end(Large);
-#endif
-            }
-
             static ReplyCache& Shared() {
                 static ReplyCache& cache = *new ReplyCache();
                 return cache;
@@ -577,9 +504,8 @@ namespace MatchLedger::GameFiles {
             }
 
             // Until it is written, a read of the same answer asks the tool again.
-            void Store(std::string key, Reply reply) {
-                const std::uint64_t hash = HashOf(key);
-                store_.Store(hash, [key = std::move(key), reply = std::move(reply)] { return Encode(key, reply); });
+            void Store(const std::string& key, const UpkTool::UnparsedReply& reply) {
+                store_.Store(HashOf(key), [record = std::make_shared<std::vector<std::uint8_t>>(Encode(key, reply))] { return std::move(*record); });
             }
 
             bool Clear() {
@@ -588,18 +514,16 @@ namespace MatchLedger::GameFiles {
 
         private:
             static constexpr std::uint32_t Magic = 0x32434C57; // "WLC2"
-#ifdef _WIN32
             // A champion's clips are the largest answers, about 17 MB: this holds every champion and then some.
             static constexpr std::uint64_t LargestTotal = 3ull << 30;
-#else
-            // In the browser a later visit is quick only for what is kept, and a match's answers come to about
-            // 0.6 GB: room for about eleven matches with nothing in common, each pack still under 4 GB.
-            static constexpr std::uint64_t LargestTotal = 7ull << 30;
-#endif
 
-            static std::vector<std::uint8_t> Encode(const std::string& key, const Reply& reply) {
-                const std::string result = reply.result.is_null() ? std::string() : reply.result.dump();
+            static std::vector<std::uint8_t> Encode(const std::string& key, const UpkTool::UnparsedReply& reply) {
                 std::vector<std::uint8_t> record;
+                constexpr std::size_t Numbers = 32;
+                std::size_t size = Numbers + key.size() + reply.error.size() + reply.result.size();
+                for (const auto& payload : reply.payloads)
+                    size += sizeof(std::uint64_t) + payload.size();
+                record.reserve(size);
                 const auto put = [&record](const void* data, std::size_t size) {
                     const auto* bytes = static_cast<const std::uint8_t*>(data);
                     record.insert(record.end(), bytes, bytes + size);
@@ -609,12 +533,12 @@ namespace MatchLedger::GameFiles {
                 putNumber(static_cast<std::uint32_t>(key.size()));
                 put(key.data(), key.size());
                 putNumber(static_cast<std::uint32_t>(reply.error.size()));
-                putNumber(static_cast<std::uint32_t>(result.size()));
+                putNumber(static_cast<std::uint32_t>(reply.result.size()));
                 putNumber(static_cast<std::uint32_t>(reply.payloads.size()));
                 for (const auto& payload : reply.payloads)
                     putNumber(static_cast<std::uint64_t>(payload.size()));
                 put(reply.error.data(), reply.error.size());
-                put(result.data(), result.size());
+                put(reply.result.data(), reply.result.size());
                 for (const auto& payload : reply.payloads)
                     put(payload.data(), payload.size());
                 return record;
@@ -737,21 +661,9 @@ namespace MatchLedger::GameFiles {
                 return Hash(sum, bytes.data() + at, bytes.size() - at);
             }
 
-#ifdef _WIN32
-            static fs::path Folder() {
-                return FolderOfStamp(CacheRoot("baked"), GameStamp("baked"));
-            }
-#else
-            // Not kept in the browser, whose storage holds the tool's answers alone.
-            static fs::path Folder() {
-                return {};
-            }
-#endif
-
-            PackStore store_{Folder(), LargestTotal / 2};
+            PackStore store_{FolderOfStamp(CacheRoot("baked"), GameStamp("baked")), LargestTotal / 2};
         };
 
-#ifdef _WIN32
         std::uint64_t Ticks(const FILETIME& time) {
             return static_cast<std::uint64_t>(time.dwHighDateTime) << 32 | time.dwLowDateTime;
         }
@@ -819,6 +731,41 @@ namespace MatchLedger::GameFiles {
             std::uint64_t all_ = 0;
             int threads_ = 0;
         };
+#else
+        // The tool's answers that stay, in memory until the tool closes: about 80 MB for a match, which asks for many of
+        // them again.
+        class ReplyCache {
+        public:
+            static ReplyCache& Shared() {
+                static ReplyCache& cache = *new ReplyCache();
+                return cache;
+            }
+
+            std::optional<Reply> Find(const std::string& key) {
+                UpkTool::UnparsedReply reply;
+                {
+                    std::scoped_lock lock(mutex_);
+                    const auto held = replies_.find(key);
+                    if (held == replies_.end()) return std::nullopt;
+                    reply = held->second;
+                }
+                return std::move(reply).Parse();
+            }
+
+            void Store(const std::string& key, const UpkTool::UnparsedReply& reply) {
+                std::scoped_lock lock(mutex_);
+                replies_.insert_or_assign(key, reply);
+            }
+
+            void LetGo() {
+                std::scoped_lock lock(mutex_);
+                replies_.clear();
+            }
+
+        private:
+            std::mutex mutex_;
+            std::unordered_map<std::string, UpkTool::UnparsedReply> replies_;
+        };
 #endif
 
         // Before each call, as a match may have come or gone since the last: a reader's call spreads over every processor
@@ -853,8 +800,8 @@ namespace MatchLedger::GameFiles {
         // stopped stays stopped until the next job starts, so a tool that can't open isn't tried at every call.
         class SharedTool {
         public:
-            // The answer is parsed after the tool is let go, so the other job threads can use it meanwhile.
-            Reply Call(const char* method, const Json& params, bool& stopped) {
+            // The caller parses the answer, with the tool let go, so the other job threads can use it meanwhile.
+            UpkTool::UnparsedReply Call(const char* method, const Json& params, bool& stopped) {
                 if (std::string_view(method) == "package.close") {
                     Close(params);
                     return {};
@@ -873,7 +820,7 @@ namespace MatchLedger::GameFiles {
                     stopped = tool->HasStopped();
                     if (lock) CloseQueued();
                 }
-                return std::move(reply).Parse();
+                return reply;
             }
 
             void ReplaceIfStopped() {
@@ -926,7 +873,7 @@ namespace MatchLedger::GameFiles {
         // starts the tool without them, so a read that needs them opens them and asks again. The tool's own refusals,
         // as a mesh with no such level of detail, are kept too, but not a tool that stopped or wasn't ready.
         Reply CallThrough(SharedTool& tool, const char* method, const Json& params) {
-            const bool kept = ReplyCache::Keeps(method);
+            const bool kept = AnswersStay(method);
             std::string key;
             if (kept) {
                 key = std::string(method) + "\n" + params.dump();
@@ -935,11 +882,11 @@ namespace MatchLedger::GameFiles {
 
             RestIfBusy();
             bool stopped = false;
-            Reply reply = tool.Call(method, params, stopped);
+            UpkTool::UnparsedReply reply = tool.Call(method, params, stopped);
             const bool passing = stopped || reply.error.find("workspace") != std::string::npos || reply.error.find("mcts.open") != std::string::npos || reply.error.find("no document") != std::string::npos;
             if (passing) ++passingRefusals;
-            if (kept && !passing) ReplyCache::Shared().Store(std::move(key), reply);
-            return reply;
+            if (kept && !passing) ReplyCache::Shared().Store(key, reply);
+            return std::move(reply).Parse();
         }
 
         // Threads side by side in each worker. The game shares its cores and cache with every one, and four side by side
@@ -1015,32 +962,48 @@ namespace MatchLedger::GameFiles {
                 // other threads keep the tool busy meanwhile.
                 // Long enough to bridge the gaps within a wave of loads (the map, then the champions, then each effect as it's
                 // first seen). After a wave the tool holds gigabytes, and starting it again takes well under a second.
+#ifdef _WIN32
                 constexpr auto KeepToolOpen = std::chrono::seconds(5);
+#else
+                // What it read of the game's files is still being kept then, up to a gigabyte, and what isn't yet is lost with it.
+                constexpr auto KeepToolOpen = std::chrono::seconds(30);
+#endif
                 static Worker& worker = *new Worker(KeepToolOpen);
                 return worker;
             }
 
             // Baking a champion or reading a map takes a few hundred milliseconds of one core each.
             static Worker& Aside() {
+#ifdef _WIN32
                 constexpr auto KeepThreadOpen = std::chrono::seconds(3);
+#else
+                // Starting a thread in the browser waits for the page's main thread, as long as a picture takes there.
+                constexpr auto KeepThreadOpen = std::chrono::minutes(1);
+#endif
                 static Worker& worker = *new Worker(KeepThreadOpen);
                 return worker;
             }
 
+#ifndef _WIN32
+            // Ahead of every job, on the calling thread.
+            Reply CallNow(const char* method, const Json& params) {
+                Reply reply = CallThrough(tool_, method, params);
+                std::unique_lock lock(mutex_);
+                const bool closesLater = running_ > 0;
+                lock.unlock();
+                if (!closesLater) Post([](const GameFiles::Call&) {}, Priority::Idle, nullptr, {});
+                return reply;
+            }
+#endif
+
             void Post(Job job, Priority priority, const char* reading, std::string key) {
                 const unsigned width = SideBySide();
-                std::scoped_lock lock(mutex_);
-                Keyed keyed{std::move(key), std::move(job), reading};
-                if (priority == Priority::Idle) {
-                    idle_.push_back(std::move(keyed));
-                } else if (priority == Priority::Urgent) {
-                    jobs_.push_front(std::move(keyed));
-                } else {
-                    jobs_.push_back(std::move(keyed));
-                }
+                std::unique_lock lock(mutex_);
+                Put({std::move(key), std::move(job), reading}, priority);
                 ++postedCount_;
+                ++jobsWaiting_;
                 posted_.notify_one();
-                if (running_ >= width || (running_ && waiting_ >= jobs_.size() + idle_.size())) return;
+                if (running_ >= width || (running_ && waiting_ >= jobsWaiting_)) return;
 #ifdef _WIN32
                 HMODULE module = nullptr;
                 if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Thread), &module)) return;
@@ -1055,35 +1018,27 @@ namespace MatchLedger::GameFiles {
                     FreeLibrary(module);
                 }
 #else
+                ++running_;
+                lock.unlock();
                 std::thread([this] {
                     RunWaitingJobs();
                     CloseToolIfIdle();
                 }).detach();
-                ++running_;
 #endif
             }
 
             void Promote(const std::string& key, Priority priority) {
-                if (priority == Priority::Idle) return;
                 std::scoped_lock lock(mutex_);
-                const auto named = [&key](const Keyed& each) { return each.key == key; };
-                // An idle job goes to wait in turn or ahead, one in turn only ahead.
-                std::deque<Keyed>* from = &idle_;
-                auto waiting = std::find_if(idle_.begin(), idle_.end(), named);
-                if (waiting == idle_.end() && priority == Priority::Urgent) {
-                    from = &jobs_;
-                    waiting = std::find_if(jobs_.begin(), jobs_.end(), named);
+                for (std::size_t less = static_cast<std::size_t>(priority) + 1; less < jobs_.size(); ++less) {
+                    auto& from = jobs_[less];
+                    const auto waiting = std::ranges::find(from, key, &Keyed::key);
+                    if (waiting == from.end()) continue;
+                    Keyed moved = std::move(*waiting);
+                    from.erase(waiting);
+                    return Put(std::move(moved), priority);
                 }
-                if (waiting == from->end()) return;
-                Keyed moved = std::move(*waiting);
-                from->erase(waiting);
-                if (priority == Priority::Urgent) {
-                    jobs_.push_front(std::move(moved));
-                } else {
-                    jobs_.push_back(std::move(moved));
-                }
-                posted_.notify_one();
             }
+
             Backlog Counts() {
                 std::scoped_lock lock(mutex_);
                 return {postedCount_, finishedCount_, reading_.empty() ? nullptr : reading_.back()};
@@ -1104,6 +1059,14 @@ namespace MatchLedger::GameFiles {
             };
 
             explicit Worker(std::chrono::seconds keepOpen) : keepOpen_(keepOpen) {}
+
+            // With mutex_ held.
+            void Put(Keyed job, Priority priority) {
+                auto& to = jobs_[static_cast<std::size_t>(priority)];
+                const bool latestFirst = priority == Priority::Urgent || priority == Priority::ShownEffects;
+                to.insert(latestFirst ? to.begin() : to.end(), std::move(job));
+            }
+
             // Null after the wait with no job, and where more threads run than may now: either gives up the thread, so
             // the next job starts a new one.
             std::optional<Keyed> NextJob() {
@@ -1115,15 +1078,16 @@ namespace MatchLedger::GameFiles {
                     return std::nullopt;
                 }
                 ++waiting_;
-                const bool posted = posted_.wait_for(lock, keepOpen_, [this] { return !jobs_.empty() || !idle_.empty(); });
+                const bool posted = posted_.wait_for(lock, keepOpen_, [this] { return jobsWaiting_ > 0; });
                 --waiting_;
                 if (!posted) {
                     --running_;
                     return std::nullopt;
                 }
-                auto& from = jobs_.empty() ? idle_ : jobs_;
+                auto& from = *std::ranges::find_if(jobs_, [](const auto& waiting) { return !waiting.empty(); });
                 Keyed next = std::move(from.front());
                 from.pop_front();
+                --jobsWaiting_;
                 if (next.reading) reading_.push_back(next.reading);
                 return next;
             }
@@ -1156,6 +1120,9 @@ namespace MatchLedger::GameFiles {
                     closing = tool_.Take();
                 }
                 Packages().LetGo();
+#ifndef _WIN32
+                ReplyCache::Shared().LetGo();
+#endif
             }
 
 #ifdef _WIN32
@@ -1174,16 +1141,19 @@ namespace MatchLedger::GameFiles {
             SharedTool tool_;
             std::mutex mutex_;
             std::condition_variable posted_;
-            std::deque<Keyed> jobs_, idle_;
+            std::array<std::deque<Keyed>, static_cast<std::size_t>(Priority::Count)> jobs_;
+            std::size_t jobsWaiting_ = 0; // In all of them.
             unsigned running_ = 0;
             std::size_t waiting_ = 0; // Threads waiting for a job.
             std::uint64_t postedCount_ = 0, finishedCount_ = 0;
             std::vector<const char*> reading_; // The running jobs' that named one, latest last.
         };
 
+#ifdef _WIN32
         void RunAsideLast(std::function<void()> work) {
             Worker::Aside().Post([work = std::move(work)](const Call&) { work(); }, Priority::Idle, nullptr, {});
         }
+#endif
 
         std::atomic<bool> matchExpected{false};
     } // namespace
@@ -1249,13 +1219,19 @@ namespace MatchLedger::GameFiles {
         return [](const char* method, const nlohmann::json& params) {
             // Work aside that RunAside does in the tool's job: its thread is the one that would answer.
             if (toolCall) return (*toolCall)(method, params);
+#ifdef _WIN32
             auto answer = std::make_shared<std::promise<Reply>>();
             auto reply = answer->get_future();
             Run([answer, method = std::string(method), params](const Call& call) { answer->set_value(call(method.c_str(), params)); }, Priority::Urgent);
             return reply.get();
+#else
+            // Not on the tool's threads, which may all be in calls of the jobs that came first.
+            return Worker::WithTool().CallNow(method, params);
+#endif
         };
     }
 
+#ifdef _WIN32
     bool FindBaked(const std::string& key, const std::function<bool(std::span<const std::uint8_t>)>& read) {
         return BakedStore::Shared().Find(key, read);
     }
@@ -1282,6 +1258,14 @@ namespace MatchLedger::GameFiles {
         const bool baked = BakedStore::Shared().Clear();
         return answers && baked;
     }
+#else
+    // The browser keeps only the game's files, which its page sees to (game-folder-page.js).
+    bool FindBaked(const std::string&, const std::function<bool(std::span<const std::uint8_t>)>&) {
+        return false;
+    }
+
+    void KeepBaked(std::string, std::function<std::vector<std::uint8_t>(std::size_t ahead)>) {}
+#endif
 
     unsigned PassingRefusals() {
         return passingRefusals.load(std::memory_order_relaxed);
@@ -1320,7 +1304,9 @@ namespace MatchLedger::GameFiles {
             new std::shared_ptr(std::move(held));
             return;
         }
-#endif
         InBackground([held = std::move(held)] {});
+#else
+        Worker::Aside().Post([held = std::move(held)](const Call&) {}, Priority::Urgent, nullptr, {});
+#endif
     }
 } // namespace MatchLedger::GameFiles

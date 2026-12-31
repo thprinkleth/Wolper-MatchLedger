@@ -6,6 +6,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -190,14 +191,18 @@ namespace MatchLedger::PackageObjects {
             std::string file;
         };
 
-        void LoadIndex();
+        struct Index {
+            Bytes bytes;
+            std::unordered_map<GameShaders::Guid, std::size_t, GameShaders::GuidHash> textureAt;
+            std::unordered_map<GameShaders::Guid, std::string, GameShaders::GuidHash> fileNames;
+        };
+
+        static std::shared_ptr<const Index> ReadIndex(const std::filesystem::path& folder);
+        static std::shared_ptr<const Index> SharedIndex(const std::filesystem::path& folder);
         std::optional<IndexEntry> Find(const GameShaders::Guid& texture, int mip);
         std::optional<Bytes> ReadFromFile(const IndexEntry& entry, std::uint32_t flags);
         std::filesystem::path folder_;
-        bool indexLoaded_ = false;
-        Bytes index_;
-        std::unordered_map<GameShaders::Guid, std::size_t, GameShaders::GuidHash> textureAt_;
-        std::unordered_map<GameShaders::Guid, std::string, GameShaders::GuidHash> fileNames_;
+        std::shared_ptr<const Index> index_;
         std::map<std::string, std::ifstream> files_;
     };
 } // namespace MatchLedger::PackageObjects

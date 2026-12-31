@@ -11,7 +11,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
@@ -310,27 +309,15 @@ namespace MatchLedger::ChampionAssets {
             // An ability device belongs to one champion, so the owner it was first asked with is its owner. Its shots are read
             // once for each pair of skins they are worn with.
             void RequestWeapons(std::span<const AbilityShots> devices, GameFiles::Priority priority, bool owned) {
-                const auto settled = [&](const AbilityShots& each) {
-                    const WeaponKey weapon{each.device, each.owner.skin, each.owner.weaponSkin};
-                    return IsRead(weapons_, weapon) && (priority == GameFiles::Priority::Idle || !weaponsAhead_.contains(weapon));
-                };
-                if (AllOf(devices, settled)) return;
+                if (AllOf(devices, [this](const AbilityShots& each) { return IsRead(weapons_, WeaponKey{each.device, each.owner.skin, each.owner.weaponSkin}); })) return;
                 std::scoped_lock lock(mutex_);
                 for (const auto& [device, owner] : devices) {
                     const WeaponKey weapon{device, owner.skin, owner.weaponSkin};
                     const auto [entry, added] = weapons_.try_emplace(weapon);
                     if (added) {
-                        if (priority == GameFiles::Priority::Idle) weaponsAhead_.insert(weapon);
                         Post(weapon.Name(), [this, weapon, generation = generation_, owner = owned ? std::optional(owner) : std::nullopt](const Call& call) { LoadWeapon(call, weapon, generation, owner); }, priority, ReadingWeapons);
-                        continue;
-                    }
-                    const bool wasAhead = priority != GameFiles::Priority::Idle && weaponsAhead_.erase(weapon);
-                    if (!entry->second) {
+                    } else if (!entry->second) {
                         BringForward(weapon.Name(), priority);
-                    } else if (wasAhead) {
-                        // Already read: its effects, which wait for an idle tool too, come forward instead.
-                        for (const auto& mode : *entry->second)
-                            RequestEffectsOf(mode, GameFiles::Priority::Normal);
                     }
                 }
             }
@@ -349,7 +336,7 @@ namespace MatchLedger::ChampionAssets {
                 }
                 if (projectile) {
                     std::scoped_lock lock(mutex_);
-                    if (weapons_.try_emplace(key).second) Post(key.Name(), [this, key, generation = generation_](const Call& call) { LoadWeapon(call, key, generation); }, GameFiles::Priority::Urgent, ReadingWeapons);
+                    if (weapons_.try_emplace(key).second) Post(key.Name(), [this, key, generation = generation_](const Call& call) { LoadWeapon(call, key, generation); }, GameFiles::Priority::ShownEffects, ReadingWeapons);
                 }
                 return unknown;
             }
@@ -375,7 +362,7 @@ namespace MatchLedger::ChampionAssets {
                             std::scoped_lock lock(mutex_);
                             if (generation == generation_) fireModes_[id] = *mode;
                         },
-                        GameFiles::Priority::Urgent, ReadingWeapons);
+                        GameFiles::Priority::ShownEffects, ReadingWeapons);
                 return entry->second;
             }
 
@@ -621,7 +608,7 @@ namespace MatchLedger::ChampionAssets {
                         std::scoped_lock lock(mutex_);
                         if (generation == generation_) overlays_[material] = *look;
                     },
-                    GameFiles::Priority::Normal, ReadingEffects);
+                    GameFiles::Priority::Effects, ReadingEffects);
             }
 
             // Those the clips of what is ready put in place of its own, some for less than a second, so ahead of the first such
@@ -683,7 +670,7 @@ namespace MatchLedger::ChampionAssets {
                         std::scoped_lock lock(mutex_);
                         if (generation == generation_) shakes_ = std::move(shakes);
                     },
-                    GameFiles::Priority::Normal, ReadingEffects);
+                    GameFiles::Priority::Effects, ReadingEffects);
             }
 
             std::shared_ptr<const CameraShakes> ReadCameraShakes() {
@@ -756,7 +743,7 @@ namespace MatchLedger::ChampionAssets {
                     decltype(bodies_) bodies;
                     decltype(clips_) clips;
                     decltype(weapons_) weapons;
-                    decltype(readAhead_) readAhead;
+                    decltype(posted_) posted;
                     decltype(hands_) hands;
                     decltype(abilityEffects_) abilityEffects;
                     decltype(statusLooks_) statusLooks;
@@ -789,7 +776,7 @@ namespace MatchLedger::ChampionAssets {
                     retired->bodies.swap(bodies_);
                     retired->clips.swap(clips_);
                     retired->weapons.swap(weapons_);
-                    retired->readAhead.swap(readAhead_);
+                    retired->posted.swap(posted_);
                     retired->hands.swap(hands_);
                     retired->abilityEffects.swap(abilityEffects_);
                     retired->statusLooks.swap(statusLooks_);
@@ -801,7 +788,6 @@ namespace MatchLedger::ChampionAssets {
                     retired->handClips.swap(handClips_);
                     retired->views.swap(views_);
                     fireModes_.clear();
-                    weaponsAhead_.clear();
                     {
                         std::scoped_lock reads(readsMutex_);
                         retired->trees.swap(trees_);
@@ -853,16 +839,18 @@ namespace MatchLedger::ChampionAssets {
                 return std::to_string(generation_) + " " + key;
             }
 
-            // Under mutex_: a read asked for the first time. One read ahead of need waits for an idle tool until BringForward.
+            // Under mutex_: a read asked for the first time.
             void Post(const std::string& key, GameFiles::Job job, GameFiles::Priority priority, const char* reading) {
-                if (priority != GameFiles::Priority::Idle) return GameFiles::Run(std::move(job), priority, reading);
-                readAhead_.insert(Keyed(key));
+                posted_[key] = priority;
                 GameFiles::Run(std::move(job), priority, reading, Keyed(key));
             }
 
-            // Under mutex_: asked for again, which brings a read still waiting to be read ahead of need forward to this priority.
+            // Under mutex_: asked for again, which brings a read that still waits forward to this priority.
             void BringForward(const std::string& key, GameFiles::Priority priority) {
-                if (priority != GameFiles::Priority::Idle && readAhead_.erase(Keyed(key))) GameFiles::Promote(Keyed(key), priority);
+                const auto posted = posted_.find(key);
+                if (posted == posted_.end() || priority >= posted->second) return;
+                posted->second = priority;
+                GameFiles::Promote(Keyed(key), priority);
             }
 
             bool Current(unsigned generation) {
@@ -1445,11 +1433,10 @@ namespace MatchLedger::ChampionAssets {
                 if (std::any_of(modes->begin(), modes->end(), [](const ShotStyle& mode) { return mode.pellets > 1; })) Pellets::ReadRandoms(GameExecutable());
                 std::scoped_lock lock(mutex_);
                 if (generation != generation_) return;
-                const auto effectsPriority = weaponsAhead_.contains(weapon) ? GameFiles::Priority::Idle : GameFiles::Priority::Normal;
                 for (const auto& mode : *modes) {
                     if (const std::pair projectile{mode.projectile, mode.projectileAssembly}; mode.projectile && projectiles_.try_emplace(projectile).second) GameFiles::Run([this, projectile, generation](const Call& call) { LoadProjectile(call, projectile, generation); }, GameFiles::Priority::Normal, ReadingWeapons);
                     if (mode.chain && chains_.try_emplace(mode.chain).second) GameFiles::Run([this, chain = mode.chain, generation](const Call& call) { LoadChain(call, chain, generation); }, GameFiles::Priority::Normal, ReadingWeapons);
-                    RequestEffectsOf(mode, effectsPriority);
+                    RequestEffectsOf(mode);
                 }
                 weapons_[weapon] = std::move(modes);
             }
@@ -1473,15 +1460,15 @@ namespace MatchLedger::ChampionAssets {
                 return modes;
             }
 
-            static void RequestEffectsOf(const ShotStyle& mode, GameFiles::Priority priority) {
-                const auto request = [priority](std::initializer_list<const Effects::ShotEffects*> looks) {
+            static void RequestEffectsOf(const ShotStyle& mode) {
+                const auto request = [](std::initializer_list<const Effects::ShotEffects*> looks) {
                     for (const auto* effects : looks)
-                        if (effects) Effects::Request(*effects, priority);
+                        if (effects) Effects::Request(*effects, GameFiles::Priority::Effects);
                 };
-                const auto requestRows = [priority](std::initializer_list<const std::vector<SocketRow>*> lists) {
+                const auto requestRows = [](std::initializer_list<const std::vector<SocketRow>*> lists) {
                     for (const auto* rows : lists)
                         for (const auto& row : *rows)
-                            Effects::Request(row.systems, priority);
+                            Effects::Request(row.systems, GameFiles::Priority::Effects);
                 };
                 request({mode.effects.get(), mode.ownEffects.get(), mode.blastlessEffects.get()});
                 requestRows({&mode.moreRows, &mode.ownMoreRows});
@@ -2806,8 +2793,7 @@ namespace MatchLedger::ChampionAssets {
             std::map<Found, std::shared_ptr<const ChampionModel::Body>> bodies_; // Weapons too.
             std::map<std::pair<Found, std::optional<Found>>, std::shared_ptr<const ChampionModel::Clips>> clips_;
             std::map<WeaponKey, std::shared_ptr<const std::vector<ShotStyle>>> weapons_; // Null while being read.
-            std::set<std::string> readAhead_; // Keys of reads asked for only ahead of need.
-            std::set<WeaponKey> weaponsAhead_; // Those of weapons, whose effects wait too.
+            std::map<std::string, GameFiles::Priority> posted_; // By a read's key, the most pressing it was asked for at.
             std::map<Look, LoadedHands> hands_;
             std::map<Look, std::shared_ptr<const AbilityEffects>> abilityEffects_; // Null while being read.
             std::map<int, std::shared_ptr<const StatusLooks>> statusLooks_;                        // Null while being read.

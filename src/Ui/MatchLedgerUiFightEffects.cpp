@@ -2438,8 +2438,8 @@ namespace MatchLedger::Ui::Detail {
                 const auto model = ChampionAssets::Read({thrower->owner->profile, thrower->owner->skin, thrower->owner->weaponSkin, thrower->owner->champion}).model;
                 if (!deployable || !(deployable->refire > 0) || !model || (model->bagBombFlight.empty() && model->bagBombBlast.empty())) continue;
                 if (mayLoad) {
-                    Effects::Request(model->bagBombFlight, GameFiles::Priority::Urgent);
-                    Effects::Request(model->bagBombBlast, GameFiles::Priority::Urgent);
+                    Effects::Request(model->bagBombFlight);
+                    Effects::Request(model->bagBombBlast);
                 }
                 const float first = thrower->deployed + deployable->firstFire;
                 for (std::size_t thrown = 0; thrown < BombBagBombs; ++thrown) {
@@ -3087,7 +3087,7 @@ namespace MatchLedger::Ui::Detail {
             if (mayLoad)
                 for (const auto* pillar : {pillars.middle.get(), pillars.end.get()}) {
                     for (const auto* systems : {&pillar->deploying, &pillar->rising, &pillar->standing})
-                        Effects::Request(*systems, GameFiles::Priority::Urgent);
+                        Effects::Request(*systems);
                     Effects::Request(pillar->broken);
                     Effects::Request(pillar->expired);
                 }
@@ -3251,7 +3251,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr float FlashesFor = 2, Beside = 1;
             const ChampionAssets::PieceLook& look = *life.look;
             if (look.struck.empty() || !look.barrier) return;
-            if (mayLoad) Effects::Request(look.struck, GameFiles::Priority::Urgent);
+            if (mayLoad) Effects::Request(look.struck);
             const Player* owner = ownerOf(life.entry->owner);
             const auto holder = owner ? tracks.find(owner->id) : tracks.end();
             std::optional<Effects::Vec3> onHolder;
@@ -3287,7 +3287,7 @@ namespace MatchLedger::Ui::Detail {
             constexpr double UnitsPerTableUnit = 16;
             const ChampionAssets::PieceLook& look = *life.look;
             if (look.tether.empty() || clock < life.deployed || clock >= life.ends) return;
-            if (mayLoad) Effects::Request(look.tether, GameFiles::Priority::Urgent);
+            if (mayLoad) Effects::Request(look.tether);
             const auto fromMine = [&look](const EffectRecord& status) { return std::ranges::find(look.tetherGroups, status.group) != look.tetherGroups.end(); };
             std::optional<Effects::Vec3> held;
             float since = FLT_MAX;
@@ -3337,8 +3337,7 @@ namespace MatchLedger::Ui::Detail {
             const auto hang = [&](const std::vector<Effects::Placed>& group, float size, float from, float until, bool shows, std::uint32_t salt) {
                 if (group.empty() || clock < from || until <= from || clock - until >= EffectsPlayOutWithin) return;
                 auto systems = overItsArea(group, look, entry.owner);
-                // Ahead of the rest, as a shield's stand-in is the plainest shape in view.
-                if (mayLoad) Effects::Request(systems, GameFiles::Priority::Urgent);
+                if (mayLoad) Effects::Request(systems);
                 if (!shows) std::erase_if(systems, [&](const Effects::Placed& placed) { return !staysOnTheMap(placed); });
                 if (systems.empty()) return;
                 for (auto& system : systems)
@@ -3390,7 +3389,7 @@ namespace MatchLedger::Ui::Detail {
             const auto leave = [&](const std::vector<Effects::Placed>& group, float from, std::uint32_t salt) {
                 if (group.empty() || clock < from) return;
                 const auto systems = overItsArea(group, look, entry.owner);
-                if (mayLoad) Effects::Request(systems, GameFiles::Priority::Urgent);
+                if (mayLoad) Effects::Request(systems);
                 AddEffects(systems, origin, clock - from, Effects::PlaysOut, 1, seed ^ salt, relation, picture.effects);
             };
 
@@ -3591,7 +3590,7 @@ namespace MatchLedger::Ui::Detail {
                 constexpr float LeastAlpha = 1.0f / 3;
                 const float since = clock - diedAt;
                 const auto& systems = end->goesOff ? look->blast : look->gone;
-                if (mayLoad) Effects::Request(systems, GameFiles::Priority::Urgent);
+                if (mayLoad) Effects::Request(systems);
                 if (since < EffectsPlayOutWithin) AddEffects(systems, standOf(PetAt(pieces, combat, *end->alive, look.get(), model.get(), diedAt)), since, Effects::PlaysOut, 1, seed ^ static_cast<std::uint32_t>(diedAt * 1000), relation, picture.effects);
                 if (end->goesOff || since >= look->fadeSeconds * (1 - LeastAlpha)) continue;
             } else if (illusion && (pet.flags & PieceDead)) {

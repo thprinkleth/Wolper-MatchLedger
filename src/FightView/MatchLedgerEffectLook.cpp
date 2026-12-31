@@ -757,19 +757,56 @@ Out main(In input) {
     }
 
     namespace {
-        // What has been read of Startup through the tool, kept until Forget. Its tables and caches are read once.
-        struct StartupState {
-            std::mutex mutex;
-            bool tried = false;
-            std::shared_ptr<const StartupTable> table;
-            std::map<std::size_t, std::shared_ptr<const Shaders::Bytes>> exports, pngs;
-            // The materials of the systems' own packages, read for their parents and textures that live in Startup.
-            std::map<std::string, Catalogue> homes;
+        // Values read once each: whoever asks for one being read waits for that one alone.
+        template<typename Key, typename Value>
+        class ReadOnce {
+        public:
+            template<typename Read>
+            Value Get(const Key& key, const Read& read) {
+                std::shared_ptr<Entry> entry;
+                {
+                    std::scoped_lock lock(mutex_);
+                    auto& known = entries_[key];
+                    if (!known) known = std::make_shared<Entry>();
+                    entry = known;
+                }
+                std::call_once(entry->once, [&] { entry->value = read(); });
+                return entry->value;
+            }
+
+        private:
+            struct Entry {
+                std::once_flag once;
+                Value value{};
+            };
+
+            std::mutex mutex_;
+            std::map<Key, std::shared_ptr<Entry>> entries_;
         };
 
-        StartupState& StartupKept() {
-            static StartupState* state = new StartupState;
-            return *state;
+        // What has been read of Startup through the tool, kept until Forget. Its tables and caches are read once.
+        struct StartupState {
+            std::once_flag tableOnce;
+            std::shared_ptr<const StartupTable> table;
+            ReadOnce<std::size_t, std::shared_ptr<const Shaders::Bytes>> exports, pngs;
+            // The materials of the systems' own packages, read for their parents and textures that live in Startup.
+            ReadOnce<std::string, std::shared_ptr<const Catalogue>> homes;
+        };
+
+        struct StartupKept {
+            std::mutex mutex;
+            std::shared_ptr<StartupState> state = std::make_shared<StartupState>();
+        };
+
+        StartupKept& KeptOfStartup() {
+            static StartupKept* kept = new StartupKept;
+            return *kept;
+        }
+
+        std::shared_ptr<StartupState> StartupNow() {
+            StartupKept& kept = KeptOfStartup();
+            std::scoped_lock lock(kept.mutex);
+            return kept.state;
         }
 
         std::shared_ptr<const Shaders::Bytes> Extract(const GameFiles::Call& call, const std::string& package, std::size_t index) {
@@ -838,31 +875,35 @@ Out main(In input) {
             table->maps = maps;
             return table;
         }
+
+        std::string StartupPath() {
+            return GameFiles::Utf8(Runtime::CookedFolder() / L"Startup.upk");
+        }
+
+        std::shared_ptr<const StartupTable> TableOf(StartupState& state, const GameFiles::Call& call) {
+            std::call_once(state.tableOnce, [&] {
+                try {
+                    state.table = ReadStartupTable(call, StartupPath());
+                } catch (const std::exception&) {
+                }
+            });
+            return state.table;
+        }
     } // namespace
+
+    void ReadAhead(const GameFiles::Call& call) {
+        TableOf(*StartupNow(), call);
+    }
 
     std::shared_ptr<const Fetched> Prefetch(const GameFiles::Call& call, const std::string& homePackage, const std::vector<std::string>& materials, int materialQuality, const std::shared_ptr<const Fetched>& before) {
         const auto started = std::chrono::steady_clock::now();
-        StartupState& state = StartupKept();
-        std::scoped_lock lock(state.mutex);
-        const std::string path = GameFiles::Utf8(Runtime::CookedFolder() / L"Startup.upk");
-        if (!state.tried) {
-            state.tried = true;
-            try {
-                state.table = ReadStartupTable(call, path);
-            } catch (const std::exception&) {
-                state.table = nullptr;
-            }
-        }
-        if (!state.table) return nullptr;
-        const StartupTable& table = *state.table;
+        const std::shared_ptr<StartupState> state = StartupNow();
+        const std::string path = StartupPath();
+        if (!TableOf(*state, call)) return nullptr;
+        const StartupTable& table = *state->table;
         auto fetched = before ? std::make_shared<Fetched>(*before) : std::make_shared<Fetched>();
-        fetched->table = state.table;
-        const auto bytesOf = [&](std::size_t index) -> std::shared_ptr<const Shaders::Bytes> {
-            auto known = state.exports.find(index);
-            if (known == state.exports.end()) known = state.exports.emplace(index, Extract(call, path, index)).first;
-            fetched->exports[index] = known->second;
-            return known->second;
-        };
+        fetched->table = state->table;
+        const auto bytesOf = [&](std::size_t index) { return fetched->exports[index] = state->exports.Get(index, [&] { return Extract(call, path, index); }); };
 
         const auto under = [](const Catalogue& catalogue, const std::string& key) -> std::optional<std::size_t> {
             const auto found = catalogue.find(key);
@@ -883,28 +924,26 @@ Out main(In input) {
 
         const auto textureOf = [&](std::size_t index) {
             bytesOf(index);
-            auto known = state.pngs.find(index);
-            if (known == state.pngs.end()) {
+            fetched->pngs[index] = state->pngs.Get(index, [&]() -> std::shared_ptr<const Shaders::Bytes> {
                 auto reply = call("texture.preview", {{"path", path}, {"index", index}});
-                std::shared_ptr<const Shaders::Bytes> png;
-                if (reply.error.empty() && !reply.payloads.empty()) png = std::make_shared<const Shaders::Bytes>(std::move(reply.payloads[0]));
-                known = state.pngs.emplace(index, std::move(png)).first;
-            }
-            fetched->pngs[index] = known->second;
+                if (!reply.error.empty() || reply.payloads.empty()) return nullptr;
+                return std::make_shared<const Shaders::Bytes>(std::move(reply.payloads[0]));
+            });
         };
 
         const auto home = GameFiles::OpenPackage(fs::path(std::u8string(homePackage.begin(), homePackage.end())));
-        const auto [ofHome, isNew] = state.homes.try_emplace(homePackage);
-        if (isNew && home && (home->version & 0xFFFF) == PackageVersion) {
+        const auto ofHome = state->homes.Get(homePackage, [&home] {
+            auto catalogue = std::make_shared<Catalogue>();
             Catalogue textures;
-            AddToCatalogues(*home, ofHome->second, textures, nullptr);
-        }
+            if (home && (home->version & 0xFFFF) == PackageVersion) AddToCatalogues(*home, *catalogue, textures, nullptr);
+            return catalogue;
+        });
         for (const std::string& name : materials) {
             // As the loader's Named finds it.
             std::optional<std::size_t> inHome, at;
             for (const std::string& key : {Lower(name), LastName(Lower(name))}) {
                 if (inHome || at) break;
-                if (home) inHome = under(ofHome->second, key);
+                if (home) inHome = under(*ofHome, key);
                 if (!inHome) at = under(table.materials, key);
             }
             for (int depth = 0; depth < 16 && (inHome || at); ++depth) {
@@ -952,13 +991,9 @@ Out main(In input) {
             kept.maps.clear();
         }
 
-        StartupState& state = StartupKept();
-        std::scoped_lock lock(state.mutex);
-        state.exports.clear();
-        state.pngs.clear();
-        state.homes.clear();
-        state.table = nullptr;
-        state.tried = false;
+        StartupKept& kept = KeptOfStartup();
+        std::scoped_lock lock(kept.mutex);
+        kept.state = std::make_shared<StartupState>();
     }
 
     namespace {

@@ -7,7 +7,7 @@ player's eyes, on a page of its own or in a frame on one of its pages.
 Nothing the game owns is hosted. The browser reads the viewer's own Paladins install from the local disk; the
 server sends only the viewer program and the match's two files.
 
-Status, 2026-12-04: working end to end on desktop Chrome and Firefox on Windows, on its own page and in a frame.
+Status, 2026-12-31: working end to end on desktop Chrome and Firefox on Windows, on its own page and in a frame.
 
 ## Contents
 
@@ -50,7 +50,8 @@ A match reaches the page in one of two ways:
   from them on a worker (`LiveMatch`, see [LiveStreaming.md](LiveStreaming.md)) and opens it at the newest moment,
   playing, a few seconds behind. Reloading starts again from the match's first chunk.
 
-A link or dropped files are kept in the browser's own storage, as the game keeps saved matches; a live stream is not.
+A link's or dropped files are kept in the browser's own storage while they are watched, and go a day later; a live
+stream's are not kept.
 
 ## How it fits together
 
@@ -58,25 +59,28 @@ A link or dropped files are kept in the browser's own storage, as the game keeps
 | --- | --- | --- | --- |
 | Page | `index.html`, `game-folder-page.js` | Browser main thread | Checks WebGPU and isolation, finds the game folder, downloads or takes the match, starts the viewer. |
 | Viewer | `matchledger.js`, `matchledger.wasm` | Main thread plus a pool of 16 worker threads | Match Ledger itself: the replay page, the 3D view, the HUD, playback, sound. Draws with WebGPU. |
-| Reader | `wolper-reader.js`, `wolper-reader.wasm` | A worker of its own for each reader, with its own memory: one, and a second on a computer with eight or more logical processors | Tempest's game-file reader: package index, meshes, animations, textures, materials, particles, sounds. |
-| Broker | `reader-host.js` | A worker for each reader | Carries each call from the viewer's memory to its reader's and the answer back. |
+| Reader | `wolper-reader.js`, `wolper-reader.wasm` | A worker of its own, with its own memory, answering two to four calls side by side: one for every four logical processors | Tempest's game-file reader: package index, meshes, animations, textures, materials, particles, sounds. |
+| Broker | `reader-host.js` | A worker | Carries each call from the viewer's memory to the reader's and the answer back. |
 | Keeper | `game-folder-keeper.js` | A worker for each module that reads the game folder | Writes the game-file blocks a module keeps (see [Getting the game's files](#getting-the-games-files)). |
-| Holder | `game-folder-hold.js` | The site's page around the viewer's frame | Keeps the chosen folder while that page lives, so the next replay opened from it doesn't ask for it again. |
+| Holder | `game-folder-hold.js` | A shared worker, for every page of the site that loads it: the viewer's own and the one around its frame | Keeps the chosen folder while any of those pages lives, and in Chrome through a reload, so the next replay doesn't ask for it again. |
+| Copier | `game-folder-copy.js` | A worker, only when the viewer asked for a copy | Copies the whole game into the browser's storage. |
 
-Why the reader is a separate module: reading a whole match's assets peaks near 3 GB, and WebAssembly memory never
-shrinks. In a worker of its own, a reader's memory is freed by ending the worker once it has been idle for 5 s,
-and the viewer's own memory never carries it.
+Why the reader is a separate module: reading a whole match's assets peaks near 2 GB, and WebAssembly memory never
+shrinks. In a worker of its own, the reader's memory is freed by ending the worker once it has been idle for 30 s, in
+which the last of what it read is kept, and the viewer's own memory never carries it.
 
 Where things live in the browser:
 
 | Path | Backed by | Holds |
 | --- | --- | --- |
-| `/game` | The picked folder, read-only, or what of it is kept | `ChaosGame/CookedPCConsole` (and its language folders), `ChaosGame/Config`, `Binaries/Win64`: about 2,400 files. |
-| `game-files/` (OPFS, beside the rest) | OPFS | The folder's last listing (`listing.txt`) and every block read from it (`blocks/`), so later visits need no folder. |
-| `/cache/match-ledger/matches` | Origin private file system (OPFS) | Matches the page was given, as History lists them. |
-| `/cache/match-ledger/tool-cache` | OPFS | The reader's answers, so a match seen before needs little or no reading. Two packs of up to 3.5 GB each (1.5 GB in game); when the newer is full the older is dropped, and answers still used are copied on. |
-| `/cache/tempest-studio` | OPFS | The reader's own package index. |
+| `/game` | The picked folder, read-only, or what of it is kept | `ChaosGame/CookedPCConsole` (and its language folders) and the three files read outside it (`DefaultGame.ini`, `MctsInterface.dll`, `Paladins.exe`): 1,654 files. |
+| `game-files/` (OPFS, beside the rest) | OPFS | The folder's last listing (`files.txt`), the files' marks (`marks.json`) and every block read from it (`blocks/`), so later visits need no folder; or every file whole (`whole/`, listed in `copied.json`) for a viewer who asked for a copy. |
+| `/cache/match-ledger/matches` | Origin private file system (OPFS) | The matches the page was given in the last day, 1 to 4 MB each. Older ones go when a page opens. |
+| `/cache/tempest-studio` | OPFS | The reader's own package index, 29 MB. |
 | `/cache/settings` | OPFS | Settings, such as the volume. |
+
+What a load makes of the game's files is not kept: it came to 0.8 GB a match and saved about 3 s of a later visit
+(until 2026-12-31, in `/cache/match-ledger/tool-cache`, which the viewer now deletes where it finds it).
 
 The 3D view is the in-game Direct3D 11 renderer unchanged, running on a Direct3D 11 layer over WebGPU
 (`runtime/src/Web/D3D11`, see its `README.md`). The game's own pixel shaders are translated from DXBC to WGSL in the
@@ -97,9 +101,11 @@ site serves that folder and links its page to a match's file, and to its stats w
 
 The viewer's threads need its page to be cross-origin isolated, and a frame is only isolated when the page around it
 is too, so a site that holds the viewer in a frame sends that page isolated as well (`Cross-Origin-Opener-Policy:
-same-origin` and `Cross-Origin-Embedder-Policy: credentialless`, which still loads other sites' images). The page
-around the frame may also load the viewer's `game-folder-hold.js` once, so the folder is chosen once for every replay
-opened from it, and name the replays likely opened next (see
+same-origin` and `Cross-Origin-Embedder-Policy: require-corp`). `credentialless` is not enough: Safari doesn't know it
+and then never isolates the page, so the viewer can't start there. With `require-corp`, another site's image or font
+loads only if that site allows it (`Cross-Origin-Resource-Policy: cross-origin`, as GitHub's avatars and Google Fonts
+send). The page around the frame may also load the viewer's `game-folder-hold.js` once, so the folder is chosen once for
+every replay opened from it, and name the replays likely opened next (see
 [Keeping the next replays ahead](#keeping-the-next-replays-ahead)). The picture follows the frame's size
 (`WebHost.cpp` polls GLFW each frame, which is when the port applies a size change).
 
@@ -125,16 +131,12 @@ The server does no work beyond serving static files. Nothing is converted, trans
 
 | Download | Size | How often |
 | --- | --- | --- |
-| Viewer program | 2.9 MiB brotli-compressed (11.6 MiB plain): `matchledger.wasm` 1.8 MiB, `wolper-reader.wasm` 1.1 MiB, scripts 57 KiB | Once per browser per hour (cache), and again after each new build. |
+| Viewer program | 3.1 MiB brotli-compressed (12.5 MiB plain): `matchledger.wasm` 2.0 MiB, `wolper-reader.wasm` 1.0 MiB, scripts 71 KiB | Once per browser per hour (cache), and again after each new build. |
 | `stats.json`, where a link names one | Median 39 KB, largest 680 KB (356 saved matches) | Once per match opened. |
 | `recording.wls` | Version 2: average 1.6 MB, largest 3.8 MB (19 matches). Version 1: average 2.2 MB, largest 8.1 MB (100 matches) | Once per match opened. |
 
 Opening twenty matches in an hour downloads the viewer once and about 35 MB of match files. The game's files (31 GB
 of packages) never cross the network.
-
-A build that changes the reader (`runtime/src/Game/upk` or the vendored Tempest crates) changes its version stamp,
-a hash of its sources. That starts each browser's answer cache afresh, so the first open after such an update is a
-first visit again (see [Measured performance](#measured-performance)). So does a game update.
 
 ## Client side
 
@@ -152,8 +154,9 @@ first visit again (see [Measured performance](#measured-performance)). So does a
 The page checks each of these before it starts and says what is missing and how to turn it on for the browser and
 system it runs on (`problem()` in `index.html`).
 
-Tested on Windows with desktop Chrome and Firefox 161, on its own page and in a frame. Safari, Linux and
-macOS are untested; the page and viewer have nothing system-specific beyond the folder hints and those checks.
+Tested on Windows with desktop Chrome and with Firefox 161 and 162, on its own page and in a frame. Safari is untested:
+until 2026-12-30 it couldn't start the viewer in a frame at all (see [Serving it](#serving-it)), and what comes after
+that hasn't been seen. The page and viewer have nothing system-specific beyond the folder hints and those checks.
 
 ### Getting the game's files
 
@@ -176,21 +179,33 @@ listing, so later visits read it back from there.
   the browser to let it read the folder again.
 - **Another replay on the same page**: a viewer first asks the site's other pages for the folder
   (`fromAnotherPage()`, over the `BroadcastChannel`, waiting 200 ms) and takes it from any that has it: another viewer,
-  or the holder in the page around its frame, which outlives each frame. So the folder is chosen once for a whole
-  sitting on that page, whatever the matches need.
-- **Game updates**: the kept blocks are keyed by each file's path, size and time, so a changed file's old blocks are
-  never read. A folder chosen while a replay is open must hold the files the page started from; if Paladins was
-  updated in between, the page says so and asks to reload.
+  or the holder, a shared worker that lives while any page that loads it does. In Chrome it lives a moment longer
+  (`extendedLifetime`), so a chosen folder also outlasts a reload; Firefox drops it with the last page.
+- **Game updates**: a file is known by its path, its size and a mark made of its first and last 4 KB, not by its date:
+  Steam's file check and the launcher date files anew without changing them, and until 2026-12-30 each time counted as
+  a game update. The kept blocks are keyed by the same three, so a changed file's old blocks are never read. When the
+  folder really holds other files than the page started from, the page takes the new listing and begins again by
+  itself, without a word and without asking for the folder a second time.
+- **A copy of the game**: no browser lets a page come back to a folder under Program Files, so a match that needs files
+  never read before has to ask. Each folder card therefore offers to **keep a copy of the game in this browser**
+  (30 GB), unless the browser's storage is known to be too small. The copy is made once the replay has loaded, packages
+  first and textures last, goes on with the next replay when cut short, and can be stopped. From then on every file is
+  read from it, and the kept blocks go. On the development PC the copy took 9 minutes on 2026-12-31, and 20 s of play
+  beside it had no frame over 25 ms. If the storage runs out, the newest 3 GB are dropped again to leave room for
+  matches and kept blocks, and what was copied stays in use.
 
-Only `ChaosGame/CookedPCConsole` and its language folders, `ChaosGame/Config` and `Binaries/Win64` are used, about
-2,400 files. The page hands the listing, and the file objects when it has them, to every viewer and reader thread
-over a `BroadcastChannel`; each thread reads byte ranges with `FileReaderSync`.
+Only `ChaosGame/CookedPCConsole` and its language folders and three single files (`DefaultGame.ini`,
+`MctsInterface.dll`, `Paladins.exe`) are used, 1,654 files. The page hands the listing, and the file objects when
+it has them, to every viewer and reader thread over a `BroadcastChannel`; each thread reads byte ranges with
+`FileReaderSync`.
 
 How the kept files work (`GameFolder.js`, `game-folder-page.js`):
 
 - Reads go by 64 KB blocks. A block not kept is read from the folder (a run of neighbours in one read) and queued;
   every 32 MB, or after 2 s without reads, the queue is written as a new segment in OPFS `game-files/blocks`: a `.bin`
-  of the blocks, then an `.idx` naming them. A segment without its `.idx` was cut short and is never read.
+  of the blocks with a mark at its end, then an `.idx` naming them. A segment without its `.idx` or its mark was cut
+  short, as by a power cut, and is never read. Nothing is flushed: waiting for the disk took up to 13 s for one segment
+  on 2026-12-31, with every later one queued behind it.
 - A queued block is read back from memory until its segment is there: the reader reads a package it opens more than
   once, often within the two seconds.
 - A file read in order, as a package the reader unpacks whole a chunk at a time, is read ahead of the asks: 256 KB
@@ -199,8 +214,10 @@ How the kept files work (`GameFolder.js`, `game-folder-page.js`):
 - Segments are written by a worker of the module's own (`game-folder-keeper.js`), so a read never waits for the disk.
   Written on the thread that serves the reads, as before, a slow or nearly full disk held every read up: with the
   browser's storage on a drive writing about 100 MB a second, a first visit showed its picture after 15 to 21 s and
-  was loaded after 35 to 52 s; now 7 to 8 s and 25 s, as on a fast drive. Up to 256 MB wait in memory to be written;
-  past that the blocks read are not kept, and a later visit reads them from the folder again.
+  was loaded after 35 to 52 s. Up to 256 MB wait in memory to be written; past that a read is only noted, and done again
+  from the folder once the rest is written. With a keeper held to 100 MB a second and 40 MB of room, a first visit
+  loaded in 8 to 9 s and everything was kept about 20 s after that. A page closed sooner keeps less, and a later replay
+  may then ask for the folder.
 - Each module (viewer, reader) reads every `.idx` when it mounts the folder; a block's newest copy wins. Segments are
   never changed once written, so any thread reads them without locks.
 - Kept blocks are read through a read-only sync access handle per segment, opened at its first read, where the
@@ -208,7 +225,9 @@ How the kept files work (`GameFolder.js`, `game-folder-page.js`):
   every handle exclusively, which a probe file shows at mount; there each read goes through `FileReaderSync` on the
   segment's file, about a millisecond a read, as the folder's own files are read.
 - The page asks the browser to keep its storage (`navigator.storage.persist()`; Firefox asks the viewer once). It
-  drops the oldest segments past 20 GB or half the browser's quota, and unfinished ones ten minutes old, when it opens.
+  drops the oldest segments past 4 GB or half the browser's quota, and unfinished ones ten minutes old, once a replay
+  has loaded. Segments that replay read go last (`used` in `game-folder-page.js`): the oldest hold what every match
+  reads. Chrome's quota doesn't count there: it tells every site it has 10 GB left, whatever the disk holds.
 - Browsers refuse writes well short of the quota `navigator.storage.estimate()` reports: Firefox counts the site's
   other subdomains against it (a site at 12 GB beside another subdomain's 3 GB was full), and Chrome doesn't show
   a quota it was told to keep to. Before 2026-12-12 the kept blocks then grew until they filled the site's storage,
@@ -218,86 +237,82 @@ How the kept files work (`GameFolder.js`, `game-folder-page.js`):
   the oldest segments down to half of it, leaving at least a tenth of it, and 1 GB, for everything else. The visit
   keeps nothing more and loads nothing ahead, and a match whose save was refused is saved again once room is made.
   Temporary files a refused or interrupted write left behind are dropped once they are an hour old.
-- One match's first visit keeps about 1.4 GB (Serpent Beach, 10 players); a match sharing its map or champions with
-  one seen before keeps far less.
+- One match's first visit keeps about 1.1 GB (Celestial Fortress, 10 players); a match sharing its map or champions
+  with one seen before keeps far less.
 
 ### Loading a replay
 
 What happens between opening the link and the picture, in order:
 
-1. The page checks WebGPU and isolation, finds the game folder, downloads the match's files, and starts the
-   viewer.
-2. The viewer mounts the game folder and its storage, loads its settings and starts the reader. The reader stamps
-   its version with the folder's listing (names, sizes, times); the viewer's answer cache is kept under that stamp.
+1. The page checks WebGPU and isolation, then finds the game folder, downloads the match's files and starts the viewer
+   and its reader, all at once: both are ready and waiting when a folder that has to be chosen is.
+2. The viewer and the reader mount the game folder and their storage.
 3. The match is saved in the browser's storage and opened, as History opens one in game.
-4. The 3D view loads the map, then the champions in the match, then the HUD's art, then effects, as in game. Each
-   answer the reader gives is kept, so a second visit reads it back instead of asking the reader again.
+4. The 3D view loads in a fixed order (`GameFiles::Priority`): the map; what is seen through a player's eyes, as the
+   hands, the weapons and the HUD's art; the champions as others see them, with their mounts and deployables; then
+   their effects. What a picture needs and doesn't have goes ahead within its turn.
 5. The picture shows as soon as the map is built; the loading label in its corner shows what is still coming.
-6. The match's sound banks load in the background, and their sounds are fetched one at a time in the order the
-   recording plays them, so they never hold up what the picture waits for. A sound that hasn't been reached yet is
-   fetched first in line when it plays, and may start a moment late.
+6. The match's sound banks load in the background, and their sounds are fetched last, in the order the recording plays
+   them, so they never hold up what the picture waits for. A sound that hasn't been reached yet is fetched first in
+   line when it plays, and may start a moment late.
 
 What keeps it quick:
 
-- **Answer cache**: the reader's answers (meshes, animations, textures, materials, particles, sounds converted to Ogg)
-  are kept in the browser's storage, keyed by the reader's version and the game folder's listing. A game update, or
-  a build that changes the reader, starts a new cache.
+- **Answers kept in memory**: the reader's answers to lookups and small reads, about 80 MB for a match, are held until
+  the reader ends (`ReplyCache` in `MatchLedgerGameFiles.cpp`), as a load asks for many of them again.
 - **Package index**: the reader's index of the game's 993 packages is kept too, with each file's real modification time,
   so it is not rebuilt on each visit.
 - **Kept blocks**: every block read from the game folder is kept in the browser's storage (see
   [Getting the game's files](#getting-the-games-files)), and small reads (under 256 KB) also keep their blocks in
   memory, 128 MB per module, for the next ones. A later visit reads nothing from the folder.
-- **Never blocked by sound**: sounds are fetched ahead in two chains of one at a time, so a map or champion load waits
-  behind at most one of them on a reader while two readers can take them. One chain left a first visit's last 4 s to
-  about 2,500 sounds on one reader, the other idle.
-- **A reader works on up to four threads.** Tempest splits some work (chunk decompression, the search index, script
-  decompiling) over as many threads as the computer has cores, started for each batch. With 32 threads, a first visit
-  took twice as long as with one (64 s against 35 s fully loaded), so `upk/web/reader-cores.js` tells the reader it
-  has one core for every eight, up to four. On 2026-12-15, four against one: the search index 3.2 s against 4.6, a
-  first visit's meshes 6.0 to 6.4 s of reading against 10.6 to 10.7, the visit loaded in 19.3 to 19.6 s against 24.2
-  to 24.4 (with the readers below and a third). An earlier test, with the reader's allocator of then, had three cores
-  take effects from 5 s of reading to 29 s; that no longer shows.
-- **Two readers, lookups wherever one is free.** One reader was busy for 30.8 of a first visit's 31.6 s. A second
-  one, a module with a heap of its own, takes the calls that only convert what a package holds (`mesh.preview`,
-  `anim.preview`, `particle.system`, `object.get`, `object.extract`, `texture.preview`, `material.preview`,
-  `wolper.wem`), the first taking them only while the second is busy. The lookups in the tables and the search index
-  (`mcts.*`, `workspace.search`), about 3,500 short calls a first visit, go to the first reader while it is free and
-  else to the other, which opens its tables first (every reader loads the tables and the index as it opens). Before
-  2026-12-15 they all went to the first, where they waited behind conversions: summed over the loading threads, 28 s
-  for searches and 27 s for table lookups in one first visit. Every other call stays with the first reader, where an
-  open package or a movie is. A package's calls go to the reader that has it open, as the other would read and unpack
-  the whole file again. Measured (`UpkToolWeb.cpp`) before: one reader 30 s and 2.6 GB of reader memory, two 25 s and
-  4.2 GB, three 24 s and 5.8 GB, four 24 s and 7.3 GB. A third reader that only converts, with lookups spread and four
-  threads, took a first visit from 28.5 s to 19.5 on a machine with memory to spare, but holds 1 to 1.5 GB more, and a
-  first visit already commits 7.5 to 9 GB at its peak, so two is the most. A computer with fewer than eight logical
-  processors, or one the browser reports under 8 GB for, has one.
+- **Tables read once**: the index of the game's texture files and the shader stores' tables of contents, 10 MB
+  together, are read the first time something needs them and shared from then on, in game too. Until 2026-12-30 every
+  effect read them again: one later visit read them 229 and 279 times, 2.7 of the 4.1 GB it read of the game's files.
+- **Never blocked by sound**: sounds are fetched ahead in four chains of one at a time, so a map or champion load waits
+  behind at most one of them for each call the reader answers side by side.
+- **Each call works on up to four threads.** Tempest splits some work (chunk decompression, the search index, the
+  scripts' classes) over as many threads as the computer has cores, started for each batch. With 32 threads, a first
+  visit took twice as long as with one (64 s against 35 s fully loaded), so `upk/web/reader-cores.js` tells the reader
+  it has one core for every eight, up to four. Eight made no difference on 2026-12-31.
+- **One reader, up to four calls side by side.** The reader's threads each answer a call of their own and share what
+  opening the game reads. Until 2026-12-30 a second reader ran beside the first instead, a module with a heap of its
+  own that opened the game again for itself, as threads side by side waited on the allocator's one lock; the reader is
+  now linked with mimalloc. The same day and match: two readers of one call each 11.9 s and 2.6 GB of reader memory,
+  one with one call 14.0 s and 1.5 GB, with two 9.7 s and 1.8 GB, with three 8.9 s and 2.0 GB, with four 8.4 to 9.4 s
+  and 2.1 GB. Calls that only convert what a package holds (`mesh.preview`, `anim.preview`, `particle.system`,
+  `object.get`, `object.extract`, `texture.preview`, `material.preview`, `wolper.wem`) go to any thread but the first
+  while one is free. The lookups in the tables and the search index (`mcts.*`, `workspace.search`), thousands of short
+  calls, go to the first and else to any other. Every other call stays with the first, where an open package or a movie
+  is. A package's calls go to the thread that has it open, as another would read and unpack the whole file again.
+- **Nothing waits for the page's thread or the disk.** Starting a thread in the browser waits for the page's main
+  thread, as long as a picture takes there, so the loader's threads stay for a minute after their last job. The only
+  thing a load writes is the blocks it read, and a worker of their own does that. Before, a first visit stood still for
+  1 to 7 s at a time, several times over.
 
 ### Keeping the next replays ahead
 
-A replay opens in 3 to 4 s once its answers are kept, and in 14 to 30 s before. So while one replay is watched, the
-page can load the ones likely opened next, only to have them kept. The page does it only when it is given a list, which
-a site should give only when the viewer asks for it:
+A replay opens in 5 to 6 s once its game files are kept, and in 7 to 8 s before. So while one replay is watched, the
+page can load the ones likely opened next, only to have those files kept. That is little gained since 2026-12-31, when
+the page stopped keeping what a load makes of them. The page does it only when it is given a list, which a site should
+give only when the viewer asks for it:
 
 - The page takes a list in its address: `&next=` with a JSON list of `{recording, stats, watch}`, as the page around
   its frame builds it. Once its own replay is fully loaded it opens each in turn, at most three, in a frame nobody sees: its own
   page again with `?warm=1` and that match (`keepNext()` in `index.html`). Five seconds after one has loaded, in which
-  the last blocks and answers are written, the frame is removed and the next begins. One that hasn't loaded after four
-  minutes is given up.
+  the last blocks are written, the frame is removed and the next begins. One that hasn't loaded after four minutes is
+  given up.
 - A page opened with `?warm` shows no cards and asks for nothing. It takes the folder from the page that opened it;
   without one it ends. It tells the page around it how far it is (`postMessage` of `{wolperReplay: state}`:
-  `shown`, `loaded`, `failed`, `no-folder`), and uses one reader, to leave the watched replay its processors and the
-  computer its memory.
+  `shown`, `loaded`, `failed`, `no-folder`), and its reader answers one call at a time, to leave the watched replay its
+  processors and the computer its memory.
 - Nothing is loaded ahead without a chosen folder (a visit served from kept blocks alone has none to lend), on a
   computer with fewer than eight logical processors, or on one the browser reports under 8 GB for, or once the
   browser's storage has refused a write that visit.
-- Two pages then add to the same answer pack. Each remembers where its own last answer ended, so each now adds at
-  the file's own end (`ReplyCache::FindNewestEnd`). Two adds at the same moment can still land on the same bytes: the
-  one overwritten fails its check when read and is asked for again.
 - The console says how each went: `Next replay kept ahead: loaded`.
 
 The cost is the watched replay's smoothness while another loads beside it (see
-[Measured performance](#measured-performance)), which is why it is off unless asked for, and storage: three
-matches with little in common keep about 6.5 GB.
+[Measured performance](#measured-performance)), which is why it is off unless asked for, and room under the kept
+blocks' 4 GB.
 
 ### Keeping frames smooth
 
@@ -323,6 +338,13 @@ frame. The rules the viewer follows:
 - **Passes drawn once are never skipped.** A pass whose targets weren't drawn to in the last 30 frames, as the map's
   light bake or the first frame of a new picture, compiles its pipelines on the spot. Skipping a draw there would
   leave the bake black for good. These are the source of the few hitches left during loading.
+- **Outside Chromium, pipelines are kept between visits.** Firefox builds even an asynchronous pipeline on the thread
+  that shows the page, 15 to 40 ms each, so every new effect cost frames, and it keeps none. The page therefore keeps
+  what each was made from (IndexedDB `wolper-pipelines`, the 2,000 used last) and builds them while the next replay
+  loads, one at a time and what the replay asks for first (`runtime/src/Web/KeptPipelines.js`). It builds only those of
+  earlier visits that used at least 60% of what this one has asked for so far: with all 750 kept from four matches
+  built, a replay lost 79 frames in its first 8 s. Pipelines that are the same under different Direct3D states are
+  built once.
 - **Sound costs the main thread almost nothing.** Voices are mixed on the browser's audio thread, and the main thread
   only queues what changed (see [Sound](#sound)).
 - **No WebGPU objects made and dropped each frame.** A WebGPU object the page releases is freed only when the page's
@@ -355,6 +377,15 @@ frame. The rules the viewer follows:
   shows and simulate its particles (`Support/MatchLedgerCrew.h`), while the main thread draws the map and models. The
   main thread's work per frame of a fight at 1600x900 went from 4.0 to 2.5 ms in the middle on 2026-12-26 (one run
   each), and took a fifth less again on 2026-12-27.
+- **A graphics card that can't keep up draws a smaller picture.** Once a replay has loaded, two stretches of 2 s in a
+  row under 45 pictures a second draw the 3D picture at 70% of its width and height, and then at 50%, the HUD and menus
+  staying sharp (`Web/MatchLedgerPictureSize.cpp`). A step that doesn't shorten the frames by a tenth, as when the
+  processor or the browser holds them back, is taken back and none is tried again. The size found holds for the
+  browser tab, so the next replay starts with it.
+- **Firefox and memory past 2 GB**: a WebGPU call that takes a list of numbers out of WebAssembly memory gets a view of
+  all of it, and Firefox refuses views of more than 2 GB. A loaded replay's memory is past that, and the first such
+  call ended the frames for good. The D3D11 layer hands those lists over in a small array of its own
+  (`SetBindGroupAt` in `Context.cpp`).
 - **The replay's clock steps by the browser's frame times.** ImGui's time between frames was when each frame's work
   began, which a frame running late moves by up to a frame. It is now the time the browser gives the frame
   (`requestAnimationFrame`), which steps by whole refreshes as the picture does, and a live replay's clock follows the
@@ -400,7 +431,7 @@ sound crackled and distorted at any volume (see [Measured performance](#sound-1)
 | Module | Measured | Notes |
 | --- | --- | --- |
 | Viewer | About 1.7 GB of WebAssembly memory after a full load and 20 s of play (Serpent Beach, 10 players), plus about 50 MB of page JavaScript | WebAssembly memory grows but never shrinks; the figure is the high point of the load. The limit is 4 GB. |
-| Reader | Up to about 3 GB while reading a whole match (measured reading every request of a full match, 2.9 GB; a first visit's load, 2.6 GB with one reader, 2.1 to 2.3 GB and 1.9 to 2.1 GB with two) | Freed when the readers have been idle for 5 s, by ending their workers. The limit is 4 GB each. |
+| Reader | 2.1 GB over a first visit's load with four calls side by side (Celestial Fortress, 10 players), 1.5 GB with one | Freed when the reader has been idle for 30 s, by ending its worker. The limit is 4 GB. |
 | Blocks waiting to be written | Up to 256 MB per module | Plain JavaScript memory; a few megabytes unless the disk is slow. |
 | Block caches | Up to 128 MB per module | Plain JavaScript memory. |
 | Decoded sounds | Up to 192 MB, beyond what is playing | In the viewer's WebAssembly memory, at each sound's own sample rate. The sound files themselves are plain JavaScript memory. |
@@ -411,9 +442,9 @@ A computer with 16 GB of memory runs it comfortably; 8 GB is likely to work but 
 
 The viewer starts a pool of 16 worker threads with the page. The game-file jobs run on a quarter of the computer's
 logical processors, at least two and at most six, as in game outside a match. The rest serve the storage and
-game-folder back ends, the sound engine's bank loading and the settings writer. Each reader runs in its own worker
-and answers one call at a time on one thread (see [Loading a replay](#loading-a-replay)). The sound mixer runs on the
-browser's own audio thread (see [Sound](#sound)).
+game-folder back ends, the sound engine's bank loading and the settings writer. The reader has threads of its own in
+its worker (see [Loading a replay](#loading-a-replay)). The sound mixer runs on the browser's own audio thread (see
+[Sound](#sound)).
 
 ## Measured performance
 
@@ -486,8 +517,35 @@ free, where a first visit, which commits 7.5 to 9 GB at its peak, pages and ever
 With memory short the runs spread too far to rank the builds. A later visit, the same match in the same profile, is
 unchanged: 1.0 to 1.4 s / 3.2 to 3.3 s.
 
-How much of a first visit a later match repeats, the same day and set-up, the folder served over HTTP: three matches
-with nothing kept before the first, opened one after the other.
+Measured again on 2026-12-30 on the same match, folder over HTTP, windows shown, picture / fully loaded. The PC was in
+use beside it, so runs vary, and part of the first visits' gain is the reader's own:
+
+| | Before | Now |
+| --- | --- | --- |
+| Chrome, first visit | 12.7 s / 44.9 to 54.6 s | 12.4 to 14.9 s / 25.8 to 38.2 s |
+| Chrome, later visit | 1.9 s / 4.1 s | 1.8 to 2.3 s / 3.6 s |
+| Zen 1.28 (Firefox), first visit | stopped for good as it loaded | 12.1 to 16.2 s / 29.4 to 32.0 s |
+| Zen 1.28, later visit | stopped for good as it loaded | 2.4 to 2.5 s / 4.9 to 5.1 s |
+
+Measured again on 2026-12-31, the same match, after the loader, the reader and the order changed (see
+[Loading a replay](#loading-a-replay)). Chrome headless with the folder chosen in the file chooser, Zen in a window
+with the folder over HTTP, picture / fully loaded as the page prints them:
+
+| | Before | Now |
+| --- | --- | --- |
+| Chrome, first visit | 13.7 s / 25.1 s | 3.5 to 4.5 s / 7.0 to 8.1 s (eight runs) |
+| Chrome, first visit, Paladins open beside it | 14.1 to 15.4 s / 30.0 to 34.9 s | 3.8 to 8.2 s / 7.3 to 11.9 s (measured with the answers still kept) |
+| Chrome, later visit, a new browser session without the folder | 2.8 s / 3.9 s | 1.5 to 1.8 s / 5.0 to 5.5 s |
+| Chrome, in a frame on the stats site: first, then opened again | not measured | 3.8 to 4.5 s / 7.3 to 8.3 s, then 1.3 to 1.6 s / 4.9 to 5.4 s |
+| Zen 1.28, first visit | 12.1 to 16.2 s / 29.4 to 32.0 s | 3.7 to 4.1 s / 10.2 to 11.1 s (three runs) |
+| Zen 1.28, later visit | 2.4 to 2.5 s / 4.9 to 5.1 s | 3.1 s / 7.4 s (one run) |
+
+A later visit took 1.1 to 1.8 s / 2.2 to 3.1 s while the reader's answers were still kept, for 0.8 GB more a match. A
+first visit writes about 1.1 GB now. Some sixty of them in two hours, at 1.8 GB each, wore out the drive's fast cache,
+and those runs took up to 22 s; they are left out above.
+
+How much of a first visit a later match repeats, on 2026-12-15, with the reader's answers still kept and the folder
+served over HTTP: three matches with nothing kept before the first, opened one after the other.
 
 | Match | Opened cold, in turn | Opened after being loaded ahead | Browser storage after |
 | --- | --- | --- | --- |
@@ -508,12 +566,6 @@ What loading ahead costs the replay being watched, 50 s of playback from when it
 
 The main thread of the watched page was busy for one stretch of 63 ms in that time: the long frames are waits for the
 browser's GPU process, which both pages draw through.
-
-A first visit is slow because the readers read and convert every asset of the match for the first time. In
-WebAssembly a reader is 2.6 to 4 times slower than the native reader in game (measured on every request of a whole
-match), and it answers one call at a time. Later visits read nearly everything back from the answer cache: with the viewer's
-kept data cleared but the browser's shader cache kept, a visit is as slow as the first, and the other way round as
-quick as any later one.
 
 ### Frame times
 
@@ -567,6 +619,20 @@ runs each, the main thread's work per frame:
 The D3D11 layer went from 47% of the main thread to 29%. Most of what remains is Match Ledger's own work (effects,
 map light, poses) and the WebGPU calls of the frame's 1,400 draws.
 
+Measured on 2026-12-30 in a shown Zen (Firefox) window at 1600x900 on the 260 Hz screen, 20 s of a fight after a seek.
+Every gap over 25 ms followed a new pipeline (see [Keeping frames smooth](#keeping-frames-smooth)):
+
+| | Pictures a second | Gaps over 25 ms | Worst gap |
+| --- | --- | --- | --- |
+| Pipelines not kept (five runs) | 225 to 229 | 29 to 39 | 104 to 112 ms |
+| Kept, three matches never opened before, in turn | 232, 241, 248 | 24, 15, 9 | 62, 58, 50 ms |
+| Kept, two of the four opened again after the others | 253 | 0 to 1 | 15 to 27 ms |
+
+Chrome, which keeps its own, drew 260 a second with no gap over 8 ms in the same 20 s, as before.
+
+The smaller picture for a card that can't keep up, with a second window loading the card and the picture at 13300x7420:
+23 ms a frame at full size, then 13 to 14 ms at 70%, where it stayed.
+
 ### Sound
 
 Measured on 2026-12-15 in headless Chrome 159 on the development PC, whose speakers run at 96 kHz: 13 s of a fight in
@@ -590,12 +656,12 @@ seeks and pauses, the mixer still played, and a pause was silent.
 
 ## Limits and known gaps
 
-- **First visit**: about 26 s until everything of a match is loaded (30 s with one reader), though the picture shows
-  after about 7 to 9 s. The second reader is busy a little over half the time: the loads that feed the readers come
-  in turn, and the first reader's own calls wait behind the converting it also does. A reader unpacks a package it
-  opens whole, and again once it has left its cache of closed packages (256 MB of files; 1 GB took a first visit from
-  25 s to 22.5 s for 0.3 to 0.4 GB more in each reader, and is Tempest's code).
+- **First visit**: about 8 s until everything of a match is loaded, the picture showing after about 4 s, on a fast
+  computer with memory to spare. A game starting beside it doubled that. The build of 2026-12-31 makes everyone's next
+  visit a first one, as files are known by their marks from then on. Of the 8 s, about 1 s goes into listing the chosen
+  folder and 1.5 s into opening the game, before anything of the match is read.
 - **Effects may pop in**: the first time an effect is seen it can appear a few frames late while its pipeline compiles.
+  In Firefox that also costs one long frame each time, until the browser has kept most effects from a few replays.
 - **Loading hitches**: the first frames of the picture and the light bake still compile their pipelines on the spot;
   up to about 0.2 s on a first visit.
 - **Storage may be cleared**: the page asks the browser to keep its storage, but a browser may still drop it (Firefox
@@ -625,16 +691,20 @@ seeks and pauses, the mixer still played, and a pause was silent.
   and leaves the main thread little room (see the frame times above).
 - **No phones or tablets**: no BC texture compression, and the memory needed is beyond them.
 - **The folder is asked for again** for any match that needs files never read before in this browser, and after the
-  browser's storage was cleared; once per sitting on a page holding the viewer, not once per match.
+  browser's storage was cleared; once per sitting on a page holding the viewer, not once per match. A copy of the game
+  in the browser ends it.
 - **Loading ahead stutters the replay being watched**: a few long frames, up to 0.8 s measured, while each next
   replay loads, so it is off unless asked for. It covers the next three matches named only, and only once the open
   one has loaded: stepping through matches faster than they load ahead opens them as first visits.
-- **Storage**: about 1.4 GB of game files kept for a first match, up to 20 GB or half the browser's quota in all (or
-  half the limit a refused write was met at), and up to 7 GB of answers beside them.
-- **One match at a time**; the page has no list of matches beyond what History keeps.
-- **Safari and macOS**: untested. **Linux**: tried once in Chromium by a tester (2026-12-04), who got past the folder
-  step only by making the folder picker fail, which led to the file chooser offered first there now. WebGPU is behind a setting in Firefox on Linux and macOS and in Chrome on
-  Linux for most GPUs other than Intel and NVIDIA; the page says which.
+- **Storage**: about 1.1 GB of game files kept for a first match, up to 4 GB or half the browser's quota in all (or
+  half the limit a refused write was met at).
+- **Closing the browser at once**: what a first visit read last is written about 5 s after it has loaded. Closed
+  before that, the next visit may ask for the folder.
+- **One match at a time**; the page has no list of matches.
+- **Safari**: untested (see [Requirements](#requirements)).
+- **Linux**: tried once in Chromium by a tester (2026-12-04), who got past the folder step only by making the folder
+  picker fail, which led to the file chooser offered first there now. WebGPU is behind a setting in Firefox on Linux
+  and macOS and in Chrome on Linux for most GPUs other than Intel and NVIDIA; the page says which.
 
 ## Security and privacy
 
@@ -681,11 +751,11 @@ seeks and pauses, the mixer still played, and a pause was silent.
 | "That folder doesn't hold Paladins." | The folder picked isn't the install's top folder. | Pick the folder holding `ChaosGame` and `Binaries`. |
 | "Your Paladins folder could not be read" | The viewer found no game files to mount: the folder or the kept listing is empty. | Reload and choose the folder again. |
 | "This replay needs more of your game" | The match needs files this browser hasn't kept yet. | Choose the folder; what's read is kept for next time. |
-| "Paladins has been updated" | The folder chosen holds other versions of the files the page started from. | Reload; the page starts from the folder's new listing. |
+| "This browser has no room for all of Paladins" | The browser's storage or the disk filled while the game was copied. | None needed: what was copied is used. Free disk space and tick the box again for the rest. |
 | "The 3D view stopped" | The browser lost the GPU (driver update or reset, a switch between graphics cards). | Reload. |
 | "The match could not be downloaded." | The match's files didn't download (signed out of the site, or the match has no recording). | Reload; sign in again. |
 | "That file is not a Match Ledger match." | A dropped file isn't a Match Ledger save. | Drop the match's `.wls` or the `replay.zip`. |
 | "This browser's storage for the site is full." | The match's save was refused, and dropping kept game files made no room (the storage holds little else of the viewer's, or is turned off for the site, as in some private windows). | Clear the site's data in the browser's settings, or use a normal window. |
 | "This match can't be shown in 3D." | The recording holds no heights for the players, as in very old recordings. | None: the game's Match Ledger can't show it in 3D either. |
-| Slow every time | The browser keeps clearing its storage. | Check the browser's site storage. The first open after a game update or a reader change is always a first visit. |
+| Asks for the folder every time | The browser keeps clearing its storage. | Check the browser's site storage. A match that needs files never read before always asks. |
 | No sound | The page hasn't been clicked yet (browsers start sound only after the first click), or the volume slider is at 0. | Click the page once; check the slider. |

@@ -631,11 +631,10 @@ namespace MatchLedger::Effects {
         std::optional<Decal> decal;
     };
 
-    // Reads each system not yet asked for: ahead of what the tool has waiting by default, as for a picture that shows it now,
-    // in turn when read ahead for later, or only once the tool is idle. Asking sooner for one still waiting brings it
-    // forward. Any thread.
-    void Request(const ShotEffects& effects, GameFiles::Priority priority = GameFiles::Priority::Urgent);
-    void Request(std::span<const Placed> systems, GameFiles::Priority priority = GameFiles::Priority::Urgent);
+    // Reads each system not yet asked for, by default ahead of the other effects waiting, as for a picture that shows it
+    // now. Asking sooner for one still waiting brings it forward. Any thread.
+    void Request(const ShotEffects& effects, GameFiles::Priority priority = GameFiles::Priority::ShownEffects);
+    void Request(std::span<const Placed> systems, GameFiles::Priority priority = GameFiles::Priority::ShownEffects);
     enum class Status {
         Loading,
         Missing, // Not in the game's files, or nothing in it can be drawn.

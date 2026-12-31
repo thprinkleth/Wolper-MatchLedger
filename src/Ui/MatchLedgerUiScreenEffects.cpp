@@ -116,7 +116,7 @@ namespace MatchLedger::Ui::Detail {
         // Adds one of the camera's systems, and lets it be drawn over the world and the first-person weapon.
         void AddToLens(const Effects::Placed& placed, float age, float activeFor, float told, std::uint32_t seed, const FightPicture& picture, bool mayLoad, std::vector<Effects::Placement>& out, Carrier* carrier = nullptr) {
             const auto loaded = Effects::Read(placed.system);
-            if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&placed, 1), GameFiles::Priority::Urgent);
+            if (mayLoad && loaded.status == Effects::Status::Loading) Effects::Request(std::span(&placed, 1));
             if (loaded.system && Effects::Over(*loaded.system, age, activeFor)) return;
             const auto [at, forward] = LensPlace(picture.camera);
             const std::size_t before = out.size();
@@ -413,7 +413,7 @@ namespace MatchLedger::Ui::Detail {
                 // In quarters, as each value is a system of its own.
                 const Effects::Parameter parameters[] = {{"Intensity", std::round(side.intensity * 4) / 4}, {"Crit", side.critical ? 1.0f : 0.0f}};
                 const Effects::Placed placed{Effects::Intern(Systems[each], parameters), 1};
-                if (mayLoad) Effects::Request(std::span(&placed, 1), GameFiles::Priority::Urgent);
+                if (mayLoad) Effects::Request(std::span(&placed, 1));
                 const auto loaded = Effects::Read(placed.system);
                 const float age = clock - side.hitAt;
                 if (loaded.system && Effects::Over(*loaded.system, age, HitLifeSpan)) continue;

@@ -136,8 +136,10 @@ namespace MatchLedger::EffectLook {
 
     // What some materials need of Startup.upk, the package every map loads and generic effects take their materials
     // from. Tempest's tool reads it, so this runs on the tool's thread; its tables and shader caches are read the first
-    // time. Null when Startup can't be read. What `before` holds is in the answer too.
+    // time, which every other call then waits for, or ahead of need by ReadAhead. Null when Startup can't be read. What
+    // `before` holds is in the answer too.
     struct Fetched;
+    void ReadAhead(const GameFiles::Call& call);
     std::shared_ptr<const Fetched> Prefetch(const GameFiles::Call& call, const std::string& homePackage, const std::vector<std::string>& materials, int materialQuality, const std::shared_ptr<const Fetched>& before = nullptr);
     // Reads on this thread, any but the tool's, its images as textures gives and its shaders at the material quality
     // (PackageObjects::ReadMaterial's). Null when the package can't be read at all.

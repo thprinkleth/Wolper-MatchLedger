@@ -10,6 +10,7 @@
 #include <bit>
 #include <cctype>
 #include <cstring>
+#include <mutex>
 #include <string_view>
 #include "Assets/MatchLedgerMaterialUtil.h"
 #include "Support/MatchLedgerDxgiFormat.h"
@@ -725,15 +726,15 @@ namespace MatchLedger::PackageObjects {
     TextureFiles::TextureFiles(std::filesystem::path folder) : folder_(std::move(folder)) {}
     TextureFiles::~TextureFiles() = default;
 
-    void TextureFiles::LoadIndex() {
-        indexLoaded_ = true;
-        std::ifstream file(folder_ / L"MergedFileIndexCache.bin", std::ios::binary | std::ios::ate);
-        if (!file) return;
+    std::shared_ptr<const TextureFiles::Index> TextureFiles::ReadIndex(const std::filesystem::path& folder) {
+        std::ifstream file(folder / L"MergedFileIndexCache.bin", std::ios::binary | std::ios::ate);
+        if (!file) return nullptr;
         const auto size = static_cast<std::size_t>((std::max<std::streamoff>)(file.tellg(), 0));
-        index_.resize(size);
+        auto index = std::make_shared<Index>();
+        index->bytes.resize(size);
         file.seekg(0);
-        if (!file.read(reinterpret_cast<char*>(index_.data()), static_cast<std::streamsize>(size))) return;
-        Reader reader(index_);
+        if (!file.read(reinterpret_cast<char*>(index->bytes.data()), static_cast<std::streamsize>(size))) return nullptr;
+        Reader reader(index->bytes);
         const auto readGuid = [&reader] {
             GameShaders::Guid guid;
             const auto bytes = reader.Take(guid.bytes.size());
@@ -744,26 +745,38 @@ namespace MatchLedger::PackageObjects {
         const std::size_t textures = reader.ReadSize();
         for (std::size_t i = 0; i < textures && !reader.Failed(); ++i) {
             const GameShaders::Guid guid = readGuid();
-            textureAt_.emplace(guid, reader.Position());
+            index->textureAt.emplace(guid, reader.Position());
             SkipEntries(reader, 32); // mip, size, offset, stored size, file
         }
 
         const std::size_t files = reader.ReadSize();
         for (std::size_t i = 0; i < files && !reader.Failed(); ++i) {
             const GameShaders::Guid guid = readGuid();
-            fileNames_.emplace(guid, reader.ReadString());
+            index->fileNames.emplace(guid, reader.ReadString());
         }
         if (reader.Failed()) {
-            textureAt_.clear();
-            fileNames_.clear();
+            index->textureAt.clear();
+            index->fileNames.clear();
         }
+        return index;
+    }
+
+    // Read once and kept: a replay's effects are looked up through a TextureFiles each, hundreds of them.
+    std::shared_ptr<const TextureFiles::Index> TextureFiles::SharedIndex(const std::filesystem::path& folder) {
+        static std::mutex mutex;
+        static auto& indexes = *new std::map<std::filesystem::path, std::shared_ptr<const Index>>;
+        std::scoped_lock lock(mutex);
+        auto& index = indexes[folder];
+        if (!index) index = ReadIndex(folder);
+        return index;
     }
 
     std::optional<TextureFiles::IndexEntry> TextureFiles::Find(const GameShaders::Guid& texture, int mip) {
-        if (!indexLoaded_) LoadIndex();
-        const auto at = textureAt_.find(texture);
-        if (at == textureAt_.end()) return std::nullopt;
-        Reader reader(index_, at->second);
+        if (!index_) index_ = SharedIndex(folder_);
+        if (!index_) return std::nullopt;
+        const auto at = index_->textureAt.find(texture);
+        if (at == index_->textureAt.end()) return std::nullopt;
+        Reader reader(index_->bytes, at->second);
         const std::size_t count = reader.ReadSize();
         for (std::size_t i = 0; i < count && !reader.Failed(); ++i) {
             const auto number = reader.Read<std::int32_t>();
@@ -776,8 +789,8 @@ namespace MatchLedger::PackageObjects {
             if (bytes.empty()) return std::nullopt;
             std::copy(bytes.begin(), bytes.end(), file.bytes.begin());
             if (number != mip) continue;
-            const auto name = fileNames_.find(file);
-            if (name == fileNames_.end()) return std::nullopt;
+            const auto name = index_->fileNames.find(file);
+            if (name == index_->fileNames.end()) return std::nullopt;
             entry.file = name->second;
             return entry;
         }
