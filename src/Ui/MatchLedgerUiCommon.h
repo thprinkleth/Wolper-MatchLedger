@@ -90,6 +90,7 @@ namespace MatchLedger::Ui::Detail {
 
     struct Category {
         const char* title;
+        const char* note;
         const char* group;
         double (*value)(const Player&);
         bool (*eligible)(const Player&) = nullptr;
@@ -195,6 +196,7 @@ namespace MatchLedger::Ui::Detail {
     const char* CheatKindLabel(const CombatStats& combat, bool shortForm = false);
     // The Players view, showing everything about this player.
     void OpenPlayer(int playerId);
+    std::string Distance(double units);
     std::string Duration(double seconds);
     std::string Date(std::int64_t unix);
     // False where the time is unknown.
@@ -393,6 +395,7 @@ namespace MatchLedger::Ui::Detail {
     void ScoreboardPage(const Snapshot& s);
     void PlayersPage(const Snapshot& s);
     void StatsPage(const Snapshot& s);
+    void Rankings(const Snapshot& s);
     void PlaysPage(const Snapshot& s);
     void CheatCheckPage(const Snapshot& s);
     void ShowLive(const std::shared_ptr<const Snapshot>& live);
