@@ -11,18 +11,18 @@
 
 namespace MatchLedger::Ui::Detail::Legacy {
     namespace {
-        constexpr Page Pages[] = {Scoreboard, AllStats, Replay,
+        constexpr Page Pages[] = {Scoreboard, LegacyRankings, AllStats, Replay,
 #ifdef _WIN32
                                   Streaming,
 #endif
                                   History,    Options};
-        constexpr const char* Names[] = {"Overview",  "Stats",   "Replay",
+        constexpr const char* Names[] = {"Overview",  "Rankings", "Stats", "Replay",
 #ifdef _WIN32
                                          "Streaming",
 #endif
                                          "History",   "Settings"};
         static_assert(std::size(Names) == std::size(Pages));
-        constexpr int MatchCount = 3;
+        constexpr int MatchCount = 4;
         constexpr int OtherCount = static_cast<int>(std::size(Pages)) - MatchCount;
 
         int ViewIndex() {

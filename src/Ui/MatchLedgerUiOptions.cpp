@@ -545,7 +545,7 @@ namespace MatchLedger::Ui {
             UiWidgets::BeginSection("Match Ledger");
             static constexpr const char* styles[] = {"Current", "Legacy"};
             int style = LegacyStyle() ? 1 : 0;
-            if (UiWidgets::SegmentedRow("ledgerStyle", "Style", styles, 2, &style, "Legacy restores the Overview, Stats and History pages from version 5.5.0.")) SetLegacyStyle(style == 1);
+            if (UiWidgets::SegmentedRow("ledgerStyle", "Style", styles, 2, &style, "Legacy brings back the old Overview, Rankings, Stats and History pages.")) SetLegacyStyle(style == 1);
             UiWidgets::EndSection();
             MatchCardsSection();
             if (FightView::Supported()) KillcamAndPlaysSection();

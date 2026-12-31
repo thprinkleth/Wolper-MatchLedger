@@ -33,6 +33,7 @@ namespace MatchLedger::Ui::Detail::Legacy {
     int SearchPage();
     void Header(const Snapshot* s, bool recording);
     void OverviewPage(const Snapshot& s);
+    void RankingsPage(const Snapshot& s);
     void StatsPage(const Snapshot& s);
     void HistoryPage();
     void SavedMatchesCard(ImVec2 size);

@@ -41,7 +41,9 @@ namespace MatchLedger::Ui::Detail {
         // Windows only: the browser viewer has no live streams.
         Streaming,
         Options,
-        PageCount
+        PageCount,
+        // Only the legacy style has this page.
+        LegacyRankings = PageCount
     };
 
     struct MouseDragAnchor {

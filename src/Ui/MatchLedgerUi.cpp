@@ -321,6 +321,8 @@ namespace MatchLedger::Ui {
 
         // The menu's search reads the settings alone, and opens them for a result.
         const bool legacy = LegacyStyle();
+        // The menu's search can change the style from any page.
+        if (!legacy && page == LegacyRankings) page = AllStats;
         if (!legacy) UiWidgets::SearchViews(PageNames, PageCount, &page);
         const int view = legacy ? Legacy::SearchPage() : page;
         bool recording = Runtime::Recording();
@@ -393,6 +395,9 @@ namespace MatchLedger::Ui {
                         Legacy::StatsPage(*s);
                     else
                         StatsPage(*s);
+                    break;
+                case LegacyRankings:
+                    Legacy::RankingsPage(*s);
                     break;
                 case Plays:
                     PlaysPage(*s);
