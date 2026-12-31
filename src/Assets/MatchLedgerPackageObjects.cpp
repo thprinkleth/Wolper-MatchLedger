@@ -4,16 +4,22 @@
 #include <windows.h>
 
 #include <bcrypt.h>
+#include <winioctl.h>
 #endif
 
 #include <algorithm>
 #include <bit>
 #include <cctype>
 #include <cstring>
+#include <cwchar>
+#include <fstream>
+#include <map>
 #include <mutex>
 #include <string_view>
 #include "Assets/MatchLedgerMaterialUtil.h"
+#include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerDxgiFormat.h"
+#include "Support/MatchLedgerFileUtil.h"
 
 namespace MatchLedger::PackageObjects {
     using GamePackage::Export;
@@ -723,8 +729,45 @@ namespace MatchLedger::PackageObjects {
         return cube;
     }
 
+    namespace {
+        // Never closed: a replay reads thousands of levels, on several threads, from some sixty files.
+        FileUtil::NativeFile SharedTextureFile(const std::string& name) {
+            static std::mutex mutex;
+            static auto& files = *new std::map<std::string, FileUtil::FileHandle>;
+            std::scoped_lock lock(mutex);
+            auto& file = files[name];
+            if (!file) file = FileUtil::OpenForReadingAt(Runtime::CookedFolder() / (std::filesystem::path(name).wstring() + L".tfc"));
+            return file.Get();
+        }
+
+        // Whether the game lies on a hard disk, which would take seconds to go from texture to texture where it takes one
+        // read to get the bytes Baked keeps.
+        bool GameDiskSeeks() {
+#ifdef _WIN32
+            static const bool seeks = [] {
+                const FileUtil::FileHandle folder(CreateFileW(Runtime::CookedFolder().c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                wchar_t path[MAX_PATH]{}; // \\?\Volume{...}\ and the folder on it.
+                if (!folder || GetFinalPathNameByHandleW(folder.Get(), path, MAX_PATH, VOLUME_NAME_GUID) >= MAX_PATH) return false;
+                wchar_t* const volumeEnd = std::wcschr(path, L'}');
+                if (!volumeEnd) return false;
+                volumeEnd[1] = 0;
+
+                const FileUtil::FileHandle volume(CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr));
+                STORAGE_PROPERTY_QUERY query{};
+                query.PropertyId = StorageDeviceSeekPenaltyProperty;
+                query.QueryType = PropertyStandardQuery;
+                DEVICE_SEEK_PENALTY_DESCRIPTOR answer{};
+                DWORD got = 0;
+                return volume && DeviceIoControl(volume.Get(), IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), &answer, sizeof(answer), &got, nullptr) && got >= sizeof(answer) && answer.IncursSeekPenalty;
+            }();
+            return seeks;
+#else
+            return false;
+#endif
+        }
+    } // namespace
+
     TextureFiles::TextureFiles(std::filesystem::path folder) : folder_(std::move(folder)) {}
-    TextureFiles::~TextureFiles() = default;
 
     std::shared_ptr<const TextureFiles::Index> TextureFiles::ReadIndex(const std::filesystem::path& folder) {
         std::ifstream file(folder / L"MergedFileIndexCache.bin", std::ios::binary | std::ios::ate);
@@ -771,7 +814,7 @@ namespace MatchLedger::PackageObjects {
         return index;
     }
 
-    std::optional<TextureFiles::IndexEntry> TextureFiles::Find(const GameShaders::Guid& texture, int mip) {
+    std::optional<StoredImage::Place> TextureFiles::Find(const GameShaders::Guid& texture, int mip) {
         if (!index_) index_ = SharedIndex(folder_);
         if (!index_) return std::nullopt;
         const auto at = index_->textureAt.find(texture);
@@ -780,37 +823,22 @@ namespace MatchLedger::PackageObjects {
         const std::size_t count = reader.ReadSize();
         for (std::size_t i = 0; i < count && !reader.Failed(); ++i) {
             const auto number = reader.Read<std::int32_t>();
-            IndexEntry entry;
-            entry.size = reader.Read<std::int32_t>();
-            entry.offset = reader.Read<std::int32_t>();
-            entry.sizeOnDisk = reader.Read<std::int32_t>();
+            StoredImage::Place place;
+            const auto unpacked = reader.Read<std::int32_t>();
+            place.offset = reader.Read<std::uint32_t>();
+            const auto stored = reader.Read<std::int32_t>();
             GameShaders::Guid file;
             const auto bytes = reader.Take(file.bytes.size());
             if (bytes.empty()) return std::nullopt;
             std::copy(bytes.begin(), bytes.end(), file.bytes.begin());
             if (number != mip) continue;
             const auto name = index_->fileNames.find(file);
-            if (name == index_->fileNames.end()) return std::nullopt;
-            entry.file = name->second;
-            return entry;
+            if (name == index_->fileNames.end() || name->second.find_first_of("\\/:") != std::string::npos || stored <= 0 || unpacked <= 0) return std::nullopt;
+            place.file = name->second;
+            place.size = static_cast<std::uint32_t>(stored);
+            return place;
         }
         return std::nullopt;
-    }
-
-    std::optional<Bytes> TextureFiles::ReadFromFile(const IndexEntry& entry, std::uint32_t flags) {
-        if (entry.sizeOnDisk <= 0 || entry.size <= 0 || entry.file.find_first_of("\\/:") != std::string::npos) return std::nullopt;
-        auto [opened, added] = files_.try_emplace(entry.file);
-        std::ifstream& file = opened->second;
-        if (added) file.open(folder_ / (std::filesystem::path(entry.file).wstring() + L".tfc"), std::ios::binary);
-        if (!file.is_open()) return std::nullopt;
-        Bytes stored(static_cast<std::size_t>(entry.sizeOnDisk));
-        file.clear();
-        file.seekg(static_cast<std::streamoff>(static_cast<std::uint32_t>(entry.offset)));
-        if (!file.read(reinterpret_cast<char*>(stored.data()), static_cast<std::streamsize>(stored.size()))) return std::nullopt;
-        if (!(flags & BulkLzo)) return stored;
-        Bytes expanded;
-        if (!GamePackage::DecompressChunk(stored, 0, expanded)) return std::nullopt;
-        return expanded;
     }
 
     std::optional<StoredImage> TextureFiles::Read(const Package& package, const std::string& packageName, const Export& entry, const Bytes& data, const Quality::TextureSizing& sizing, const std::optional<TextureLod>& sizedBy) {
@@ -860,21 +888,30 @@ namespace MatchLedger::PackageObjects {
         const unsigned maxSize = LargestSize(sizing, lod);
 
         std::optional<GameShaders::Guid> pathGuid;
-        const auto mipBytes = [&](std::size_t index) -> std::optional<Bytes> {
+        // Without bytes when they can't be read.
+        const auto readLevel = [&](std::size_t index) {
             const Bulk& bulk = mips[index].bulk;
-            if (bulk.flags & BulkUnused) return std::nullopt;
+            StoredImage::Level level;
+            if (bulk.flags & (BulkUnused | BulkZlib | BulkLzx)) return level;
+            const bool packed = (bulk.flags & BulkLzo) != 0;
             if (!bulk.payload.empty()) {
-                if (bulk.flags & (BulkZlib | BulkLzx)) return std::nullopt;
-                if (!(bulk.flags & BulkLzo)) return Bytes(bulk.payload.begin(), bulk.payload.end());
-                Bytes expanded;
-                if (!GamePackage::DecompressChunk(bulk.payload, 0, expanded)) return std::nullopt;
-                return expanded;
+                if (!packed) {
+                    level.bytes.assign(bulk.payload.begin(), bulk.payload.end());
+                } else if (!GamePackage::DecompressChunk(bulk.payload, 0, level.bytes)) {
+                    level.bytes.clear();
+                }
+                return level;
             }
-            if (!(bulk.flags & BulkMerged) || (bulk.flags & (BulkZlib | BulkLzx))) return std::nullopt;
+            if (!(bulk.flags & BulkMerged)) return level;
             if (!pathGuid) pathGuid = PathGuid(EnginePath(package, packageName, entry));
-            if (!pathGuid) return std::nullopt;
-            const auto found = Find(*pathGuid, static_cast<int>(index));
-            return found ? ReadFromFile(*found, bulk.flags) : std::nullopt;
+            auto place = pathGuid ? Find(*pathGuid, static_cast<int>(index)) : std::nullopt;
+            if (!place) return level;
+            place->packed = packed;
+            level.bytes = ReadGameTexture(*place);
+            // Fewer bytes are read back sooner from where they are kept than each from a place of its own.
+            constexpr std::size_t LeastWorthAPlace = 16u << 10;
+            if (level.bytes.size() >= LeastWorthAPlace && !GameDiskSeeks()) level.place = std::move(place);
+            return level;
         };
 
         const auto levelBytes = [&format](unsigned width, unsigned height) {
@@ -890,8 +927,8 @@ namespace MatchLedger::PackageObjects {
                 const unsigned level = static_cast<unsigned>(image.levels.size());
                 if (width != (std::max)(image.width >> level, 1u) || height != (std::max)(image.height >> level, 1u)) break;
             }
-            auto bytes = mipBytes(index);
-            if (!bytes || bytes->size() != levelBytes(width, height)) {
+            StoredImage::Level stored = readLevel(index);
+            if (stored.bytes.size() != levelBytes(width, height)) {
                 if (image.levels.empty()) continue;
                 break;
             }
@@ -901,12 +938,22 @@ namespace MatchLedger::PackageObjects {
                 image.width = width;
                 image.height = height;
             }
-            StoredImage::Level stored;
             stored.rowPitch = static_cast<std::uint32_t>((width + format->blockSize - 1) / format->blockSize * format->blockBytes);
-            stored.bytes = std::move(*bytes);
             image.levels.push_back(std::move(stored));
         }
         if (image.levels.empty()) return std::nullopt;
         return image;
     }
 } // namespace MatchLedger::PackageObjects
+
+namespace MatchLedger {
+    std::vector<std::uint8_t> ReadGameTexture(const StoredImage::Place& place) {
+        const FileUtil::NativeFile file = PackageObjects::SharedTextureFile(place.file);
+        std::vector<std::uint8_t> stored(place.size);
+        if (file == FileUtil::NoFile || !FileUtil::ReadAt(file, place.offset, stored)) return {};
+        if (!place.packed) return stored;
+        std::vector<std::uint8_t> bytes;
+        if (!GamePackage::DecompressChunk(stored, 0, bytes)) return {};
+        return bytes;
+    }
+} // namespace MatchLedger

@@ -1,7 +1,11 @@
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 struct IWICImagingFactory;
@@ -25,9 +29,18 @@ namespace MatchLedger {
             Mirror
         };
 
+        // Where one of the game's texture files holds a level.
+        struct Place {
+            std::string file; // Without its folder and extension.
+            std::uint32_t offset = 0;
+            std::uint32_t size = 0;
+            bool packed = false;
+        };
+
         struct Level {
             std::uint32_t rowPitch = 0;
             std::vector<std::uint8_t> bytes;
+            std::optional<Place> place; // Of the same bytes, where Baked is to keep it in their stead.
         };
 
         unsigned format = 0; // DXGI_FORMAT.
@@ -35,6 +48,21 @@ namespace MatchLedger {
         Address addressU = Address::Wrap, addressV = Address::Wrap;
         std::vector<Level> levels; // Largest first.
     };
+
+    // A level's bytes, unpacked, or none when they can't be read. Any thread. In MatchLedgerPackageObjects.cpp.
+    std::vector<std::uint8_t> ReadGameTexture(const StoredImage::Place& place);
+
+    // What Blob keeps of one: its place alone when it has one.
+    template<typename Archive, typename Self>
+        requires std::same_as<std::remove_const_t<Self>, StoredImage::Level>
+    void BlobFields(Archive& archive, Self& level) {
+        archive(level.rowPitch, level.place);
+        if (!level.place) return archive(level.bytes);
+        if constexpr (!std::is_const_v<Self>) {
+            level.bytes = ReadGameTexture(*level.place);
+            if (level.bytes.empty()) archive.in.Fail();
+        }
+    }
 
     // An encoded image with every smaller copy made, or no mips when it can't be read.
 #ifdef _WIN32

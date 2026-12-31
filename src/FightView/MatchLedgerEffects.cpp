@@ -224,6 +224,13 @@ namespace MatchLedger::Effects {
         return NameOf(system).starts_with(Detail::DecalPrefix);
     }
 
+    int ShadingOf(const System& system, int material, EffectLook::Factory factory) {
+        if (!system.look || material < 0 || static_cast<std::size_t>(material) >= system.materials.size()) return -1;
+        const int look = system.materials[static_cast<std::size_t>(material)].look;
+        if (look < 0 || static_cast<std::size_t>(look) >= system.look->materials.size()) return -1;
+        return system.look->materials[static_cast<std::size_t>(look)].shadings[static_cast<std::size_t>(factory)];
+    }
+
     void Request(const ShotEffects& effects, GameFiles::Priority priority) {
         for (const auto& role : effects.roles)
             Request(role, priority);

@@ -235,36 +235,6 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
             const float up = onScreen(middle + Point{view.up[0], view.up[1], view.up[2]} * radius)[1] - y;
             return {{x, y}, {0, 0, across != 0 ? 1 / across : 0, up != 0 ? -1 / up : 0}};
         }
-
-        int ShadingOf(const Effects::System& system, int material, EffectLook::Factory factory) {
-            if (!system.look || material < 0 || static_cast<std::size_t>(material) >= system.materials.size()) return -1;
-            const int look = system.materials[static_cast<std::size_t>(material)].look;
-            if (look < 0 || static_cast<std::size_t>(look) >= system.look->materials.size()) return -1;
-            return system.look->materials[static_cast<std::size_t>(look)].shadings[static_cast<std::size_t>(factory)];
-        }
-
-        // The images the plain drawing takes slices of: those of the emitters the game's shaders don't draw, as Draw chooses.
-        std::vector<bool> PlainImages(const Effects::System& system) {
-            std::vector<bool> plain(system.images.size());
-            const auto mark = [&plain](int image) {
-                if (image >= 0 && static_cast<std::size_t>(image) < plain.size()) plain[static_cast<std::size_t>(image)] = true;
-            };
-
-            for (const auto& emitter : system.emitters) {
-                const bool hasMaterial = emitter.material >= 0 && static_cast<std::size_t>(emitter.material) < system.materials.size();
-                const Effects::Material* material = hasMaterial ? &system.materials[static_cast<std::size_t>(emitter.material)] : nullptr;
-                const bool described = material && material->described;
-                if (emitter.kind != Effects::Kind::Mesh) {
-                    if (described && ShadingOf(system, emitter.material, emitter.factory) < 0) mark(material->image);
-                    continue;
-                }
-                const bool game = std::any_of(emitter.sectionMaterials.begin(), emitter.sectionMaterials.end(), [&system](int each) { return ShadingOf(system, each, EffectLook::Factory::Mesh) >= 0; });
-                if (game || emitter.mesh < 0 || static_cast<std::size_t>(emitter.mesh) >= system.meshes.size()) continue;
-                const int meshImage = system.meshes[static_cast<std::size_t>(emitter.mesh)].image;
-                mark(described && material->image >= 0 ? material->image : meshImage);
-            }
-            return plain;
-        }
     } // namespace
 
     Renderer::Renderer(ID3D11Device* device, ID3D11DeviceContext* context, bool aside, unsigned maxAnisotropy) : device_(device), context_(context), aside_(aside), maxAnisotropy_(maxAnisotropy) {}
@@ -275,7 +245,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         if (samplers_[0]) D3D11Util::CreateAnisoSamplerGrid(device_.Get(), samplers_, maxAnisotropy_);
     }
 
-    Renderer::MadeSystem::MadeSystem(std::shared_ptr<const Effects::System> made) : system(std::move(made)), plainImages(PlainImages(*system)) {
+    Renderer::MadeSystem::MadeSystem(std::shared_ptr<const Effects::System> made) : system(std::move(made)) {
         images.resize(system->images.size());
         meshes.resize(system->meshes.size());
         if (const EffectLook::Look* look = system->look.get()) {
@@ -292,7 +262,7 @@ float4 CopyMsPS(float4 position : SV_Position, uint sample : SV_SampleIndex) : S
         std::size_t at = next++;
         if (at < images.size()) {
             const Image& source = made.images[at];
-            if (!plainImages[at] || source.mips.size() != MipLevels) return false;
+            if (source.mips.size() != MipLevels) return false;
             D3D11_TEXTURE2D_DESC description{};
             description.Width = description.Height = Effects::ImageSize;
             description.MipLevels = MipLevels;

@@ -154,9 +154,8 @@ namespace MatchLedger::EffectsGpu {
             // One object a call, in a fixed order. True once there are none left.
             bool MakeNext(ID3D11Device* device);
             std::shared_ptr<const Effects::System> system;
-            // Those the plain drawing takes, each copied into the array as its slice and then let go. Null for the rest.
+            // Each copied into the array as its slice and then let go.
             std::vector<Microsoft::WRL::ComPtr<ID3D11Texture2D>> images;
-            std::vector<bool> plainImages;
             std::vector<GpuMesh> meshes;
             std::vector<Microsoft::WRL::ComPtr<ID3D11PixelShader>> pixel;
             std::vector<Microsoft::WRL::ComPtr<ID3D11VertexShader>> vertex;

@@ -78,7 +78,7 @@ Before writing any helper in an anonymous namespace, check the shared utilities 
 
 ## Kept loads
 
-What a load makes of the game's files (map look, champion bodies and clips, effects, HUD icons) is kept on disk through `Assets/MatchLedgerBaked.h` and read back by later builds too. A change that makes a load come out differently from the same game files, as a fix to how a mesh or a clip is baked, raises `Baked::Edition` in the same change; so does one that only reorders a kept struct's fields. A field added, removed or retyped needs no raise.
+What a load makes of the game's files (map look, champion bodies and clips, effects, HUD icons) is kept on disk through `Assets/MatchLedgerBaked.h` and read back by later builds too. A change that makes a load come out differently from the same game files, as a fix to how a mesh or a clip is baked, raises `Baked::Edition` in the same change; so does one that only reorders a kept struct's fields. A field added, removed or retyped needs no raise. Of the game's own textures only the place in its `.tfc` files is kept, unless the game lies on a hard disk (`StoredImage::Place`).
 
 ## Comments
 

@@ -82,6 +82,34 @@ namespace MatchLedger::FileUtil {
         return FileHandle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     }
 
+    // For ReadAt alone, whose reads of it on several threads don't queue behind each other on the handle.
+    inline FileHandle OpenForReadingAt(const std::filesystem::path& path) {
+        return FileHandle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+    }
+
+    // Starts a read or a write of an overlapped handle at `offset` and waits for it. False unless all of it was done.
+    template<typename Start>
+    bool AtOffset(NativeFile file, std::uint64_t offset, std::size_t size, const Start& start) {
+        if (size > MAXDWORD) return false;
+        OVERLAPPED at{};
+        at.Offset = static_cast<DWORD>(offset);
+        at.OffsetHigh = static_cast<DWORD>(offset >> 32);
+        at.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!at.hEvent) return false;
+        DWORD done = 0;
+        const bool whole = (start(static_cast<DWORD>(size), &at) || GetLastError() == ERROR_IO_PENDING) && GetOverlappedResult(file, &at, &done, TRUE) && done == size;
+        CloseHandle(at.hEvent);
+        return whole;
+    }
+
+    inline bool ReadAt(NativeFile file, std::uint64_t offset, std::span<std::uint8_t> into) {
+        return AtOffset(file, offset, into.size(), [&](DWORD size, OVERLAPPED* at) { return ReadFile(file, into.data(), size, nullptr, at); });
+    }
+
+    inline bool WriteAt(NativeFile file, std::uint64_t offset, std::span<const std::uint8_t> bytes) {
+        return AtOffset(file, offset, bytes.size(), [&](DWORD size, OVERLAPPED* at) { return WriteFile(file, bytes.data(), size, nullptr, at); });
+    }
+
     // Kept from a file another handle is writing: busy is then true.
     inline FileHandle OpenUnlessWritten(const std::filesystem::path& path, bool& busy) {
         FileHandle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -165,6 +193,19 @@ namespace MatchLedger::FileUtil {
 #else
     inline FileHandle OpenForReading(const std::filesystem::path& path) {
         return FileHandle(open(path.c_str(), O_RDONLY));
+    }
+
+    inline FileHandle OpenForReadingAt(const std::filesystem::path& path) {
+        return OpenForReading(path);
+    }
+
+    inline bool ReadAt(NativeFile file, std::uint64_t offset, std::span<std::uint8_t> into) {
+        for (std::size_t done = 0; done < into.size();) {
+            const auto got = pread(file, into.data() + done, into.size() - done, static_cast<off_t>(offset + done));
+            if (got <= 0) return false;
+            done += static_cast<std::size_t>(got);
+        }
+        return true;
     }
 
     // Nothing here writes a file another reader must wait for.

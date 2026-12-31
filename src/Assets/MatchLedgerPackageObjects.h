@@ -3,9 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -174,11 +172,10 @@ namespace MatchLedger::PackageObjects {
     std::optional<CubeFaces> ReadCubeFaces(const GamePackage::Package& package, const GamePackage::Export& entry, const Bytes& data);
 
     // Reads textures at the sizes wanted, from the package or the shared texture
-    // files. Holds those files open, and the index of what's in them.
+    // files. Holds the index of what's in those.
     class TextureFiles {
     public:
         explicit TextureFiles(std::filesystem::path folder);
-        ~TextureFiles();
         TextureFiles(const TextureFiles&) = delete;
         TextureFiles& operator=(const TextureFiles&) = delete;
         // packageName names the package when the texture's path needs it. sizedBy's group and bias stand in for the
@@ -186,11 +183,6 @@ namespace MatchLedger::PackageObjects {
         std::optional<StoredImage> Read(const GamePackage::Package& package, const std::string& packageName, const GamePackage::Export& entry, const Bytes& data, const Quality::TextureSizing& sizing, const std::optional<TextureLod>& sizedBy = std::nullopt);
 
     private:
-        struct IndexEntry {
-            std::int32_t size = 0, offset = 0, sizeOnDisk = 0;
-            std::string file;
-        };
-
         struct Index {
             Bytes bytes;
             std::unordered_map<GameShaders::Guid, std::size_t, GameShaders::GuidHash> textureAt;
@@ -199,10 +191,8 @@ namespace MatchLedger::PackageObjects {
 
         static std::shared_ptr<const Index> ReadIndex(const std::filesystem::path& folder);
         static std::shared_ptr<const Index> SharedIndex(const std::filesystem::path& folder);
-        std::optional<IndexEntry> Find(const GameShaders::Guid& texture, int mip);
-        std::optional<Bytes> ReadFromFile(const IndexEntry& entry, std::uint32_t flags);
+        std::optional<StoredImage::Place> Find(const GameShaders::Guid& texture, int mip);
         std::filesystem::path folder_;
         std::shared_ptr<const Index> index_;
-        std::map<std::string, std::ifstream> files_;
     };
 } // namespace MatchLedger::PackageObjects

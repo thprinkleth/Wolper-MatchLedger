@@ -599,7 +599,7 @@ namespace MatchLedger::Effects {
     struct System {
         std::vector<Emitter> emitters;
         std::vector<Material> materials;
-        std::vector<Image> images; // ImageSize square with mips.
+        std::vector<Image> images; // ImageSize square with mips, or none where the game's shaders draw what would show it.
         std::vector<Mesh> meshes;
         std::vector<float> farther;      // How far from the eye each level of detail after the one up close takes over.
         bool keepsStartingLevel = false; // It stays at the level of detail it starts at.
@@ -630,6 +630,9 @@ namespace MatchLedger::Effects {
         // A decal, which has no emitters and in `look` one material for each Relation.
         std::optional<Decal> decal;
     };
+
+    // The shading of the system's look that a material is drawn with, -1 for the plain drawing.
+    int ShadingOf(const System& system, int material, EffectLook::Factory factory);
 
     // Reads each system not yet asked for, by default ahead of the other effects waiting, as for a picture that shows it
     // now. Asking sooner for one still waiting brings it forward. Any thread.

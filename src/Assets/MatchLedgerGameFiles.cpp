@@ -290,33 +290,10 @@ namespace MatchLedger::GameFiles {
                 return true;
             }
 
-            // The packs are opened for overlapped use, so reads on several threads don't queue behind each other on the handle.
-            template<typename Start>
-            static bool AtOffset(HANDLE file, std::uint64_t offset, std::size_t size, const Start& start) {
-                if (size > MAXDWORD) return false;
-                OVERLAPPED at{};
-                at.Offset = static_cast<DWORD>(offset);
-                at.OffsetHigh = static_cast<DWORD>(offset >> 32);
-                at.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-                if (!at.hEvent) return false;
-                DWORD done = 0;
-                const bool whole = (start(static_cast<DWORD>(size), &at) || GetLastError() == ERROR_IO_PENDING) && GetOverlappedResult(file, &at, &done, TRUE) && done == size;
-                CloseHandle(at.hEvent);
-                return whole;
-            }
-
-            static bool ReadAt(HANDLE file, std::uint64_t offset, std::span<std::uint8_t> into) {
-                return AtOffset(file, offset, into.size(), [&](DWORD size, OVERLAPPED* at) { return ReadFile(file, into.data(), size, nullptr, at); });
-            }
-
-            static bool WriteAt(HANDLE file, std::uint64_t offset, std::span<const std::uint8_t> bytes) {
-                return AtOffset(file, offset, bytes.size(), [&](DWORD size, OVERLAPPED* at) { return WriteFile(file, bytes.data(), size, nullptr, at); });
-            }
-
             static bool ReadWide(HANDLE file, std::uint64_t offset, std::span<std::uint8_t> into) {
                 std::atomic<bool> whole{true};
                 InPieces(into.size(), [&](std::size_t, std::size_t from, std::size_t size) {
-                    if (!ReadAt(file, offset + from, into.subspan(from, size))) whole.store(false, std::memory_order_relaxed);
+                    if (!FileUtil::ReadAt(file, offset + from, into.subspan(from, size))) whole.store(false, std::memory_order_relaxed);
                 });
                 return whole.load(std::memory_order_relaxed);
             }
@@ -333,14 +310,14 @@ namespace MatchLedger::GameFiles {
             void CopyForward(std::uint64_t hash, const Place& from) {
                 if (!Adds(hash)) return;
                 std::vector<std::uint8_t> record(static_cast<std::size_t>(from.size));
-                if (ReadAt(from.pack->data.Get(), from.offset, record)) Append(hash, record);
+                if (FileUtil::ReadAt(from.pack->data.Get(), from.offset, record)) Append(hash, record);
             }
 
             void Append(std::uint64_t hash, const std::vector<std::uint8_t>& record) {
                 LetGoOfLeavingWhenDue();
                 if (!Adds(hash)) return;
                 if (newestEnd_ && newestEnd_ + record.size() > generationBytes_ && !StartNewPack()) return;
-                if (!WriteAt(newest_->data.Get(), newestEnd_, record)) return;
+                if (!FileUtil::WriteAt(newest_->data.Get(), newestEnd_, record)) return;
                 const IndexEntry entry{hash, newestEnd_, record.size()};
                 if (!FileUtil::WriteAll(newest_->index.Get(), &entry, sizeof(entry))) return;
                 newestEnd_ += record.size();

@@ -532,12 +532,42 @@ namespace MatchLedger::Effects::Detail {
             return Has(material, "distortion");
         }
 
+        // The images the plain drawing takes: those of the emitters the game's shaders don't draw, as EffectsGpu chooses.
+        std::vector<bool> PlainImages(const System& system) {
+            std::vector<bool> plain(system.images.size());
+            const auto mark = [&plain](int image) {
+                if (image >= 0 && static_cast<std::size_t>(image) < plain.size()) plain[static_cast<std::size_t>(image)] = true;
+            };
+
+            for (const Emitter& emitter : system.emitters) {
+                const bool hasMaterial = emitter.material >= 0 && static_cast<std::size_t>(emitter.material) < system.materials.size();
+                const Material* material = hasMaterial ? &system.materials[static_cast<std::size_t>(emitter.material)] : nullptr;
+                const bool described = material && material->described;
+                if (emitter.kind != Kind::Mesh) {
+                    if (described && ShadingOf(system, emitter.material, emitter.factory) < 0) mark(material->image);
+                    continue;
+                }
+                const bool game = std::ranges::any_of(emitter.sectionMaterials, [&system](int each) { return ShadingOf(system, each, EffectLook::Factory::Mesh) >= 0; });
+                if (game || emitter.mesh < 0 || static_cast<std::size_t>(emitter.mesh) >= system.meshes.size()) continue;
+                const int meshImage = system.meshes[static_cast<std::size_t>(emitter.mesh)].image;
+                mark(described && material->image >= 0 ? material->image : meshImage);
+            }
+            return plain;
+        }
+
         struct Parser {
             const Files& files;
             System& system;
             IWICImagingFactory* factory;
             std::map<std::string, int> materials, meshes;
             std::map<std::size_t, int> images; // By payload.
+            struct Undecoded {
+                std::size_t payload;
+                int image;
+                int channel;
+            };
+
+            std::vector<Undecoded> undecoded;
             // Where an emitter starts on another's particles, by its place in the system and that of the start among its own.
             struct StartsOn {
                 std::size_t emitter;
@@ -590,19 +620,28 @@ namespace MatchLedger::Effects::Detail {
                 return curve;
             }
 
+            // Its place among the system's images, for KeepDrawnImages to fill.
             int ImageOfPayload(std::size_t payload, int channel) {
-                if (const auto known = images.find(payload); known != images.end()) return known->second;
-                int index = -1;
-                if (payload < files.payloads.size()) {
-                    const auto& bytes = files.payloads[payload];
-                    const Image decoded = DecodeImage(factory, bytes.data(), bytes.size());
-                    if (!decoded.mips.empty()) {
-                        index = static_cast<int>(system.images.size());
-                        system.images.push_back(Square(decoded, channel));
-                    }
+                if (payload >= files.payloads.size()) return -1;
+                const auto [known, added] = images.try_emplace(payload, static_cast<int>(system.images.size()));
+                if (added) {
+                    system.images.emplace_back();
+                    undecoded.push_back({payload, known->second, channel});
                 }
-                images.emplace(payload, index);
-                return index;
+                return known->second;
+            }
+
+            // Once the system has its look: the game's shaders draw nearly every emitter, and the images of those would take
+            // four fifths of an effect's memory for nothing.
+            void KeepDrawnImages() {
+                const std::vector<bool> drawn = PlainImages(system);
+                for (std::size_t i = 0; i < drawn.size(); ++i)
+                    if (!drawn[i]) system.images[i] = {};
+                for (const Undecoded& each : undecoded) {
+                    if (!drawn[static_cast<std::size_t>(each.image)]) continue;
+                    const auto& bytes = files.payloads[each.payload];
+                    system.images[static_cast<std::size_t>(each.image)] = Square(DecodeImage(factory, bytes.data(), bytes.size()), each.channel);
+                }
             }
 
             int MaterialOf(const std::string& name) {
@@ -1433,6 +1472,7 @@ namespace MatchLedger::Effects::Detail {
         parser.FindOthers();
         ReadLook(files.package, *system, startup, limits);
         DropUnseen(*system);
+        parser.KeepDrawnImages();
         SetAskedFor(*system);
         system->farther = FartherLevels(files.system, limits.particleLodBias);
         const Json& own = Properties(Child(files.system, "system"));
