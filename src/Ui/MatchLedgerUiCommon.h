@@ -245,9 +245,10 @@ namespace MatchLedger::Ui::Detail {
     float DrawPill(ImVec2 at, const std::string& label, ImU32 textColor, ImU32 tintColor, float tintStrength = 0.16f, bool strong = false, float scale = 0.82f, std::optional<ImU32> dot = std::nullopt, float dotAlpha = 1.0f);
     float PortraitRounding(float size);
     void Portrait(const std::string& champion, ImVec2 position, float size, ImDrawFlags corners = ImDrawFlags_RoundCornersAll);
+    void PortraitFrame(ImVec2 at, float size, ImU32 color, ImDrawFlags corners = ImDrawFlags_RoundCornersAll);
     ImU32 TeamColor(const Snapshot& s, const Player& p);
     ImU32 ViewTeamColor(const Snapshot& s, const Player& p, int viewersTeam = -1);
-    void TeamPortrait(const Snapshot& s, const Player& p, ImVec2 at, float size, bool inView = false);
+    void TeamPortrait(const Snapshot& s, const Player& p, ImVec2 at, float size, bool inView = false, ImDrawFlags corners = ImDrawFlags_RoundCornersAll);
     std::string ChampionName(const Player& p);
     ImU32 NameColor(const Player& p);
     float LineIcon();

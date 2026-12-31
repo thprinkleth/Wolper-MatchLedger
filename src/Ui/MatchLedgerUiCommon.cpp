@@ -579,10 +579,16 @@ namespace MatchLedger::Ui::Detail {
         return color == AllyColor ? GameAllyColor : color == EnemyColor ? GameEnemyColor : color;
     }
 
-    void TeamPortrait(const Snapshot& s, const Player& p, ImVec2 at, float size, bool inView) {
-        Portrait(p.champion, at, size);
-        const float inset = PortraitRounding(size) * 0.6f;
-        ImGui::GetWindowDrawList()->AddRectFilled({at.x + inset, at.y + size - 2}, {at.x + size - inset, at.y + size}, UiColor::ScaleAlpha(inView ? ViewTeamColor(s, p) : TeamColor(s, p), ImGui::GetStyle().Alpha), 1);
+    void PortraitFrame(ImVec2 at, float size, ImU32 color, ImDrawFlags corners) {
+        const float thickness = std::clamp(size * 0.05f, 1.5f, 2.5f);
+        // Keeps the whole line inside the portrait; AddRect already sets it in by half a pixel.
+        const float inset = (thickness - 1) * 0.5f;
+        ImGui::GetWindowDrawList()->AddRect({at.x + inset, at.y + inset}, {at.x + size - inset, at.y + size - inset}, UiColor::ScaleAlpha(color, ImGui::GetStyle().Alpha), PortraitRounding(size) - thickness * 0.5f, corners, thickness);
+    }
+
+    void TeamPortrait(const Snapshot& s, const Player& p, ImVec2 at, float size, bool inView, ImDrawFlags corners) {
+        Portrait(p.champion, at, size, corners);
+        PortraitFrame(at, size, inView ? ViewTeamColor(s, p) : TeamColor(s, p), corners);
     }
 
     std::string ChampionName(const Player& p) {

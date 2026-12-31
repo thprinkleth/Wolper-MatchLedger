@@ -1588,7 +1588,7 @@ namespace MatchLedger::Ui::Detail {
                     draw->AddRectFilled(corner, {corner.x + size, corner.y + size}, UiColor::ScaleAlpha(Palette::Fill, alpha * 0.6f), rounding);
                 else
                     Portrait(champion, corner, size);
-                draw->AddRectFilled({corner.x + rounding * 0.6f, corner.y + size - 2}, {corner.x + size - rounding * 0.6f, corner.y + size}, UiColor::ScaleAlpha(team, alpha), 1);
+                PortraitFrame(corner, size, team);
                 if (ring) draw->AddRect({corner.x - 2, corner.y - 2}, {corner.x + size + 2, corner.y + size + 2}, UiColor::ScaleAlpha(ring, alpha), rounding + 2, 0, 2);
                 if (!ImGui::IsMouseHoveringRect(corner, {corner.x + size, corner.y + size})) return;
                 const std::string name = other ? RowPlayerName(row, *other) : "You";

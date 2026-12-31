@@ -59,8 +59,7 @@ namespace MatchLedger::Ui::Detail {
                 draw->AddRectFilled({left, top}, {left + seat, bottom}, UiColor::ScaleAlpha(ground, alpha), Metrics::ControlRounding, ImDrawFlags_RoundCornersTop);
                 if (player) {
                     const float pictureX = std::round(left + (seat - portrait) * 0.5f);
-                    Portrait(player->champion, {pictureX, top - portrait}, portrait, ImDrawFlags_RoundCornersTop);
-                    draw->AddRectFilled({pictureX, top - Px(2)}, {pictureX + portrait, top}, UiColor::ScaleAlpha(TeamColor(s, *player), alpha));
+                    TeamPortrait(s, *player, {pictureX, top - portrait}, portrait, false, ImDrawFlags_RoundCornersTop);
                     const std::string name = PlayerName(s, *player);
                     const float inner = seat - Px(6);
                     const float nameScale = std::clamp((inner - 2) / TextWidth(name, true), 0.75f, 0.88f);
