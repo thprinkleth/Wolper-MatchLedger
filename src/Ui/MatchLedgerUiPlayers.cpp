@@ -566,15 +566,18 @@ namespace MatchLedger::Ui::Detail {
                 const float icon = Px(22);
                 const float nameWidth = Px(110);
                 const float valueWidth = Px(56);
+                const float shareWidth = Px(44);
                 const double top = recipients.front().healing;
+                const double given = std::accumulate(recipients.begin(), recipients.end(), 0.0, [](double sum, const Recipient& recipient) { return sum + recipient.healing; });
                 for (const Recipient& recipient : recipients) {
                     const auto at = ImGui::GetCursorScreenPos();
                     const float textY = at.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
                     Portrait(recipient.player->champion, {at.x, at.y + (rowHeight - icon) * 0.5f}, icon);
                     TextAt({at.x + icon + Px(10), textY}, nameWidth, PlayerName(s, *recipient.player), Palette::Text, false, 0.96f);
                     const float barX = at.x + icon + nameWidth + Px(20);
-                    Bar({barX, at.y + (rowHeight - Px(6)) * 0.5f}, at.x + width - valueWidth - Px(10) - barX, recipient.healing, top, Palette::TextMuted, Px(6));
-                    RightText(at.x + width, textY, Number(recipient.healing), Palette::Text, false, 0.96f);
+                    Bar({barX, at.y + (rowHeight - Px(6)) * 0.5f}, at.x + width - shareWidth - valueWidth - Px(10) - barX, recipient.healing, top, Palette::TextMuted, Px(6));
+                    RightText(at.x + width - shareWidth, textY, Number(recipient.healing), Palette::Text, false, 0.96f);
+                    RightText(at.x + width, textY, ShareText({.amount = recipient.healing}, given), Palette::TextMuted, false, 0.96f);
                     ImGui::Dummy({width, rowHeight});
                 }
             }
