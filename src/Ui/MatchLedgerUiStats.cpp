@@ -79,6 +79,11 @@ namespace MatchLedger::Ui::Detail {
             const float line = ImGui::GetTextLineHeight();
             const float rankWidth = Px(22);
             const float nameX = at.x + rankWidth + icon + Px(8);
+            const float barHeight = Px(3);
+            const float barGap = Px(2);
+            const float nameY = (row - line - barGap - barHeight) * 0.5f;
+            // Full bars are the first place's value, so they show the distance to the podium too.
+            const double best = category.stat.value(*ranked.front());
             for (std::size_t i = PodiumPlaces; i < ranked.size(); ++i) {
                 const Player& player = *ranked[i];
                 const auto index = static_cast<float>(i - PodiumPlaces);
@@ -92,14 +97,16 @@ namespace MatchLedger::Ui::Detail {
                 const float scale = between(StripScale, 1);
                 const float shutX = at.x + step * (index + 0.5f) - TextWidth(value, true, StripScale) * 0.5f;
                 const float valueX = between(shutX, at.x + width - TextWidth(value, true) - 2);
-                TextAt({valueX, from.y + between(icon + Px(2), (row - line) * 0.5f)}, TextWidth(value, true, scale) + 2, value, UiColor::Lerp(Palette::TextMuted, Palette::Text, open), true, scale);
+                TextAt({valueX, from.y + between(icon + Px(2), nameY)}, TextWidth(value, true, scale) + 2, value, UiColor::Lerp(Palette::TextMuted, Palette::Text, open), true, scale);
 
-                // A name comes in as its portrait gets out of its way.
+                // A name and its bar come in as the portrait gets out of their way.
                 const float detail = UiColor::Clamp01(open * 2 - 1) * UiColor::Clamp01(1 - (portraitX - at.x - rankWidth) / Px(16));
                 if (detail <= 0) continue;
-                const float textY = from.y + (size.y - line) * 0.5f;
-                TextAt({at.x, textY}, rankWidth, std::to_string(i + 1), UiColor::ScaleAlpha(Palette::TextMuted, detail), true);
-                TextAt({nameX, textY}, valueX - nameX - Px(8), PlayerName(s, player), UiColor::ScaleAlpha(NameColor(player), detail), true);
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * detail);
+                TextAt({at.x, from.y + (size.y - line) * 0.5f}, rankWidth, std::to_string(i + 1), Palette::TextMuted, true);
+                TextAt({nameX, from.y + nameY}, valueX - nameX - Px(8), PlayerName(s, player), NameColor(player), true);
+                Bar({nameX, from.y + nameY + line + barGap}, at.x + width - nameX, category.stat.value(player) * detail, best, category.color, barHeight);
+                ImGui::PopStyleVar();
             }
         }
 
