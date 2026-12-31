@@ -17,9 +17,8 @@
 #include "src/Game/UpkTool.h"
 
 // Reads the player's own game files through Tempest's tool (UpkTool). Background threads run the jobs, one
-// while a match is played or expected and more outside one, taking turns on one open copy of the tool, which stays
-// open while jobs are waiting and for 5 seconds after. Three copies side by side loaded slower than one and took
-// far more memory.
+// while a match is played or expected and more outside one, on one open copy of the tool with up to four readers, which
+// stays open while jobs are waiting and for 5 seconds after.
 // In game, the tool's answers to reads are kept on disk for the current game files, all but the largest, and what loads
 // make of them is kept beside them (FindBaked), so a load seen before neither starts the tool nor works it out again.
 // In the browser each load does both, from the game's files kept there.

@@ -778,13 +778,13 @@ namespace MatchLedger::GameFiles {
         }
 
         // Readers for a tool that opens now: one, and outside a match one more for each four logical processors while
-        // the PC has the memory free. A first load of a match takes about 6 GB with one reader and its threads, and
-        // about 2 GB more with each further one.
+        // the PC has the memory free. A first load of a match takes up to 4 GB with one reader and its threads, and
+        // about half a gigabyte more with each further one.
         std::size_t ReadersForNow() {
 #ifdef _WIN32
             if (GivesWay()) return 1;
-            constexpr double FirstLoadGb = 6.0;
-            constexpr double EachMoreGb = 2.0;
+            constexpr double FirstLoadGb = 4.0;
+            constexpr double EachMoreGb = 0.5;
             const double spareGb = FreeMemoryGb() - FirstLoadGb - MemoryLeftFreeGb;
             const std::size_t byMemory = spareGb > 0 ? 1 + static_cast<std::size_t>(spareGb / EachMoreGb) : 1;
             const std::size_t byProcessors = std::thread::hardware_concurrency() / 4;
