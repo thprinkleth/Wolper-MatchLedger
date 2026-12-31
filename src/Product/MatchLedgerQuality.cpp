@@ -78,6 +78,7 @@ namespace MatchLedger::Quality {
 
         std::atomic<std::uint8_t> presetValue{static_cast<std::uint8_t>(Preset::MatchGame)};
         std::atomic<bool> drawingClip{false};
+        std::atomic<int> mostRenderScale{100};
         std::mutex stateMutex;
         LiveGame liveGame;
         Levels customLevels;
@@ -726,6 +727,10 @@ namespace MatchLedger::Quality {
         drawingClip.store(drawing, std::memory_order_relaxed);
     }
 
+    void SetMostRenderScale(int percent) {
+        mostRenderScale.store(percent, std::memory_order_relaxed);
+    }
+
     Levels EffectiveLevels() {
         return Resolve(CurrentPreset(), CustomLevels(), CurrentLiveGame());
     }
@@ -735,6 +740,7 @@ namespace MatchLedger::Quality {
         const LiveGame live = CurrentLiveGame();
         Settings settings = SettingsFor(Resolve(preset, CustomLevels(), live));
         if (preset == Preset::MatchGame && live.valid) FollowSystemSettings(live, settings);
+        settings.renderScalePercent = (std::min)(settings.renderScalePercent, mostRenderScale.load(std::memory_order_relaxed));
         if (drawingClip.load(std::memory_order_relaxed)) {
             constexpr unsigned SmoothestSamples = 4;
             settings.renderScalePercent = 100;

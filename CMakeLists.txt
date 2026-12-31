@@ -291,6 +291,7 @@ wolper_add_web_viewer(
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Storage/MatchLedgerLiveMatch.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Storage/MatchLedgerStorage.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Storage/MatchLedgerStreamFile.cpp"
+        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Web/MatchLedgerPictureSize.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Web/MatchLedgerWebMain.cpp"
     INCLUDE_DIRS "${WOLPER_RUNTIME_ROOT}/products/matchledger" "${WOLPER_RUNTIME_ROOT}/products/matchledger/src" ${WOLPER_MATCH_LEDGER_CHEAT_CHECK_INCLUDE_DIRS}
     LIBRARIES WolperLzma

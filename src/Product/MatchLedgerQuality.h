@@ -139,6 +139,9 @@ namespace MatchLedger::Quality {
     // frame rate.
     void SetDrawingClip(bool drawing);
 
+    // A ceiling on every level's resolution, for the browser viewer on a graphics card that can't keep up.
+    void SetMostRenderScale(int percent);
+
     Levels EffectiveLevels();
     Settings Effective();
 

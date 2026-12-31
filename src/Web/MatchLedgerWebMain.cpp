@@ -31,6 +31,7 @@
 #include "Storage/MatchLedgerStreamFile.h"
 #include "Support/MatchLedgerFileUtil.h"
 #include "Ui/MatchLedgerUi.h"
+#include "Web/MatchLedgerPictureSize.h"
 #include "ext/imgui/imgui.h"
 #include "ext/json.hpp"
 #include "src/Game/UpkTool.h"
@@ -323,7 +324,8 @@ namespace {
     });
 
     // How long the first picture and the whole load took, for the page's console, and each to the page as it comes.
-    void NoteLoadTimes() {
+    // Returns whether everything has loaded.
+    bool NoteLoadTimes() {
         static const double openedAt = emscripten_get_now();
         static bool shown = false;
         static bool loaded = false;
@@ -338,6 +340,7 @@ namespace {
             std::printf("Replay fully loaded after %.1f s\n", seconds);
             TellLoadState("loaded");
         }
+        return loaded;
     }
 
     void ShowPage() {
@@ -362,8 +365,8 @@ namespace {
                 Message("Waiting for the match", "It shows here once the stream's delay lets the first of it through.");
             else
                 Message("Drop a match here", "Its .wls file, or a replay.zip.");
-        } else {
-            NoteLoadTimes();
+        } else if (NoteLoadTimes()) {
+            MatchLedger::Web::FollowFrameRate(ImGui::GetIO().DeltaTime);
         }
         // As at the game's present: the 3D view draws into its own picture, so its per-frame work needs nothing
         // from the canvas.
