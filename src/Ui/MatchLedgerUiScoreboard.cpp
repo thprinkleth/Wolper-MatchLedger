@@ -23,6 +23,19 @@ namespace MatchLedger::Ui::Detail {
         };
         constexpr std::size_t FigureCount = std::size(Figures);
 
+        struct RateColumn {
+            const char* title;
+            const char* help;
+            const char* category;
+        };
+
+        // After the figures.
+        constexpr RateColumn Rates[] = {
+            {"Hit rate", nullptr, "Hit rate"},
+            {"Headshots", "Share of hits that were headshots", "Headshot rate"},
+        };
+        constexpr std::size_t RateCount = std::size(Rates);
+
         struct Layout {
             float padding = 0;
             float gap = 0;
@@ -37,6 +50,7 @@ namespace MatchLedger::Ui::Detail {
             float kda = 0;
             float figure = 0;
             std::size_t figures = 0;
+            std::size_t rates = 0;
             float report = 0;
             float rowHeight = 0;
             float headerHeight = 0;
@@ -58,7 +72,8 @@ namespace MatchLedger::Ui::Detail {
         }
 
         // Rows shrink, art and all, so both teams fit the page without scrolling; at the floor the page scrolls. In a
-        // narrow menu the art shrinks, then figures drop from the end, so names keep their room.
+        // narrow menu the art shrinks, then figures drop from the end, so names keep their room. The rates never cost a
+        // figure: the columns move closer and the art shrinks for them, and one that still has no room stays out.
         Layout ScoreboardLayout(const Snapshot& s, float pageHeight, float width) {
             Layout layout;
             layout.headerHeight = Px(36);
@@ -79,9 +94,11 @@ namespace MatchLedger::Ui::Detail {
             layout.name = NameWidth(s);
 
             const float art = Px(44) + Px(58) * 5 + Px(36) * 4;
-            const float smallestFigure = Px(76);
             const float rest = layout.padding * 2 + layout.portrait + layout.name + layout.gap * 5 + layout.cardGap * 4 + layout.itemGap * 3 + layout.kda + layout.report;
-            const float artScale = (std::min)(scale, (std::max)(0.6f, (width - rest - smallestFigure) / art));
+            const auto fitting = [](float room, float column) { return static_cast<std::size_t>((std::max)(0.0f, room) / column); };
+            const std::size_t figures = std::clamp(fitting(width - rest - art * scale, Px(76)), std::size_t{1}, FigureCount);
+            const float smallestColumn = Px(58);
+            const float artScale = (std::min)(scale, (std::max)(0.6f, (width - rest - smallestColumn * static_cast<float>(figures + RateCount)) / art));
             layout.talent = scaled(44, artScale);
             layout.card = scaled(58, artScale);
             layout.cardHeight = std::round(layout.card * 84.0f / 110.0f);
@@ -89,9 +106,13 @@ namespace MatchLedger::Ui::Detail {
             layout.deck = layout.card * 5 + layout.cardGap * 4;
             layout.items = layout.item * 4 + layout.itemGap * 3;
 
-            const float room = width - rest - layout.talent - layout.deck - layout.items;
-            layout.figures = std::clamp(static_cast<std::size_t>((std::max)(0.0f, room) / smallestFigure), std::size_t{0}, FigureCount);
-            layout.figure = layout.figures ? std::floor(room / static_cast<float>(layout.figures)) : 0.0f;
+            const float room = width - rest - layout.talent - layout.card * 5 - layout.item * 4;
+            // The art's sizes are rounded, which can leave the columns it made room for a few pixels short.
+            const std::size_t columns = fitting(room + Px(6), smallestColumn);
+            layout.figures = (std::min)(columns, figures);
+            layout.rates = (std::min)(columns - layout.figures, RateCount);
+            const std::size_t shown = layout.figures + layout.rates;
+            layout.figure = shown ? std::floor(room / static_cast<float>(shown)) : 0.0f;
             return layout;
         }
 
@@ -197,6 +218,12 @@ namespace MatchLedger::Ui::Detail {
                 const double value = Figures[index].value(p);
                 RightText(columnRight, textY, Number(value), value > 0 ? Palette::Text : Palette::TextFaint);
             }
+            for (std::size_t index = 0; index < layout.rates; ++index) {
+                columnRight += layout.figure;
+                const Category& category = CategoryNamed(Rates[index].category);
+                const bool counted = category.eligible(p);
+                RightText(columnRight, textY, counted ? category.format(p) : "-", counted ? Palette::Text : Palette::TextFaint);
+            }
             // The button keeps its room, so nothing moves as it shows.
             if (layout.report > 0 && (hovered || Flagged(p))) {
                 const float frame = ImGui::GetFrameHeight();
@@ -212,14 +239,17 @@ namespace MatchLedger::Ui::Detail {
             PanelLabel({at.x + layout.padding, y}, SideName(s, first), first ? AllyColor : EnemyColor);
             float columnRight = at.x + FiguresLeft(layout) + layout.kda;
             RightText(columnRight, y, "K / D / A", Palette::TextMuted, true, scale);
-            for (std::size_t index = 0; index < layout.figures; ++index) {
+            const auto columnTitle = [&](const char* title, const char* help) {
                 columnRight += layout.figure;
-                RightText(columnRight, y, Figures[index].title, Palette::TextMuted, true, scale);
-                if (const char* help = Figures[index].help) {
-                    const float titleWidth = TextWidth(Figures[index].title, true, scale);
-                    HoverTooltip({columnRight - titleWidth, y}, {titleWidth, ImGui::GetTextLineHeight()}, help);
-                }
-            }
+                RightText(columnRight, y, title, Palette::TextMuted, true, scale);
+                if (!help) return;
+                const float titleWidth = TextWidth(title, true, scale);
+                HoverTooltip({columnRight - titleWidth, y}, {titleWidth, ImGui::GetTextLineHeight()}, help);
+            };
+            for (std::size_t index = 0; index < layout.figures; ++index)
+                columnTitle(Figures[index].title, Figures[index].help);
+            for (std::size_t index = 0; index < layout.rates; ++index)
+                columnTitle(Rates[index].title, Rates[index].help);
         }
 
         void TeamBox(const Snapshot& s, int team, bool first, const std::vector<int>& parties, const Layout& layout, float width) {
