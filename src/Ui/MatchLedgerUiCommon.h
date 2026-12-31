@@ -100,6 +100,11 @@ namespace MatchLedger::Ui::Detail {
         bool sums = false; // A team's value is its players' added up.
     };
 
+    struct RankingCategory {
+        const Category& stat;
+        ImU32 color;
+    };
+
     // Weapon, ultimate, Q, F and alternate fire: the equip slots whose devices a loadout record keeps, in its order.
     inline constexpr std::array<int, 5> LoadoutDeviceSlots{1, 2, 3, 4, 16};
     using LoadoutDevices = std::array<int, LoadoutDeviceSlots.size()>;
@@ -165,6 +170,7 @@ namespace MatchLedger::Ui::Detail {
     inline constexpr double UltimatesLeadIn = 3;
 
     std::span<const Category> Categories();
+    std::span<const RankingCategory> RankingCategories();
     // Defined in MatchLedgerUiFightScene.cpp (declared here so History does not include 3D headers)
     void StopWatching();
     // Defined in MatchLedgerUiReplay.cpp (declared here so Main does not need Replay internals)
@@ -395,7 +401,6 @@ namespace MatchLedger::Ui::Detail {
     void ScoreboardPage(const Snapshot& s);
     void PlayersPage(const Snapshot& s);
     void StatsPage(const Snapshot& s);
-    void Rankings(const Snapshot& s);
     void PlaysPage(const Snapshot& s);
     void CheatCheckPage(const Snapshot& s);
     void ShowLive(const std::shared_ptr<const Snapshot>& live);

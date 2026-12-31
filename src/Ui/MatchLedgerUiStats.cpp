@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "src/Overlay/ChampionPortraits.h"
 
 namespace MatchLedger::Ui::Detail {
 
@@ -13,51 +16,134 @@ namespace MatchLedger::Ui::Detail {
         constexpr const char* Groups[] = {"Fighting", "Helping", "Staying alive", "Aim and activity", "Rankings"};
         constexpr int GroupCount = static_cast<int>(std::size(Groups));
 
-        void Podium(const Snapshot& s, const Category& category, ImVec2 origin, float width, float height) {
-            const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(origin, {origin.x + width, origin.y + height});
-            const auto leaders = Ranked(s, category, hovered ? MaximumPlayers : 3, false);
-            const float font = ImGui::GetFontSize();
-            const float line = ImGui::GetTextLineHeight();
-            const float gap = Px(4);
-            const float seat = (width - 2 * gap) / 3;
-            const float portrait = std::round(font * 2.45f);
-            const float bottom = origin.y + height;
-            const float alpha = ImGui::GetStyle().Alpha;
-            auto* draw = ImGui::GetWindowDrawList();
-            CenterText(origin.x, width, origin.y, category.title, Palette::Text, true, 1.08f);
-            if (category.note) CenterText(origin.x, width, origin.y + line * 1.25f, category.note, Palette::TextMuted, false, 0.83f);
+        std::string PodiumValue(const Category& c, const Player& p) {
+            return std::string_view(c.title) == "Distance" ? Distance(p.distance) : CategoryText(c, p, false);
+        }
 
-            constexpr int places[] = {2, 1, 3};
-            constexpr ImU32 medals[] = {Palette::Hue::Yellow, Palette::TextMuted, Palette::Hue::Orange};
-            for (int column = 0; column < 3; ++column) {
-                const int place = places[column];
-                const float left = origin.x + column * (seat + gap);
-                const float step = font * (1.55f + (3 - place) * 0.64f);
-                const float top = bottom - step;
-                const bool occupied = place <= static_cast<int>(leaders.size());
-                const ImU32 medal = medals[place - 1];
-                const ImU32 tint = UiColor::Lerp(Palette::BoxBg, medal, occupied ? 0.21f : 0.05f);
-                draw->AddRectFilled({left, top}, {left + seat, bottom}, UiColor::ScaleAlpha(tint, alpha), Metrics::ControlRounding, ImDrawFlags_RoundCornersTop);
-                CenterText(left, seat, top + (step - line) * 0.5f, std::to_string(place), occupied ? medal : Palette::TextFaint, true);
-                if (!occupied) continue;
-                const auto& player = *leaders[place - 1];
-                const float pictureY = top - line * 2.65f - portrait;
-                TeamPortrait(s, player, {left + (seat - portrait) * 0.5f, pictureY}, portrait);
-                CenterText(left, seat, top - line * 2.32f, PlayerName(s, player), NameColor(player), false, 0.87f);
-                const auto value = std::string_view(category.title) == "Distance" ? Distance(player.distance) : CategoryText(category, player, false);
-                CenterText(left, seat, top - line * 1.24f, value, Palette::Text, true);
+        void Winner(const Snapshot& s, const RankingCategory& category, const Player* player, ImVec2 at, float width, float height, float hover) {
+            const auto& c = category.stat;
+            const float pad = (std::min)(Px(14), std::round(height * 0.1f));
+            const float alpha = ImGui::GetStyle().Alpha;
+            const float right = at.x + width;
+            const float bottom = at.y + height;
+            auto* draw = ImGui::GetWindowDrawList();
+            const auto tint = UiColor::Lerp(Palette::BoxBg, category.color, 0.18f + hover * 0.1f);
+            draw->AddRectFilled(at, {right, bottom}, UiColor::ScaleAlpha(tint, alpha), Metrics::CardRounding, ImDrawFlags_RoundCornersTop);
+            float textWidth = width - pad * 2;
+            if (player) {
+                if (const auto portrait = ChampionPortraits::Get(player->champion)) {
+                    const float size = height;
+                    const float left = right - size;
+                    const float top = at.y;
+                    draw->AddImageRounded(portrait, {left, top}, {right, bottom}, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), Metrics::CardRounding, ImDrawFlags_RoundCornersTopRight);
+                    const auto solid = UiColor::ScaleAlpha(tint, alpha);
+                    const auto clear = UiColor::ScaleAlpha(tint, 0);
+                    draw->AddRectFilledMultiColor({left, top}, {left + size * 0.55f, bottom}, solid, clear, clear, solid);
+                    textWidth = left - at.x - pad + size * 0.12f;
+                }
             }
 
-            if (leaders.empty()) CenterText(origin.x, width, origin.y + height * 0.46f, "No qualifying players yet", Palette::TextMuted, false, 0.87f);
-            if (!hovered || leaders.empty()) return;
+            const float x = at.x + pad;
+            TextAt({x, at.y + pad}, textWidth, c.title, category.color, true, 1.12f);
+            if (!player) {
+                TextAt({x, at.y + height * 0.45f}, textWidth, "No qualifying players yet", Palette::TextMuted);
+                if (c.note) TextAt({x, bottom - pad - ImGui::GetFontSize()}, textWidth, c.note, Palette::TextMuted);
+                return;
+            }
+
+            const auto value = PodiumValue(c, *player);
+            TextAt({x, at.y + height * 0.5f - ImGui::GetFontSize() * 1.14f}, textWidth, value, Palette::Text, true, 2.15f);
+            const float y = bottom - pad - PillHeight();
+            const float badge = DrawPill({x, y}, "#1", Palette::Text, TeamColor(s, *player), 0.65f, true);
+            TextAt({x + badge + Px(7), y + (PillHeight() - ImGui::GetFontSize()) * 0.5f}, textWidth - badge - Px(7), PlayerName(s, *player), NameColor(*player), true);
+        }
+
+        void RunnerUp(const Snapshot& s, const RankingCategory& category, const Player& player, int place, double best, ImVec2 at, float width, float height, float hover) {
+            const float pad = Px(14);
+            const float center = at.y + height * 0.5f;
+            const float portrait = (std::min)(Px(35), height - Px(8));
+            const float top = center - portrait * 0.5f;
+            const float x = at.x + pad + Px(26);
+            const float textX = x + portrait + Px(10);
+            const float right = at.x + width - pad;
+            const auto& c = category.stat;
+            const auto value = PodiumValue(c, player);
+            if (hover > 0.01f) ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + width, at.y + height}, UiColor::ScaleAlpha(category.color, 0.10f * hover * ImGui::GetStyle().Alpha), Metrics::ControlRounding);
+            TextAt({at.x + pad, center - ImGui::GetFontSize() * 0.5f}, Px(24), place == 2 ? "#2" : "#3", Palette::TextMuted, true, 0.9f);
+            TeamPortrait(s, player, {x, top}, portrait);
+            const float y = center - Px(13);
+            TextAt({textX, y}, right - textX - TextWidth(value, true) - Px(8), PlayerName(s, player), NameColor(player), true);
+            RightText(right, y, value, category.color, true);
+            Bar({textX, center + Px(8)}, right - textX, c.value(player), best, category.color, Px(4));
+        }
+
+        void Podium(const Snapshot& s, const RankingCategory& category, ImVec2 at, float width, float height) {
+            const auto& c = category.stat;
+            const auto leaders = Ranked(s, c, MaximumPlayers, false);
+            const float banner = std::round((std::min)(height * 0.52f, width * 0.44f));
+            const float row = (height - banner - Px(8)) * 0.5f;
+            ImGui::PushID(c.title);
+            bool showStandings = false;
+            if (leaders.empty()) Winner(s, category, nullptr, at, width, banner, 0);
+            for (int i = 0; i < (std::min)(3, static_cast<int>(leaders.size())); ++i) {
+                const auto& player = *leaders[i];
+                const ImVec2 origin(at.x, i == 0 ? at.y : at.y + banner + Px(4) + (i - 1) * row);
+                ImGui::PushID(i);
+                ImGui::SetCursorScreenPos(origin);
+                if (ImGui::InvisibleButton("##player", {width, i == 0 ? banner : row})) OpenPlayer(player.id);
+                const bool hovered = ImGui::IsItemHovered();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) showStandings = true;
+                if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                const float hover = SmoothAnimation(ImGui::GetItemID(), hovered ? 1.0f : 0.0f, 18.0f);
+                if (i == 0)
+                    Winner(s, category, &player, origin, width, banner, hover);
+                else
+                    RunnerUp(s, category, player, i + 1, c.value(*leaders.front()), origin, width, row, hover);
+                ImGui::PopID();
+            }
+            PanelRim(at, {width, height});
+            ImGui::PopID();
+
+            if (!showStandings) return;
             ImGui::BeginTooltip();
-            ImGui::TextUnformatted(category.title);
-            if (category.note) ImGui::TextDisabled("%s", category.note);
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(category.color), "%s", c.title);
+            if (c.note) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", c.note);
+            }
+
+            const float rowWidth = Px(250);
+            const float rankWidth = Px(22);
+            const float rowHeight = LineIcon() + 2;
             int rank = 0;
             for (const auto* player : leaders) {
-                ImGui::Text("%d.  %s    %s", ++rank, PlayerName(s, *player).c_str(), CategoryText(category, *player, true).c_str());
+                const auto pos = ImGui::GetCursorScreenPos();
+                const float y = pos.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f;
+                const auto value = CategoryText(c, *player, true);
+                TextAt({pos.x, y}, rankWidth, std::to_string(++rank), Palette::TextMuted, true);
+                PlayerCell(s, *player, {pos.x + rankWidth, pos.y}, rowWidth - rankWidth - TextWidth(value, true) - Px(10), rowHeight);
+                RightText(pos.x + rowWidth, y, value, category.color, true);
+                ImGui::Dummy({rowWidth, rowHeight});
             }
             ImGui::EndTooltip();
+        }
+
+        void Rankings(const Snapshot& s, float available) {
+            const auto categories = RankingCategories();
+            const auto at = ImGui::GetCursorScreenPos();
+            const float gap = Px(14);
+            const float width = ScrollInner() - Px(20);
+            const int columns = std::clamp(static_cast<int>((width + gap) / (Px(222) + gap)), 1, 4);
+            const float cell = std::floor((width - gap * (columns - 1)) / columns);
+            const int count = static_cast<int>(categories.size());
+            const int rows = (count + columns - 1) / columns;
+            const float height = std::clamp(std::floor((available - gap) / rows - gap), Px(163), Px(280));
+            for (int i = 0; i < count; ++i) {
+                const ImVec2 origin(at.x + Px(10) + (cell + gap) * (i % columns), at.y + gap + (height + gap) * (i / columns));
+                if (ImGui::IsRectVisible(origin, {origin.x + cell, origin.y + height})) Podium(s, categories[i], origin, cell, height);
+            }
+            ImGui::SetCursorScreenPos(at);
+            ImGui::Dummy({width, (height + gap) * rows});
         }
 
         bool Counts(const Category& c, const Player& p) {
@@ -251,21 +337,12 @@ namespace MatchLedger::Ui::Detail {
 
     } // namespace
 
-    void Rankings(const Snapshot& s) {
+    std::span<const RankingCategory> RankingCategories() {
         static const Category actions{"Actions per minute", nullptr, "Aim and activity", [](const Player& p) { return p.ActionsPerMinute(); }, nullptr, true};
-        static const Category* const categories[] = {&CategoryNamed("Damage"), &CategoryNamed("Healing"), &CategoryNamed("Kills"), &CategoryNamed("Shielding"), &CategoryNamed("Hit rate"), &CategoryNamed("Headshot rate"), &CategoryNamed("Distance"), &actions};
-        const auto at = ImGui::GetCursorScreenPos();
-        const float gap = ImGui::GetFontSize() * 1.5f;
-        const float width = ScrollInner();
-        const int columns = std::clamp(static_cast<int>((width + gap) / (ImGui::GetFontSize() * 14.0f + gap)), 1, 4);
-        const float cell = (width - gap * (columns - 1)) / columns;
-        const float height = std::round(ImGui::GetFontSize() * 11.0f);
-        const int count = static_cast<int>(std::size(categories));
-        for (int i = 0; i < count; ++i) {
-            const ImVec2 origin(at.x + (cell + gap) * (i % columns), at.y + gap * 0.5f + (height + gap) * (i / columns));
-            if (ImGui::IsRectVisible(origin, {origin.x + cell, origin.y + height})) Podium(s, *categories[i], origin, cell, height);
-        }
-        ImGui::Dummy({width, (height + gap) * ((count + columns - 1) / columns)});
+        static const RankingCategory categories[] = {
+            {CategoryNamed("Damage"), Palette::Hue::Coral}, {CategoryNamed("Healing"), Palette::Hue::Green}, {CategoryNamed("Kills"), Palette::Hue::Orange}, {CategoryNamed("Shielding"), Palette::Hue::Sky}, {CategoryNamed("Hit rate"), Palette::Hue::Teal}, {CategoryNamed("Headshot rate"), Palette::Hue::Pink}, {CategoryNamed("Distance"), Palette::Hue::Violet}, {actions, Palette::Hue::Yellow},
+        };
+        return categories;
     }
 
     void StatsPage(const Snapshot& s) {
@@ -285,7 +362,7 @@ namespace MatchLedger::Ui::Detail {
             const float inner = ScrollInner();
             const float groupsHeight = GroupPicker(Px(10), inner);
             if (statsGroup == GroupCount - 1)
-                Rankings(s);
+                Rankings(s, aboveDock - groupsHeight - ImGui::GetStyle().ItemSpacing.y);
             else
                 StatsTable(s, inner, groupsHeight, aboveDock);
         }

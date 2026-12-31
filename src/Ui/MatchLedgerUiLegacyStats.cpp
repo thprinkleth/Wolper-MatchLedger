@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Model/MatchLedgerCombat.h"
@@ -10,6 +12,122 @@
 namespace MatchLedger::Ui::Detail::Legacy {
 
     namespace {
+        void RankRow(const Snapshot& s, const Category& c, const Player* player, int rank, double best, float portrait, bool exact) {
+            const auto at = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x;
+            if (player) {
+                const double value = c.value(*player);
+                const float rankWidth = ImGui::GetFontSize() * 1.3f;
+                TextAt({at.x, at.y + (portrait - ImGui::GetTextLineHeight()) * 0.5f}, rankWidth, std::to_string(rank), rank == 1 && value > 0 ? Palette::AccentBright : Palette::TextFaint, true);
+                Portrait(player->champion, {at.x + rankWidth, at.y}, portrait);
+                const float textX = at.x + rankWidth + portrait + 10;
+                const float textWidth = at.x + width - textX;
+                const auto number = CategoryText(c, *player, exact);
+                const float numberWidth = TextWidth(number, true) + 2;
+                TextAt({textX, at.y}, textWidth - numberWidth - 10, PlayerName(s, *player), NameColor(*player), true);
+                TextAt({at.x + width - numberWidth, at.y}, numberWidth + 1, number, value > 0 ? Palette::Text : Palette::TextFaint, true);
+                Bar({textX, at.y + portrait - 5}, textWidth, value, best, std::string_view(c.title) == "Healing" ? Palette::Success : Palette::Accent);
+            }
+            ImGui::Dummy({width, portrait});
+        }
+
+        void Standings(const Snapshot& s, const Category& c, const std::vector<const Player*>& players, float portrait, bool exact) {
+            CardTitle(c.title, c.note);
+            if (players.empty()) TextAt(ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail().x, "Nothing recorded yet.", Palette::TextMuted, false, 0.88f);
+            const double best = players.empty() ? 0 : c.value(*players.front());
+            const int count = static_cast<int>(players.size());
+            for (int i = 0; i < (exact ? count : 3); ++i)
+                RankRow(s, c, i < count ? players[i] : nullptr, i + 1, best, portrait, exact);
+        }
+
+        // Grow upwards near the foot of the list without moving the other cards.
+        ImRect RankingLayer(const Snapshot& s, const Category& c, ImVec2 at, float width, float alpha) {
+            const auto everyone = Ranked(s, c, MaximumPlayers, true);
+            if (everyone.empty()) return {};
+            const auto& style = ImGui::GetStyle();
+            const ImVec2 padding(Metrics::CardPadding, Metrics::CardPadding - 2);
+            const float rows = static_cast<float>(everyone.size());
+            const float heading = padding.y * 2 + ImGui::GetTextLineHeightWithSpacing();
+            const float available = ImGui::GetWindowHeight();
+            const float portrait = std::clamp(std::floor((available - heading) / rows - style.ItemSpacing.y), std::ceil(ImGui::GetFontSize() * 1.5f), BlockIcon());
+            const float content = heading + rows * (portrait + style.ItemSpacing.y);
+            const float height = (std::min)(content, available);
+            const float top = ImGui::GetWindowPos().y;
+            at.y = std::clamp(at.y, top, top + (available - height));
+            ImGui::SetNextWindowPos(at);
+            ImGui::SetNextWindowSize({width, height});
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, style.Alpha * alpha);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Metrics::CardRounding);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, Palette::BoxBg);
+            ImGui::PushStyleColor(ImGuiCol_Border, Palette::Accent);
+            ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+            if (content <= available) flags |= ImGuiWindowFlags_NoInputs;
+            if (ImGui::Begin("##MatchLedgerStandings", nullptr, flags)) {
+                ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+                Standings(s, c, everyone, portrait, true);
+            }
+            ImGui::End();
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar(4);
+            return {at, {at.x + width, at.y + height}};
+        }
+
+        void RankingCards(const Snapshot& s) {
+            struct Hover {
+                std::uint64_t session = 0;
+                int frame = -1;
+                int pending = -1;
+                int revealed = -1;
+                float seconds = 0;
+                ImVec2 origin{};
+                ImRect bounds;
+            };
+            static Hover hover;
+            if (hover.frame + 1 != ImGui::GetFrameCount() || hover.session != s.session) hover = {};
+            hover.frame = ImGui::GetFrameCount();
+            hover.session = s.session;
+
+            const auto categories = RankingCategories();
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float width = ScrollInner();
+            const int columns = std::clamp(static_cast<int>((width + gap) / (ImGui::GetFontSize() * 15 + gap)), 1, 4);
+            const float cell = std::floor((width - gap * (columns - 1)) / columns);
+            const bool overLayer = hover.pending == hover.revealed && hover.revealed >= 0 && ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) && hover.bounds.Contains(ImGui::GetMousePos());
+            int hovered = overLayer ? hover.revealed : -1;
+            ImVec2 hoveredOrigin{};
+            for (int i = 0; i < static_cast<int>(categories.size()); ++i) {
+                const auto& c = categories[i].stat;
+                if (i % columns) ImGui::SameLine(0, gap);
+                ImGui::PushID(c.title);
+                if (UiWidgets::BeginCard("ranking", {cell, 0})) {
+                    Standings(s, c, Ranked(s, c, 3, false), BlockIcon(), false);
+                    if (!overLayer && ImGui::IsWindowHovered()) hovered = i;
+                }
+                UiWidgets::EndCard();
+                ImGui::PopID();
+                if (i == hovered) hoveredOrigin = ImGui::GetItemRectMin();
+            }
+
+            if (hovered != hover.pending) {
+                hover.pending = hovered;
+                hover.seconds = 0;
+            } else if (hovered >= 0) {
+                hover.seconds += ImGui::GetIO().DeltaTime;
+            }
+            const bool expanded = hovered >= 0 && hover.seconds >= 0.4f;
+            if (expanded) {
+                hover.revealed = hovered;
+                hover.origin = hoveredOrigin;
+            }
+            const float reveal = SmoothAnimation(ImGui::GetID("standingsReveal"), expanded ? 1.0f : 0.0f, 18.0f);
+            if (hover.revealed >= 0 && reveal > 0.02f)
+                hover.bounds = RankingLayer(s, categories[hover.revealed].stat, hover.origin, cell, reveal > 0.97f ? 1.0f : reveal);
+            else if (!expanded)
+                hover.revealed = -1;
+        }
+
         void StatsTable(const Snapshot& s, ImVec2 size) {
             if (UiWidgets::BeginCard("stats", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                 const auto cardPos = ImGui::GetCursorScreenPos();
@@ -23,7 +141,7 @@ namespace MatchLedger::Ui::Detail::Legacy {
                 ImGui::Dummy({inner, 3});
 
                 if (statsFilter == 6) {
-                    if (BeginScrollList("rankings")) Rankings(s);
+                    if (BeginScrollList("rankings")) RankingCards(s);
                     EndScrollList();
                     UiWidgets::EndCard();
                     return;
