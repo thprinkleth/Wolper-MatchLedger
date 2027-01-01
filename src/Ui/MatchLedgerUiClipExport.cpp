@@ -1756,7 +1756,13 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         Quality::SetDrawingClip(Rendering() && !ViewTaken());
         if (!Working() || ImGui::GetFrameCount() < clip.viewFrom) return;
         clip.paused = ViewTaken();
-        if (clip.paused) return;
+        if (clip.paused) {
+            // The waits for what is still being read start over when it goes on.
+            clip.settledAt = Clock::now();
+            clip.holding = false;
+            return;
+        }
+
         if (clip.writer && clip.writer->CurrentState() == VideoFile::State::Failed) {
             WritingFailed();
             return;
