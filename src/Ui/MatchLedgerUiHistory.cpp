@@ -2063,7 +2063,7 @@ namespace MatchLedger::Ui::Detail {
                         ImGui::SetCursorScreenPos({actionX, buttonY});
                         if (UiWidgets::Button("Replay", {actionWidth - frame - 6, frame})) toOpen = {item->row, Replay};
                         ImGui::SetCursorScreenPos({actionX + actionWidth - frame, buttonY});
-                        if (UiWidgets::HoldButton("##delete", UiWidgets::Icon::Delete, DeleteHoldSeconds, "Hold to delete this match")) toDelete = item->row;
+                        if (UiWidgets::HoldButton("##delete", UiWidgets::Icon::Close, DeleteHoldSeconds, "Hold to delete this match")) toDelete = item->row;
                         ImGui::PopID();
                     }
                     ImGui::SetCursorScreenPos(origin);
