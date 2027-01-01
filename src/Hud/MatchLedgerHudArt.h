@@ -201,8 +201,7 @@ namespace MatchLedger::HudArt {
 
     // Draw callbacks: what is drawn between them adds its light to what is under it, the movies' "add" blend.
     // ImDrawCallback_ResetRenderState can't end it, as it would also put the screen's viewport back inside a clip's
-    // picture. KillcamLayer runs no callbacks and knows AddBlend by its address. The browser's renderer can't, and blends
-    // as usual.
+    // picture. KillcamLayer runs no callbacks and knows AddBlend by its address.
     void AddBlend(const ImDrawList* list, const ImDrawCmd* command);
     void EndAddBlend(const ImDrawList* list, const ImDrawCmd* command);
 

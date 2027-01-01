@@ -31,6 +31,8 @@
 #include "src/Game/MapPictures.h"
 #ifdef _WIN32
 #include "src/Overlay/OverlayTexture.h"
+#else
+#include "ext/imgui/web/imgui_impl_wgpu.h"
 #endif
 #include "src/Runtime/ProductExtension.h"
 
@@ -978,6 +980,8 @@ namespace MatchLedger::HudArt {
         state.device->GetImmediateContext(&context);
         context->OMGetBlendState(state.blendBefore.ReleaseAndGetAddressOf(), nullptr, nullptr);
         context->OMSetBlendState(state.addBlend.Get(), nullptr, 0xffffffff);
+#else
+        ImGui_ImplWGPU_SetAdditiveBlend(true);
 #endif
     }
 
@@ -989,6 +993,8 @@ namespace MatchLedger::HudArt {
         state.device->GetImmediateContext(&context);
         context->OMSetBlendState(state.blendBefore.Get(), nullptr, 0xffffffff);
         state.blendBefore.Reset();
+#else
+        ImGui_ImplWGPU_SetAdditiveBlend(false);
 #endif
     }
 
