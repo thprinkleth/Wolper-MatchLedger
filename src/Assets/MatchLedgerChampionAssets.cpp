@@ -153,10 +153,6 @@ namespace MatchLedger::ChampionAssets {
             return false;
         }
 
-        // Strix's clips are named after the weapon he holds, his intro too.
-        constexpr std::array<std::string_view, 2> MatchIntroClips = {"intro", "rifle_intro"};
-        constexpr float MatchIntroIntoIdle = 0.5f;
-
         // Champion select applies a clip's scale keys as the clip plays past them, so until then the joint holds the last
         // key, as a clip played over and over would: Vatu's kunai shows as he raises it, keyed to 0 at the intro's start,
         // and Torvald's bare hand, keyed to full size until 3.56 s and then 0, never shows.
@@ -697,22 +693,6 @@ namespace MatchLedger::ChampionAssets {
                 return found == emotes_.end() ? nullptr : found->second;
             }
 
-            void RequestMatchIntro(const Look& look, GameFiles::Priority priority) {
-                std::scoped_lock lock(mutex_);
-                Look normal = Normal(look);
-                const auto entry = entries_.find(normal);
-                if (entry == entries_.end() || !entry->second.model || !wornBodies_.contains(normal)) return;
-                const std::string key = "match intro " + Text(normal);
-                if (!matchIntros_.try_emplace(normal).second) return BringForward(key, priority);
-                Post(key, [this, normal = std::move(normal), generation = generation_](const Call& call) { LoadMatchIntro(call, normal, generation); }, priority, ReadingEmotes);
-            }
-
-            MatchIntro ReadMatchIntro(const Look& look) {
-                std::scoped_lock lock(mutex_);
-                const auto found = matchIntros_.find(Normal(look));
-                return found == matchIntros_.end() ? MatchIntro{} : found->second;
-            }
-
             void RequestMount(const Look& look, int mountSkin, GameFiles::Priority priority) {
                 if (ReadMount(look, mountSkin)) return;
                 std::scoped_lock lock(mutex_);
@@ -760,7 +740,6 @@ namespace MatchLedger::ChampionAssets {
                     decltype(chains_) chains;
                     decltype(wornBodies_) wornBodies;
                     decltype(emotes_) emotes;
-                    decltype(matchIntros_) matchIntros;
                     decltype(deployables_) deployables;
                     decltype(pets_) pets;
                     decltype(wallPillars_) wallPillars;
@@ -799,7 +778,6 @@ namespace MatchLedger::ChampionAssets {
                     retired->chains.swap(chains_);
                     retired->wornBodies.swap(wornBodies_);
                     retired->emotes.swap(emotes_);
-                    retired->matchIntros.swap(matchIntros_);
                     retired->deployables.swap(deployables_);
                     retired->pets.swap(pets_);
                     retired->wallPillars.swap(wallPillars_);
@@ -1168,68 +1146,6 @@ namespace MatchLedger::ChampionAssets {
                     std::scoped_lock lock(mutex_);
                     if (generation == generation_) emotes_[{look, emote}] = std::move(baked);
                 });
-            }
-
-            void LoadMatchIntro(const Call& call, const Look& look, unsigned generation) {
-                std::shared_ptr<const Model> model;
-                WornBody worn;
-                {
-                    std::scoped_lock lock(mutex_);
-                    const auto entry = entries_.find(look);
-                    const auto found = wornBodies_.find(look);
-                    if (generation != generation_ || entry == entries_.end() || !entry->second.model || found == wornBodies_.end()) return;
-                    model = entry->second.model;
-                    worn = found->second;
-                }
-                std::vector<std::uint8_t> file;
-                TreeFacts facts;
-                std::string_view introClip;
-                try {
-                    OpenTables(call);
-                    const Json bot = RowOf(call, "DATA_SET_BOTS", "BOT_ID", look.profile > 0 ? look.profile : DefaultBot(call, look.champion));
-                    const Json skeleton = bot.is_object() ? SkeletonOf(call, bot) : Json();
-                    const Json sets = skeleton.is_object() ? skeleton.value("DATA_SET_ASM_MESH_ANIM_SETS", Json::array()) : Json::array();
-                    const auto set = sets.empty() ? std::nullopt : FindResource(call, IntOf(sets[0], "ANIM_SET_RES_ID"), "AnimSet");
-                    if (set) {
-                        PackageFiles packages;
-                        auto& setFile = FileOf(packages, set->package);
-                        const auto held = std::find_if(MatchIntroClips.begin(), MatchIntroClips.end(), [&](std::string_view clip) { return HoldsClip(setFile, *set, clip); });
-                        if (held != MatchIntroClips.end()) introClip = *held;
-                    }
-                    if (introClip.empty()) return SettleMatchIntro(look, generation, nullptr);
-                    // Against the look's own mesh, as every clip: the exporter turns joints its own way per mesh, and against
-                    // the match skeleton Bomb King's lobby fuse stands straight up.
-                    file = ReadClips(call, *set, worn.mesh);
-                    facts = TreeOf(call, IntOf(skeleton, "ANIM_TREE_RES_ID"), *set, false, look);
-                    call("package.close", {{"path", set->package}});
-                    call("package.close", {{"path", worn.mesh.package}});
-                } catch (const std::exception&) {
-                    return SettleMatchIntro(look, generation, nullptr);
-                }
-                GameFiles::RunAside([this, look, generation, model, introClip, file = std::make_shared<std::vector<std::uint8_t>>(std::move(file)), facts = std::move(facts)] {
-                    if (!Current(generation)) return;
-                    std::shared_ptr<Emote> dance;
-                    try {
-                        dance = std::make_shared<Emote>();
-                        dance->clips = ChampionModel::BakeClips(std::move(*file), *model->body, model->weapon.get(), ChampionModel::Viewpoint::ThirdPerson, JointsOf(model->sockets));
-                        dance->start = dance->clips->Find(introClip);
-                        // As the match tree went on from the intro's posture to its default one, but faded in while the
-                        // intro still moves: held on its last pose, the intro stopped dead, which showed as a cut.
-                        dance->loop = ChampionMoves::Find(*dance->clips, facts.slots).stance.idle;
-                        dance->loopFadesIn = MatchIntroIntoIdle;
-                        // The match tree's, which holds Ruckus's ultimate guns hidden.
-                        dance->scales = ChampionMoves::FindScales(*dance->clips, facts.scales);
-                    } catch (const std::exception&) {
-                        dance.reset();
-                    }
-                    if (dance && dance->start < 0) dance.reset();
-                    SettleMatchIntro(look, generation, std::move(dance));
-                });
-            }
-
-            void SettleMatchIntro(const Look& look, unsigned generation, std::shared_ptr<const Emote> dance) {
-                std::scoped_lock lock(mutex_);
-                if (generation == generation_) matchIntros_[look] = {dance ? Status::Ready : Status::Failed, std::move(dance)};
             }
 
             // A mount's files as the tool gives them. A part already baked comes with no file.
@@ -2521,7 +2437,7 @@ namespace MatchLedger::ChampionAssets {
                         const Json special = RowOf(call, "DATA_SET_SPECIAL_FX", "FX_ID", SwappedEffect(swaps, IntOf(effect, "FX_ID")));
                         for (const auto& system : special.is_object() ? special.value("DATA_SET_SPECIAL_FX_PSC", Json::array()) : Json::array()) {
                             const std::string name = ResourceName(call, IntOf(system, "PSC_TEMPLATE_RES_ID"));
-                            if (!name.empty() && Lower(name) != "none") (group == "alwayson" ? files.model->lobbyEffects : files.model->lobbyIntroEffects).push_back({{Effects::Intern(name, parameters), FloatOf(system, "SCALE", 1)}, socket});
+                            if (!name.empty() && Lower(name) != "none") files.model->lobbyEffects.push_back({{Effects::Intern(name, parameters), FloatOf(system, "SCALE", 1)}, socket});
                         }
                     }
                 }
@@ -2826,7 +2742,6 @@ namespace MatchLedger::ChampionAssets {
             std::map<int, std::shared_ptr<const ProjectileMesh>> chains_;                      // By assembly, null while being read.
             std::map<Look, WornBody> wornBodies_;                                              // Once the look's model is ready.
             std::map<std::pair<Look, int>, std::shared_ptr<const Emote>> emotes_;              // By look and emote item, null while being read.
-            std::map<Look, MatchIntro> matchIntros_;
             std::map<std::pair<Look, int>, std::shared_ptr<const Mount>> mounts_;                       // By look and mount skin, null while being read and when there is none.
             std::map<std::pair<Found, Found>, std::shared_ptr<const ChampionModel::Clips>> mountClips_; // By clip set and mesh.
             std::map<std::pair<Look, MountKind>, std::shared_ptr<const ChampionModel::Clips>> riderClips_;
@@ -2963,14 +2878,6 @@ namespace MatchLedger::ChampionAssets {
 
     std::shared_ptr<const Emote> ReadEmote(const Look& look, int emote) {
         return Instance().ReadEmote(look, emote);
-    }
-
-    void RequestMatchIntro(const Look& look, GameFiles::Priority priority) {
-        Instance().RequestMatchIntro(look, priority);
-    }
-
-    MatchIntro ReadMatchIntro(const Look& look) {
-        return Instance().ReadMatchIntro(look);
     }
 
     void RequestMount(const Look& look, int mountSkin, GameFiles::Priority priority) {

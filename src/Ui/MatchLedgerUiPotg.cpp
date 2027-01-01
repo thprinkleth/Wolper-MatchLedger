@@ -148,8 +148,6 @@ namespace MatchLedger::Ui::Detail {
             std::optional<float> headTop;
             float size = 1;
             std::shared_ptr<const ChampionAssets::Emote> dance;
-            // The dance is the match-start intro, which ends on the move and comes to rest only in the idle after it.
-            bool matchIntro = false;
             // For a champion whose intro doesn't show here, the first emote equipped, 0 for none.
             int emote = 0;
             // The stage's model the dance was made for, made again once the model's tree brings the clips' scales.
@@ -393,10 +391,7 @@ namespace MatchLedger::Ui::Detail {
             if (PotgIntroShows(player)) {
                 const auto stageLook = PotgStageLook(player);
                 ChampionAssets::Request(std::array{stageLook});
-                const auto stage = ChampionAssets::Read(stageLook);
-                // Asked for each time, as none is read before the stage's model is.
-                if (stage.model) ChampionAssets::RequestMatchIntro(stageLook);
-                danceRead = stage.status != ChampionAssets::Status::Loading && (!stage.model || ChampionAssets::ReadMatchIntro(stageLook).status != ChampionAssets::Status::Loading);
+                danceRead = ChampionAssets::Read(stageLook).status != ChampionAssets::Status::Loading;
             } else if (const PlayerStreams* streams = s.StreamsOf(play.player); streams && !show.emote) {
                 const auto loadouts = streams->emotes.View();
                 // The loadout reaches the streams a moment into the match, after a play that starts with it.
@@ -1539,8 +1534,7 @@ namespace MatchLedger::Ui::Detail {
 
         // How high their heads go as the intro settles into the pose it rests in: the camera frames that from the start,
         // as champion select's fixed camera does, so that one dropping in from above, as Nyx, comes down into the picture.
-        // Every head counts, as the heads of Moji's frog. A match-start intro rests only in its idle: Evie is still
-        // jumping off her broom at its end.
+        // Every head counts, as the heads of Moji's frog.
         std::optional<float> PotgIntroHeadTop(const PotgShow& show, const ChampionAssets::Model& model) {
             constexpr float Step = 0.1f, SettledShare = 0.75f, RestSeconds = 2;
             if (!show.dance || show.dance->start < 0) return std::nullopt;
@@ -1557,9 +1551,8 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& head : heads)
                     if (const auto joint = SocketOnModel(model, clips, pose, show.spot, show.facing, {head})) top = (std::max)(top.value_or(0.0f), static_cast<float>(joint->at.z - show.spot.z) + HeadJointToTop);
             };
-            if (!show.matchIntro || show.dance->loop < 0)
-                for (float time = seconds * SettledShare; time < seconds; time += Step)
-                    take(show.dance->start, time);
+            for (float time = seconds * SettledShare; time < seconds; time += Step)
+                take(show.dance->start, time);
             if (show.dance->loop >= 0)
                 for (float time = 0; time < (std::min)(RestSeconds, all[static_cast<std::size_t>(show.dance->loop)].seconds); time += Step)
                     take(show.dance->loop, time);
@@ -1589,27 +1582,23 @@ namespace MatchLedger::Ui::Detail {
             return camera;
         }
 
-        // What the lobby look shows all along, and what the champion-select intro's clips start on the model's sockets, as
-        // champion select plays them: the fire Azaan's hammer forms in.
+        // What the lobby look shows all along, and what the intro's clips start on the model's sockets, as champion select
+        // plays them: the fire Azaan's hammer forms in.
         void PotgIntroEffects(const PotgShow& show, const ChampionAssets::Model& model, const FightView::Actor& actor, double seconds, std::vector<Effects::Placement>& out) {
             const auto& clips = *show.dance->clips;
             const float lead = clips.all[static_cast<std::size_t>(show.dance->start)].seconds;
             const auto since = static_cast<float>(seconds - show.danceAt);
             // Burning already as the intro starts, as on the stage the champion was standing on all along.
             constexpr float AlwaysOnSettled = 5;
-            const auto addLobbyEffects = [&](const std::vector<ChampionAssets::SocketEffect>& effects, std::uint32_t seeds) {
-                for (std::size_t each = 0; each < effects.size(); ++each) {
-                    const auto& effect = effects[each];
-                    const auto socket = model.sockets.find(effect.socket);
-                    if (socket == model.sockets.end()) continue;
-                    if (Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
-                    const auto placed = SocketOnModel(model, clips, actor.pose, show.spot, actor.yaw, socket->second);
-                    if (placed) AddEffects(std::span(&effect.placed, 1), *placed, since + AlwaysOnSettled, UntilItGoes, 1, static_cast<std::uint32_t>(seeds + each), Effects::Relation::Friendly, out);
-                }
-            };
-            addLobbyEffects(model.lobbyEffects, 0x7000);
-            if (show.matchIntro) return;
-            addLobbyEffects(model.lobbyIntroEffects, 0x7800);
+            for (std::size_t each = 0; each < model.lobbyEffects.size(); ++each) {
+                const auto& effect = model.lobbyEffects[each];
+                const auto socket = model.sockets.find(effect.socket);
+                if (socket == model.sockets.end()) continue;
+                if (Effects::Read(effect.placed.system).status == Effects::Status::Loading) Effects::Request(std::span(&effect.placed, 1));
+                const auto placed = SocketOnModel(model, clips, actor.pose, show.spot, actor.yaw, socket->second);
+                if (placed) AddEffects(std::span(&effect.placed, 1), *placed, since + AlwaysOnSettled, UntilItGoes, 1, static_cast<std::uint32_t>(0x7000 + each), Effects::Relation::Friendly, out);
+            }
+
             std::vector<FightPose::ClipPlay> plays{{show.dance->start, 0, 1, lead, lead, false, lead}};
             if (show.dance->loop >= 0) plays.push_back({show.dance->loop, lead, 1, FLT_MAX, clips.all[static_cast<std::size_t>(show.dance->loop)].seconds, true, FLT_MAX});
             for (const auto& play : plays) {
@@ -1644,10 +1633,7 @@ namespace MatchLedger::Ui::Detail {
                 // Decided once staged, so the champion doesn't start dancing halfway.
                 if (show.staged && show.danceModel != loaded.model) {
                     show.danceModel = loaded.model;
-                    // The match-start intro where their clips hold one, else the champion-select intro.
-                    const auto matchIntro = introShows ? ChampionAssets::ReadMatchIntro(look).dance : nullptr;
-                    show.matchIntro = matchIntro != nullptr;
-                    show.dance = matchIntro ? matchIntro : introShows ? PotgDanceOf(*loaded.model) : show.emote ? ChampionAssets::ReadEmote(look, show.emote) : nullptr;
+                    show.dance = introShows ? PotgDanceOf(*loaded.model) : show.emote ? ChampionAssets::ReadEmote(look, show.emote) : nullptr;
                     if (!show.danceDecided) {
                         show.danceDecided = true;
                         if (const float hidden = PotgHiddenEntrance(show, *loaded.model); hidden > 0) show.danceAt = -hidden;

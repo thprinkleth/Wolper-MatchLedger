@@ -174,9 +174,9 @@ namespace MatchLedger::ChampionAssets {
         std::optional<std::array<float, 3>> faces;
         // A lobby look's champion-select intro (its tree's "matchlobbyintro") and the clip it then rests in, -1 for none.
         int lobbyIntro = -1, lobbyRest = -1;
-        // What champion select shows on a lobby look: its preview assemblies' AlwaysOn rows, as Zhin's burning blade, and
-        // through its intro the rows of the groups the intro's clips turn on, as Vivian's drones.
-        std::vector<SocketEffect> lobbyEffects, lobbyIntroEffects;
+        // What champion select shows on a lobby look through its intro: its preview assemblies' AlwaysOn rows, as Zhin's
+        // burning blade, and the rows of the groups the intro's clips turn on, as Vivian's drones.
+        std::vector<SocketEffect> lobbyEffects;
         float scale = 1;      // The game scales the skeleton, which the files leave out.
         float halfHeight = 0; // Half the pawn's collision cylinder, whose middle a recorded position is, in engine units.
         float radius = 0;     // Of that cylinder.
@@ -871,9 +871,6 @@ namespace MatchLedger::ChampionAssets {
         int start = -1; // Once from the start: the whole dance, or a lead-in when there is a loop.
         int loop = -1;  // Then over and over, while moving for a dance the player can walk in.
         int still = -1; // In place of the loop while standing, when the dance has one.
-        // Seconds before the start ends that the loop fades in over it while it still plays, for a start that ends on the
-        // move. 0 fades from the start's last pose once it has ended.
-        float loopFadesIn = 0;
         // Through the champion's tree: dances shared between champions put the weapon away by scaling its joint to nothing.
         std::vector<ChampionMoves::ScaleKeys> scales;
         ChampionMoves::MovementTurn movementTurn;
@@ -885,18 +882,6 @@ namespace MatchLedger::ChampionAssets {
     void RequestEmote(const Look& look, int emote, GameFiles::Priority priority = GameFiles::Priority::Normal);
     // Null while being read, and for an emote whose clips can't be read or don't fit the model.
     std::shared_ptr<const Emote> ReadEmote(const Look& look, int emote);
-
-    // The match-start intro the champion's match clips still hold, though no tree plays it any more ("intro", or Strix's
-    // "rifle_intro", for 31 of them), then the idle the match tree stands in, read against a ready model of any look of
-    // theirs.
-    struct MatchIntro {
-        Status status = Status::Loading;
-        std::shared_ptr<const Emote> dance; // Null for a champion without one.
-    };
-
-    // Asking again does nothing.
-    void RequestMatchIntro(const Look& look, GameFiles::Priority priority = GameFiles::Priority::Normal);
-    MatchIntro ReadMatchIntro(const Look& look);
 
     // The mount a champion rides, from the mount device the champion carries (equip slot 23) worn as its mount skin
     // (Player::mountSkin), with the champion's riding clips for its kind: horse, cat or one ridden on a socket.

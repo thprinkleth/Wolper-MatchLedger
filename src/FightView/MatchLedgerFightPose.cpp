@@ -1668,19 +1668,14 @@ namespace MatchLedger::FightPose {
                 const Clips& clips = *emote.clips;
                 Pose pose;
                 const float lead = emote.start >= 0 ? SecondsOf(clips, emote.start) : 0;
-                const float loopFrom = emote.loop >= 0 ? lead - (std::min)(emote.loopFadesIn, lead) : lead;
-                if (emote.start >= 0 && (since < loopFrom || emote.loop < 0)) {
+                if (emote.start >= 0 && (since < lead || emote.loop < 0)) {
                     pose.Add({emote.start, since});
                 } else {
                     const int loop = emote.still >= 0 && RunShare(speed) < 0.5f ? emote.still : emote.loop;
-                    AddLooped(pose, clips, loop, since - loopFrom);
+                    AddLooped(pose, clips, loop, since - lead);
                     // Blended into the loop, as the game's blend nodes do, since few start clips end on the loop's pose.
                     constexpr float IntoLoopSeconds = 0.25f;
-                    if (emote.start >= 0 && loopFrom < lead) {
-                        if (since < lead) pose.Add({emote.start, since, 1 - Eased(loopFrom, lead, since)});
-                    } else if (emote.start >= 0 && since < lead + IntoLoopSeconds) {
-                        pose.Add({emote.start, lead, 1 - Eased(lead, lead + IntoLoopSeconds, since)});
-                    }
+                    if (emote.start >= 0 && since < lead + IntoLoopSeconds) pose.Add({emote.start, lead, 1 - Eased(lead, lead + IntoLoopSeconds, since)});
                 }
                 ResizeJoints(pose, emote.scales);
                 return pose;
