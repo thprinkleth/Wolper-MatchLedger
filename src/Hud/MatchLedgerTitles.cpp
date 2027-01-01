@@ -3,6 +3,7 @@
 #include <exception>
 #include <map>
 #include <mutex>
+#include <string_view>
 #include <utility>
 #include "Assets/MatchLedgerGameFiles.h"
 #include "Support/MatchLedgerUpkQuery.h"
@@ -29,6 +30,18 @@ namespace MatchLedger::Titles {
             return row;
         }
 
+        // Some titles are written as HTML: got the <font color="#99ff02">Mojo</font>.
+        std::string WithoutTags(std::string_view text) {
+            std::string plain;
+            bool inTag = false;
+            for (const char c : text) {
+                if (c == '<') inTag = true;
+                if (!inTag) plain += c;
+                if (c == '>') inTag = false;
+            }
+            return plain;
+        }
+
         std::optional<Title> Read(const GameFiles::Call& call, int item) {
             try {
                 UpkQuery::OpenTables(call);
@@ -39,7 +52,7 @@ namespace MatchLedger::Titles {
                 const Json text = RowFields(call, "DATA_SET", "MSG_ID", UpkQuery::IntOf(row, "NAME_MSG_ID"), "INT");
                 if (!text.is_object() || !text.contains("MESSAGE") || !text["MESSAGE"].is_string()) return std::nullopt;
 
-                Title title{text["MESSAGE"].get<std::string>()};
+                Title title{WithoutTags(text["MESSAGE"].get<std::string>())};
                 switch (UpkQuery::IntOf(row, "QUALITY_VALUE_ID")) {
                     case UncommonValue:
                         title.quality = Quality::Uncommon;
