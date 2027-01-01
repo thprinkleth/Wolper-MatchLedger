@@ -162,12 +162,11 @@ wolper_add_product(
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Hud/MatchLedgerTitles.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerProductExtension.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerDesktopNotice.cpp"
-        "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoEncoder.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoFile.cpp"
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Support/MatchLedgerVideoFrames.cpp"
     EXTRA_DEFINITIONS ${WOLPER_MATCH_LEDGER_DEFINITIONS}
     EXTRA_INCLUDE_DIRECTORIES "${WOLPER_RUNTIME_ROOT}/products/matchledger" "${WOLPER_RUNTIME_ROOT}/products/matchledger/src"
-    EXTRA_LIBRARIES d3dcompiler bcrypt mfplat mfreadwrite mfuuid WolperMatchLedgerPublic WolperMatchLedgerSensitive WolperLzma WolperUpkTool)
+    EXTRA_LIBRARIES d3dcompiler bcrypt mfplat mfreadwrite mfuuid WolperMatchLedgerPublic WolperMatchLedgerSensitive WolperLzma WolperUpkTool WolperVideoEncoder)
 
 # The replay viewer in a browser (the web preset). See src/Web.
 set(WOLPER_MATCH_LEDGER_WEB_ASSETS

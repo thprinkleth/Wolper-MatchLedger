@@ -1,6 +1,7 @@
 #include "Support/MatchLedgerVideoFile.h"
 
 #include <windows.h>
+#include <d3d11.h>
 #include <dxgi1_4.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -10,15 +11,18 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "src/Platform/VideoEncoder.h"
+
 #include "Support/MatchLedgerFileUtil.h"
-#include "Support/MatchLedgerVideoEncoder.h"
 #include "Support/MatchLedgerWorker.h"
 
 namespace MatchLedger::VideoFile {
@@ -27,6 +31,11 @@ namespace MatchLedger::VideoFile {
     // The video is encoded in sections that each start with a key frame, by several encoders in turn. So they work at the
     // same time, and what they make follows on in the file as if one had made it.
     struct Writer::Shared {
+        struct Waiting {
+            Picture picture;
+            int frame = 0;
+        };
+
         std::filesystem::path file;
         Format format;
         OpenSound openSound;
@@ -34,7 +43,7 @@ namespace MatchLedger::VideoFile {
         int framesPerSection = 0;
         std::mutex mutex;
         std::condition_variable wake;
-        std::deque<Encoder::Input> waiting;
+        std::deque<Waiting> waiting;
         // What each encoder has made that isn't in the file yet.
         std::vector<std::deque<ComPtr<IMFSample>>> encoded;
         // The adapter the pictures are drawn on, where they may be textures.
@@ -69,6 +78,40 @@ namespace MatchLedger::VideoFile {
             if (adapter && SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(&card))) && SUCCEEDED(card->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &cards))) bytes = (std::min)(bytes, (cards.Budget - (std::min)(cards.Budget, cards.CurrentUsage)) / ShareOfFreeCardMemory);
             const auto room = static_cast<int>((std::min)(bytes / PictureBytes(format), 1000ull));
             return std::clamp(room, format.framesPerSecond / 2, format.framesPerSecond * 2);
+        }
+
+        LONGLONG TimeOfFrame(int frame, int framesPerSecond) {
+            return frame * VideoEncoder::TicksPerSecond / framesPerSecond;
+        }
+
+        LONGLONG LengthOfFrame(int frame, int framesPerSecond) {
+            return TimeOfFrame(frame + 1, framesPerSecond) - TimeOfFrame(frame, framesPerSecond);
+        }
+
+        // Rows of bytes one after the other in memory, or further apart.
+        struct Rows {
+            const BYTE* first = nullptr;
+            std::size_t pitch = 0;
+            DWORD bytes = 0;
+            DWORD count = 1;
+        };
+
+        // A sample of their content, as long as the frame. Null when Windows has no memory for it.
+        ComPtr<IMFSample> SampleOf(const Rows& rows, int frame, int framesPerSecond) {
+            const DWORD bytes = rows.bytes * rows.count;
+            ComPtr<IMFMediaBuffer> buffer;
+            BYTE* data = nullptr;
+            if (FAILED(MFCreateMemoryBuffer(bytes, &buffer)) || FAILED(buffer->Lock(&data, nullptr, nullptr))) return nullptr;
+            for (DWORD row = 0; row < rows.count; ++row)
+                std::memcpy(data + static_cast<std::size_t>(row) * rows.bytes, rows.first + row * rows.pitch, rows.bytes);
+            buffer->Unlock();
+            buffer->SetCurrentLength(bytes);
+
+            ComPtr<IMFSample> sample;
+            if (FAILED(MFCreateSample(&sample)) || FAILED(sample->AddBuffer(buffer.Get()))) return nullptr;
+            sample->SetSampleTime(TimeOfFrame(frame, framesPerSecond));
+            sample->SetSampleDuration(LengthOfFrame(frame, framesPerSecond));
+            return sample;
         }
 
         HRESULT SetSoundBasics(IMFMediaType* type, const GUID& subtype) {
@@ -123,10 +166,11 @@ namespace MatchLedger::VideoFile {
         }
 
         // All of the first kind there is. With an adapter those that take its textures come first.
-        std::vector<std::unique_ptr<Encoder>> OpenEncoders(const Format& format, int framesPerSection, IDXGIAdapter* adapter) {
-            std::vector<std::unique_ptr<Encoder>> encoders;
+        std::vector<std::unique_ptr<VideoEncoder::Session>> OpenEncoders(const Format& format, int framesPerSection, IDXGIAdapter* adapter) {
+            const VideoEncoder::Format pictures{format.width, format.height, format.framesPerSecond, format.bitsPerSecond, true};
+            std::vector<std::unique_ptr<VideoEncoder::Session>> encoders;
             while (encoders.size() < MostEncoders) {
-                auto encoder = Encoder::Open(format, framesPerSection, true, adapter);
+                auto encoder = VideoEncoder::Session::Open(pictures, framesPerSection, adapter);
                 if (!encoder) break;
                 encoders.push_back(std::move(encoder));
             }
@@ -135,7 +179,7 @@ namespace MatchLedger::VideoFile {
 
             // Windows' own takes the whole processor by itself.
             if (encoders.empty())
-                if (auto encoder = Encoder::Open(format, framesPerSection, false)) encoders.push_back(std::move(encoder));
+                if (auto encoder = VideoEncoder::Session::Open(pictures, framesPerSection, nullptr, false)) encoders.push_back(std::move(encoder));
             return encoders;
         }
 
@@ -151,22 +195,36 @@ namespace MatchLedger::VideoFile {
 
         // One encoder's sections, on a thread of its own.
         template<class SharedState>
-        void EncodeSections(SharedState& shared, Encoder& encoder, std::size_t which) {
+        void EncodeSections(SharedState& shared, VideoEncoder::Session& encoder, std::size_t which) {
+            using Waiting = typename SharedState::Waiting;
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            const Format& format = shared.format;
             int owed = 0;
-            const auto next = [&]() -> std::optional<Encoder::Input> {
-                std::unique_lock lock(shared.mutex);
-                const auto mine = [&](const Encoder::Input& each) { return static_cast<std::size_t>(each.frame / shared.framesPerSection) % shared.encoded.size() == which; };
-                auto found = shared.waiting.end();
-                shared.wake.wait(lock, [&] {
-                    found = std::find_if(shared.waiting.begin(), shared.waiting.end(), mine);
-                    return shared.cancelled || shared.failed || shared.finishing || found != shared.waiting.end();
-                });
-                if (shared.cancelled || shared.failed || found == shared.waiting.end()) return std::nullopt;
-                std::optional<Encoder::Input> input = std::move(*found);
-                shared.waiting.erase(found);
+            // The textures it was given, as opened on the encoder's device.
+            std::unordered_map<void*, ComPtr<ID3D11Texture2D>> opened;
+            const auto next = [&]() -> ComPtr<IMFSample> {
+                Waiting taken;
+                {
+                    std::unique_lock lock(shared.mutex);
+                    const auto mine = [&](const Waiting& each) { return static_cast<std::size_t>(each.frame / shared.framesPerSection) % shared.encoded.size() == which; };
+                    auto found = shared.waiting.end();
+                    shared.wake.wait(lock, [&] {
+                        found = std::find_if(shared.waiting.begin(), shared.waiting.end(), mine);
+                        return shared.cancelled || shared.failed || shared.finishing || found != shared.waiting.end();
+                    });
+                    if (shared.cancelled || shared.failed || found == shared.waiting.end()) return nullptr;
+                    taken = std::move(*found);
+                    shared.waiting.erase(found);
+                }
+
+                // One that no sample can be made of ends the encoding and stays owed, which fails the file.
                 ++owed;
-                return input;
+                const auto& [picture, frame] = taken;
+                if (frame % shared.framesPerSection == 0) encoder.MakeNextKey();
+                if (!picture.texture) return SampleOf(Rows{picture.rows, picture.rowPitch, static_cast<DWORD>(format.width), static_cast<DWORD>(format.height) * 3 / 2}, frame, format.framesPerSecond);
+                auto& texture = opened[picture.texture];
+                if (!texture && FAILED(encoder.Device()->OpenSharedResource(picture.texture, IID_PPV_ARGS(&texture)))) return nullptr;
+                return VideoEncoder::SampleOf(texture.Get(), TimeOfFrame(frame, format.framesPerSecond), LengthOfFrame(frame, format.framesPerSecond), picture.owner);
             };
             const auto encoded = [&](ComPtr<IMFSample> sample) {
                 --owed;
@@ -183,7 +241,7 @@ namespace MatchLedger::VideoFile {
 
         // Puts what the encoders make into the file in the pictures' order, each with its sound. True for a whole file.
         template<class SharedState>
-        bool WriteFile(SharedState& shared, const Encoder& encoder, const std::filesystem::path& path) {
+        bool WriteFile(SharedState& shared, const VideoEncoder::Session& encoder, const std::filesystem::path& path) {
             const int rate = shared.format.framesPerSecond;
             const NextSamples nextSamples = shared.openSound ? shared.openSound() : NextSamples{};
             std::vector<std::int16_t> samples;
@@ -221,7 +279,7 @@ namespace MatchLedger::VideoFile {
             if (encoders.empty()) return false;
             {
                 std::lock_guard lock(shared.mutex);
-                shared.takesTextures = encoders.front()->TakesTextures();
+                shared.takesTextures = encoders.front()->Device() != nullptr;
                 shared.encoded.resize(encoders.size());
             }
 
@@ -297,8 +355,7 @@ namespace MatchLedger::VideoFile {
     void Writer::Add(Picture picture) {
         {
             std::lock_guard lock(shared_->mutex);
-            const int frame = shared_->added++;
-            shared_->waiting.push_back({std::move(picture), frame, frame % shared_->framesPerSection == 0});
+            shared_->waiting.push_back({std::move(picture), shared_->added++});
         }
 
         shared_->wake.notify_all();
