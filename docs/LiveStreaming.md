@@ -84,6 +84,9 @@ match by its delay.
 The kill list and fights come from the summary, up to about 3.5 s behind the newest record, so about as late as the
 window; what the 3D view and its HUD show comes from the streams, a second at a time.
 
+Sound plays on while the match grows: the banks of sounds that arrive are loaded beside what plays, within those 3 s,
+and the ones the match already has stay until it is closed (`SoundPlayer`'s `LoadedBanks`).
+
 ## What a followed match is held to
 
 Anyone can stream, so everything followed is a stranger's data, and the server only passes it on. It is held to this

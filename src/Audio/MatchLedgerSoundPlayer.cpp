@@ -292,6 +292,23 @@ namespace MatchLedger::SoundPlayer {
                 float damageTaken = -1.0f;
             };
 
+            // A match followed live gains sounds all the time, and with them events of banks not loaded yet.
+            enum class BanksIn {
+                None,
+                First, // Those of the sounds the recording was opened with, which is enough to play.
+                All
+            };
+
+            // The events of a recording's sounds, in the order first heard.
+            struct BankEvents {
+                const void* identity = nullptr;
+                std::size_t sounds = 0; // Read so far.
+                std::size_t sides = 0;
+                SoundRecord lastSound{};
+                std::vector<std::uint32_t> events;
+                std::unordered_set<std::uint32_t> known;
+            };
+
             bool Ready() const;
             bool PoolHasRoom();
             bool Register();
@@ -311,9 +328,10 @@ namespace MatchLedger::SoundPlayer {
             void Tune(const Streams& streams, std::size_t index, double clock);
             void LearnTakeHits(std::span<const CombatRecord> combat);
 
-            bool BanksReady(const Streams& streams, const void* identity, bool loadBanks);
-            void WantBanks(std::vector<std::uint32_t> events);
-            void LoadBanks(std::uint64_t wanted, const std::vector<std::uint32_t>& events);
+            bool ReadBankEvents(const Streams& streams);
+            BanksIn LoadedBanks(const Streams& streams, const void* identity, bool loadBanks);
+            void WantBanks(std::vector<std::uint32_t> events, bool opens);
+            void LoadBanks(std::uint64_t wanted, std::uint64_t opened, const std::vector<std::uint32_t>& events);
             bool VoiceBankReady(std::uint32_t event, bool loadBanks);
             void WantVoiceBanks(std::uint32_t event);
             void LoadVoiceBanks(std::uint64_t wanted, std::uint32_t event);
@@ -330,7 +348,8 @@ namespace MatchLedger::SoundPlayer {
             std::uint8_t recorder_ = NoStreamPlayer;
 
             // Bank loading state shared between presentation, runner, and game threads.
-            std::pair<const void*, std::size_t> banksFor_{};
+            BankEvents banksFor_;
+            std::uint64_t banksOpened_ = 0; // What banksWanted_ was for the recording's first banks.
             std::atomic<std::uint64_t> banksWanted_{0};
             std::atomic<std::uint64_t> banksDone_{0};
             std::uint32_t voiceBankEvent_ = 0;
@@ -344,6 +363,7 @@ namespace MatchLedger::SoundPlayer {
             std::mutex banksLock_;
             std::vector<std::wstring> loadedBanks_;
             std::vector<std::wstring> wantedBanks_;
+            std::uint64_t wantedBanksOpened_ = 0; // The banksOpened_ they are for.
             std::vector<std::wstring> voiceBanks_;
             std::wstring loadingBank_;
             bool loadingTaken_ = false;
@@ -470,9 +490,9 @@ namespace MatchLedger::SoundPlayer {
         }
 
         void Player::DropBanks() {
-            if (banksFor_.first) {
+            if (banksFor_.identity) {
                 banksFor_ = {};
-                WantBanks({});
+                WantBanks({}, true);
             }
             if (voiceBankEvent_) {
                 voiceBankEvent_ = 0;
@@ -490,25 +510,39 @@ namespace MatchLedger::SoundPlayer {
             registered_ = false;
         }
 
-        bool Player::BanksReady(const Streams& streams, const void* identity, bool loadBanks) {
-            if (!loadBanks || !runAside_ || cooked_.empty() || !wwise_.loadBank || !wwise_.unloadBank) return true;
+        // Reads the events of sounds not read yet into banksFor_. Returns whether there were new ones.
+        bool Player::ReadBankEvents(const Streams& streams) {
+            const auto want = [this](std::uint32_t event) {
+                if (banksFor_.known.insert(event).second) banksFor_.events.push_back(event);
+            };
+            const std::size_t before = banksFor_.events.size();
+            const auto records = streams.Sounds().View();
+            for (; banksFor_.sounds < records.size(); ++banksFor_.sounds) {
+                const auto& record = records[banksFor_.sounds];
+                if (record.kind == SoundKind::Post) want(record.id);
+            }
+            if (!records.empty()) banksFor_.lastSound = records.back();
+            const auto sides = streams.SoundSides().View();
+            for (; banksFor_.sides < sides.size(); ++banksFor_.sides) {
+                if (const auto event = sides[banksFor_.sides].thirdPerson) want(event);
+            }
+            // The bank with these holds every damage type's alert too, for the watched player's hits.
+            want(PawnTakeHit());
+            want(PawnTakeHeadShot());
+            return banksFor_.events.size() != before;
+        }
+
+        Player::BanksIn Player::LoadedBanks(const Streams& streams, const void* identity, bool loadBanks) {
+            if (!loadBanks || !runAside_ || cooked_.empty() || !wwise_.loadBank || !wwise_.unloadBank) return BanksIn::All;
 
             const auto records = streams.Sounds().View();
             const std::uint64_t now = Platform::TickMs();
-            if (const std::pair key{identity, records.size()}; key != banksFor_) {
-                banksFor_ = key;
+            const std::size_t read = banksFor_.sounds;
+            const bool same = identity == banksFor_.identity && read <= records.size() && (!read || std::memcmp(&records[read - 1], &banksFor_.lastSound, sizeof(SoundRecord)) == 0);
+            if (!same) banksFor_ = {.identity = identity};
+            if (ReadBankEvents(streams)) {
                 banksCheckedAt_ = now;
-                std::vector<std::uint32_t> events;
-                for (const auto& record : records) {
-                    if (record.kind == SoundKind::Post) events.push_back(record.id);
-                }
-                for (const auto& side : streams.SoundSides().View()) {
-                    if (side.thirdPerson) events.push_back(side.thirdPerson);
-                }
-                // The bank with these holds every damage type's alert too, for the watched player's hits.
-                events.push_back(PawnTakeHit());
-                events.push_back(PawnTakeHeadShot());
-                WantBanks(std::move(events));
+                WantBanks(banksFor_.events, !same);
             } else if (now - banksCheckedAt_ >= BanksCheckMs && !banksChecking_.exchange(true, std::memory_order_acquire)) {
                 banksCheckedAt_ = now;
                 runAside_([this] {
@@ -517,15 +551,18 @@ namespace MatchLedger::SoundPlayer {
                 });
             }
 
-            return banksDone_.load(std::memory_order_acquire) == banksWanted_.load(std::memory_order_relaxed);
+            const std::uint64_t done = banksDone_.load(std::memory_order_acquire);
+            if (done == banksWanted_.load(std::memory_order_relaxed)) return BanksIn::All;
+            return done >= banksOpened_ ? BanksIn::First : BanksIn::None;
         }
 
-        void Player::WantBanks(std::vector<std::uint32_t> events) {
+        void Player::WantBanks(std::vector<std::uint32_t> events, bool opens) {
             const auto wanted = banksWanted_.fetch_add(1, std::memory_order_relaxed) + 1;
-            runAside_([this, wanted, events = std::move(events)] { LoadBanks(wanted, events); });
+            if (opens) banksOpened_ = wanted;
+            runAside_([this, wanted, opened = banksOpened_, events = std::move(events)] { LoadBanks(wanted, opened, events); });
         }
 
-        void Player::LoadBanks(std::uint64_t wanted, const std::vector<std::uint32_t>& events) {
+        void Player::LoadBanks(std::uint64_t wanted, std::uint64_t opened, const std::vector<std::uint32_t>& events) {
             if (wanted != banksWanted_.load(std::memory_order_relaxed)) return;
 
             std::vector<std::wstring> names;
@@ -538,13 +575,20 @@ namespace MatchLedger::SoundPlayer {
 
             {
                 std::scoped_lock lock(banksLock_);
-                wantedBanks_ = std::move(names);
+                // More events can be covered by other banks, but sounds may still play from those a recording has.
+                if (std::exchange(wantedBanksOpened_, opened) != opened) wantedBanks_.clear();
+                for (auto& name : names) {
+                    if (std::find(wantedBanks_.begin(), wantedBanks_.end(), name) == wantedBanks_.end()) wantedBanks_.push_back(std::move(name));
+                }
             }
 
             unloadDue_.store(true, std::memory_order_relaxed);
             LoadMissingBanks();
             if (wwise_.prefetch) wwise_.prefetch(events.data(), events.size());
-            banksDone_.store(wanted, std::memory_order_release);
+            // A later call can be through first.
+            std::uint64_t done = banksDone_.load(std::memory_order_relaxed);
+            while (done < wanted && !banksDone_.compare_exchange_weak(done, wanted, std::memory_order_release, std::memory_order_relaxed)) {
+            }
         }
 
         bool Player::VoiceBankReady(std::uint32_t event, bool loadBanks) {
@@ -998,9 +1042,9 @@ namespace MatchLedger::SoundPlayer {
                 damageTakenUntil_ = 0.0f;
             }
 
-            const bool banksReady = BanksReady(streams, identity, loadBanks);
-            const bool factsReady = LearnEvents(records, identity, hearing, banksReady);
-            const auto step = schedule_.Advance(records, identity, clock, running && volume > 0 && banksReady && factsReady);
+            const BanksIn banks = LoadedBanks(streams, identity, loadBanks);
+            const bool factsReady = LearnEvents(records, identity, hearing, banks == BanksIn::All);
+            const auto step = schedule_.Advance(records, identity, clock, running && volume > 0 && banks != BanksIn::None && factsReady);
             if (step.stopAll) Silence();
             if (!schedule_.Running()) return;
             LearnTakeHits(streams.Combat().View());
