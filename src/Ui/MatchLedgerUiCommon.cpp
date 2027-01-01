@@ -520,6 +520,23 @@ namespace MatchLedger::Ui::Detail {
         if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(at, {at.x + size.x, at.y + size.y})) UiWidgets::Tooltip(text.c_str());
     }
 
+    // A frame of film: the picture between two rows of holes.
+    void FilmIcon(ImDrawList* draw, ImVec2 center, float radius, ImU32 ink, ImU32 cut) {
+        const float halfWidth = std::round(radius * 1.5f);
+        const float halfHeight = std::round(radius * 1.15f);
+        const float edge = (std::max)(2.0f, std::round(radius * 0.55f));
+        const float hole = (std::max)(1.0f, std::round(radius * 0.3f));
+        draw->AddRectFilled({center.x - halfWidth, center.y - halfHeight}, {center.x + halfWidth, center.y + halfHeight}, ink, radius * 0.25f);
+        draw->AddRectFilled({center.x - halfWidth + edge, center.y - halfHeight + hole}, {center.x + halfWidth - edge, center.y + halfHeight - hole}, cut);
+        for (const float side : {-1.0f, 1.0f}) {
+            const float x = std::round(center.x + side * (halfWidth - edge * 0.5f) - hole * 0.5f);
+            for (const float row : {-1.0f, 0.0f, 1.0f}) {
+                const float y = std::round(center.y + row * (halfHeight - hole * 1.5f) - hole * 0.5f);
+                draw->AddRectFilled({x, y}, {x + hole, y + hole}, cut);
+            }
+        }
+    }
+
     float PillHeight(float scale) {
         return std::round(ImGui::GetTextLineHeight() * scale + ImGui::GetFontSize() * 0.42f);
     }

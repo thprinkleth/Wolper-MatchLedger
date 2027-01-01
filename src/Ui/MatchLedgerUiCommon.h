@@ -182,9 +182,7 @@ namespace MatchLedger::Ui::Detail {
     // Opens Replay on the death at `at` through the killer's eyes, from a moment before it; the page it was opened from
     // shows again once it has played or its view is closed.
     void WatchDeath(const Snapshot& s, double at, int killer);
-    // Opens Replay with the clip menu on this stretch, through this player's eyes.
-    void ExportStretch(const Snapshot& s, double from, double to, int player);
-    // That on the stretch WatchDeath shows.
+    // Opens Replay with the clip menu on the stretch WatchDeath shows, through the killer's eyes.
     void ExportDeath(const Snapshot& s, double at, int killer);
     // Opens Replay on a play, with the play of the game's opening, and goes back as WatchDeath does.
     void WatchPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title, bool ofMatch);
@@ -240,6 +238,8 @@ namespace MatchLedger::Ui::Detail {
     void CenterText(float left, float width, float y, const std::string& text, ImU32 color, bool strong = false, float scale = 1.0f);
     void Hairline(ImVec2 at, float width);
     void HoverTooltip(ImVec2 at, ImVec2 size, const std::string& text);
+    // For what saves a clip. `cut` is the colour it stands on.
+    void FilmIcon(ImDrawList* draw, ImVec2 center, float radius, ImU32 ink, ImU32 cut);
     float PillHeight(float scale = 0.82f);
     float PillWidth(const std::string& label, bool strong = false, float scale = 0.82f, bool withDot = false);
     float DrawPill(ImVec2 at, const std::string& label, ImU32 textColor, ImU32 tintColor, float tintStrength = 0.16f, bool strong = false, float scale = 0.82f, std::optional<ImU32> dot = std::nullopt, float dotAlpha = 1.0f);

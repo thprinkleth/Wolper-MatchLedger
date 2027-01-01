@@ -944,4 +944,31 @@ namespace MatchLedger::Ui::Detail {
     void StopAtPlayEnd();
     void PotgPanel(const Snapshot& s);
 
+#ifdef _WIN32
+    // A play shown as the play of the game is, for a clip of it: the intro with its card, the play with its camera moves and
+    // the way up into the sky. Its pictures are taken for moments of the show, however fast the game runs meanwhile.
+    class PlayShow {
+    public:
+        PlayShow(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title);
+        ~PlayShow();
+
+        // Once a frame until it is true: the champion, their intro and the map are there, and the camera's moves are planned.
+        // `reading` while some of what was asked for is still being read.
+        bool Stage(const Snapshot& s, bool reading);
+        // Only about right until it is staged.
+        double Seconds() const;
+        // The picture that many seconds in, and the moment the calls below are for.
+        FightPicture Take(const Snapshot& s, double seconds, float aspect, BarFades& fades);
+        // What goes over the picture, with the game's interface or only the intro's card.
+        void Draw(const Snapshot& s, const FightPicture& picture, ImTextureID models, ImVec2 rendered, const ImRect& area, bool hud) const;
+        // 0 to 1.
+        float SoundLevel() const;
+        SoundPlayer::Rendering::Opening Opening(const Snapshot& s) const;
+
+    private:
+        struct State;
+        std::unique_ptr<State> state_;
+    };
+#endif
+
 } // namespace MatchLedger::Ui::Detail

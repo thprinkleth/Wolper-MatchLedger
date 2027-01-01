@@ -54,7 +54,11 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         enum class Stage {
             Idle,
             Choosing,
-            // The map and everything the stretch shows are read before its first picture is kept.
+            // The sheet asks what a play is saved as.
+            Asking,
+            // A play's intro and camera moves are made ready, which says how long it is.
+            Staging,
+            // The map and everything the clip shows are read before its first picture is kept.
             Preparing,
             Drawing,
             Finishing,
@@ -78,10 +82,11 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return {s.finishedAt, s.session, s.matchId};
         }
 
-        // Where a picture's sound is heard from, and through whose ears.
+        // Where a picture's sound is heard from, through whose ears and how loud.
         struct Ears {
             SoundPlayer::Listener listener;
             SoundPlayer::Hearing hearing;
+            float level = 1;
         };
 
         struct Clip {
@@ -98,6 +103,9 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             FightView::Camera camera;
             FightPicture picture;
             BarFades fades;
+            // A play from its page, in place of a stretch with one view, and what that page calls it.
+            std::unique_ptr<PlayShow> play;
+            std::string playTitle;
 
             // The menu's range bar: the section of the match it shows, the one it glides to, and what is dragged, held this
             // many seconds from where it was taken.
@@ -153,6 +161,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             std::unique_ptr<VideoFile::Frames> frames;
             // The pictures built into this frame of the interface. A callback is given its picture's index.
             std::vector<Issued> issued;
+            // From the middle of a play, for its sheet once it is saved: the play's own end is black.
+            ID3D11ShaderResourceView* middle = nullptr;
             int width = 0;
             int height = 0;
         };
@@ -181,7 +191,11 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         std::optional<Notice> notice;
 
         bool Rendering() {
-            return clip.stage == Stage::Preparing || clip.stage == Stage::Drawing;
+            return clip.stage == Stage::Staging || clip.stage == Stage::Preparing || clip.stage == Stage::Drawing;
+        }
+
+        double Seconds() {
+            return clip.play ? clip.play->Seconds() : clip.to - clip.from;
         }
 
         bool MatchBeingPlayed(const Snapshot& live) {
@@ -339,17 +353,18 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return (saved.bitsPerSecond + saved.soundBitsPerSecond) / 8.0 * SecondsOfBits(seconds);
         }
 
-        std::string FileStem(const Snapshot& s, int watching, double from) {
-            const Player* seen = watching ? PlayerById(s, watching) : LocalPlayer(s);
+        std::string FileStem(const Snapshot& s) {
+            const Player* seen = clip.watching ? PlayerById(s, clip.watching) : LocalPlayer(s);
             std::time_t day = s.finishedAt > 0 ? static_cast<std::time_t>(s.finishedAt) : std::time(nullptr);
             std::tm local{};
             char date[16] = "";
             if (localtime_s(&local, &day) == 0) std::strftime(date, sizeof(date), "%Y-%m-%d", &local);
-            const int second = static_cast<int>(from);
+            const int second = static_cast<int>(clip.from);
             char at[24];
             std::snprintf(at, sizeof(at), "%dm%02ds", second / 60, second % 60);
             std::string stem = MapName(s);
             if (seen && !seen->champion.empty()) stem += " - " + seen->champion;
+            if (clip.play) stem += " - " + clip.playTitle;
             if (*date) stem += std::string(" - ") + date;
             stem += std::string(" - ") + at;
             std::erase_if(stem, [](unsigned char letter) { return letter < 0x20 || std::strchr("<>:\"/\\|?*", letter); });
@@ -365,7 +380,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         }
 
         // In the Videos folder, under a name no file there has yet. Empty when Windows has no such folder to give.
-        std::filesystem::path NewFile(const Snapshot& s, int watching, double from) {
+        std::filesystem::path NewFile(const Snapshot& s) {
             PWSTR videos = nullptr;
             std::filesystem::path folder;
             if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, KF_FLAG_CREATE, nullptr, &videos))) folder = std::filesystem::path(videos) / L"Wolper";
@@ -374,7 +389,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             if (folder.empty() || (std::filesystem::create_directories(folder, failed), failed)) return {};
             RemoveUnfinished(folder);
 
-            const std::string stem = FileStem(s, watching, from);
+            const std::string stem = FileStem(s);
             const std::u8string name(stem.begin(), stem.end());
             for (int copy = 1; copy < 1000; ++copy) {
                 std::filesystem::path file = folder / name;
@@ -434,6 +449,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const Gpu::Issued* const issued = IssuedFor(command);
             if (!issued) return;
             gpu.frames->Keep(issued->place, issued->number);
+            // After the two that each picture of a frame may hold.
+            if (clip.play && issued->number == clip.frames / 2) gpu.middle = gpu.frames->Hold(gpu.frames->MostAtOnce() * 2, gpu.frames->Newest());
             // Only now: a frame the interface built but never drew leaves its pictures to be drawn again.
             clip.next = (std::max)(clip.next, issued->number + 1);
         }
@@ -449,6 +466,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
         const char* Title() {
             switch (clip.stage) {
+                case Stage::Asking:
+                    return clip.playTitle.c_str();
                 case Stage::Done:
                     return "Clip saved";
                 case Stage::Failed:
@@ -501,27 +520,34 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return backlog.finished != backlog.posted || champions.done != champions.asked;
         }
 
-        void TakeClipPicture(const Snapshot& s, double clock, BarFades& fades, bool hud) {
-            clip.picture = TakePicture(s, clip.fight, fades, clip.camera, clock, clip.watching, true);
-            if (!hud) clip.picture.camera.outlines = clip.picture.camera.rings = false;
+        // The clip's picture that many seconds into it.
+        void TakeClipPicture(const Snapshot& s, double seconds, BarFades& fades) {
+            if (clip.play)
+                clip.picture = clip.play->Take(s, seconds, clip.camera.aspect, fades);
+            else
+                clip.picture = TakePicture(s, clip.fight, fades, clip.camera, clip.from + seconds, clip.watching, true);
+            if (!clip.hud) clip.picture.camera.outlines = clip.picture.camera.rings = false;
         }
 
-        // The picture as Replay's fullscreen view shows it, or alone.
-        void PictureWithHud(const Snapshot& s, ImTextureID texture, ImVec2 rendered, ImVec2 at, ImVec2 size, bool hud) {
-            if (!hud) {
+        // The picture as Replay's fullscreen view or the play of the game shows it, or without the game's interface.
+        void PictureWithHud(const Snapshot& s, ImTextureID texture, ImTextureID models, ImVec2 rendered, ImVec2 at, ImVec2 size) {
+            if (!clip.hud && !clip.play) {
                 PlainPicture(texture, rendered, at, size, 0);
                 return;
             }
 
             // What is sized by the interface's text keeps its share of the picture, whatever the picture's size.
             const float share = std::clamp(size.y / (std::max)(1.0f, ImGui::GetIO().DisplaySize.y), 0.15f, 4.0f);
+            const ImRect area(at, {at.x + size.x, at.y + size.y});
             ImGui::PushFont(nullptr, ImGui::GetFontSize() * share);
-            {
+            if (clip.play) {
+                PlainPicture(texture, rendered, at, size, 0);
+                clip.play->Draw(s, clip.picture, models, rendered, area, clip.hud);
+            } else {
                 // A foot, however thin, tells ShowFightPicture the top bar is up, so the damage numbers keep clear of it.
                 constexpr float Foot = 1;
                 const InPlaceOfPagePicture shown(clip.picture);
                 ShowFightPicture(s, MarkedEvents(clip.fight, clip.events, fightPicture.clock), texture, rendered, at, size, 0, false, Foot);
-                const ImRect area(at, {at.x + size.x, at.y + size.y});
                 TopOver(s, fightPicture, area, false);
                 KillFeedOver(s, fightPicture, area);
                 EyeOverlays(fightPicture, at, size);
@@ -549,7 +575,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
         // Builds a picture of the clip into the interface's frame, between callbacks that point the renderer at the clip's
         // target for it.
-        void Composite(const Snapshot& s, ID3D11ShaderResourceView* picture, const Gpu::Issued& issued) {
+        void Composite(const Snapshot& s, ID3D11ShaderResourceView* picture, ID3D11ShaderResourceView* models, const Gpu::Issued& issued) {
             const ImVec2 scale = ImGui::GetIO().DisplayFramebufferScale;
             const ImVec2 size(static_cast<float>(clip.width) / scale.x, static_cast<float>(clip.height) / scale.y);
             ImGui::SetNextWindowPos({0, 0});
@@ -571,7 +597,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 gpu.issued.push_back(issued);
                 draw->AddCallback(BeginTarget, index);
                 draw->AddRectFilled(whole.Min, whole.Max, Palette::WindowBg | IM_COL32_A_MASK);
-                PictureWithHud(s, D3D11Util::TextureIdOf(picture), ClipPixels(), whole.Min, size, clip.hud);
+                PictureWithHud(s, D3D11Util::TextureIdOf(picture), models ? D3D11Util::TextureIdOf(models) : ImTextureID_Invalid, ClipPixels(), whole.Min, size);
                 draw->AddCallback(EndTarget, index);
                 draw->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
                 draw->PopClipRect();
@@ -584,7 +610,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         int SampleCount() {
             constexpr double Apart = 0.5;
             constexpr int Most = 120;
-            return std::clamp(static_cast<int>(std::ceil((clip.to - clip.from) / Apart)) + 1, 2, Most);
+            return std::clamp(static_cast<int>(std::ceil(Seconds() / Apart)) + 1, 2, Most);
         }
 
         BarFades FreshFades() {
@@ -618,18 +644,22 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return !loading;
         }
 
-        // Draws the stretch at moments along it, each until nothing it asked for is still being read, so that the clip's
+        // Draws a moment of the clip for what it has to read. True once nothing it asked for still is.
+        bool DrawAhead(const Snapshot& s, double seconds) {
+            TakeClipPicture(s, seconds, clip.fades);
+            KillcamLayer::Hide();
+            const auto frame = DrawFightView(s, clip.picture, ClipPixels());
+            clip.loading = frame.loading;
+            PreloadMatch(s, clip.fight, FightView::EyeOf(clip.picture.camera), clip.picture.clock, true);
+            return PictureSettled(frame, ViewLoading(frame) || AssetsPending());
+        }
+
+        // Draws the clip at moments along it, each until nothing it asked for is still being read, so that the clip's
         // own pictures find everything there. False while it waits for something.
         bool PrepareNext(const Snapshot& s) {
             constexpr int DrawsPerSample = 3;
             const int samples = SampleCount();
-            const double clock = clip.from + (clip.to - clip.from) * clip.sample / (samples - 1);
-            TakeClipPicture(s, clock, clip.fades, clip.hud);
-            KillcamLayer::Hide();
-            const auto frame = DrawFightView(s, clip.picture, ClipPixels());
-            clip.loading = frame.loading;
-            PreloadMatch(s, clip.fight, FightView::EyeOf(clip.picture.camera), clock, true);
-            if (!PictureSettled(frame, ViewLoading(frame) || AssetsPending())) {
+            if (!DrawAhead(s, Seconds() * clip.sample / (samples - 1))) {
                 clip.sampleDraws = 0;
                 return false;
             }
@@ -655,7 +685,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const double step = 1.0 / clip.framesPerSecond;
             const auto now = Clock::now();
             BarFades fades = clip.fades;
-            TakeClipPicture(s, clip.from + number * step, fades, clip.hud);
+            TakeClipPicture(s, number * step, fades);
             KillcamLayer::Hide();
             const auto frame = DrawFightView(s, clip.picture, ClipPixels());
             if (!PictureSettled(frame, ViewLoading(frame))) return false;
@@ -668,8 +698,11 @@ namespace MatchLedger::Ui::Detail::ClipExport {
                 clip.holdSpent = true;
             }
 
-            // The view draws the next picture into the same texture, before the interface has drawn from it.
-            auto* const drawn = gpu.frames->Hold(static_cast<int>(gpu.issued.size()), reinterpret_cast<ID3D11ShaderResourceView*>(frame.texture));
+            // The view draws the next picture into the same texture, before the interface has drawn from it. Its models apart are
+            // held beside each picture, as the two textures needn't be alike.
+            const int held = static_cast<int>(gpu.issued.size()) * 2;
+            auto* const drawn = gpu.frames->Hold(held, reinterpret_cast<ID3D11ShaderResourceView*>(frame.texture));
+            auto* const models = frame.models != ImTextureID_Invalid ? gpu.frames->Hold(held + 1, reinterpret_cast<ID3D11ShaderResourceView*>(frame.models)) : nullptr;
             const int place = drawn ? gpu.frames->Reserve(clip.writer->TakesTextures().value_or(false)) : -1;
             if (place < 0) {
                 Fail("The graphics card has no room for the clip's picture.");
@@ -677,8 +710,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             }
 
             clip.fades = std::move(fades);
-            (*clip.ears)[static_cast<std::size_t>(number)] = {ListenerOf(clip.picture), EyesHearing(s, clip.picture)};
-            Composite(s, drawn, {number, place});
+            (*clip.ears)[static_cast<std::size_t>(number)] = {ListenerOf(clip.picture), EyesHearing(s, clip.picture), clip.play ? clip.play->SoundLevel() : 1};
+            Composite(s, drawn, models, {number, place});
             return true;
         }
 
@@ -717,18 +750,30 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             UiFeedback::Play(UiFeedback::Sound::Confirm);
             // The rest goes with the next page drawn, which may be a while.
             if (!clip.sheetOpen) ReleaseGpu();
-            Tell(LengthText(clip.to - clip.from) + ", " + SizeText(static_cast<double>(clip.bytes)) + ", in Videos\\Wolper", clip.file);
+            Tell(LengthText(Seconds()) + ", " + SizeText(static_cast<double>(clip.bytes)) + ", in Videos\\Wolper", clip.file);
+        }
+
+        // Evenly from one picture's level to the next one's.
+        void Fade(std::span<std::int16_t> samples, float from, float to) {
+            if (from == 1 && to == 1) return;
+            const auto frames = samples.size() / 2;
+            for (std::size_t at = 0; at < samples.size(); ++at) {
+                const float share = static_cast<float>(at / 2 + 1) / static_cast<float>(frames);
+                samples[at] = static_cast<std::int16_t>(std::lround(static_cast<float>(samples[at]) * (from + (to - from) * share)));
+            }
         }
 
         // None for a match recorded without its players' movements.
-        VideoFile::OpenSound SoundOf(std::shared_ptr<const Snapshot> match, std::shared_ptr<const std::vector<Ears>> ears, double from) {
+        VideoFile::OpenSound SoundOf(std::shared_ptr<const Snapshot> match, std::shared_ptr<const std::vector<Ears>> ears, double from, const SoundPlayer::Rendering::Opening& opening) {
             static_assert(VideoFile::SoundRate == SoundPlayer::Rendering::SampleRate);
             if (!match->streams) return {};
-            return [match = std::move(match), ears = std::move(ears), from]() -> VideoFile::NextSamples {
-                const auto rendering = std::make_shared<SoundPlayer::Rendering>(*match->streams, EyesHearing(*match, {}).recorder, from);
-                return [match, ears, rendering, picture = std::size_t{0}](std::span<std::int16_t> samples) mutable {
+            return [match = std::move(match), ears = std::move(ears), from, opening]() -> VideoFile::NextSamples {
+                const auto rendering = std::make_shared<SoundPlayer::Rendering>(*match->streams, EyesHearing(*match, {}).recorder, from, opening);
+                return [match, ears, rendering, picture = std::size_t{0}, level = 1.0f](std::span<std::int16_t> samples) mutable {
                     const Ears& heard = (*ears)[picture++];
                     rendering->Next(heard.listener, heard.hearing, samples);
+                    Fade(samples, level, heard.level);
+                    level = heard.level;
                 };
             };
         }
@@ -744,31 +789,31 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             clip.fades = FreshFades();
             clip.finishAsked = false;
             clip.ears = std::make_shared<std::vector<Ears>>(static_cast<std::size_t>(clip.frames));
-            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, clip.bitsPerSecond, clip.soundBitsPerSecond}, SoundOf(clip.match, clip.ears, clip.from), onCard ? gpu.adapter.Get() : nullptr);
+            const auto opening = clip.play ? clip.play->Opening(*clip.match) : SoundPlayer::Rendering::Opening{};
+            clip.writer = VideoFile::Writer::Start(clip.file, {clip.width, clip.height, clip.framesPerSecond, clip.bitsPerSecond, clip.soundBitsPerSecond}, SoundOf(clip.match, clip.ears, clip.from, opening), onCard ? gpu.adapter.Get() : nullptr);
             if (!clip.writer) Fail("The video file could not be started.");
             return clip.writer != nullptr;
         }
 
-        void Start() {
-            const Snapshot& s = *clip.match;
+        // What the settings make of the clip at its length now.
+        Saved TakeSettings() {
             const ClipSettings settings = ClipExportSettings();
-            const Saved saved = SavedAs(settings, clip.to - clip.from);
+            const Saved saved = SavedAs(settings, Seconds());
             clip.height = saved.height;
             clip.width = saved.Width();
             clip.framesPerSecond = saved.framesPerSecond;
+            clip.bitsPerSecond = saved.bitsPerSecond;
+            clip.soundBitsPerSecond = saved.soundBitsPerSecond;
             clip.hud = settings.hud;
-            clip.watching = fightWatching;
-            clip.camera = fightCamera;
-            clip.camera.fieldOfView = FreeFieldOfView();
             clip.camera.aspect = static_cast<float>(clip.width) / static_cast<float>(clip.height);
-            clip.sheetOpen = true;
-            fightPlaying = false;
-            LeaveFullscreen();
-            clip.frames = (std::max)(1, static_cast<int>(std::lround((clip.to - clip.from) * clip.framesPerSecond)));
-            clip.settledAt = Clock::now();
-            clip.viewFrom = ImGui::GetFrameCount() + 1;
-            clip.grab = Grab::None;
-            clip.file = NewFile(s, clip.watching, clip.from);
+            return saved;
+        }
+
+        // Once its length is known.
+        void StartFile() {
+            const Saved saved = TakeSettings();
+            clip.frames = (std::max)(1, static_cast<int>(std::lround(Seconds() * clip.framesPerSecond)));
+            clip.file = NewFile(*clip.match);
             if (clip.file.empty()) {
                 Fail("Windows has no Videos folder to save the clip in.");
                 return;
@@ -776,15 +821,40 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
             std::error_code unknown;
             const auto space = std::filesystem::space(clip.file.parent_path(), unknown);
-            const double needed = MostBytes(saved, clip.to - clip.from);
+            const double needed = MostBytes(saved, Seconds());
             if (!unknown && static_cast<double>(space.available) < needed) {
                 Fail("The drive of your Videos folder is too full. The clip needs up to " + SizeText(needed) + ".");
                 return;
             }
 
-            clip.bitsPerSecond = saved.bitsPerSecond;
-            clip.soundBitsPerSecond = saved.soundBitsPerSecond;
             if (StartWriting(true)) clip.stage = Stage::Preparing;
+        }
+
+        void Start() {
+            if (!clip.play) {
+                clip.watching = fightWatching;
+                clip.camera = fightCamera;
+                clip.camera.fieldOfView = FreeFieldOfView();
+            }
+
+            clip.sheetOpen = true;
+            fightPlaying = false;
+            LeaveFullscreen();
+            clip.settledAt = Clock::now();
+            clip.viewFrom = ImGui::GetFrameCount() + 1;
+            clip.grab = Grab::None;
+            if (!clip.play) {
+                StartFile();
+                return;
+            }
+
+            TakeSettings();
+            clip.stage = Stage::Staging;
+        }
+
+        void StagePlay(const Snapshot& s) {
+            const bool settled = DrawAhead(s, 0);
+            if (clip.stage == Stage::Staging && clip.play->Stage(s, !settled)) StartFile();
         }
 
         void WritingFailed() {
@@ -804,6 +874,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         float Progress() {
             constexpr float PreparingShare = 0.1f;
             if (clip.stage == Stage::Done) return 1;
+            if (clip.stage == Stage::Staging) return 0;
             if (clip.stage == Stage::Preparing) return PreparingShare * static_cast<float>(clip.sample) / static_cast<float>(SampleCount());
             const int written = clip.writer ? clip.writer->FramesWritten() : 0;
             return PreparingShare + (1 - PreparingShare) * static_cast<float>(written) / static_cast<float>((std::max)(1, clip.frames));
@@ -811,10 +882,10 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
         std::string StatusText() {
             if (clip.paused) return "Paused while you play";
-            if (clip.stage == Stage::Preparing) return *clip.loading ? clip.loading : "Loading the replay";
+            if (clip.stage == Stage::Staging || clip.stage == Stage::Preparing) return *clip.loading ? clip.loading : "Loading the replay";
             if (clip.stage == Stage::Finishing) return "Finishing the file";
             const double written = clip.writer ? static_cast<double>(clip.writer->FramesWritten()) / clip.framesPerSecond : 0;
-            const double length = clip.to - clip.from;
+            const double length = Seconds();
             return (length < ToldInMinutes ? Tenths(written) : Duration(written)) + " of " + LengthText(length);
         }
 
@@ -1179,8 +1250,23 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return layout;
         }
 
+        constexpr std::array<UiWidgets::Segment, 4> SizeNames{{{"720p"}, {"1080p"}, {"1440p"}, {"4K"}}};
+
+        std::array<UiWidgets::Segment, 3> RateNames(const ClipSettings& settings, bool shorter) {
+            const bool fastest = RateOf({.size = settings.size, .rate = 2}) == 2;
+            return {{{shorter ? "30" : "30 fps"}, {shorter ? "60" : "60 fps"}, {shorter ? "120" : "120 fps", nullptr, fastest}}};
+        }
+
+        std::array<UiWidgets::Segment, 4> LimitNames(double seconds, bool shorter) {
+            return {{
+                {shorter ? "Any" : "Any size"},
+                {shorter ? "10" : "10 MiB", nullptr, Fits(1, seconds), Fits(1, seconds) ? nullptr : "Too long for 10 MiB"},
+                {shorter ? "50" : "50 MiB", nullptr, Fits(2, seconds), Fits(2, seconds) ? nullptr : "Too long for 50 MiB"},
+                {shorter ? "500" : "500 MiB", nullptr, Fits(3, seconds), Fits(3, seconds) ? nullptr : "Too long for 500 MiB"},
+            }};
+        }
+
         bool SettingsControls(ClipSettings& settings, const SettingsLayout& layout, ImVec2 at) {
-            static constexpr UiWidgets::Segment SizeNames[] = {{"720p"}, {"1080p"}, {"1440p"}, {"4K"}};
             const float height = ImGui::GetFrameHeight();
             const float textY = std::round(at.y + (height - ImGui::GetTextLineHeight() * ControlText) * 0.5f);
             float x = at.x;
@@ -1190,30 +1276,21 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             };
 
             ImGui::SetCursorScreenPos(at);
-            bool changed = UiWidgets::Segmented("clipSize", SizeNames, 4, &settings.size, layout.sizes, height);
+            bool changed = UiWidgets::Segmented("clipSize", SizeNames.data(), 4, &settings.size, layout.sizes, height);
             x += layout.sizes + layout.gap;
 
-            const bool fastest = RateOf({.size = settings.size, .rate = 2}) == 2;
-            const UiWidgets::Segment rateNames[] = {{layout.shorter ? "30" : "30 fps"}, {layout.shorter ? "60" : "60 fps"}, {layout.shorter ? "120" : "120 fps", nullptr, fastest}};
             int rate = RateOf(settings);
             ImGui::SetCursorScreenPos({x, at.y});
-            if (UiWidgets::Segmented("clipRate", rateNames, 3, &rate, layout.rates, height)) {
+            if (UiWidgets::Segmented("clipRate", RateNames(settings, layout.shorter).data(), 3, &rate, layout.rates, height)) {
                 settings.rate = rate;
                 changed = true;
             }
             x += layout.rates;
             unit(layout.ratesUnit, "fps");
 
-            const double seconds = clip.to - clip.from;
-            const UiWidgets::Segment limitNames[] = {
-                {layout.shorter ? "Any" : "Any size"},
-                {layout.shorter ? "10" : "10 MiB", nullptr, Fits(1, seconds), Fits(1, seconds) ? nullptr : "Too long for 10 MiB"},
-                {layout.shorter ? "50" : "50 MiB", nullptr, Fits(2, seconds), Fits(2, seconds) ? nullptr : "Too long for 50 MiB"},
-                {layout.shorter ? "500" : "500 MiB", nullptr, Fits(3, seconds), Fits(3, seconds) ? nullptr : "Too long for 500 MiB"},
-            };
-            int limit = LimitOf(settings, seconds);
+            int limit = LimitOf(settings, Seconds());
             ImGui::SetCursorScreenPos({x, at.y});
-            if (UiWidgets::Segmented("clipLimit", limitNames, 4, &limit, layout.limits, height)) {
+            if (UiWidgets::Segmented("clipLimit", LimitNames(Seconds(), layout.shorter).data(), 4, &limit, layout.limits, height)) {
                 settings.limit = limit;
                 changed = true;
             }
@@ -1277,6 +1354,42 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             if (exported) Start();
         }
 
+        void AskingContent() {
+            ClipSettings settings = ClipExportSettings();
+            const double seconds = Seconds();
+            UiWidgets::BeginSection();
+            bool changed = UiWidgets::SegmentedRow("playSize", "Resolution", SizeNames.data(), 4, &settings.size);
+            int rate = RateOf(settings);
+            if (UiWidgets::SegmentedRow("playRate", "Frame rate", RateNames(settings, false).data(), 3, &rate)) {
+                settings.rate = rate;
+                changed = true;
+            }
+
+            int limit = LimitOf(settings, seconds);
+            if (UiWidgets::SegmentedRow("playLimit", "File size", LimitNames(seconds, false).data(), 4, &limit)) {
+                settings.limit = limit;
+                changed = true;
+            }
+
+            changed |= UiWidgets::SwitchRow("Show Game Interface", &settings.hud);
+            UiWidgets::EndSection();
+            if (changed) SetClipExportSettings(settings);
+
+            const Saved saved = SavedAs(settings, seconds);
+            std::string outcome = "About " + std::to_string(std::lround(seconds)) + " seconds, " + SizeText(MostBytes(saved, seconds));
+            if (saved.reduced) outcome += ", saved at " + std::to_string(saved.height) + "p, " + std::to_string(saved.framesPerSecond) + " fps";
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            TextAt(at, ImGui::GetContentRegionAvail().x, outcome, saved.reduced ? Palette::Warning : Palette::TextMuted, false, ControlText);
+            ImGui::Dummy({0, ImGui::GetTextLineHeight() * ControlText});
+
+            const char* blocked = Unavailable(*clip.match);
+            if (blocked) UiWidgets::StatusLine(UiWidgets::Tone::Warning, blocked);
+            const int pressed = Buttons({{"Cancel", UiWidgets::ButtonKind::Secondary}, {"Export", UiWidgets::ButtonKind::Primary}});
+            if (!clip.sheetOpen) return;
+            if (pressed == 0) clip.sheetOpen = false;
+            if (pressed == 1 && !blocked) Start();
+        }
+
         // The clip's newest picture, or what it waits for before its first.
         void ClipPicture(ImVec2 at, ImVec2 size) {
             auto* draw = ImGui::GetWindowDrawList();
@@ -1284,7 +1397,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             const ImVec2 end(at.x + size.x, at.y + size.y);
             draw->AddRectFilled(at, end, UiColor::ScaleAlpha(Palette::WindowBg, alpha), Metrics::ControlRounding);
             if (clip.next > 0 && gpu.frames)
-                draw->AddImageRounded(D3D11Util::TextureIdOf(gpu.frames->Newest()), at, end, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), Metrics::ControlRounding);
+                draw->AddImageRounded(D3D11Util::TextureIdOf(clip.stage == Stage::Done && gpu.middle ? gpu.middle : gpu.frames->Newest()), at, end, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, alpha), Metrics::ControlRounding);
             else
                 CenterText(at.x, size.x, at.y + (size.y - ImGui::GetTextLineHeight()) * 0.5f, StatusText(), Palette::TextMuted);
             draw->AddRect(at, end, UiColor::ScaleAlpha(Palette::Rim, alpha), Metrics::ControlRounding);
@@ -1308,7 +1421,10 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             ProgressBar(ImGui::GetCursorScreenPos(), width);
             ImGui::Dummy({width, (std::max)(3.0f, std::round(font * 0.32f))});
             UiWidgets::EndBlock();
-            UiWidgets::ValueRow("Clip", (Moment(clip.from) + " to " + Moment(clip.to)).c_str());
+            if (clip.play)
+                UiWidgets::ValueRow("Play", clip.playTitle.c_str());
+            else
+                UiWidgets::ValueRow("Clip", (Moment(clip.from) + " to " + Moment(clip.to)).c_str());
             UiWidgets::ValueRow("Picture", PictureText().c_str());
             UiWidgets::EndSection();
             UiWidgets::EndColumns();
@@ -1434,28 +1550,45 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         if (Open(s, from, to) && eyes && !fightWatching && !Flying()) fightWatching = eyes;
     }
 
-    bool Open(const Snapshot& s, double from, double to) {
-        // Left open on another match, the menu goes over to this one.
-        if (clip.stage == Stage::Choosing) clip = {};
-        if (clip.stage != Stage::Idle) {
-            // One clip at a time: the one in the making shows, or what became of it.
-            if (clip.stage != Stage::Cancelled) clip.sheetOpen = true;
-            return false;
-        }
+    namespace {
+        // A clip of this match, if none is in the way and it can be drawn.
+        bool NewClip(const Snapshot& s) {
+            // Left open on another match, the menu goes over to this one.
+            if (clip.stage == Stage::Choosing) clip = {};
+            if (clip.stage != Stage::Idle) {
+                // One clip at a time: the one in the making shows, or what became of it.
+                if (clip.stage != Stage::Cancelled) clip.sheetOpen = true;
+                return false;
+            }
 
-        if (Unavailable(s)) return false;
-        clip.match = archived ? archived : liveMatch;
-        clip.fight = WholeMatch(s);
-        fightPlaying = false;
-        if (photoMode) LeavePhotoMode();
-        clip.openedFullscreen = Flying();
-        UiFeedback::Play(UiFeedback::Sound::Click);
-        const auto [matchFrom, matchTo] = FightWindow(clip.fight);
-        if (matchTo - matchFrom < ShortestSeconds || !FightHasHeight(s, clip.fight)) {
+            if (Unavailable(s)) return false;
+            clip.match = archived ? archived : liveMatch;
+            clip.fight = WholeMatch(s);
+            fightPlaying = false;
+            if (photoMode) LeavePhotoMode();
+            clip.openedFullscreen = Flying();
+            UiFeedback::Play(UiFeedback::Sound::Click);
+            const auto [matchFrom, matchTo] = FightWindow(clip.fight);
+            if (matchTo - matchFrom >= ShortestSeconds && FightHasHeight(s, clip.fight)) return true;
             Fail("This match's replay can't be shown in 3D, so there is no picture to save.");
             return false;
         }
 
+    } // namespace
+
+    void AskPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title) {
+        if (!NewClip(s)) return;
+        clip.play = std::make_unique<PlayShow>(s, play, title);
+        clip.playTitle = title;
+        clip.watching = play.player;
+        clip.from = play.start;
+        clip.stage = Stage::Asking;
+        clip.sheetOpen = true;
+    }
+
+    bool Open(const Snapshot& s, double from, double to) {
+        if (!NewClip(s)) return false;
+        const auto [matchFrom, matchTo] = FightWindow(clip.fight);
         clip.events = FightEvents(s, clip.fight);
         clip.from = std::clamp(from, matchFrom, matchTo - ShortestSeconds);
         clip.to = std::clamp(to, clip.from + ShortestSeconds, matchTo);
@@ -1552,7 +1685,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
     void Sheet() {
         if (clip.stage == Stage::Idle || clip.stage == Stage::Choosing) return;
-        if (!SetupSheet::Begin("clipExport", clip.sheetOpen, Title(), std::round(ImGui::GetFontSize() * 58.0f))) {
+        const float width = clip.stage == Stage::Asking ? 50.0f : 58.0f;
+        if (!SetupSheet::Begin("clipExport", clip.sheetOpen, Title(), std::round(ImGui::GetFontSize() * width))) {
             // Closed and faded out: nothing this frame draws the clip's picture any more.
             if (!clip.sheetOpen && !Working()) Reset();
             return;
@@ -1561,6 +1695,9 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         clip.sheetFrame = ImGui::GetFrameCount();
         if (clip.sheetOpen && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) clip.sheetOpen = false;
         switch (clip.stage) {
+            case Stage::Asking:
+                AskingContent();
+                break;
             case Stage::Done:
                 DoneContent();
                 break;
@@ -1620,13 +1757,19 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         if (!Working() || ImGui::GetFrameCount() < clip.viewFrom) return;
         clip.paused = ViewTaken();
         if (clip.paused) return;
-        if (clip.writer->CurrentState() == VideoFile::State::Failed) {
+        if (clip.writer && clip.writer->CurrentState() == VideoFile::State::Failed) {
             WritingFailed();
             return;
         }
 
         const Snapshot& s = *clip.match;
         const Snapshot* const shown = std::exchange(shownMatch, &s);
+        if (clip.stage == Stage::Staging) {
+            StagePlay(s);
+            shownMatch = shown;
+            return;
+        }
+
         gpu.frames->StartOver();
         gpu.issued.clear();
         HandOver();

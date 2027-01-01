@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <vector>
 #include "Model/MatchLedgerModel.h"
 
 // Plays recorded match sounds through the game's Wwise engine on dedicated emitters heard by
@@ -63,8 +64,18 @@ namespace MatchLedger::SoundPlayer {
     public:
         static constexpr int SampleRate = 48000;
 
-        // The streams must outlive it.
-        Rendering(const Streams& streams, std::uint8_t recorder, double from);
+        // What a play's clip starts with: none of the match's sounds for these seconds, and from `voiceAt` on the player's
+        // Top Play intro voice line, which may run on into the play.
+        struct Opening {
+            double seconds = 0;
+            double voiceAt = 0;
+            int profile = 0;
+            int skin = 0;
+            int voicePref = 0;
+        };
+
+        // The streams must outlive it. The match's sounds start at `from`, after the opening.
+        Rendering(const Streams& streams, std::uint8_t recorder, double from, const Opening& opening);
         ~Rendering();
 
         // The next samples, left and right in turn, as heard from there.
@@ -72,8 +83,13 @@ namespace MatchLedger::SoundPlayer {
 
     private:
         struct State;
+        void MixVoice(const Streams& streams, const Opening& opening);
+
         std::unique_ptr<State> state_;
-        std::int64_t leadIn_ = 0; // Samples still to mix before the first to keep.
+        std::int64_t leadIn_ = 0;  // Samples still to mix before the first to keep.
+        std::int64_t opening_ = 0; // Samples of it.
+        std::int64_t given_ = 0;
+        std::vector<float> voice_; // From the clip's first sample on, left and right in turn.
     };
 #endif
 

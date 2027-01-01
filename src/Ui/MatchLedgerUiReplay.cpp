@@ -157,19 +157,7 @@ namespace MatchLedger::Ui {
                         break;
                     }
                     case TransportIcon::Clip: {
-                        // A frame of film: the picture between two rows of holes.
-                        const ImU32 cut = UiColor::ScaleAlpha(bg, alpha);
-                        const float halfWidth = std::round(r * 1.5f), halfHeight = std::round(r * 1.15f);
-                        const float edge = (std::max)(2.0f, std::round(r * 0.55f)), hole = (std::max)(1.0f, std::round(r * 0.3f));
-                        draw->AddRectFilled({c.x - halfWidth, c.y - halfHeight}, {c.x + halfWidth, c.y + halfHeight}, ink, r * 0.25f);
-                        draw->AddRectFilled({c.x - halfWidth + edge, c.y - halfHeight + hole}, {c.x + halfWidth - edge, c.y + halfHeight - hole}, cut);
-                        for (const float side : {-1.0f, 1.0f}) {
-                            const float x = std::round(c.x + side * (halfWidth - edge * 0.5f) - hole * 0.5f);
-                            for (const float row : {-1.0f, 0.0f, 1.0f}) {
-                                const float y = std::round(c.y + row * (halfHeight - hole * 1.5f) - hole * 0.5f);
-                                draw->AddRectFilled({x, y}, {x + hole, y + hole}, cut);
-                            }
-                        }
+                        FilmIcon(draw, c, r, ink, UiColor::ScaleAlpha(bg, alpha));
                         break;
                     }
                 }
@@ -1832,17 +1820,13 @@ namespace MatchLedger::Ui {
             ClipExport::Suggest(s, fightClock, at + DeathAfter);
         }
 
-        void ExportStretch(const Snapshot& s, double from, double to, int player) {
+        void ExportDeath(const Snapshot& s, double at, int killer) {
             // Before the menu, which moves the clock into the stretch.
             OpenWholeMatch(s);
-            if (!ClipExport::Open(s, from, to)) return;
+            if (!ClipExport::Open(s, at - DeathBefore - WatchLeadIn, at + DeathAfter)) return;
             page = Replay;
             if (const auto clip = ClipExport::Chosen(s)) fightClock = clip->from;
-            fightWatching = PlayerById(s, player) ? player : 0;
-        }
-
-        void ExportDeath(const Snapshot& s, double at, int killer) {
-            ExportStretch(s, at - DeathBefore - WatchLeadIn, at + DeathAfter, killer);
+            fightWatching = PlayerById(s, killer) ? killer : 0;
         }
 
         void WatchPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title, bool ofMatch) {

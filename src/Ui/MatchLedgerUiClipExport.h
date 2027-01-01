@@ -8,9 +8,9 @@
 // for its own moment, a frame apart, however fast the game runs meanwhile, and encoded on a thread of its own. Windows
 // only; in the browser nothing is offered.
 //
-// The stretch is chosen beside the replay, which plays, seeks and moves its camera as it does without the menu. A clip has
+// The stretch is chosen beside the replay, which plays, seeks and moves its camera as it does without the menu. Its clip has
 // one view from its first picture to its last: the one the replay has as it is exported, the free camera where it stands or
-// a player's eyes.
+// a player's eyes. A play's clip is the play of the game's whole show instead (PlayShow).
 namespace MatchLedger::Ui::Detail::ClipExport {
 
     // The stretch the menu is open on, and the section of the match around it that its range bar shows.
@@ -51,6 +51,8 @@ namespace MatchLedger::Ui::Detail::ClipExport {
     void Open(const Snapshot& s);
     // Opens it on this stretch. False where it can't.
     bool Open(const Snapshot& s, double from, double to);
+    // Opens the sheet that asks what a play is saved as: all of it, as the play of the game shows one.
+    void AskPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title);
     bool Choosing(const Snapshot& s);
     void StopChoosing();
     // Playing stops at its end.
@@ -98,6 +100,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
         return false;
     }
 
+    inline void AskPlay(const Snapshot&, const PlayOfTheGame::Play&, const std::string&) {}
     inline bool Choosing(const Snapshot&) {
         return false;
     }

@@ -1679,7 +1679,8 @@ namespace MatchLedger::SoundPlayer {
 
     static_assert(Rendering::SampleRate == SoundMixer::SampleRate);
 
-    Rendering::Rendering(const Streams& streams, std::uint8_t recorder, double from) {
+    Rendering::Rendering(const Streams& streams, std::uint8_t recorder, double from, const Opening& opening) : opening_(std::llround(opening.seconds * SampleRate)) {
+        if (opening_ > 0) MixVoice(streams, opening);
         // What plays on from just before the start is heard from the start.
         constexpr double LeadIn = 5.0;
         leadIn_ = std::llround((std::min)(from, LeadIn) * SampleRate);
@@ -1692,6 +1693,27 @@ namespace MatchLedger::SoundPlayer {
 
     Rendering::~Rendering() = default;
 
+    // By itself and ahead, since the match's sounds are mixed from before the opening's end.
+    void Rendering::MixVoice(const Streams& streams, const Opening& opening) {
+        constexpr double LongestLine = 10.0;
+        constexpr std::size_t Step = SampleRate / 120;
+        State state(streams, 0);
+        const std::uint32_t event = SoundBanks::ReadTopPlayVoiceEvent(GameFiles::CallFromAside(), opening.profile, opening.skin, opening.voicePref);
+        if (!state.player.PlayVoice(1, event, 1.0f, true)) return;
+
+        voice_.resize(static_cast<std::size_t>((opening.voiceAt + LongestLine) * SampleRate) * 2);
+        std::array<float, Step> left{};
+        std::array<float, Step> right{};
+        for (auto at = static_cast<std::size_t>(opening.voiceAt * SampleRate); (at + Step) * 2 <= voice_.size(); at += Step) {
+            SoundEngine::Pump();
+            SoundMixer::Render(left.data(), right.data(), static_cast<int>(Step));
+            for (std::size_t i = 0; i < Step; ++i) {
+                voice_[(at + i) * 2] = left[i];
+                voice_[(at + i) * 2 + 1] = right[i];
+            }
+        }
+    }
+
     void Rendering::Next(const Listener& listener, const Hearing& hearing, std::span<std::int16_t> samples) {
         constexpr int Step = SampleRate / 120;
         std::array<float, Step> left{};
@@ -1702,15 +1724,22 @@ namespace MatchLedger::SoundPlayer {
             SoundMixer::Render(left.data(), right.data(), count);
             state_->mixed += count;
         };
-        for (; leadIn_ > 0; leadIn_ -= Step)
-            mix(static_cast<int>((std::min)(leadIn_, std::int64_t{Step})));
+        const auto withVoice = [this](float sample, std::size_t at) { return ToPcm(at < voice_.size() ? sample + voice_[at] : sample); };
 
         for (std::size_t done = 0; done < samples.size() / 2;) {
-            const int count = static_cast<int>((std::min)(samples.size() / 2 - done, std::size_t{Step}));
-            mix(count);
-            for (int i = 0; i < count; ++i, ++done) {
-                samples[done * 2] = ToPcm(left[i]);
-                samples[done * 2 + 1] = ToPcm(right[i]);
+            int count = static_cast<int>((std::min)(samples.size() / 2 - done, std::size_t{Step}));
+            if (given_ < opening_) {
+                count = static_cast<int>((std::min)(opening_ - given_, std::int64_t{count}));
+            } else {
+                for (; leadIn_ > 0; leadIn_ -= Step)
+                    mix(static_cast<int>((std::min)(leadIn_, std::int64_t{Step})));
+                mix(count);
+            }
+
+            for (int i = 0; i < count; ++i, ++done, ++given_) {
+                const auto at = static_cast<std::size_t>(given_) * 2;
+                samples[done * 2] = withVoice(left[i], at);
+                samples[done * 2 + 1] = withVoice(right[i], at + 1);
             }
         }
     }

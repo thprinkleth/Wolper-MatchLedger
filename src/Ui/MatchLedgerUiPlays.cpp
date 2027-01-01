@@ -103,7 +103,12 @@ namespace MatchLedger::Ui::Detail {
             return count ? static_cast<float>(count) * (size + Px(5)) - Px(5) : 0.0f;
         }
 
-        // The play of the game across the page: who, what, who they took down, and Watch.
+        // Why a play can't be exported, for a tooltip. While a clip is made, the button shows that one.
+        const char* ExportBlocked(const Snapshot& s) {
+            return ClipExport::Working() ? nullptr : ClipExport::Unavailable(s);
+        }
+
+        // The play of the game across the page: who, what, who they took down, Watch and Export.
         void MatchPlay(const Snapshot& s, const Play* play, float width) {
             const auto at = ImGui::GetCursorScreenPos();
             const float pad = PanelPadding();
@@ -128,16 +133,17 @@ namespace MatchLedger::Ui::Detail {
             const float frame = ImGui::GetFrameHeight();
             const float buttonWidth = Px(120);
             const float buttonX = at.x + width - pad - buttonWidth;
+            constexpr const char* Title = "Play of the game";
             const bool exports = ClipExport::Offered();
             const float buttonGap = Px(8);
             const float buttonsTop = at.y + (height - (exports ? frame * 2 + buttonGap : frame)) * 0.5f;
             ImGui::SetCursorScreenPos({buttonX, buttonsTop});
-            if (UiWidgets::Button("Watch", {buttonWidth, frame}, UiWidgets::ButtonKind::Primary)) WatchPlay(s, *play, "Play of the game", true);
+            if (UiWidgets::Button("Watch", {buttonWidth, frame}, UiWidgets::ButtonKind::Primary)) WatchPlay(s, *play, Title, true);
             if (exports) {
-                const char* blocked = ClipExport::Working() ? nullptr : ClipExport::Unavailable(s);
+                const char* blocked = ExportBlocked(s);
                 ImGui::SetCursorScreenPos({buttonX, buttonsTop + frame + buttonGap});
                 ImGui::BeginDisabled(blocked != nullptr);
-                if (UiWidgets::Button("Export clip", {buttonWidth, frame})) ExportStretch(s, play->start, play->end, play->player);
+                if (UiWidgets::Button("Export", {buttonWidth, frame})) ClipExport::AskPlay(s, *play, Title);
                 ImGui::EndDisabled();
                 if (blocked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) UiWidgets::Tooltip(blocked);
             }
@@ -181,6 +187,7 @@ namespace MatchLedger::Ui::Detail {
             float victim = Px(24);
             float stemGap = Px(18); // Between the line and the nearest lane, room for the kill ticks.
             float laneGap = Px(10);
+            float exporting = ClipExport::Offered() ? Px(36) : 0.0f; // The export button at a chip's right end.
         };
 
         // A listed play on the timeline: a chip over the line for your side (or the first team), under it for the
@@ -202,6 +209,10 @@ namespace MatchLedger::Ui::Detail {
             float timeSlot = 0;
             float width = 0;
             int lane = 0; // 0 is next to the line.
+
+            std::string Title() const {
+                return ofMatch ? "Play of the game" : round ? "Play of round " + std::to_string(round) : PlayName(*play);
+            }
         };
 
         Pin MakePin(const Snapshot& s, const Play& play, bool ofMatch, int round, const PinLayout& layout) {
@@ -221,7 +232,7 @@ namespace MatchLedger::Ui::Detail {
             if (!pin.caption.empty()) detail += Px(6) + TextWidth(pin.caption, false, PinDetailScale) + 2;
             pin.textWidth = (std::max)(title, detail);
             const float victims = VictimRowWidth((std::min)(pin.victims.size(), PinVictims), layout.victim);
-            pin.width = std::ceil(layout.pad + layout.portrait + layout.textGap + pin.textWidth + (victims > 0 ? Px(14) + victims : 0.0f) + Px(12));
+            pin.width = std::ceil(layout.pad + layout.portrait + layout.textGap + pin.textWidth + (victims > 0 ? Px(14) + victims : 0.0f) + Px(12) + layout.exporting);
             return pin;
         }
 
@@ -279,13 +290,36 @@ namespace MatchLedger::Ui::Detail {
             return count;
         }
 
-        void DrawPin(const Snapshot& s, const Pin& pin, float top, bool hovered, const PinLayout& layout) {
+        enum class PinPart {
+            None,
+            Watch,
+            Export
+        };
+
+        // The button at a chip's right end, set off from the rest of it by a line.
+        void DrawPinExport(ImVec2 at, ImVec2 end, ImU32 ground, bool hovered, bool enabled) {
+            auto* draw = ImGui::GetWindowDrawList();
+            const float alpha = ImGui::GetStyle().Alpha;
+            if (hovered) {
+                ground = Palette::FillHover;
+                draw->AddRectFilled(at, end, UiColor::ScaleAlpha(ground, alpha), Metrics::ControlRounding, ImDrawFlags_RoundCornersRight);
+            }
+            draw->AddLine({at.x, at.y + Px(10)}, {at.x, end.y - Px(10)}, UiColor::ScaleAlpha(Palette::BorderStrong, alpha), 1.0f);
+            const ImVec2 center(std::round((at.x + end.x) * 0.5f), std::round((at.y + end.y) * 0.5f));
+            FilmIcon(draw, center, Px(6), UiColor::ScaleAlpha(!enabled ? Palette::TextFaint : hovered ? Palette::Text : Palette::TextMuted, alpha), UiColor::ScaleAlpha(ground, alpha));
+        }
+
+        void DrawPin(const Snapshot& s, const Pin& pin, float top, PinPart pointed, bool exportable, const PinLayout& layout) {
             auto* draw = ImGui::GetWindowDrawList();
             const float alpha = ImGui::GetStyle().Alpha;
             const float line = ImGui::GetTextLineHeight();
+            const bool hovered = pointed == PinPart::Watch;
             const ImVec2 at(pin.x, top);
             const ImVec2 end(pin.x + pin.width, top + layout.height);
-            draw->AddRectFilled(at, end, UiColor::ScaleAlpha(hovered ? Palette::Fill : Palette::BoxHover, alpha), Metrics::ControlRounding);
+            const ImU32 ground = hovered ? Palette::Fill : Palette::BoxHover;
+            draw->AddRectFilled(at, end, UiColor::ScaleAlpha(ground, alpha), Metrics::ControlRounding);
+            const float exportX = end.x - layout.exporting;
+            if (layout.exporting > 0) DrawPinExport({exportX, at.y}, end, ground, pointed == PinPart::Export && exportable, exportable);
             if (pin.ofMatch) {
                 const float ring = Px(1.5f);
                 draw->AddRect({at.x + ring * 0.5f, at.y + ring * 0.5f}, {end.x - ring * 0.5f, end.y - ring * 0.5f}, UiColor::ScaleAlpha(PotgGold, alpha), Metrics::ControlRounding, 0, ring);
@@ -307,7 +341,7 @@ namespace MatchLedger::Ui::Detail {
 
             if (pin.victims.empty()) return;
             const float victims = VictimRowWidth((std::min)(pin.victims.size(), PinVictims), layout.victim);
-            VictimRow(s, pin.victims, {end.x - Px(12) - victims, top + (layout.height - layout.victim) * 0.5f}, layout.victim, victims);
+            VictimRow(s, pin.victims, {exportX - Px(12) - victims, top + (layout.height - layout.victim) * 0.5f}, layout.victim, victims);
         }
 
         // Minute marks far enough apart to read.
@@ -497,14 +531,15 @@ namespace MatchLedger::Ui::Detail {
                 return pin.above ? axisY - layout.stemGap - layout.height - offset : axisY + layout.stemGap + offset;
             };
             const bool windowHovered = ImGui::IsWindowHovered();
-            const auto isHovered = [&](const Pin& pin) {
+            const auto pointedPart = [&](const Pin& pin) {
                 const float top = laneTop(pin);
-                return windowHovered && ImGui::IsMouseHoveringRect({pin.x, top}, {pin.x + pin.width, top + layout.height});
+                if (!windowHovered || !ImGui::IsMouseHoveringRect({pin.x, top}, {pin.x + pin.width, top + layout.height})) return PinPart::None;
+                return ImGui::GetMousePos().x < pin.x + pin.width - layout.exporting ? PinPart::Watch : PinPart::Export;
             };
 
             // Stems and dots first, so a stem that can't stay clear runs behind the chips.
             for (const Pin& pin : pins) {
-                const bool hovered = isHovered(pin);
+                const bool hovered = pointedPart(pin) != PinPart::None;
                 const ImU32 color = pin.ofMatch ? PotgGold : TeamColor(s, *pin.player);
                 const float edge = pin.above ? laneTop(pin) + layout.height : laneTop(pin);
                 draw->AddLine({pin.timeX, edge}, {pin.timeX, axisY}, UiColor::ScaleAlpha(color, alpha * (hovered ? 1.0f : 0.5f)), Px(1.5f));
@@ -516,14 +551,23 @@ namespace MatchLedger::Ui::Detail {
                 draw->AddCircleFilled({pin.timeX, axisY}, Px(4.5f), UiColor::ScaleAlpha(color, alpha));
             }
 
+            const char* blocked = layout.exporting > 0 ? ExportBlocked(s) : nullptr;
             for (std::size_t index = 0; index < pins.size(); ++index) {
                 const Pin& pin = pins[index];
                 const float top = laneTop(pin);
-                DrawPin(s, pin, top, isHovered(pin), layout);
-                ImGui::SetCursorScreenPos({pin.x, top});
+                DrawPin(s, pin, top, pointedPart(pin), !blocked, layout);
                 ImGui::PushID(static_cast<int>(index));
-                if (ImGui::InvisibleButton("##pin", {pin.width, layout.height})) WatchPlay(s, *pin.play, pin.ofMatch ? "Play of the game" : pin.round ? "Play of round " + std::to_string(pin.round) : PlayName(*pin.play), pin.ofMatch);
+                ImGui::SetCursorScreenPos({pin.x, top});
+                if (ImGui::InvisibleButton("##pin", {pin.width - layout.exporting, layout.height})) WatchPlay(s, *pin.play, pin.Title(), pin.ofMatch);
                 if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                if (layout.exporting > 0) {
+                    ImGui::SetCursorScreenPos({pin.x + pin.width - layout.exporting, top});
+                    if (ImGui::InvisibleButton("##export", {layout.exporting, layout.height}) && !blocked) ClipExport::AskPlay(s, *pin.play, pin.Title());
+                    if (ImGui::IsItemHovered()) {
+                        if (!blocked) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        UiWidgets::Tooltip(blocked ? blocked : "Export as video");
+                    }
+                }
                 ImGui::PopID();
             }
             ImGui::SetCursorScreenPos({at.x, at.y + height});

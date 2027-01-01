@@ -197,6 +197,19 @@ namespace MatchLedger::Ui::Detail {
                 return rewind ? RewindSeconds : PotgVoiceStart;
             }
 
+            double Seconds() const {
+                return IntroSeconds() + (PlayEnd() - play->start);
+            }
+
+            float FadedIn() const {
+                return static_cast<float>(Math::Smoothstep(shown / PotgFadeIn));
+            }
+
+            float NotFadedOut() const {
+                const double fade = !flyAway ? PotgFadeOut : goesHome ? HomeFade : (std::min)(FlyFade, flySeconds);
+                return static_cast<float>(Math::Smoothstep((Seconds() - shown) / fade));
+            }
+
             std::uint64_t voiceToken = 0;
         };
 
@@ -324,7 +337,8 @@ namespace MatchLedger::Ui::Detail {
             HudArt::RequestMovieArt(MovieArt::Art::ChampionFrame);
             const Player& player = KnownPlayer(s, play.player);
             Titles::Request(player.title);
-            if (IntroVoiceAllowed()) SoundPlayer::PrepareVoice(player.profile, player.skin, player.voicePref, !s.active);
+            // A clip's show has no voice in the game.
+            if (show.voiceToken && IntroVoiceAllowed()) SoundPlayer::PrepareVoice(player.profile, player.skin, player.voicePref, !s.active);
             const auto world = ShotFlight::WorldCollision();
             ObjectiveMap::Request(s.map);
             const auto map = ObjectiveMap::Get(s.map);
@@ -1976,20 +1990,22 @@ namespace MatchLedger::Ui::Detail {
             TeamRowOver(s, picture, 1, area.Max.x - inset, area.Min.y + inset, true, false);
         }
 
-        void PotgOver(const Snapshot& s, const FightPicture& picture, bool intro, const ImRect& area, const PotgFront& front) {
+        // What goes over a show's picture. The card is part of the show, the rest is the game's interface.
+        void ShowOver(const Snapshot& s, const PotgShow& show, const std::string& heading, const FightPicture& picture, const ImRect& area, const PotgFront& front, bool hud) {
             const ImVec2 size = area.GetSize();
-            const std::string heading = potg.moment == PotgMoment::Match ? "TOP PLAY" : "TOP PLAY OF THE ROUND";
-            if (intro && potg.rewind) {
-                if (potg.shown >= RewindSeconds) PotgCard(s, potg, heading, area, potg.shown - RewindSeconds, BannerSeconds, front);
+            const double introSeconds = show.IntroSeconds();
+            const bool intro = show.shown < introSeconds;
+            if (intro && show.rewind) {
+                if (show.shown >= RewindSeconds) PotgCard(s, show, heading, area, show.shown - RewindSeconds, BannerSeconds, front);
             } else if (intro) {
-                PotgCard(s, potg, heading, area, potg.shown, potg.IntroSeconds() - PotgCutDip, front);
-            } else {
+                PotgCard(s, show, heading, area, show.shown, introSeconds - PotgCutDip, front);
+            } else if (hud) {
                 const auto screen = ProjectToRect(picture.camera, size, area.Min);
                 const float shown = picture.hudShown;
                 // Bars show from outside the eyes too, so they stay as the camera goes into them; they come in as the play
                 // starts.
                 constexpr double BarsComing = 0.3;
-                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * static_cast<float>(std::clamp((potg.shown - potg.IntroSeconds()) / BarsComing, 0.0, 1.0)));
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * static_cast<float>(std::clamp((show.shown - introSeconds) / BarsComing, 0.0, 1.0)));
                 FightBars(s, picture, area.Min, size, screen);
                 ImGui::PopStyleVar();
                 HudPart(shown, HudLastPart, {}, [&] { FightNumbers(picture.numbers, area.Min, size, screen, NumberKeepOut(picture, area.Min, size, 0, true)); });
@@ -2001,17 +2017,121 @@ namespace MatchLedger::Ui::Detail {
                 const ImVec2 middle(area.Min.x + size.x * 0.5f, area.Min.y + size.y * 0.5f);
                 if (picture.watching && !picture.watchedDead && !picture.binoculars) HudPart(shown, 0, {}, [&] { FightCrosshair(middle); }, middle, CrosshairGrown);
             }
-            if (const double fromCut = std::abs(potg.shown - potg.IntroSeconds()); !potg.rewind && fromCut < PotgCutDip) {
+            if (const double fromCut = std::abs(show.shown - introSeconds); !show.rewind && fromCut < PotgCutDip) {
                 const auto dip = static_cast<float>(1 - fromCut / PotgCutDip);
-                ImGui::GetWindowDrawList()->AddRectFilled(area.Min, area.Max, UiColor::ScaleAlpha(IM_COL32_BLACK, dip * dip * (3 - 2 * dip) * ImGui::GetStyle().Alpha), Metrics::WindowRounding);
+                ImGui::GetWindowDrawList()->AddRectFilled(area.Min, area.Max, UiColor::ScaleAlpha(IM_COL32_BLACK, dip * dip * (3 - 2 * dip) * ImGui::GetStyle().Alpha), front.rounding);
             }
+        }
+
+        void PotgOver(const Snapshot& s, const FightPicture& picture, const ImRect& area, const PotgFront& front) {
+            ShowOver(s, potg, potg.moment == PotgMoment::Match ? "TOP PLAY" : "TOP PLAY OF THE ROUND", picture, area, front, true);
+            const ImVec2 size = area.GetSize();
             const HudStage stage{area.Min, size, HudScale(size)};
             const float em = (std::max)(9.0f, 15 * stage.scale);
             const std::string skip = "CLICK TO SKIP";
             HudText({std::round(stage.Right(1880) - HudTextWidth(em, skip)), std::round(stage.Bottom(1036))}, em, skip, HudMuted, 0.8f);
         }
 
+        // Once it is staged: its camera moves, its way out and the rewind's way in.
+        void PlanShow(const Snapshot& s, PotgShow& show, const std::map<int, FightPose::Track>& tracks) {
+            if (const auto pace = PickPlayPace()) DirectPlay(s, show, tracks, *pace);
+            FlyAwayOf(s, show, tracks);
+            if (show.rewind) show.heroSide = HeroSideOf(s, show, tracks);
+            if (show.rewind || show.flyAway) WaysOf(s, show);
+        }
+
+        // What a show is at, at the seconds it has shown.
+        struct ShowMoment {
+            bool intro = false;
+            double clock = 0; // The recording's.
+            // Seconds past the play of the round's last kill, on its way home.
+            double homeward = -1;
+        };
+
+        ShowMoment MomentOfShow(const PotgShow& show, double now) {
+            const double introSeconds = show.IntroSeconds();
+            if (show.shown < introSeconds) return {true, show.play->start};
+            const double played = show.play->start + (show.shown - introSeconds);
+            const double homeward = show.goesHome && show.flyAway ? played - *show.flyAway : -1;
+            return {false, homeward > 0 ? HomeClock(show, homeward, now) : played, homeward};
+        }
+
+        FightPicture ShowPicture(const Snapshot& s, PotgShow& show, const ShowMoment& moment, float aspect) {
+            if (moment.homeward > 0) return HomePicture(s, show, moment.homeward, s.seconds);
+            if (moment.intro) return show.rewind ? RewindPicture(s, show, show.shown) : PotgIntroPicture(s, show, show.shown);
+            const int player = show.play->player;
+            const Fight fight = PotgFight(*show.play);
+            const auto tracks = FightTracks(s, fight);
+            const auto shot = DirectedCamera(s, show, tracks, moment.clock);
+            if (shot && shot->camera) return DirectedPicture(s, fight, show.barFades, *shot, moment.clock, player, tracks, show.pictureShows);
+            const float hud = shot ? shot->hud : 1;
+            FightPicture picture = TakePicture(s, fight, show.barFades, {.aspect = aspect}, moment.clock, player, show.pictureShows, 0, HandsLoweredAt(hud), true);
+            picture.hudShown = hud;
+            return picture;
+        }
+
     } // namespace
+
+#ifdef _WIN32
+    struct PlayShow::State {
+        PotgShow show;
+        std::string heading;
+    };
+
+    PlayShow::PlayShow(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title) : state_(std::make_unique<State>()) {
+        PotgShow& show = state_->show;
+        show.play = play;
+        show.rewind = PickRewindIntro();
+        show.rewindFrom = s.seconds;
+        show.pictureShows = true;
+        state_->heading = Upper(title);
+    }
+
+    PlayShow::~PlayShow() = default;
+
+    bool PlayShow::Stage(const Snapshot& s, bool reading) {
+        PotgShow& show = state_->show;
+        const auto tracks = FightTracks(s, PotgFight(*show.play));
+        if (!reading) show.waited += ImGui::GetIO().DeltaTime;
+        show.staged = StagePotg(s, show, tracks) || show.waited >= PotgStageWait;
+        if (!show.staged) return false;
+        PlanShow(s, show, tracks);
+        // The first picture of a staged intro decides its dance, which says how long the intro is.
+        if (!show.rewind) PotgIntroPicture(s, show, 0);
+        return true;
+    }
+
+    double PlayShow::Seconds() const {
+        const PotgShow& show = state_->show;
+        return show.staged ? show.Seconds() : show.Seconds() + FlySeconds;
+    }
+
+    FightPicture PlayShow::Take(const Snapshot& s, double seconds, float aspect, BarFades& fades) {
+        PotgShow& show = state_->show;
+        show.shown = seconds;
+        std::swap(show.barFades, fades);
+        FightPicture picture = ShowPicture(s, show, MomentOfShow(show, s.seconds), aspect);
+        std::swap(show.barFades, fades);
+        return picture;
+    }
+
+    void PlayShow::Draw(const Snapshot& s, const FightPicture& picture, ImTextureID models, ImVec2 rendered, const ImRect& area, bool hud) const {
+        const PotgShow& show = state_->show;
+        const auto [start, shown] = PictureCrop(rendered, area.GetSize());
+        ShowOver(s, show, state_->heading, picture, area, {models, start, {start.x + shown.x, start.y + shown.y}}, hud);
+        ImGui::GetWindowDrawList()->AddRectFilled(area.Min, area.Max, UiColor::ScaleAlpha(IM_COL32_BLACK, 1 - show.FadedIn() * show.NotFadedOut()));
+    }
+
+    float PlayShow::SoundLevel() const {
+        return state_->show.NotFadedOut();
+    }
+
+    SoundPlayer::Rendering::Opening PlayShow::Opening(const Snapshot& s) const {
+        const PotgShow& show = state_->show;
+        const Player& player = KnownPlayer(s, show.play->player);
+        return {show.IntroSeconds(), show.VoiceStart(), player.profile, player.skin, player.voicePref};
+    }
+#endif
 
     void PotgPanel(const Snapshot& s) {
         using Clock = std::chrono::steady_clock;
@@ -2045,28 +2165,24 @@ namespace MatchLedger::Ui::Detail {
         }
 
         const auto& play = *potg.play;
-        const Fight fight = PotgFight(play);
-        const auto tracks = FightTracks(s, fight);
         constexpr double LongestStep = 0.25;
         // The intro's picture is drawn unseen meanwhile, which brings the map in, and the wait counts once it is up.
         if (!potg.staged) {
+            const auto tracks = FightTracks(s, PotgFight(play));
             ChampionAssets::Request(std::array{PotgLook(KnownPlayer(s, play.player))});
             if (potg.pictureShows) potg.waited += (std::min)(LongestStep, since(potg.lastFrame));
             potg.staged = StagePotg(s, potg, tracks) || potg.waited >= PotgStageWait;
-            // Pictures taken while waiting can show the champion standing before the dance was read.
-            if (potg.staged) potg.pictureTaken = false;
             if (potg.staged) {
-                if (const auto pace = PickPlayPace()) DirectPlay(s, potg, tracks, *pace);
-                FlyAwayOf(s, potg, tracks);
+                // Pictures taken while waiting can show the champion standing before the dance was read.
+                potg.pictureTaken = false;
+                PlanShow(s, potg, tracks);
             }
-            if (potg.staged && potg.rewind) potg.heroSide = HeroSideOf(s, potg, tracks);
-            if (potg.staged && (potg.rewind || potg.flyAway)) WaysOf(s, potg);
         }
 
         // It waits for its first picture, then plays on whether in sight or not, as behind a menu.
         if (potg.staged && (potg.pictureShows || potg.shown > 0)) potg.shown += (std::min)(LongestStep, since(potg.lastFrame));
         potg.lastFrame = now;
-        const double introSeconds = potg.IntroSeconds(), total = introSeconds + (potg.PlayEnd() - play.start);
+        const double total = potg.Seconds();
         // A picture that stalls must not keep the game's post-match screen away.
         const bool heldTooLong = potg.holdsPostMatch && since(potg.seenAt) > PotgSettleSeconds + PotgStageWait + total + PotgHoldSpare;
         if (potg.shown >= total || heldTooLong) {
@@ -2075,43 +2191,26 @@ namespace MatchLedger::Ui::Detail {
             return;
         }
         if (menuViewShown) return;
-        const bool intro = potg.shown < introSeconds;
-        const double played = play.start + (potg.shown - introSeconds);
-        // Past the play of the round's last kill, on its way home.
-        const double homeward = !intro && potg.goesHome && potg.flyAway ? played - *potg.flyAway : -1;
-        const double clock = intro ? play.start : homeward > 0 ? HomeClock(potg, homeward, s.seconds) : played;
+        const ShowMoment moment = MomentOfShow(potg, s.seconds);
+        const double homeward = moment.homeward;
         const bool inPlaceOfWorld = KillcamInPlaceOfWorld();
         const ImRect area = inPlaceOfWorld ? ImRect({0, 0}, ImGui::GetIO().DisplaySize) : ImmersiveRect();
         const ImVec2 size = area.GetSize(), pixels = inPlaceOfWorld ? KillcamLayer::TargetSize() : size;
         if (!potg.pictureTaken || FightView::NewPictureDue()) {
             potg.pictureTaken = true;
-            if (homeward > 0) {
-                potg.picture = HomePicture(s, potg, homeward, s.seconds);
-            } else if (intro && potg.rewind) {
-                potg.picture = RewindPicture(s, potg, potg.shown);
-            } else if (intro) {
-                potg.picture = PotgIntroPicture(s, potg, potg.shown);
-            } else if (const auto shot = DirectedCamera(s, potg, tracks, clock); shot && shot->camera) {
-                potg.picture = DirectedPicture(s, fight, potg.barFades, *shot, clock, play.player, tracks, potg.pictureShows);
-            } else {
-                const float hud = shot ? shot->hud : 1;
-                potg.picture = TakePicture(s, fight, potg.barFades, {.aspect = pixels.x / (std::max)(pixels.y, 1.0f)}, clock, play.player, potg.pictureShows, 0, HandsLoweredAt(hud), true);
-                potg.picture.hudShown = hud;
-            }
+            potg.picture = ShowPicture(s, potg, moment, pixels.x / (std::max)(pixels.y, 1.0f));
         }
 
         const FightPicture& picture = potg.picture;
         auto frame = DrawFightView(s, picture, pixels);
         frame.loaded = EasedLoaded(frame.loaded);
         potg.pictureShows = frame.status == FightView::Status::Ready;
-        const auto eased = [](double t) { return static_cast<float>(Math::Smoothstep(t)); };
-        const double fadeOut = potg.goesHome && potg.flyAway ? HomeFade : potg.flyAway ? (std::min)(FlyFade, potg.flySeconds) : PotgFadeOut;
-        potg.presence = potg.pictureShows ? eased(potg.shown / PotgFadeIn) * eased((total - potg.shown) / fadeOut) : 0;
+        potg.presence = potg.pictureShows ? potg.FadedIn() * potg.NotFadedOut() : 0;
         // The play's sound in place of the game's, as the killcam's. After the match the lobby holds only the local
         // champion's banks, so the match's are loaded. On the way home it stops where the play left the eyes and fades,
         // and the game's own comes back.
-        const float home = homeward > 0 ? eased(homeward / potg.flySeconds) : 0;
-        if (intro) {
+        const float home = homeward > 0 ? static_cast<float>(Math::Smoothstep(homeward / potg.flySeconds)) : 0;
+        if (moment.intro) {
             if (IntroVoiceAllowed() && potg.staged && potg.pictureShows) {
                 const Player& player = KnownPlayer(s, play.player);
                 if (potg.shown >= potg.VoiceStart()) {
@@ -2121,7 +2220,7 @@ namespace MatchLedger::Ui::Detail {
                 }
             }
         } else {
-            SoundPlayer::Play(*s.streams, &potg, homeward > 0 ? *potg.flyAway : clock, potg.pictureShows && homeward <= 0, ListenerOf(picture), EyesHearing(s, picture), !s.active, potg.presence * (1 - home));
+            SoundPlayer::Play(*s.streams, &potg, homeward > 0 ? *potg.flyAway : moment.clock, potg.pictureShows && homeward <= 0, ListenerOf(picture), EyesHearing(s, picture), !s.active, potg.presence * (1 - home));
         }
         if (SoundPlayer::Volume() > 0) SoundPlayer::SetGameLevel((std::max)(1 - potg.presence, home));
         if (frame.status == FightView::Status::Failed) {
@@ -2131,7 +2230,7 @@ namespace MatchLedger::Ui::Detail {
         }
         if (potg.pictureShows && potg.presence > 0.0f) worldViewReplaced.store(true, std::memory_order_release);
         if (inPlaceOfWorld) {
-            if (potg.pictureShows) UnderInterface("Play of the game###WolperLedgerPotg", frame.texture, potg.presence, false, [&](ImVec2 display) { PotgOver(s, picture, intro, ImRect({0, 0}, display), {frame.models}); });
+            if (potg.pictureShows) UnderInterface("Play of the game###WolperLedgerPotg", frame.texture, potg.presence, false, [&](ImVec2 display) { PotgOver(s, picture, ImRect({0, 0}, display), {frame.models}); });
             return;
         }
 
@@ -2141,7 +2240,7 @@ namespace MatchLedger::Ui::Detail {
                 ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * potg.presence);
                 ImGui::GetWindowDrawList()->AddRectFilled({0, 0}, ImGui::GetIO().DisplaySize, UiColor::ScaleAlpha(IM_COL32(0, 0, 0, 0x8c), ImGui::GetStyle().Alpha));
                 ImGui::GetWindowDrawList()->AddImageRounded(frame.texture, area.Min, area.Max, {0, 0}, {1, 1}, UiColor::ScaleAlpha(IM_COL32_WHITE, ImGui::GetStyle().Alpha), Metrics::WindowRounding);
-                PotgOver(s, picture, intro, area, {frame.models, {0, 0}, {1, 1}, Metrics::WindowRounding});
+                PotgOver(s, picture, area, {frame.models, {0, 0}, {1, 1}, Metrics::WindowRounding});
                 ImmersiveRim(area);
                 ImGui::PopStyleVar();
             }
