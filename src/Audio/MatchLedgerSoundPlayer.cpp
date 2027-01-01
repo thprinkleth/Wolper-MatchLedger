@@ -240,7 +240,13 @@ namespace MatchLedger::SoundPlayer {
             void SetScreenSounds(const SoundBanks::ScreenSounds& sounds);
 
             // With 32, a teamfight took the emitter of half of one Io's heal loops before they ended; with 64, none.
+            // 64 still cut short 1 to 5% of a match's voice lines, 192 next to none, but in game every emitter takes
+            // room in the game's own Wwise.
+#ifdef _WIN32
             static constexpr std::size_t Emitters = 64;
+#else
+            static constexpr std::size_t Emitters = 192;
+#endif
             static constexpr std::uint32_t ListenerIndex = 1;
             static constexpr std::uint32_t VoiceListenerIndex = 2;
             static constexpr std::size_t Objects = Emitters + 2;
