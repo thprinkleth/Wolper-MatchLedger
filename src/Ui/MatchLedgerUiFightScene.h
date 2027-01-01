@@ -949,7 +949,7 @@ namespace MatchLedger::Ui::Detail {
     // the way up into the sky. Its pictures are taken for moments of the show, however fast the game runs meanwhile.
     class PlayShow {
     public:
-        PlayShow(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title);
+        PlayShow(const PlayOfTheGame::Play& play, const std::string& title);
         ~PlayShow();
 
         // Once a frame until it is true: the champion, their intro and the map are there, and the camera's moves are planned.

@@ -2064,11 +2064,9 @@ namespace MatchLedger::Ui::Detail {
         std::string heading;
     };
 
-    PlayShow::PlayShow(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title) : state_(std::make_unique<State>()) {
+    PlayShow::PlayShow(const PlayOfTheGame::Play& play, const std::string& title) : state_(std::make_unique<State>()) {
         PotgShow& show = state_->show;
         show.play = play;
-        show.rewind = PickRewindIntro();
-        show.rewindFrom = s.seconds;
         show.pictureShows = true;
         state_->heading = Upper(title);
     }
@@ -2083,7 +2081,7 @@ namespace MatchLedger::Ui::Detail {
         if (!show.staged) return false;
         PlanShow(s, show, tracks);
         // The first picture of a staged intro decides its dance, which says how long the intro is.
-        if (!show.rewind) PotgIntroPicture(s, show, 0);
+        PotgIntroPicture(s, show, 0);
         return true;
     }
 
@@ -2135,7 +2133,7 @@ namespace MatchLedger::Ui::Detail {
             // The plays are worked out on a worker, so the show waits a moment for them.
             if (!PlayOfTheGame::Read(s.streams.get()) && since(potg.seenAt) < PotgSettleSeconds + PotgStageWait) return;
             potg.decided = true;
-            potg.rewind = PickRewindIntro();
+            potg.rewind = potg.moment == PotgMoment::Match && PickRewindIntro();
             potg.rewindFrom = s.seconds;
             potg.goesHome = potg.moment == PotgMoment::Round;
             potg.play = PotgPlayFor(s, potg.moment);

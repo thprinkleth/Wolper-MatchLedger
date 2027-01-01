@@ -1578,7 +1578,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
 
     void AskPlay(const Snapshot& s, const PlayOfTheGame::Play& play, const std::string& title) {
         if (!NewClip(s)) return;
-        clip.play = std::make_unique<PlayShow>(s, play, title);
+        clip.play = std::make_unique<PlayShow>(play, title);
         clip.playTitle = title;
         clip.watching = play.player;
         clip.from = play.start;

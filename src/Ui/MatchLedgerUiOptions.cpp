@@ -443,7 +443,7 @@ namespace MatchLedger::Ui {
                 static constexpr UiWidgets::Segment intros[] = {
                     {"Stage", nullptr, true, "The player on the map's stage, with their card."},
                     {"Rewind", nullptr, true, "The match runs back to the play, seen from the sky."},
-                    {"Random", nullptr, true, "A different one for each play."},
+                    {"Random", nullptr, true, "A different one for each match."},
                 };
                 constexpr const char* cameraLabel = "Camera";
                 constexpr const char* introLabel = "Intro";
@@ -462,7 +462,7 @@ namespace MatchLedger::Ui {
                 int camera = playCamera.load(std::memory_order_relaxed);
                 if (playRow("playCamera", cameraLabel, cameras, 4, &camera, "How plays are filmed, also those you open on Plays: through the player's eyes, from outside, or a mix of both.")) playCamera.store(camera, std::memory_order_relaxed);
                 int intro = playIntro.load(std::memory_order_relaxed);
-                if (playRow("playIntro", introLabel, intros, 3, &intro, nullptr)) playIntro.store(intro, std::memory_order_relaxed);
+                if (playRow("playIntro", introLabel, intros, 3, &intro, "How the play of the game starts when a match ends. All other plays start on the stage.")) playIntro.store(intro, std::memory_order_relaxed);
                 UiWidgets::EndSection();
             }
 

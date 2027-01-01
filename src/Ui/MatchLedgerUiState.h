@@ -186,7 +186,7 @@ namespace MatchLedger::Ui::Detail {
     inline std::atomic<bool> clipHud{true};
     // Play camera style: 0 classic (first-person), 1 balanced, 2 cinematic, 3 random per play.
     inline std::atomic<int> playCamera{0};
-    // Play intro: 0 stage, 1 rewind, 2 random per play.
+    // Intro of the play of the game as a match ends: 0 stage, 1 rewind, 2 random per match.
     inline std::atomic<int> playIntro{1};
     inline std::atomic<bool> worldViewReplaced{false};
     // The first-open sheet that asks how much to show during a match was answered.
