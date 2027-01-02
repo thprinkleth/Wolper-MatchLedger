@@ -2746,8 +2746,9 @@ namespace MatchLedger::Ui::Detail {
 
         // The first frame after a moment that holds the deployable, as meshedFrom gives it: the deployables' list can name one
         // up to a second before the pieces hold it, as Azaan's walls. None when none comes soon.
-        const auto firstPoseAfter = [&](std::int32_t id, float from, float lookAhead = 2) -> const PieceRecord* {
-            for (auto shown = PieceFrameAfter(pieces, PieceFrameAt(pieces, from)); !shown.empty() && shown.front().at - from <= lookAhead; shown = PieceFrameAfter(pieces, shown))
+        const auto firstPoseAfter = [&](std::int32_t id, float from) -> const PieceRecord* {
+            constexpr float LookAhead = 2;
+            for (auto shown = PieceFrameAfter(pieces, PieceFrameAt(pieces, from)); !shown.empty() && shown.front().at - from <= LookAhead; shown = PieceFrameAfter(pieces, shown))
                 if (const PieceRecord* found = poseIn(shown, id)) return meshedFrom(found);
             return nullptr;
         };
@@ -2815,29 +2816,76 @@ namespace MatchLedger::Ui::Detail {
             float yaw = 0;
         };
 
-        // A deployable its owner carries, as Makoa's shell, Khan's shield and held shields: recorded beside them and moving with
-        // them from one frame to the other, or of a kind the game's data says its owner carries. It keeps its place beside the
-        // body the view draws and turns with it, instead of crossing its own half-second frames, and goes when the use of the
-        // ability that made it ends.
+        // A deployable its owner carries: a shield they hold up, or one recorded beside them and moving with them from one frame
+        // to the other. It keeps its place beside the body the view draws and turns with it, instead of crossing its own
+        // half-second frames, and goes when the use of the ability that made it ends.
         struct Carry {
             const FightPose::Track* track = nullptr;
             bool watched = false;
-            MeshPlace first; // Where its first frame has it.
+            const ChampionAssets::PieceLook* held = nullptr; // A shield, which stands where the game's data says.
+            MeshPlace first;                                 // Where the first frame of any other has it.
             Beside beside;
+            float began = -FLT_MAX;
             float ends = FLT_MAX;
         };
 
+        const auto placeBeside = [](const FightWalker& body, const Position& beside) {
+            const double turn = body.yaw * Radians;
+            return Position{body.at.x + beside.x * std::cos(turn) - beside.y * std::sin(turn), body.at.y + beside.x * std::sin(turn) + beside.y * std::cos(turn), body.at.z + beside.z};
+        };
+
+        struct HeldPlace {
+            MeshPlace mesh;
+            Effects::Stand actor;
+        };
+
+        const auto heldBefore = [&](const FightWalker& body, const ChampionAssets::PieceLook& look) -> HeldPlace {
+            constexpr float UnitsPerTableUnit = 16;
+            const ChampionAssets::PieceLook::Held& held = *look.held;
+            float ahead = held.ahead, up = held.up, pitch = 0;
+            if (held.aheadByPitch && held.upByPitch) {
+                pitch = (std::max)(body.pitch, held.leastPitch);
+                ahead = held.aheadByPitch->At(pitch) * UnitsPerTableUnit;
+                up = held.upByPitch->At(pitch) * UnitsPerTableUnit;
+            }
+            const Position mesh = placeBeside(body, {ahead + held.mesh[0], held.mesh[1], up + held.mesh[2]});
+            const auto whole = [](float degrees) { return static_cast<std::int16_t>(std::lround(std::remainder(degrees, 360.0f))); };
+            return {{static_cast<float>(mesh.x), static_cast<float>(mesh.y), static_cast<float>(mesh.z), look.scale, whole(body.yaw), whole(pitch), 0, 0}, Turned(EffectVector(placeBeside(body, {ahead, 0, up})), body.yaw, pitch, 0)};
+        };
+
         // None while the recording has no place of its owner's.
-        const auto carriedTo = [](const Carry& carry, float at) -> std::optional<MeshPlace> {
+        const auto carriedTo = [&](const Carry& carry, float at) -> std::optional<MeshPlace> {
             const auto body = ShownBodyAt(*carry.track, at, carry.watched);
             if (!body) return std::nullopt;
+            if (carry.held) return heldBefore(*body, *carry.held).mesh;
+            const Position place = placeBeside(*body, carry.beside.at);
             MeshPlace there = carry.first;
-            const double turn = body->yaw * Radians;
-            there.x = static_cast<float>(body->at.x + carry.beside.at.x * std::cos(turn) - carry.beside.at.y * std::sin(turn));
-            there.y = static_cast<float>(body->at.y + carry.beside.at.x * std::sin(turn) + carry.beside.at.y * std::cos(turn));
-            there.z = static_cast<float>(body->at.z + carry.beside.at.z);
+            there.x = static_cast<float>(place.x);
+            there.y = static_cast<float>(place.y);
+            there.z = static_cast<float>(place.z);
             there.yaw = static_cast<std::int16_t>(std::lround(std::remainder(body->yaw + carry.beside.yaw, 360.0f)));
             return there;
+        };
+
+        // A shield its owner holds up, by the first list to name it. It is up for as long as they use the device that raises it,
+        // whatever frames there are of it: one in four of Fernando's never reaches this client as an actor, and others do
+        // seconds late.
+        const auto heldUp = [&](const DeployableRecord& entry, const ChampionAssets::PieceLook& look, float listed) -> std::optional<Carry> {
+            constexpr float SameRead = 0.05f;
+            const Player* owner = ownerOf(entry.owner);
+            const auto track = owner ? tracks.find(owner->id) : tracks.end();
+            if (track == tracks.end()) return std::nullopt;
+            Carry carry{.track = &track->second, .watched = owner->id == picture.watching, .held = &look, .began = listed};
+            const auto doings = DoingsOf(s, owner->id);
+            for (std::size_t ability = 0; ability < doings.abilities.size(); ++ability) {
+                const AbilityRecord* last = LastAt(doings.abilities[ability], listed + SameRead);
+                if (!last || std::ranges::find(look.held->devices, last->device) == look.held->devices.end()) continue;
+                const auto use = FightPose::LatestUse(doings, ability, listed + SameRead);
+                if (!use || use->end <= listed - LongestStep) continue;
+                carry.began = use->start;
+                carry.ends = use->end;
+            }
+            return carry;
         };
 
         const auto besideOwner = [&](const FightPose::Track& track, const PieceRecord& frame, float scale) -> std::optional<Beside> {
@@ -2848,9 +2896,8 @@ namespace MatchLedger::Ui::Detail {
             return Beside{{dx * std::cos(turn) + dy * std::sin(turn), dy * std::cos(turn) - dx * std::sin(turn), mesh.z - body->at.z}, std::remainder(static_cast<float>(mesh.yaw) - body->yaw, 360.0f)};
         };
 
-        // The game keeps a carried one at one place beside its owner (TgDeploy_Shield.bBasedOnPawn), but each frame reads it
-        // off by however far the recorded body is from where the owner stood as the frame was read, most while they move or
-        // turn: the middle of its first frames stands for all of them.
+        // Each frame reads a carried one off by however far the recorded body is from where the owner stood as the frame was
+        // read, most while they move or turn: the middle of its first frames stands for all of them.
         const auto steadyBeside = [&](const FightPose::Track& track, const PieceRecord& first, float scale) -> std::optional<Beside> {
             constexpr int Frames = 7;
             std::array<Beside, Frames> read{};
@@ -2886,21 +2933,16 @@ namespace MatchLedger::Ui::Detail {
             const auto then = besideOwner(track->second, *pose, scale);
             if (!then || std::hypot(then->at.x, then->at.y, then->at.z) > CarriedWithin) return std::nullopt;
             const MeshPlace placed = placeOf(*pose, scale);
-            bool held = look && look->carried;
-            if (!held) {
-                // The frame after, or before when it is the last, to tell carried from standing.
-                const auto shown = PieceFrameAt(pieces, pose->at);
-                const PieceRecord* other = poseIn(PieceFrameAfter(pieces, shown), pose->id);
-                if (!other) other = poseIn(frameBefore(shown), pose->id);
-                if (other && hasMesh(other) == hasMesh(pose)) {
-                    const MeshPlace otherMesh = placeOf(*other, scale);
-                    const bool moved = distance(placed, otherMesh) >= MovedAtLeast || std::abs(std::remainder(static_cast<float>(otherMesh.yaw - placed.yaw), 360.0f)) >= TurnedAtLeast;
-                    const auto otherBeside = moved ? besideOwner(track->second, *other, scale) : std::nullopt;
-                    held = otherBeside && std::hypot(otherBeside->at.x - then->at.x, otherBeside->at.y - then->at.y, otherBeside->at.z - then->at.z) < CarriedDrift;
-                }
-            }
-            if (!held) return std::nullopt;
-            Carry carry{&track->second, owner->id == picture.watching, placed, steadyBeside(track->second, *pose, scale).value_or(*then)};
+            // The frame after, or before when it is the last, to tell carried from standing.
+            const auto shown = PieceFrameAt(pieces, pose->at);
+            const PieceRecord* other = poseIn(PieceFrameAfter(pieces, shown), pose->id);
+            if (!other) other = poseIn(frameBefore(shown), pose->id);
+            if (!other || hasMesh(other) != hasMesh(pose)) return std::nullopt;
+            const MeshPlace otherMesh = placeOf(*other, scale);
+            const bool moved = distance(placed, otherMesh) >= MovedAtLeast || std::abs(std::remainder(static_cast<float>(otherMesh.yaw - placed.yaw), 360.0f)) >= TurnedAtLeast;
+            const auto otherBeside = moved ? besideOwner(track->second, *other, scale) : std::nullopt;
+            if (!otherBeside || std::hypot(otherBeside->at.x - then->at.x, otherBeside->at.y - then->at.y, otherBeside->at.z - then->at.z) >= CarriedDrift) return std::nullopt;
+            Carry carry{.track = &track->second, .watched = owner->id == picture.watching, .first = placed, .beside = steadyBeside(track->second, *pose, scale).value_or(*then)};
             // The newest use that was going on when it was made. An instant cast that made it says nothing about its end.
             const auto doings = DoingsOf(s, owner->id);
             float started = -FLT_MAX;
@@ -2911,21 +2953,6 @@ namespace MatchLedger::Ui::Detail {
                 carry.ends = use->end;
             }
             return carry;
-        };
-
-        // The newest earlier frame of another of the owner's deployables of the same kind. A short raise of Fernando's shield
-        // can be listed for a second and never reach this client as an actor (one in six of a match's): it is held as that
-        // one was, instead of standing where the list put it, unturned.
-        const auto earlierOfKind = [&](const DeployableRecord& entry) -> const PieceRecord* {
-            constexpr float LookBack = 120;
-            for (auto shown = piecesNow; !shown.empty() && clock - shown.front().at <= LookBack; shown = frameBefore(shown)) {
-                const auto list = listOf(LastAt(index, shown.front().at));
-                for (const auto& piece : shown) {
-                    if (piece.kind != static_cast<std::uint8_t>(PieceKind::Deployable) || piece.owner != entry.owner || piece.id == entry.id || !hasMesh(&piece)) continue;
-                    if (const DeployableRecord* listed = findIn(list, piece.id); listed && listed->type == entry.type) return &piece;
-                }
-            }
-            return nullptr;
         };
 
         // The actor's place and turn, which its effects hang from, carried along with its mesh between frames. Without a mesh
@@ -2995,7 +3022,6 @@ namespace MatchLedger::Ui::Detail {
 
         // None before it was made, and of a bomb its owner has set off: its burst comes from their press.
         const auto lifeOf = [&](const ListIndexRecord& named, const DeployableRecord& listed) -> std::optional<Life> {
-            constexpr float HeldListedAhead = 4;
             Life life;
             life.look = ChampionAssets::ReadDeployable(WornDeployable(listed.type, ownerOf(listed.owner)));
             const ChampionAssets::PieceLook* look = life.look.get();
@@ -3018,34 +3044,31 @@ namespace MatchLedger::Ui::Detail {
             const float gone = next < listEnd && (!after || isDestroyed(after)) ? next->at : FLT_MAX;
             const float seen = gone <= clock ? std::nextafter(gone, -FLT_MAX) : clock;
 
-            std::optional<Carry> carry;
+            const bool held = look && look->held;
+            const auto firstListed = [&] {
+                const ListIndexRecord* first = last;
+                while (first != index.data() && (held || clock - first->at < EffectSettled) && findIn(listOf(first - 1), listed.id))
+                    --first;
+                return first->at;
+            };
+
             life.pose = poseIn(PieceFrameAt(pieces, seen), listed.id);
             if (!life.pose) life.pose = firstPoseAfter(listed.id, seen);
-            if (life.pose && life.pose->bornAt <= clock) {
+            std::optional<Carry> carry;
+            if (held) {
+                const float since = firstListed();
+                carry = heldUp(entry, *look, since);
+                // Its actor tells to the frame when it was made, unless it reached this client late.
+                life.born = life.pose && life.pose->bornAt <= since ? life.pose->bornAt : carry ? carry->began : since;
+                if (life.born > clock) return std::nullopt;
+            } else if (life.pose && life.pose->bornAt <= clock) {
                 carry = carried(entry, life.pose, look);
-            } else if (named.at > clock) {
-                return std::nullopt;
-            } else if (const PieceRecord* ahead = firstPoseAfter(listed.id, clock, HeldListedAhead); ahead && (carry = carried(entry, ahead, look))) {
-                // A held shield is up while the list names it, though its actor can reach this client seconds later (Fernando's
-                // listed 2.4 s before it, taking damage all along, and in between drawn where the list last put it): carried from
-                // the start as its first frames have it.
-                life.pose = ahead;
-            } else if (const PieceRecord* before = !life.pose ? earlierOfKind(entry) : nullptr; before && (carry = carried(entry, before, look))) {
-                // That one's use is over: this one goes when the list lets it go.
-                carry->ends = FLT_MAX;
-            } else if (life.pose) {
-                return std::nullopt;
-            }
-
-            if (life.pose && life.pose->bornAt <= clock) {
                 life.born = life.pose->bornAt;
+            } else if (life.pose || named.at > clock) {
+                return std::nullopt;
             } else {
-                const ListIndexRecord* first = last;
-                while (first != index.data() && clock - first->at < EffectSettled && findIn(listOf(first - 1), listed.id))
-                    --first;
-                life.born = first->at;
+                life.born = firstListed();
             }
-            if (carry && entry.lifespan > 0) life.born = (std::min)(life.born, entry.endsAt - entry.lifespan);
 
             // The first lists to name it may hold no deploy time yet.
             int deployCentis = entry.deployCentis;
@@ -3067,8 +3090,10 @@ namespace MatchLedger::Ui::Detail {
             life.killed = broughtDown(*last, entry, isDestroyed(after) ? after : nullptr, timeUp || (carry && life.ends == carry->ends));
 
             life.carry = carry;
-            life.at = placeAt(life, (std::min)({clock, life.ends, seen}));
-            life.actor = actorOf(life.pose, life.at);
+            const float shownAt = (std::min)({clock, life.ends, seen});
+            life.at = placeAt(life, shownAt);
+            const auto holder = carry && carry->held ? ShownBodyAt(*carry->track, shownAt, carry->watched) : std::nullopt;
+            life.actor = holder ? heldBefore(*holder, *look).actor : actorOf(life.pose, life.at);
             return life;
         };
 

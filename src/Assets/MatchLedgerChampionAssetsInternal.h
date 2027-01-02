@@ -392,7 +392,7 @@ namespace MatchLedger::ChampionAssets::Detail {
     ScriptedGroupSets ReadScriptedGroups(const Call& call, const std::string& package, const ScriptIndex& index, std::span<const std::string> chain);
     SetupGroups ReadSetupGroups(const Call& call, const std::string& package, const ScriptIndex& index, std::span<const std::string> chain);
     std::optional<float> ReadScriptedFieldOfView(const Call& call, const std::string& package, const ScriptIndex& index, const std::string& formClass);
-    std::optional<Pellets::Curve> ReadCurveSet(const Call& call, int curvesResource, std::string_view setClass);
+    std::optional<Pellets::Curve> ReadCurveSet(const Call& call, int curvesResource, std::string_view setClass, std::string_view curveName = "primarycurve");
     DeviceView ReadViewOfDevice(const Call& call, int deviceId, const std::function<std::optional<float>(const std::string&)>& scriptedFov);
     int MountAssemblyOf(const Call& call, const Json& bot);
     MeshSockets ReadSockets(const Call& call, const Found& mesh);

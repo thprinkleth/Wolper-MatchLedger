@@ -514,7 +514,19 @@ namespace MatchLedger::ChampionAssets {
         // The body is a mesh its alive effects draw themselves, in the viewer's version, as Dredge's Abyss Spike harpoon: it
         // stands in only until they are read.
         bool bodyInEffect = false;
-        bool carried = false; // A shield its owner carries, as Makoa's shell: one made at its owner's own place.
+        // A shield its owner holds up, as Fernando's or Makoa's shell, which the game keeps at one place beside them: its actor
+        // in engine units ahead and up, turned as they are, and its mesh off that.
+        struct Held {
+            float ahead = 0;
+            float up = 0;
+            std::array<float, 3> mesh{};
+            // Vivian's tilts with her aim, no further down than this, and the tilt tells its place, in table units.
+            std::optional<Pellets::Curve> aheadByPitch;
+            std::optional<Pellets::Curve> upByPitch;
+            float leastPitch = 0;
+            std::vector<int> devices; // That raise it.
+        };
+        std::optional<Held> held;
         // Its class comes down until it meets the ground (bCollideWorld), as Ash's Siege Shield, and has no way of moving of its
         // own (Physics), as Io's Luna, who runs along the ground.
         bool falls = false;

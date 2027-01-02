@@ -695,7 +695,7 @@ namespace MatchLedger::ChampionAssets::Detail {
 
     // One curve set of a fire mode's curves, found as the device form's GetCurvesSetByType does: the curves' own sets in
     // order, then the curves they inherit. References are one above the export.
-    std::optional<Pellets::Curve> CurveSetIn(const Call& call, const std::string& package, int index, std::string_view setClass, int depth) {
+    std::optional<Pellets::Curve> CurveSetIn(const Call& call, const std::string& package, int index, std::string_view setClass, std::string_view curveName, int depth) {
         constexpr int DeepestInheritance = 4;
         const Json curves = ObjectAt(call, package, index);
         const auto referenced = [&curves](std::string_view list) {
@@ -709,10 +709,10 @@ namespace MatchLedger::ChampionAssets::Detail {
 
         for (const auto& [ref, objectClass] : referenced("curvesets")) {
             if (objectClass != setClass) continue;
-            const auto primary = Property(ObjectAt(call, package, ref - 1), "primarycurve");
-            if (!primary || !primary->contains("v") || !primary->at("v").is_array()) continue;
+            const auto held = Property(ObjectAt(call, package, ref - 1), curveName);
+            if (!held || !held->contains("v") || !held->at("v").is_array()) continue;
             Pellets::Curve curve;
-            for (const auto& member : primary->at("v")) {
+            for (const auto& member : held->at("v")) {
                 const std::string name = Lower(member.value("name", std::string()));
                 const Json value = member.value("value", Json());
                 const Json inner = value.is_object() ? value.value("v", Json()) : Json();
@@ -729,16 +729,16 @@ namespace MatchLedger::ChampionAssets::Detail {
         }
         if (depth < DeepestInheritance)
             for (const auto& [ref, objectClass] : referenced("inheritedcurves"))
-                if (auto inherited = CurveSetIn(call, package, ref - 1, setClass, depth + 1)) return inherited;
+                if (auto inherited = CurveSetIn(call, package, ref - 1, setClass, curveName, depth + 1)) return inherited;
         return std::nullopt;
     }
 
-    std::optional<Pellets::Curve> ReadCurveSet(const Call& call, int curvesResource, std::string_view setClass) {
+    std::optional<Pellets::Curve> ReadCurveSet(const Call& call, int curvesResource, std::string_view setClass, std::string_view curveName) {
         if (!curvesResource) return std::nullopt;
         try {
             const auto found = FindResource(call, curvesResource, "TgGameplayCurves");
             if (!found) return std::nullopt;
-            auto curve = CurveSetIn(call, found->package, found->index, setClass, 0);
+            auto curve = CurveSetIn(call, found->package, found->index, setClass, curveName, 0);
             call("package.close", {{"path", found->package}});
             return curve;
         } catch (const std::exception&) {

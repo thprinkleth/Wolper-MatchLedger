@@ -536,27 +536,6 @@ namespace MatchLedger::ChampionAssets::Detail {
         return rows;
     }
 
-    // A shield the game bases on the pawn that made it: its class collides as a shield, and either is a blocker that moves
-    // (m_bMovableProjBlocker: Fernando's, Khan's, Vivian's), or a fire mode that makes it puts it at its owner's own place,
-    // by targeting its user or by deploying on its owner (Makoa's shell). One that moves itself, whose place the server
-    // sends on (bUpdateSimulatedPosition), only starts there: Ash's Siege Shield drives ahead of her.
-    bool CarriedByOwner(const Call& call, int type, int classResource) {
-        constexpr int TargetsSelf = 214; // TARGET_TYPE_VALUE_ID "Self".
-        const auto collision = ReadClassDefaults(call, classResource, {"m_collisionsettings", "bupdatesimulatedposition", "m_bmovableprojblocker"});
-        if (const auto moves = collision.find("bupdatesimulatedposition"); moves != collision.end() && moves->second == true) return false;
-        const auto settings = collision.find("m_collisionsettings");
-        if (settings == collision.end() || !settings->second.is_array()) return false;
-        const bool shield = std::any_of(settings->second.begin(), settings->second.end(), [](const Json& member) { return Lower(member.value("name", std::string())) == "mcollisionmode" && member.value("value", Json::object()).value("v", Json()) == "ACM_Shield"; });
-        if (!shield) return false;
-        if (const auto movable = collision.find("m_bmovableprojblocker"); movable != collision.end() && movable->second == true) return true;
-        for (const Json& mode : RowsWith(call, "DATA_SET_DEVICE_MODES", "DEPLOYABLE_ID", type)) {
-            if (IntOf(mode, "TARGET_TYPE_VALUE_ID") == TargetsSelf) return true;
-            const auto fire = ReadClassDefaults(call, IntOf(mode, "CLASS_RES_ID"), {"m_bdeployonownerlocation"});
-            if (const auto found = fire.find("m_bdeployonownerlocation"); found != fire.end() && found->second == true) return true;
-        }
-        return false;
-    }
-
     std::string ResourceName(const Call& call, int resource) {
         const Json row = resource ? RowOf(call, "DATA_SET_RESOURCES", "RES_ID", resource) : Json();
         return row.is_object() ? TextOf(row, "NAME") : std::string();
@@ -732,6 +711,44 @@ namespace MatchLedger::ChampionAssets::Detail {
         for (const auto& mode : modes)
             if (const float value = ModeValue(mode, propertyId); value > 0) return value;
         return 0;
+    }
+
+    // Where a shield stands that its owner holds up: made by a fire mode of the attack type that puts it before them
+    // (UTgDeviceFire::GetDeployLocationAndRotation), and Vivian's then by her aim (ATgDeploy_ChurchillShield::TickSpecial). None
+    // for any other deployable, as the shields Barik and Ash set down.
+    std::optional<PieceLook::Held> ReadHeld(const Call& call, const Json& deployable, const Json& assembly) {
+        constexpr int BeforeOwner = 10670, Range = 5; // ATTACK_TYPE_VALUE_ID, PROP_ID
+        constexpr float UnitsPerTableUnit = 16, DegreesPerUnit = 360.0f / 65536;
+        const auto ofClass = ReadClassDefaults(call, IntOf(deployable, "CLASS_RES_ID"), {"m_collisionsettings", "m_fminpitch"});
+        const auto settings = ofClass.find("m_collisionsettings");
+        if (settings == ofClass.end() || !settings->second.is_array()) return std::nullopt;
+        if (std::ranges::none_of(settings->second, [](const Json& member) { return Lower(member.value("name", std::string())) == "mcollisionmode" && member.value("value", Json::object()).value("v", Json()) == "ACM_Shield"; })) return std::nullopt;
+
+        std::optional<PieceLook::Held> held;
+        for (const Json& mode : RowsWith(call, "DATA_SET_DEVICE_MODES", "DEPLOYABLE_ID", IntOf(deployable, "DEPLOYABLE_ID"))) {
+            if (IntOf(mode, "ATTACK_TYPE_VALUE_ID") != BeforeOwner) continue;
+            const Json device = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", IntOf(mode, "DEVICE_ID"));
+            if (!device.is_object()) continue;
+            if (!held) {
+                held.emplace();
+                held->ahead = ModeValue(mode, Range) * UnitsPerTableUnit;
+                held->up = NumberIn(ReadClassDefaults(call, IntOf(device, "FORM_CLASS_RES_ID"), {"m_fdeployzoffset"}), "m_fdeployzoffset", 0);
+            }
+            held->devices.push_back(IntOf(device, "DEVICE_ID"));
+        }
+        if (!held) return std::nullopt;
+
+        held->mesh = {FloatOf(assembly, "TRANSLATION_X", 0), FloatOf(assembly, "TRANSLATION_Y", 0), FloatOf(assembly, "TRANSLATION_Z", 0)};
+        const Json own = RowOf(call, "DATA_SET_DEVICES", "DEVICE_ID", IntOf(deployable, "DEVICE_ID"));
+        for (const Json& mode : own.is_object() ? own.value("DATA_SET_DEVICE_MODES", Json::array()) : Json::array()) {
+            constexpr std::string_view ByPitch = "tggameplaycurvesset_positionfrompitch";
+            const int curves = IntOf(mode, "GAMEPLAY_CURVE_RES_ID");
+            held->aheadByPitch = ReadCurveSet(call, curves, ByPitch, "forwardtranslation");
+            held->upByPitch = ReadCurveSet(call, curves, ByPitch, "uptranslation");
+            held->leastPitch = NumberIn(ofClass, "m_fminpitch", 0) * DegreesPerUnit;
+            if (held->aheadByPitch && held->upByPitch) break;
+        }
+        return held;
     }
 
     // The effect groups any fire mode of a deployable's device puts on somebody.
@@ -962,10 +979,12 @@ namespace MatchLedger::ChampionAssets::Detail {
         look.sign.onMesh = skinned;
         look.sign.raised = skinned ? 0 : look.sign.raised + FloatOf(assembly, "COLLISION_HEIGHT", 0);
         if (look.illusion || ReadWall(call, row, look)) return files;
-        look.carried = CarriedByOwner(call, deployable.id, classResource);
         ReadDeployableFireTimes(call, row, look);
         if (!assembly.is_object()) return files;
         look.scale = FloatOf(assembly, "SCALE", 1);
+        // The Halloween boss's shields circle her.
+        if (look.name != "TgDeploy_SpinningShield") look.held = ReadHeld(call, row, assembly);
+        if (look.held) look.scale *= FloatOf(assembly, "SCALE_3D_X", 1); // Khan's, as the recorded frames have it.
         ReadDeployableEnd(assembly, look);
         std::vector<std::string> chain;
         const auto defaults = ReadClassDefaults(call, classResource, {"m_fradiusvfxscale", "m_nbeamfxid", "bcollideworld", "physics"}, &chain);
