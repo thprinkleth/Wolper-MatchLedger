@@ -159,18 +159,15 @@ namespace MatchLedger::Ui::Detail {
             return centerY - ImGui::GetFontSize() * scale * 0.5f;
         }
 
-        // The card's first strip: its name in capitals and a note at the right end.
-        void Header(Card& card, std::string title, const std::string& note) {
+        // The card's first strip: its name in capitals and what it is about at the right end.
+        void Header(Card& card, std::string title, const std::vector<UiWidgets::Fact>& facts) {
             const float height = std::round(BandHeight * card.unit), pad = Pad * card.unit;
             const ImVec2 at = Strip(card, height, Edge::Top);
             const float centerY = at.y + height * 0.5f;
             std::transform(title.begin(), title.end(), title.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
             const float titleEnd = Caps(card, at.x + pad, centerY, title, card.palette.text);
-            if (!note.empty()) {
-                const float room = card.Right() - pad - titleEnd - pad;
-                const float noteWidth = (std::min)(room, TextWidth(note, false, Small) + 2);
-                TextAt({card.Right() - pad - noteWidth, LineTop(centerY, Small)}, noteWidth + 1, note, card.palette.textMuted, false, Small);
-            }
+            const float factsWidth = (std::min)(card.Right() - pad - titleEnd - pad, UiWidgets::FactLineWidth(facts, Small));
+            UiWidgets::FactLine({card.Right() - pad - factsWidth, LineTop(centerY, Small)}, factsWidth, facts, Small);
         }
 
         // A strip that names the rows under it.
@@ -355,10 +352,13 @@ namespace MatchLedger::Ui::Detail {
             return found == DamageSourceSlots.end() ? nullptr : &*found;
         }
 
-        void CheatChip(const Card& card, float right, float centerY, const Player& p) {
+        // What was found, and how sure the check is in a chip at the right end.
+        void Finding(const Card& card, float right, float centerY, const Player& p) {
             const ImU32 color = DetectionColor(p.combat.detection);
-            const std::string label = std::string(DetectionLabel(p.combat.detection)) + "  /  " + CheatKindLabel(p.combat, true);
-            HudCard::Chip(right - HudCard::ChipWidth(label.c_str(), card.unit), centerY, label.c_str(), color, UiColor::WithAlpha(color, 44u), card.unit);
+            const char* level = DetectionLabel(p.combat.detection);
+            const float chipX = right - HudCard::ChipWidth(level, card.unit);
+            HudCard::Chip(chipX, centerY, level, color, UiColor::WithAlpha(color, 44u), card.unit);
+            RightText(chipX - 8.0f * card.unit, LineTop(centerY, Small), CheatKindLabel(p.combat, true), card.palette.text, true, Small);
         }
 
         void DeathCard(const Snapshot& s, const Player& local, const DeathRecap& recap, float foot) {
@@ -368,7 +368,7 @@ namespace MatchLedger::Ui::Detail {
             if (BeginCard(card, "###WolperLedgerDeathCard", 540, anchor, true, MomentPresence(s, CardKind::Death))) {
                 const float u = card.unit, pad = Pad * u;
                 const auto* killer = PlayerById(s, recap.killer);
-                Header(card, killer ? "Killed by" : "You died", "This life  " + Duration(recap.lifeSeconds) + "  \xC2\xB7  " + Counted(static_cast<std::uint64_t>(recap.lifeKills), "kill", "kills"));
+                Header(card, killer ? "Killed by" : "You died", {{"This life", card.palette.textFaint}, {Duration(recap.lifeSeconds), card.palette.text, true}, {Counted(static_cast<std::uint64_t>(recap.lifeKills), "kill", "kills"), card.palette.textMuted}});
                 if (killer) {
                     const float height = std::round(58.0f * u);
                     const ImVec2 at = Row(card, height, HudCard::Enemy);
@@ -383,7 +383,7 @@ namespace MatchLedger::Ui::Detail {
                         const ImVec2 flagged = Row(card, std::round(SlimRow * u), DetectionColor(killer->combat.detection), 0.12f);
                         const float flaggedY = flagged.y + std::round(SlimRow * u) * 0.5f;
                         TextAt({flagged.x + pad, LineTop(flaggedY, Small)}, card.width * 0.5f, "Cheat check", card.palette.textMuted, false, Small);
-                        CheatChip(card, card.Right() - pad, flaggedY, *killer);
+                        Finding(card, card.Right() - pad, flaggedY, *killer);
                     }
                 }
 
@@ -513,7 +513,7 @@ namespace MatchLedger::Ui::Detail {
                 const float u = card.unit, pad = Pad * u, font = ImGui::GetFontSize();
                 const int firstTeam = Sides(s).first;
                 const bool yoursScored = !s.points.empty() && s.points.back().team == firstTeam;
-                Header(card, "Between rounds", MapName(s) + "  \xC2\xB7  " + Duration(s.seconds));
+                Header(card, "Between rounds", {{MapName(s), card.palette.textMuted}, {Duration(s.seconds), card.palette.text, true}});
 
                 const float lineHeight = std::round(30.0f * u), bodyHeight = lineHeight * 4 + std::round(HeadHeight * u);
                 const ImVec2 at = Row(card, bodyHeight);
@@ -623,7 +623,7 @@ namespace MatchLedger::Ui::Detail {
             Card card;
             if (BeginCard(card, "###WolperLedgerPlayersCard", 660, TopAnchor(), false, MomentPresence(s, CardKind::Players))) {
                 const float u = card.unit, pad = Pad * u, rail = std::round(RailWidth * u);
-                Header(card, "Players you know", Counted(known.size(), "player", "players") + " in this match");
+                Header(card, "Players you know", {{Counted(known.size(), "player", "players") + " in this match", card.palette.textMuted}});
                 const float gamesWidth = 64.0f * u, pairWidth = 104.0f * u;
                 const float killsX = card.Right() - pad * 0.5f - pairWidth, againstX = killsX - pairWidth, withX = againstX - pairWidth, gamesX = withX - gamesWidth;
                 const float nameX = card.origin.x + rail + 10.0f * u;
@@ -747,7 +747,7 @@ namespace MatchLedger::Ui::Detail {
             Card card;
             if (BeginCard(card, "###WolperLedgerReportCard", 600, TopAnchor(), false, MomentPresence(s, CardKind::Report))) {
                 const float u = card.unit, pad = Pad * u, font = ImGui::GetFontSize();
-                Header(card, "Match report", MapName(s) + "  \xC2\xB7  " + Duration(s.seconds));
+                Header(card, "Match report", {{MapName(s), card.palette.textMuted}, {Duration(s.seconds), card.palette.text, true}});
                 const auto result = MatchResult(s);
                 const ImU32 resultColor = result == Result::Win ? HudCard::Win : result == Result::Loss ? HudCard::Loss : card.palette.textMuted;
                 const float heroHeight = std::round(62.0f * u);

@@ -156,9 +156,8 @@ namespace MatchLedger::Ui::Detail {
             if (!victims.empty()) {
                 const float rowY = at.y + (height - victim - Px(6) - line * 0.85f) * 0.5f;
                 VictimRow(s, victims, {victimsX, rowY}, victim, victimsWidth);
-                std::string figures = Compact(play->damage) + " damage";
-                if (play->assists) figures = Counted(static_cast<std::uint64_t>(play->assists), "assist", "assists") + "  /  " + figures;
-                TextAt({victimsX, rowY + victim + Px(6)}, victimsWidth, figures, Palette::TextMuted, false, 0.85f);
+                const std::string assists = play->assists ? Counted(static_cast<std::uint64_t>(play->assists), "assist", "assists") : std::string{};
+                UiWidgets::FactLine({victimsX, rowY + victim + Px(6)}, victimsWidth, {{Compact(play->damage) + " damage", Palette::Text}, {assists, Palette::TextMuted}}, 0.85f);
             }
 
             const float room = (victims.empty() ? buttonX : victimsX) - Px(24) - textX;

@@ -33,8 +33,10 @@ namespace MatchLedger::Ui::Detail::Legacy {
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26);
         if (combat.detection > Detection::NoUnusualActivity) {
             for (const auto& finding : combat.findings) {
-                const std::string row = std::string(DetectionLabel(finding.level)) + "  /  " + CheatLabel(finding.kind);
-                ImGui::TextUnformatted(row.c_str());
+                const std::vector<UiWidgets::Fact> facts{{DetectionLabel(finding.level), DetectionColor(finding.level), true}, {CheatLabel(finding.kind), Palette::Text}};
+                const float width = UiWidgets::FactLineWidth(facts);
+                UiWidgets::FactLine(ImGui::GetCursorScreenPos(), width, facts);
+                ImGui::Dummy({width, ImGui::GetTextLineHeight()});
             }
             ImGui::Spacing();
         }
@@ -42,6 +44,26 @@ namespace MatchLedger::Ui::Detail::Legacy {
         ImGui::TextUnformatted("Checks ability use and aim.");
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
+    }
+
+    float DetectionPills(const Player& p, const char* noData, float right, float y, float scale) {
+        if (!Flagged(p)) {
+            const bool clear = p.combat.detection == Detection::NoUnusualActivity;
+            const char* label = clear ? "Clear" : noData;
+            const float width = PillWidth(label, false, scale);
+            DrawPill({right - width, y}, label, clear ? Palette::Success : Palette::TextMuted, clear ? Palette::Success : Palette::Raised, clear ? 0.12f : 0.32f, false, scale);
+            return width;
+        }
+
+        const ImU32 color = DetectionColor(p.combat.detection);
+        const char* level = DetectionLabel(p.combat.detection);
+        const char* kind = CheatKindLabel(p.combat);
+        const float gap = ImGui::GetFontSize() * 0.3f;
+        const float kindX = right - PillWidth(kind, true, scale);
+        const float levelX = kindX - gap - PillWidth(level, true, scale);
+        DrawPill({levelX, y}, level, color, color, 0.16f, true, scale);
+        DrawPill({kindX, y}, kind, Palette::Text, Palette::Raised, 0.32f, true, scale);
+        return right - levelX;
     }
 
     namespace {
@@ -58,7 +80,7 @@ namespace MatchLedger::Ui::Detail::Legacy {
             ImGui::Dummy({width, line});
         }
 
-        void Identity(const Snapshot& s, const Player& p, float reserved, const std::string& detail) {
+        void Identity(const Snapshot& s, const Player& p, float reserved) {
             const auto origin = ImGui::GetCursorScreenPos();
             const float width = ImGui::GetContentRegionAvail().x, icon = std::round(ImGui::GetFontSize() * 2.8f);
             const float textX = origin.x + icon + 12, textWidth = width - icon - 12 - reserved;
@@ -68,7 +90,7 @@ namespace MatchLedger::Ui::Detail::Legacy {
             const float nameWidth = (std::min)(textWidth - 12, TextWidth(name, true, 1.12f) + 2);
             TextAt({textX, center - line * 1.15f - 1}, nameWidth, name, NameColor(p), true, 1.12f);
             if (Flagged(p)) ImGui::GetWindowDrawList()->AddCircleFilled({textX + nameWidth + 6, center - line * 0.55f}, 3.5f, UiColor::ScaleAlpha(DetectionColor(p.combat.detection), ImGui::GetStyle().Alpha));
-            TextAt({textX, center + 2}, textWidth, detail, Palette::TextMuted, false, 0.88f);
+            UiWidgets::FactLine({textX, center + 2}, textWidth, {{ChampionName(p), Palette::Text}, {VersusAverage(s, p), Palette::TextMuted}}, 0.88f);
             ImGui::Dummy({width, icon});
         }
 
@@ -607,12 +629,10 @@ namespace MatchLedger::Ui::Detail::Legacy {
             }
             const Player& p = chosen->second;
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 3});
-            std::string subtitle = ChampionName(p);
-            if (const auto versus = VersusAverage(s, p); !versus.empty()) subtitle += "  /  " + versus;
             const auto identityAt = ImGui::GetCursorScreenPos();
             const float report = ReportButton(p, identityAt.x + inner, identityAt.y, ImGui::GetFrameHeight());
             ImGui::SetCursorScreenPos(identityAt);
-            Identity(s, p, report ? report + font * 0.6f : 0, subtitle);
+            Identity(s, p, report ? report + font * 0.6f : 0);
             // One line is kept for who they are to you, so the stats below
             // stay where they are whether or not you have met them.
             if (const auto* person = p.local ? nullptr : KnownPlayer(p)) {
@@ -632,8 +652,6 @@ namespace MatchLedger::Ui::Detail::Legacy {
             ImGui::Dummy({inner, room * 0.45f});
             // Single-line compact Cheat check strip; clicking opens Stats -> Cheat check.
             {
-                const auto detection = p.combat.detection;
-                const bool flagged = Flagged(p);
                 const bool canJump = page != AllStats || statsFilter != 5;
                 const float boxHeight = ImGui::GetFrameHeight() + 4.0f;
                 const auto boxAt = ImGui::GetCursorScreenPos();
@@ -649,15 +667,11 @@ namespace MatchLedger::Ui::Detail::Legacy {
                 if (clicked && canJump) OpenCheatCheck(p.id);
                 DetectionHelp(p.combat);
 
-                draw->AddCircleFilled({boxAt.x + 12, boxAt.y + boxHeight * 0.5f}, 3.5f, UiColor::ScaleAlpha(CheckDot(detection), alpha));
+                draw->AddCircleFilled({boxAt.x + 12, boxAt.y + boxHeight * 0.5f}, 3.5f, UiColor::ScaleAlpha(CheckDot(p.combat.detection), alpha));
                 const float labelY = boxAt.y + (boxHeight - line * 0.88f) * 0.5f;
-                const std::string pillText = flagged ? std::string(DetectionLabel(detection)) + " / " + CheatKindLabel(p.combat) : detection == Detection::NoUnusualActivity ? std::string("Clear") : std::string("Not enough data");
-                const ImU32 pillFg = flagged ? DetectionColor(detection) : detection == Detection::NoUnusualActivity ? Palette::Success : Palette::TextMuted;
-                const ImU32 pillBg = flagged ? pillFg : detection == Detection::NoUnusualActivity ? Palette::Success : Palette::Raised;
-                const float pillW = PillWidth(pillText, flagged, 0.80f);
                 const float pillY = boxAt.y + (boxHeight - PillHeight(0.80f)) * 0.5f;
-                TextAt({boxAt.x + 22, labelY}, (std::max)(0.0f, stripEnd - boxAt.x - pillW - 34), "Cheat check", Palette::Text, true, 0.88f);
-                DrawPill({stripEnd - pillW - 8, pillY}, pillText.c_str(), pillFg, pillBg, flagged ? 0.16f : detection == Detection::NoUnusualActivity ? 0.12f : 0.32f, flagged, 0.80f);
+                const float pillsWidth = DetectionPills(p, "Not enough data", stripEnd - 8, pillY, 0.80f);
+                TextAt({boxAt.x + 22, labelY}, (std::max)(0.0f, stripEnd - boxAt.x - pillsWidth - 34), "Cheat check", Palette::Text, true, 0.88f);
             }
             ImGui::Dummy({inner, room * 0.45f});
             UiWidgets::SubHeader("Abilities");

@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "src/State/StreamerMode.h"
 
@@ -104,15 +105,11 @@ namespace MatchLedger::Ui::Detail::Legacy {
         }
 
         // The line under the headline: which match the pages show and when it was played, or what History holds.
-        std::string HeaderDetail(const Snapshot* s, bool recording) {
+        std::vector<UiWidgets::Fact> HeaderDetail(const Snapshot* s, bool recording) {
             if (page == Options || page == Streaming) return {};
-            if (page == History) return archive->loaded ? Counted(archive->matches.size(), "saved match", "saved matches") : std::string{};
-            if (!s) return recording ? "Recording starts when a match begins" : "Starts when a match begins";
-            std::string detail = archived ? (archivedPath.empty() ? "Live stream" : "Saved match") : s->active ? "Live" : "Last match";
-            if (!s->streams && !archived) detail = "Stats only  /  " + detail;
-            if (!s->active && s->finishedAt > 0) detail += "  /  " + Date(s->finishedAt);
-            detail += "  /  " + Duration(s->seconds);
-            return detail;
+            if (page == History) return {{archive->loaded ? Counted(archive->matches.size(), "saved match", "saved matches") : std::string{}, Palette::TextMuted}};
+            if (!s) return {{recording ? "Recording starts when a match begins" : "Starts when a match begins", Palette::TextMuted}};
+            return MatchDetail(*s);
         }
 
     } // namespace
@@ -181,7 +178,7 @@ namespace MatchLedger::Ui::Detail::Legacy {
         } else if (aboutMatch && recording) {
             if (pillX + PillWidth("Recording", true, 0.80f, true) <= at.x + titleWidth) DrawPill({pillX, pillY}, "Recording", Palette::Success, Palette::Success, 0.14f, true, 0.80f, Palette::Success, pulse);
         }
-        TextAt({at.x, titleY + line * 1.5f}, titleWidth, HeaderDetail(s, recording), Palette::TextMuted, false, 0.85f);
+        UiWidgets::FactLine({at.x, titleY + line * 1.5f}, titleWidth, HeaderDetail(s, recording), 0.85f);
         const float buttonY = at.y + (identity - frame) * 0.5f;
         float buttonX = at.x + (std::max)(0.0f, width - actions);
         if (isArchived) {

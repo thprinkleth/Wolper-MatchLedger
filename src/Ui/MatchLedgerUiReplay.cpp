@@ -614,21 +614,24 @@ namespace MatchLedger::Ui {
             }
 #endif
 
-            // Over what takes up the picture's `foot`. Left out where it would run past `left`.
+            // Each hint on a label of its own, over what takes up the picture's `foot`. Left out where they would run
+            // past `left`.
             void KeysOver(const ImRect& area, std::initializer_list<std::string> hints, float left, float foot) {
-                std::string keys;
+                constexpr float TextScale = 0.78f;
+                const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale, pad = std::round(font * 0.45f), inset = std::round(font * 0.5f), gap = std::round(font * 0.3f);
+                const float height = std::round(line + font * 0.4f);
+                const auto labelWidth = [pad](const std::string& hint) { return std::ceil(TextWidth(hint, false, TextScale)) + 2 + pad * 2; };
+                float width = -gap;
+                for (const std::string& hint : hints)
+                    if (!hint.empty()) width += labelWidth(hint) + gap;
+                ImVec2 at(std::round(area.Max.x - inset - width), std::round(area.Max.y - foot - font * 0.3f - height));
+                if (at.x < left) return;
                 for (const std::string& hint : hints) {
                     if (hint.empty()) continue;
-                    if (!keys.empty()) keys += "  /  ";
-                    keys += hint;
+                    PictureLabel(at, {labelWidth(hint), height});
+                    TextAt({at.x + pad, std::round(at.y + (height - line) * 0.5f)}, labelWidth(hint) - pad * 2, hint, Palette::TextMuted, false, TextScale);
+                    at.x += labelWidth(hint) + gap;
                 }
-                constexpr float TextScale = 0.78f;
-                const float font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight() * TextScale, pad = std::round(font * 0.5f), inset = std::round(font * 0.5f);
-                const float width = TextWidth(keys, false, TextScale) + 2, height = std::round(line + font * 0.4f);
-                const ImVec2 at(std::round(area.Max.x - inset - width - pad * 2), std::round(area.Max.y - foot - font * 0.3f - height));
-                if (at.x < left) return;
-                PictureLabel(at, {width + pad * 2, height});
-                TextAt({at.x + pad, std::round(at.y + (height - line) * 0.5f)}, width, keys, Palette::TextMuted, false, TextScale);
             }
 
             // Photo mode's settings, a slider a row, from `at` down.

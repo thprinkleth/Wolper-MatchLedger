@@ -41,4 +41,6 @@ namespace MatchLedger::Ui::Detail::Legacy {
     void PlayerButton(const Player& p, float width, float height);
     void OpenCheatCheck(int playerId);
     void DetectionHelp(const CombatStats& combat);
+    // How sure the check is and what it found, each in a pill, ending at `right`. Returns their width.
+    float DetectionPills(const Player& p, const char* noData, float right, float y, float scale);
 } // namespace MatchLedger::Ui::Detail::Legacy

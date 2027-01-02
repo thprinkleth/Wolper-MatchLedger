@@ -1766,6 +1766,23 @@ namespace MatchLedger::Ui::Detail {
             }
         }
 
+        // When a match was played and for how long, on `day` where the list does not say it, then the flagged players
+        // and the player it was found by.
+        std::vector<UiWidgets::Fact> MatchFacts(const Archive::MatchRow& row, const std::string& day, bool countFlagged, std::size_t player) {
+            return {
+                {(day.empty() ? day : day + ", ") + ClockTime(row.finishedAt), Palette::TextMuted},
+                {Duration(row.seconds), Palette::TextFaint},
+                {countFlagged && row.flagged ? std::to_string(row.flagged) + " flagged" : std::string{}, DetectionColor(row.worstFlag)},
+                {player != NoRow ? RowPlayerName(row, row.players[player]) : std::string{}, Palette::Text},
+            };
+        }
+
+        // How many matches are listed, and the files that could not be read.
+        std::vector<UiWidgets::Fact> CountFacts(const std::string& count) {
+            const std::size_t unreadable = archive->unreadable;
+            return {{count, Palette::TextFaint}, {unreadable ? std::to_string(unreadable) + (unreadable == 1 ? " file could not be read" : " files could not be read") : std::string{}, Palette::Warning}};
+        }
+
         void SavedMatchesCard(ImVec2 size) {
             if (UiWidgets::BeginCard("history", size, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
                 const float inner = ImGui::GetContentRegionAvail().x, font = ImGui::GetFontSize(), line = ImGui::GetTextLineHeight();
@@ -1780,11 +1797,9 @@ namespace MatchLedger::Ui::Detail {
                 TextAt({top.x, top.y + (frame - line) * 0.5f}, titleWidth, "Saved matches", Palette::Text, true);
                 // How many there are, and any file that could not be read, sit beside the title, so the table below
                 // never moves for them.
-                const std::size_t unreadable = archive->unreadable;
-                std::string note = archive->loaded ? Number(static_cast<double>(archive->matches.size())) : std::string{};
-                if (archive->loaded && (matchFilter.kind != FilterKind::None || *matchSearch) && matchList.from == archive) note = Number(static_cast<double>(matchList.matches)) + " of " + note;
-                if (unreadable) note += "  /  " + std::to_string(unreadable) + (unreadable == 1 ? " file could not be read" : " files could not be read");
-                if (folderX > top.x + titleWidth + font * 2) TextAt({top.x + titleWidth + font * 0.6f, top.y + (frame - line) * 0.5f}, folderX - top.x - titleWidth - font * 1.2f, note, unreadable ? Palette::Warning : Palette::TextFaint, false, 0.85f);
+                std::string count = archive->loaded ? Number(static_cast<double>(archive->matches.size())) : std::string{};
+                if (archive->loaded && (matchFilter.kind != FilterKind::None || *matchSearch) && matchList.from == archive) count = Number(static_cast<double>(matchList.matches)) + " of " + count;
+                if (folderX > top.x + titleWidth + font * 2) UiWidgets::FactLine({top.x + titleWidth + font * 0.6f, top.y + (frame - line) * 0.5f}, folderX - top.x - titleWidth - font * 1.2f, CountFacts(count), 0.85f);
                 ImGui::SetCursorScreenPos({folderX, top.y});
                 if (UiWidgets::Button("Open folder", {openFolderW, frame})) OpenFolder();
                 TextAt({labelX, top.y + (frame - line) * 0.5f}, labelWidth, toggleLabel, Palette::TextMuted);
@@ -1890,11 +1905,9 @@ namespace MatchLedger::Ui::Detail {
                             TextAt({at.x + textX, firstY}, mapRight - textX, DisplayMapName(row.map), Palette::Text, true, 1.12f);
                             // Without the days' headings a match names its own.
                             const std::string day = byDay ? std::string{} : ShortDay(row.finishedAt);
-                            std::string when = (day.empty() ? day : day + "  /  ") + ClockTime(row.finishedAt) + "  /  " + Duration(row.seconds);
-                            if (!showLineup && row.flagged) when += "  /  " + std::to_string(row.flagged) + " flagged";
-                            if (!showLineup && item->player != NoRow) when += "  /  " + RowPlayerName(row, row.players[item->player]);
-                            TextAt({at.x + textX, secondY}, mapRight - textX, when, Palette::TextMuted, false, 0.85f);
-                            if (isViewing) ViewingTag({at.x + textX + TextWidth(when, false, 0.85f) + Px(10), secondY}, at.x + mapRight);
+                            const auto facts = MatchFacts(row, day, !showLineup, showLineup ? NoRow : item->player);
+                            UiWidgets::FactLine({at.x + textX, secondY}, mapRight - textX, facts, 0.85f);
+                            if (isViewing) ViewingTag({at.x + textX + UiWidgets::FactLineWidth(facts, 0.85f) + Px(10), secondY}, at.x + mapRight);
 
                             if (showLineup) {
                                 TextAt({at.x + resultX, firstY}, resultWidth, ResultLabel(result), result == Result::Unknown ? Palette::TextMuted : ResultColor(result), true, 1.05f);
@@ -1953,10 +1966,8 @@ namespace MatchLedger::Ui::Detail {
             TextAt({top.x, top.y + (frame - line) * 0.5f}, titleWidth, "Saved matches", Palette::Text, true);
             // How many there are, and any file that could not be read, sit beside the title, so the table below
             // never moves for them.
-            const std::size_t unreadable = archive->unreadable;
-            std::string note = archive->loaded ? Number(static_cast<double>(archive->matches.size())) : std::string{};
-            if (unreadable) note += "  /  " + std::to_string(unreadable) + (unreadable == 1 ? " file could not be read" : " files could not be read");
-            if (folderX > top.x + titleWidth + font * 2) TextAt({top.x + titleWidth + font * 0.6f, top.y + (frame - line) * 0.5f}, folderX - top.x - titleWidth - font * 1.2f, note, unreadable ? Palette::Warning : Palette::TextFaint, false, 0.85f);
+            const std::string count = archive->loaded ? Number(static_cast<double>(archive->matches.size())) : std::string{};
+            if (folderX > top.x + titleWidth + font * 2) UiWidgets::FactLine({top.x + titleWidth + font * 0.6f, top.y + (frame - line) * 0.5f}, folderX - top.x - titleWidth - font * 1.2f, CountFacts(count), 0.85f);
             ImGui::SetCursorScreenPos({folderX, top.y});
             if (UiWidgets::Button("Open folder", {openFolderW, frame})) OpenFolder();
             TextAt({labelX, top.y + (frame - line) * 0.5f}, labelWidth, toggleLabel, Palette::TextMuted);
@@ -2038,10 +2049,7 @@ namespace MatchLedger::Ui::Detail {
                             mapX += scoreWidth + font * 0.5f;
                         }
                         TextAt({mapX, firstY}, (std::max)(0.0f, at.x + championX - colGap - mapX), DisplayMapName(row.map), Palette::Text, true);
-                        std::string when = ClockTime(row.finishedAt) + "  /  " + Duration(row.seconds);
-                        if (!wideTable && row.flagged) when += "  /  " + std::to_string(row.flagged) + " flagged";
-                        if (item->player != NoRow) when += "  /  " + RowPlayerName(row, row.players[item->player]);
-                        TextAt({at.x + 8, secondY}, championX - colGap - 8, when, Palette::TextMuted, false, 0.85f);
+                        UiWidgets::FactLine({at.x + 8, secondY}, championX - colGap - 8, MatchFacts(row, {}, !wideTable, item->player), 0.85f);
                         if (!row.champion.empty()) {
                             const std::string kda = std::to_string(row.kills) + " / " + std::to_string(row.deaths) + " / " + std::to_string(row.assists);
                             ChampionCell(row.champion, row.champion, {at.x + championX, at.y}, championWidth, rowHeight);

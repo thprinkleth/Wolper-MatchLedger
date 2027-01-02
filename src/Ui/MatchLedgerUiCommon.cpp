@@ -125,6 +125,12 @@ namespace MatchLedger::Ui::Detail {
         return buffer;
     }
 
+    std::vector<UiWidgets::Fact> MatchDetail(const Snapshot& s) {
+        std::string kind = archived ? (archivedPath.empty() ? "Live stream" : "Saved match") : s.active ? "Live" : "Last match";
+        if (!archived && !s.streams) kind += ", stats only";
+        return {{kind, Palette::Text}, {!s.active && s.finishedAt > 0 ? Date(s.finishedAt) : std::string{}, Palette::TextMuted}, {Duration(s.seconds), Palette::TextFaint}};
+    }
+
     namespace {
         std::pair<std::string, const char*> DistanceParts(double units) {
             const double metres = units * MetresPerUnit;

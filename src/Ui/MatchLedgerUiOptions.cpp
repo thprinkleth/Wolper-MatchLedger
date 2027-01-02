@@ -355,12 +355,17 @@ namespace MatchLedger::Ui {
                 const std::string link = LiveWatch::LinkOf(match.id);
                 const bool following = followedLink == link && Following(status);
                 const bool asking = AskingPassword(link, status);
-                std::string detail = match.needsPassword ? "Needs a password" : match.map.empty() ? std::string() : DisplayMapName(match.map);
-                if (match.viewers > 0) detail += (detail.empty() ? "" : "  \xC2\xB7  ") + std::to_string(match.viewers) + " watching";
+                const std::string detail = match.needsPassword ? "Needs a password" : match.map.empty() ? std::string() : DisplayMapName(match.map);
+                const std::string viewers = match.viewers > 0 ? std::to_string(match.viewers) + " watching" : std::string();
+                const float font = ImGui::GetFontSize();
+                const float viewersWidth = viewers.empty() ? 0.0f : std::ceil(TextWidth(viewers) + font);
 
                 const std::string title = match.title.empty() ? "Match" : StreamerMode::PlayerName(match.title);
                 ImGui::PushID(match.id.c_str());
-                UiWidgets::BeginRow(title.c_str(), nullptr, buttonWidth, 0.0f, 0, detail.empty() ? nullptr : detail.c_str());
+                UiWidgets::BeginRow(title.c_str(), nullptr, viewersWidth + buttonWidth, 0.0f, 0, detail.empty() ? nullptr : detail.c_str());
+                const ImVec2 control = ImGui::GetCursorScreenPos();
+                TextAt({control.x, control.y + std::floor((ImGui::GetFrameHeight() - font) * 0.5f)}, viewersWidth, viewers, Palette::TextMuted);
+                ImGui::SetCursorScreenPos({control.x + viewersWidth, control.y});
                 if (UiWidgets::Button(following ? "Stop" : asking ? "Cancel" : "Watch", {buttonWidth, ImGui::GetFrameHeight()})) {
                     if (following || asking)
                         StopFollowing();

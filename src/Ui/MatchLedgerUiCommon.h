@@ -207,6 +207,8 @@ namespace MatchLedger::Ui::Detail {
     bool LocalDay(std::int64_t unix, std::tm& day);
     // The day as a row has room for it, or empty where it is unknown.
     std::string ShortDay(std::int64_t unix);
+    // What the line under the match pages' headline says: live, last or saved, when it was played and its length.
+    std::vector<UiWidgets::Fact> MatchDetail(const Snapshot& s);
     std::string Units(double units);
     std::string Speed(double units);
     std::string Kda(const Player& p);

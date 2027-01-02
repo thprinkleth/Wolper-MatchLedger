@@ -145,26 +145,9 @@ namespace MatchLedger::Ui::Detail::Legacy {
                                 DetectionHelp(p.combat);
                             }
 
-                            std::string pill;
-                            ImU32 pillFg = Palette::TextMuted, pillBg = Palette::Raised;
-                            float pillBgA = 0.32f;
-                            if (flagged) {
-                                pill = std::string(DetectionLabel(p.combat.detection)) + " / " + CheatKindLabel(p.combat);
-                                pillFg = DetectionColor(p.combat.detection);
-                                pillBg = pillFg;
-                                pillBgA = 0.16f;
-                            } else if (p.combat.detection == Detection::NoUnusualActivity) {
-                                pill = "Clear";
-                                pillFg = Palette::Success;
-                                pillBg = Palette::Success;
-                                pillBgA = 0.12f;
-                            } else {
-                                pill = "No data";
-                            }
-                            const float pillW = PillWidth(pill, flagged, 0.78f);
                             const float pillY = y + (pRowH - PillHeight(0.78f)) * 0.5f;
-                            DrawPill({rMax.x - pillW - 6, pillY}, pill.c_str(), pillFg, pillBg, pillBgA, flagged, 0.78f);
-                            PlayerCell(s, p, {colX + 6, y}, (std::max)(0.0f, colWidth - pillW - 18), pRowH);
+                            const float pillsWidth = DetectionPills(p, "No data", rMax.x - 6, pillY, 0.78f);
+                            PlayerCell(s, p, {colX + 6, y}, (std::max)(0.0f, colWidth - pillsWidth - 18), pRowH);
                         }
                     }
 
@@ -279,7 +262,7 @@ namespace MatchLedger::Ui::Detail::Legacy {
                     CenterText(x + 4, cell - 8, header.y + 4 + icon + 3, PlayerName(s, p), NameColor(p), true, 0.80f);
                     CenterText(x + 4, cell - 8, header.y + 4 + icon + 3 + line * 0.80f, ChampionName(p), Palette::TextMuted, false, 0.70f);
                     PlayerButton(p, cell, headerHeight);
-                    if (ImGui::IsItemHovered()) UiWidgets::Tooltip((PlayerName(s, p) + "  (" + ChampionName(p) + ")" + (p.local ? "  /  You" : "")).c_str());
+                    if (ImGui::IsItemHovered()) UiWidgets::Tooltip((PlayerName(s, p) + "  (" + ChampionName(p) + ")" + (p.local ? "\nYou" : "")).c_str());
                 }
                 ImGui::SetCursorScreenPos({header.x, header.y + headerHeight});
                 ImGui::PopStyleVar();
