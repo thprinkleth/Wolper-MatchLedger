@@ -142,6 +142,7 @@ wolper_add_product(
     VERSION 5.7.1-postrelease
     PRODUCT_BIT 14 TAB 15
     PACKAGE WOLPER-MATCH-LEDGER.tempest ALL_IN_ONE PUBLIC
+    PRIVATE_PART cheatcheck
     COMPOSITION_SOURCE "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Product/MatchLedgerProductComposition.cpp"
     EXTRA_SOURCES
         "${WOLPER_RUNTIME_ROOT}/products/matchledger/src/Capture/MatchLedgerGameReads.cpp"
