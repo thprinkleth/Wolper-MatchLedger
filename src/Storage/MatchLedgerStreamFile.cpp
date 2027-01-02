@@ -3,10 +3,12 @@
 #include <lzma.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -368,8 +370,33 @@ namespace MatchLedger::StreamFile {
             return predicted;
         }
 
-        // Rewrites a run of records field by field when that compresses better, and says how in `how`. Each field takes
-        // trial compressions from `trials`; a run that needs more than are left stays as it is.
+        // About how many bits a field's planes compress to: a byte that repeats the one before costs next to nothing, the
+        // others by how seldom they are. Trial compressions chose no better and took a fifth of a whole compaction.
+        double PlaneBits(std::span<const std::byte> planes) {
+            const std::size_t count = planes.size() / 4;
+            const auto bits = [](double part, double whole) { return part > 0 ? part * std::log2(whole / part) : 0.0; };
+            double sum = 0;
+            for (std::size_t plane = 0; plane < 4; ++plane) {
+                const auto bytes = planes.subspan(plane * count, count);
+                std::array<std::uint32_t, 256> changedTo{};
+                std::size_t changes = 1;
+                ++changedTo[std::to_integer<std::size_t>(bytes[0])];
+                for (std::size_t n = 1; n < count; ++n) {
+                    const bool changed = bytes[n] != bytes[n - 1];
+                    changedTo[std::to_integer<std::size_t>(bytes[n])] += changed;
+                    changes += changed;
+                }
+                const auto all = static_cast<double>(count);
+                const auto changing = static_cast<double>(changes);
+                sum += bits(changing, all) + bits(all - changing, all);
+                for (const auto value : changedTo)
+                    sum += bits(value, changing);
+            }
+            return sum;
+        }
+
+        // Rewrites a run of records field by field when that compresses better, and says how in `how`. What it tries comes
+        // out of `trials`; a run that needs more than are left stays as it is.
         void Predict(std::span<std::byte> records, std::size_t recordBytes, std::size_t& trials, std::vector<std::byte>& how) {
             const std::size_t count = records.size() / recordBytes;
             const std::size_t fields = recordBytes / 4;
@@ -385,10 +412,10 @@ namespace MatchLedger::StreamFile {
             std::vector<std::byte> planes(tried * 4);
             std::vector<std::byte> orders(fields);
             for (std::size_t field = 0; field < fields; ++field) {
-                std::size_t smallest = SIZE_MAX;
+                double smallest = (std::numeric_limits<double>::max)();
                 for (std::uint8_t order = 0; order <= HighestOrder; ++order) {
                     PredictField(sample, recordBytes, field, order, planes.data());
-                    const auto size = LzmaQuickSize(planes);
+                    const double size = PlaneBits(planes);
                     if (size >= smallest) break;
                     smallest = size;
                     orders[field] = std::byte{order};
