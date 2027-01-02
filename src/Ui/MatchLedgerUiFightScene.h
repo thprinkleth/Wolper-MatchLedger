@@ -503,7 +503,7 @@ namespace MatchLedger::Ui::Detail {
         bool lensShown = false;
         // The effects on the watched player's joints don't show, those on their pawn itself do.
         bool ownSocketsHidden = false;
-        std::string spectating; // The teammate a dead player watches.
+        int spectating = 0; // The teammate a dead player watches.
         std::optional<FightView::Hands> hands;
         float ownShieldLeft = 1; // The share of its health left to Vivian's own shield, which her weapon draws.
         // The game's overlay over these eyes while a scope is up, and what UIHudSniper shows on it, a moment longer.
@@ -930,7 +930,7 @@ namespace MatchLedger::Ui::Detail {
     bool KillcamShows(const Snapshot& s);
     bool KillcamInPlaceOfWorld();
     float KillcamRecapFoot();
-    void UnderInterface(const char* name, ImTextureID texture, float presence, bool coversWorld, const std::function<void(ImVec2)>& draw);
+    void UnderInterface(const char* name, ImTextureID texture, float presence, bool coversWorld, bool underMenu, const std::function<void(ImVec2)>& draw);
     void KillcamPanel(const Snapshot& s);
     bool PotgShows(const Snapshot& s);
     void StartPlayIntro(const Snapshot& s, const PlayRow& row, const Fight& fight);

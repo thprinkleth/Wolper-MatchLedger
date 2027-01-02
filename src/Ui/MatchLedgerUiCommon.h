@@ -18,6 +18,7 @@
 #include "src/Overlay/OverlayMenuTheme.h"
 #include "src/Overlay/UiColor.h"
 #include "src/Overlay/UiWidgets.h"
+#include "src/State/StreamerMode.h"
 
 namespace MatchLedger::PlayOfTheGame {
     struct Play;
@@ -213,6 +214,8 @@ namespace MatchLedger::Ui::Detail {
     std::string Speed(double units);
     std::string Kda(const Player& p);
     std::string PlayerName(const Snapshot& s, const Player& p);
+    // For what shows over the game, where the viewers of a stream see it too: the player's name and the one viewers read.
+    StreamerMode::Names PlayerNames(const Snapshot& s, const Player& p);
     std::string DisplayMapName(std::string internal);
     std::string MapName(const Snapshot& s);
     const Player* LocalPlayer(const Snapshot& s);

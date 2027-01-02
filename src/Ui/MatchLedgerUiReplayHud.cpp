@@ -18,6 +18,7 @@
 #include "Product/MatchLedgerRuntime.h"
 #include "Support/MatchLedgerText.h"
 #include "Ui/MatchLedgerUiKeys.h"
+#include "src/Overlay/Audience.h"
 #include "src/Overlay/ChampionPortraits.h"
 
 namespace MatchLedger::Ui::Detail {
@@ -110,14 +111,15 @@ namespace MatchLedger::Ui::Detail {
                     }
                     continue;
                 }
-                const float nameWidth = (std::min)(TextWidth(PlayerName(s, p), true, nameScale) + 2, font * 6);
+                const StreamerMode::Names names = PlayerNames(s, p);
+                const float nameWidth = (std::min)(Audience::NameWidth(names, [&](const char* name) { return TextWidth(name, true, nameScale); }) + 2, font * 6);
                 ImVec2 spots[] = {{spot.x - nameWidth * 0.5f, spot.y + half + 1}, {spot.x - nameWidth * 0.5f, spot.y - half - nameHeight - 1}, {spot.x + half + 3, spot.y - nameHeight * 0.5f}, {spot.x - half - 3 - nameWidth, spot.y - nameHeight * 0.5f}};
                 // Under the icon is the player's own place when they stand beneath it.
                 if (headHeight > 0) std::swap(spots[0], spots[1]);
                 for (const auto& place : spots) {
                     const ImRect box(place, {place.x + nameWidth, place.y + nameHeight});
                     if (!mapArea.Contains(box) || std::any_of(taken.begin(), taken.end(), [&box](const ImRect& other) { return other.Overlaps(box); })) continue;
-                    TextAt(place, nameWidth, PlayerName(s, p), NameColor(p), true, nameScale);
+                    Audience::DrawName(draw, names, [&](const char* name) { TextAt(place, nameWidth, name, NameColor(p), true, nameScale); });
                     taken.push_back(box);
                     if (marks) marks->push_back({box, p.id});
                     break;
@@ -126,9 +128,7 @@ namespace MatchLedger::Ui::Detail {
             draw->PopClipRect();
         }
 
-        // Names are in capitals all over the game's HUD.
-        std::string HudName(const Snapshot& s, const Player& player) {
-            const std::string name = PlayerName(s, player);
+        std::string Capitals(const std::string& name) {
             std::string capitals;
             for (const char *at = name.data(), *end = at + name.size(); at < end;) {
                 unsigned int letter = 0;
@@ -137,6 +137,12 @@ namespace MatchLedger::Ui::Detail {
                 capitals.append(bytes, static_cast<std::size_t>(ImTextCharToUtf8(bytes, Text::Capital(letter))));
             }
             return capitals;
+        }
+
+        // Names are in capitals all over the game's HUD.
+        StreamerMode::Names HudNames(const Snapshot& s, const Player& player) {
+            const StreamerMode::Names names = PlayerNames(s, player);
+            return {Capitals(names.player), Capitals(names.viewers)};
         }
 
         void BarStreak(const BarPlace& place, const Playback::StreakShown& streak, float alpha);
@@ -194,8 +200,7 @@ namespace MatchLedger::Ui::Detail {
             BarTicks(bar.shape, place, color, team == GameAllyColor ? BloodPurple : color, bar.healingCut, quadAlpha);
             const float middle = place.left + place.width * 0.5f, carat = 5 * place.scale;
             draw->AddTriangleFilled({middle - carat, place.caratTop}, {middle + carat, place.caratTop}, {middle, place.caratTop + carat}, UiColor::ScaleAlpha(color, quadAlpha));
-            const std::string name = HudName(s, p);
-            HudText({middle - HudTextWidth(place.namePixels, name) * 0.5f, place.nameTop}, place.namePixels, name, bar.pastFullDamage ? IM_COL32(0xff, 0x66, 0x33, 255) : team, alpha);
+            Audience::DrawName(draw, HudNames(s, p), [&](const char* name) { HudText({middle - HudTextWidth(place.namePixels, name) * 0.5f, place.nameTop}, place.namePixels, name, bar.pastFullDamage ? IM_COL32(0xff, 0x66, 0x33, 255) : team, alpha); });
             if (bar.streak.kills) BarStreak(place, bar.streak, alpha);
         }
 
@@ -746,7 +751,7 @@ namespace MatchLedger::Ui::Detail {
             }
             const auto line = [&](float left, float lineTop, float em, const std::string& text, ImU32 color) { HudTextOn(stage.Left(left), stage.Bottom(lineTop + MovieAscent(HudFace::SemiBold) * em), em * stage.scale, text, color); };
             line(22.95f, 837.2f, 18, blueTeam ? "Blue Team" : "Red Team", blueTeam ? IM_COL32(0x80, 0xbf, 0xff, 0xff) : IM_COL32(0xfa, 0x5f, 0x5f, 0xff));
-            line(27.95f, 854.2f, 22, PlayerName(s, player), IM_COL32_WHITE);
+            Audience::DrawName(ImGui::GetWindowDrawList(), PlayerNames(s, player), [&](const char* name) { line(27.95f, 854.2f, 22, name, IM_COL32_WHITE); });
         }
 
         void SceneLayer(const SceneStage& stage, const HudArt::MovieLayer& layer, float dx = 0, float dy = 0, float alpha = 1) {
@@ -2075,7 +2080,7 @@ namespace MatchLedger::Ui::Detail {
 
             std::string champion = killer.champion;
             std::transform(champion.begin(), champion.end(), champion.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-            HudTextOn(stage.Right(1579), stage.Bottom(956.6f), 20 * k, PlayerName(s, killer), DeathName);
+            Audience::DrawName(draw, PlayerNames(s, killer), [&](const char* name) { HudTextOn(stage.Right(1579), stage.Bottom(956.6f), 20 * k, name, DeathName); });
             HudTextOn(stage.Right(1579), stage.Bottom(986), 20 * k, champion, IM_COL32(55, 175, 191, 255), 1, HudFace::Regular);
 
             float baseline = 1016.2f;
@@ -2108,7 +2113,7 @@ namespace MatchLedger::Ui::Detail {
 
         if (death.respawnIn >= 0) HudTextOn(stage.Left(82), stage.Bottom(938 + MovieAscent(HudFace::SemiBold) * 32), 32 * k, "RESPAWNING IN " + std::to_string(death.respawnIn), IM_COL32(142, 229, 252, 255));
         if (const Player* killer = PlayerById(s, death.killer)) DeathCardOver(s, stage, *killer);
-        if (!picture.spectating.empty()) HudFieldText(stage.Middle(660), stage.Middle(1260), stage.Top(202 + MovieAscent(HudFace::SemiBold) * 24), 24 * k, HudAlign::Center, "Spectating " + picture.spectating, DeathName);
+        if (const Player* mate = PlayerById(s, picture.spectating)) Audience::DrawName(draw, PlayerNames(s, *mate), [&](const char* name) { HudFieldText(stage.Middle(660), stage.Middle(1260), stage.Top(202 + MovieAscent(HudFace::SemiBold) * 24), 24 * k, HudAlign::Center, std::string("Spectating ") + name, DeathName); });
         ImGui::PopStyleVar();
         draw->PopClipRect();
     }
@@ -2787,11 +2792,11 @@ namespace MatchLedger::Ui::Detail {
                 draw->AddRect({from.x - 0.5f, from.y - 0.5f}, {to.x + 0.5f, to.y + 0.5f}, UiColor::ScaleAlpha(NoticeColor(s, player, picture.notices, picture.watching), line.alpha * styleAlpha));
             };
 
-            HudFieldText(0, stage.Right(KillerEnd), baseline, em, HudAlign::Right, HudName(s, *killer), NoticeColor(s, *killer, picture.notices, picture.watching), line.alpha);
+            Audience::DrawName(draw, HudNames(s, *killer), [&](const char* name) { HudFieldText(0, stage.Right(KillerEnd), baseline, em, HudAlign::Right, name, NoticeColor(s, *killer, picture.notices, picture.watching), line.alpha); });
             portrait(*killer, KillerRight);
             HudPicture(HudArt::Get(HudArt::Piece::KillCross), at(CrossRight - 50, top + 10), at(CrossRight, top + 34.25f), line.alpha);
             portrait(*victim, VictimRight);
-            HudTextOn(stage.Right(VictimStart), baseline, em, HudName(s, *victim), NoticeColor(s, *victim, picture.notices, picture.watching), line.alpha);
+            Audience::DrawName(draw, HudNames(s, *victim), [&](const char* name) { HudTextOn(stage.Right(VictimStart), baseline, em, name, NoticeColor(s, *victim, picture.notices, picture.watching), line.alpha); });
         }
 
         draw->PopClipRect();
@@ -2891,10 +2896,10 @@ namespace MatchLedger::Ui::Detail {
         for (const auto& line : notices.rewards) {
             const Player* victim = PlayerById(s, line.note.victim);
             const auto [title, told, red] = RewardWords(line.note.what);
-            const std::string subtitle = victim ? HudName(s, *victim) : told;
+            const StreamerMode::Names subtitle = victim ? HudNames(s, *victim) : StreamerMode::Names{told, told};
             const ImU32 color = victim ? NoticeColor(s, *victim, notices, picture.watching) : red ? GameEnemyColor : GameAllyColor;
             const std::string amount = line.note.amount ? std::to_string(line.note.amount) : "";
-            const float em = emOf(line.scale), unit = k * line.scale, titleWidth = HudTextWidth(em, title), subtitleWidth = HudTextWidth(em, subtitle);
+            const float em = emOf(line.scale), unit = k * line.scale, titleWidth = HudTextWidth(em, title), subtitleWidth = Audience::NameWidth(subtitle, [&](const char* name) { return HudTextWidth(em, name); });
             const float width = subtitleWidth + (titleWidth > 0 ? titleWidth + Gap * unit : 0) + (amount.empty() ? 0 : HudTextWidth(em, amount) + Gap * unit);
             const float top = stage.Center(line.y) - raised, baseline = top + FieldTop * unit + MovieAscent(HudFace::SemiBold) * em;
             float x = stage.Middle(960) - width * 0.5f;
@@ -2905,7 +2910,10 @@ namespace MatchLedger::Ui::Detail {
             };
 
             write(title, titleWidth, IM_COL32_WHITE);
-            write(subtitle, subtitleWidth, color);
+            if (subtitleWidth > 0) {
+                Audience::DrawName(draw, subtitle, [&](const char* name) { HudTextOn(x, baseline, em, name, color, line.alpha); });
+                x += subtitleWidth + Gap * unit;
+            }
             if (amount.empty()) continue;
             write(amount, HudTextWidth(em, amount), IM_COL32_WHITE);
             CreditsMark({x - (Gap - MarkGap) * unit, top + MarkTop * unit}, unit, line.alpha);

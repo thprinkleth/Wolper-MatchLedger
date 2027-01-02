@@ -13,6 +13,7 @@
 #include "FightView/MatchLedgerKillcamLayer.h"
 #include "Model/MatchLedgerCombat.h"
 #include "Model/MatchLedgerPlayback.h"
+#include "src/Overlay/Audience.h"
 #include "src/Overlay/HudCard.h"
 
 namespace MatchLedger::Ui::Detail {
@@ -190,15 +191,19 @@ namespace MatchLedger::Ui::Detail {
             card.draw->AddRect(at, {at.x + size, at.y + size}, UiColor::WithAlpha(SideColor(s, p), 190u), PortraitRounding(size));
         }
 
+        void NameAt(ImVec2 position, float width, const StreamerMode::Names& names, ImU32 color, float scale) {
+            Audience::DrawName(ImGui::GetWindowDrawList(), names, [&](const char* name) { TextAt(position, width, name, color, true, scale); });
+        }
+
         // A small portrait and a name inside a line of small text. Returns where the line goes on.
         float InlinePlayer(const Card& card, const Snapshot& s, const Player& p, float x, float centerY, float right) {
             const float icon = std::round(15.0f * card.unit), gap = 5.0f * card.unit;
             if (x + icon > right) return x;
             CardPortrait(card, s, p, {x, std::round(centerY - icon * 0.5f)}, icon);
             x += icon + gap;
-            const std::string name = PlayerName(s, p);
-            const float width = (std::min)(right - x, TextWidth(name, true, Small) + 2);
-            TextAt({x, LineTop(centerY, Small)}, width, name, NameColor(p), true, Small);
+            const StreamerMode::Names names = PlayerNames(s, p);
+            const float width = (std::min)(right - x, Audience::NameWidth(names, [](const char* name) { return TextWidth(name, true, Small); }) + 2);
+            NameAt({x, LineTop(centerY, Small)}, width, names, NameColor(p), Small);
             return x + width + gap;
         }
 
@@ -216,11 +221,11 @@ namespace MatchLedger::Ui::Detail {
             CardPortrait(card, s, p, {x, std::round(centerY - size * 0.5f)}, size);
             const float textX = x + size + gap, textWidth = width - size - gap;
             if (detail.empty()) {
-                TextAt({textX, LineTop(centerY, Body)}, textWidth, PlayerName(s, p), NameColor(p), true, Body);
+                NameAt({textX, LineTop(centerY, Body)}, textWidth, PlayerNames(s, p), NameColor(p), Body);
                 return;
             }
             const float font = ImGui::GetFontSize();
-            TextAt({textX, centerY - font * Body - 1}, textWidth, PlayerName(s, p), NameColor(p), true, Body);
+            NameAt({textX, centerY - font * Body - 1}, textWidth, PlayerNames(s, p), NameColor(p), Body);
             TextAt({textX, centerY + 1}, textWidth, detail, detailColor ? detailColor : card.palette.textMuted, false, Small);
         }
 
@@ -504,7 +509,7 @@ namespace MatchLedger::Ui::Detail {
             TextAt({x, valueY}, width, DetectionLabel(worst->combat.detection), DetectionColor(worst->combat.detection), true, Body);
             const float lineY = valueY + font * Body + 3.0f * u, icon = std::round(18.0f * u);
             CardPortrait(card, s, *worst, {x, lineY}, icon);
-            TextAt({x + icon + 6.0f * u, lineY + (icon - font * Small) * 0.5f}, width - icon - 6.0f * u, PlayerName(s, *worst), card.palette.text, true, Small);
+            NameAt({x + icon + 6.0f * u, lineY + (icon - font * Small) * 0.5f}, width - icon - 6.0f * u, PlayerNames(s, *worst), card.palette.text, Small);
         }
 
         void RoundCard(const Snapshot& s, const Player& local) {
@@ -565,7 +570,7 @@ namespace MatchLedger::Ui::Detail {
                 for (const auto& note : RoundNotes(s, local)) {
                     const float centerY = noteY + noteHeight * 0.5f, textX = notesX + pad + icon + 10.0f * u, textWidth = notesWidth - pad * 2 - icon - 10.0f * u;
                     CardPortrait(card, s, *note.player, {notesX + pad, std::round(centerY - icon * 0.5f)}, icon);
-                    TextAt({textX, centerY - font * Body - 1}, textWidth, PlayerName(s, *note.player), NameColor(*note.player), true, Body);
+                    NameAt({textX, centerY - font * Body - 1}, textWidth, PlayerNames(s, *note.player), NameColor(*note.player), Body);
                     if (note.other)
                         LineWithPlayer(card, s, textX, centerY + 1 + font * Small * 0.5f, textWidth, note.text, *note.other, note.after);
                     else
@@ -595,7 +600,7 @@ namespace MatchLedger::Ui::Detail {
                     if (first.empty()) continue;
                     const float lineTop = valueY + font * Body + 3.0f * u, icon = std::round(18.0f * u);
                     CardPortrait(card, s, *first.front(), {x, lineTop}, icon);
-                    TextAt({x + icon + 6.0f * u, lineTop + (icon - font * Small) * 0.5f}, width - icon - 6.0f * u, PlayerName(s, *first.front()), NameColor(*first.front()), true, Small);
+                    NameAt({x + icon + 6.0f * u, lineTop + (icon - font * Small) * 0.5f}, width - icon - 6.0f * u, PlayerNames(s, *first.front()), NameColor(*first.front()), Small);
                 }
                 const float checkX = bottom.x + pad + cellWidth * 3;
                 card.draw->AddLine({checkX - pad, bottom.y}, {checkX - pad, bottom.y + leadersHeight}, card.palette.hairline, 1.0f);

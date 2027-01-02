@@ -193,6 +193,11 @@ namespace MatchLedger::Ui::Detail {
         return StreamerMode::PlayerName(name, false, p.team == Sides(s).first, match);
     }
 
+    StreamerMode::Names PlayerNames(const Snapshot& s, const Player& p) {
+        std::string viewers = PlayerName(s, p);
+        return {StreamerMode::OnlyFromViewers() ? KnownName(p) : viewers, viewers};
+    }
+
     std::string DisplayMapName(std::string internal) {
         return MapNames::Display(std::move(internal));
     }

@@ -1768,6 +1768,7 @@ namespace MatchLedger::Ui::Detail::ClipExport {
             return;
         }
 
+        const StreamerMode::UnseenByViewers unseen;
         const Snapshot& s = *clip.match;
         const Snapshot* const shown = std::exchange(shownMatch, &s);
         if (clip.stage == Stage::Staging) {

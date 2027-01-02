@@ -16,6 +16,7 @@
 #include "Model/MatchLedgerPlayOfTheGame.h"
 #include "Product/MatchLedgerRuntime.h"
 #include "src/Input/InputBinding.h"
+#include "src/Overlay/Audience.h"
 #include "src/Overlay/UiScale.h"
 #include "src/State/OverlayState.h"
 
@@ -204,7 +205,7 @@ namespace MatchLedger::Ui {
 
         } // namespace
 
-        void UnderInterface(const char* name, ImTextureID texture, float presence, bool coversWorld, const std::function<void(ImVec2)>& draw) {
+        void UnderInterface(const char* name, ImTextureID texture, float presence, bool coversWorld, bool underMenu, const std::function<void(ImVec2)>& draw) {
             // Kept for the game's next frame, which draws it after this overlay frame has gone. Known to the overlay's
             // shared data, so a font atlas that grows moves it to the new texture as it does the windows. Never freed.
             static ImDrawList* over = nullptr;
@@ -224,6 +225,8 @@ namespace MatchLedger::Ui {
                 draw(display);
                 ImGui::PopStyleVar();
                 window->DrawList = own;
+                // Names that only viewers don't see are the overlay's, which would show them over a menu of the game.
+                Audience::Share(*over, underMenu ? nullptr : own, presence);
             }
 
             ImGui::End();
@@ -233,7 +236,7 @@ namespace MatchLedger::Ui {
 
         namespace {
             void KillcamUnderInterface(const Snapshot& s, const FightPicture& picture, ImTextureID texture) {
-                UnderInterface("Killcam###WolperLedgerKillcam", texture, killcam.presence, true, [&](ImVec2 display) {
+                UnderInterface("Killcam###WolperLedgerKillcam", texture, killcam.presence, true, KillcamLayer::GameCursorShown(), [&](ImVec2 display) {
                     const auto screen = [&](const Position& where) { return FightView::Project(picture.camera, display, where); };
                     FightBars(s, picture, {0, 0}, display, screen);
                     EyeOverlays(picture, {0, 0}, display);

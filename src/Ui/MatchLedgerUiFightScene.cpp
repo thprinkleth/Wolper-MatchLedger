@@ -4711,7 +4711,7 @@ namespace MatchLedger::Ui::Detail {
                     }
                     if (mate) {
                         viewTarget = mate->id;
-                        picture.spectating = PlayerName(s, *mate);
+                        picture.spectating = mate->id;
                     }
                 } else {
                     if (recorded && recorded->target != watching) recorded.reset();
@@ -4743,7 +4743,7 @@ namespace MatchLedger::Ui::Detail {
                     picture.sniper = scope.sniper;
                 }
                 // They stay up on the death screen, until the camera goes to a teammate.
-                if (picture.spectating.empty()) {
+                if (!picture.spectating) {
                     TakeUltimateScenes(s, fight, tracks, player, *eyes, clock, mayLoad, picture);
                     picture.energy = EnergyAt(s, player, clock);
                     picture.gauge = GaugeAt(s, player, clock, mayLoad);
