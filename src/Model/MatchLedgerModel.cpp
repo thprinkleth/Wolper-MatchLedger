@@ -438,8 +438,9 @@ namespace MatchLedger {
 
         auto& player = found->second;
         auto& state = GetTrackState(s.player);
+        state.player = &player;
         auto& cursor = state.cursor;
-        const auto previous = cursor.previous;
+        const auto& previous = cursor.previous;
         const double dt = s.time - previous.time;
         const bool continuous = cursor.known && dt > 0.0 && dt <= 0.5;
         if (continuous) player.observedSeconds += dt;

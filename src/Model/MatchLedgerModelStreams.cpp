@@ -10,6 +10,7 @@
 #include <vector>
 #include "Anticheat/FlashEventLayout.h"
 #include "Support/MatchLedgerMath.h"
+#include "Support/MatchLedgerReadAhead.h"
 
 namespace MatchLedger {
     namespace {
@@ -290,6 +291,21 @@ namespace MatchLedger {
         return StreamPlayer(streams_->SlotOf(id));
     }
 
+    void Model::AskAhead() const {
+        using ReadAhead::AskBetween;
+        for (const auto& state : std::span(playerStates_.data(), playerStateCount_))
+            AskBetween(&state, &state.cursor.cycles);
+        for (const auto& recorded : recorded_)
+            AskBetween(&recorded, &recorded.abilities);
+        for (const auto& state : std::span(playerStates_.data(), playerStateCount_)) {
+            if (!state.player) continue;
+            // A map's node holds its links and the key before the player.
+            constexpr std::size_t Links = 48;
+            AskBetween(reinterpret_cast<const char*>(state.player) - Links, &state.player->abilityUses);
+            AskBetween(&state.player->lives, state.player + 1);
+        }
+    }
+
     void Model::SetEffects(int id, const EffectList& list) {
         auto& streams = *streams_;
         const int slot = streams.SlotOf(id);
@@ -550,8 +566,10 @@ namespace MatchLedger {
         }
 
         const ManaRecord mana{static_cast<float>(data_.seconds), Finite(r.mana), Finite(r.maxMana)};
-        auto& manas = streams.Of(slot).mana;
-        if (const auto kept = manas.View(); kept.empty() || !SameExceptTime(mana, kept.back())) manas.Push(mana);
+        if (!recorded.mana || !SameExceptTime(mana, *recorded.mana)) {
+            recorded.mana = mana;
+            streams.Of(slot).mana.Push(mana);
+        }
 
         auto state = recorded.state;
         state.maxAmmo = Signed16(r.maxAmmo);
@@ -708,10 +726,11 @@ namespace MatchLedger {
         const int slot = streams_->SlotOf(player);
         if (slot < 0) return;
 
-        auto& aims = streams_->Of(slot).aims;
-        const auto written = aims.View();
-        aim.at = (std::max)(Finite(aim.at), written.empty() ? 0.0f : written.back().at);
-        if (written.empty() || written.back().yaw != aim.yaw || written.back().pitch != aim.pitch || written.back().at < aim.at) aims.Push(aim);
+        auto& last = recorded_[slot].aim;
+        aim.at = (std::max)(Finite(aim.at), last ? last->at : 0.0f);
+        if (last && last->yaw == aim.yaw && last->pitch == aim.pitch && last->at >= aim.at) return;
+        last = aim;
+        streams_->Of(slot).aims.Push(aim);
     }
 
     void Model::AddOwnCamera(OwnCameraRecord view) {
@@ -728,19 +747,20 @@ namespace MatchLedger {
     void Model::SetIdleMove(int player, bool firstPerson, std::uint8_t move) {
         const int slot = data_.active ? streams_->SlotOf(player) : -1;
         if (slot < 0) return;
-        auto& moves = streams_->Of(slot).idleMoves;
-        const auto kept = moves.View();
-        const auto last = std::find_if(kept.rbegin(), kept.rend(), [firstPerson](const IdleMoveRecord& each) { return (each.firstPerson != 0) == firstPerson; });
-        if (last == kept.rend() || last->move != move) PushMonotonic(moves, IdleMoveRecord{static_cast<float>(data_.seconds), move, firstPerson});
+        auto& last = recorded_[slot].idleMoves[firstPerson];
+        if (last == move) return;
+        last = move;
+        PushMonotonic(streams_->Of(slot).idleMoves, IdleMoveRecord{static_cast<float>(data_.seconds), move, firstPerson});
     }
 
     void Model::SetCharges(int player, ChargesRecord charges) {
         const int slot = data_.active ? streams_->SlotOf(player) : -1;
         if (slot < 0) return;
+        auto& last = recorded_[slot].charges;
+        if (last && SameExceptTime(charges, *last)) return;
         charges.at = static_cast<float>(data_.seconds);
-        auto& stream = streams_->Of(slot).charges;
-        const auto kept = stream.View();
-        if (kept.empty() || !SameExceptTime(charges, kept.back())) PushMonotonic(stream, charges);
+        last = charges;
+        PushMonotonic(streams_->Of(slot).charges, charges);
     }
 
     void Model::FileNewShots() {

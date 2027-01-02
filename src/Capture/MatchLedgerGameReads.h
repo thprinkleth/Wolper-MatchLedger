@@ -201,6 +201,21 @@ namespace MatchLedger::GameReads {
         std::array<int, 2> teamIndexes{};
     };
 
+    // What a poll found of a player, for the next one to ask for before it reads any of it. Never dereferenced.
+    struct Expected {
+        const ATgPawn_Character* pawn = nullptr;
+        const ATgRepInfo_Player* info = nullptr;
+        const UClass* pawnClass = nullptr;
+        const UCylinderComponent* cylinder = nullptr;
+        const USkeletalMeshComponent* mesh = nullptr;
+        int pawnIndex = 0;
+        int infoIndex = 0;
+        int cylinderIndex = 0;
+    };
+
+    // Everything a poll reads of these players whether or not anything happened.
+    void AskAhead(std::span<const Expected> players) noexcept;
+
     float ReadRoundSetupTimer(const UUIGameMoviePlayer* movie, ClassName& scoreScene) noexcept;
     // The text of the HUD's card row that names the loadout, whose id it tells. Null while there is no such row.
     UGFxObject* ReadLoadoutLabel(const UUIGameMoviePlayer* movie, ClassName& cardScene, int& loadout) noexcept;

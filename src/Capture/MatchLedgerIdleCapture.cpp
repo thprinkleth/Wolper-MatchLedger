@@ -1,5 +1,9 @@
 #include "Capture/MatchLedgerIdleCapture.h"
 
+#include <algorithm>
+#include <span>
+#include "Support/MatchLedgerReadAhead.h"
+
 namespace MatchLedger {
     namespace {
         GameReads::ClassName breakClass{"TgAnimNodeFidget"};
@@ -43,9 +47,11 @@ namespace MatchLedger {
             if (mesh->Animations != tree.root || mesh->AnimTickArray.Num() != tree.nodes) Find(mesh, tree);
             const auto listAt = [mesh](std::size_t index) { return static_cast<const UAnimNodeBlendList*>(mesh->AnimTickArray[index]); };
             move = IdleMoveRecord::None;
+            tree.list = tree.count ? &mesh->AnimTickArray[0] : nullptr;
             for (std::size_t each = 0; each < tree.count; ++each) {
-                const Break& place = tree.breaks[each];
-                if (!listAt(place.node)->bRelevant || listAt(place.node)->ActiveChildIndex != 1) continue;
+                Break& place = tree.breaks[each];
+                place.seen = listAt(place.node);
+                if (!place.seen->bRelevant || place.seen->ActiveChildIndex != 1) continue;
                 move = place.picks == place.node ? 0 : static_cast<std::uint8_t>(listAt(place.picks)->ActiveChildIndex);
             }
             return true;
@@ -55,7 +61,20 @@ namespace MatchLedger {
         }
     }
 
+    void IdleCapture::AskAhead() const {
+        for (const auto& player : std::span(trees_.data(), places_)) {
+            for (const Tree& tree : player) {
+                for (const Break& place : std::span(tree.breaks.data(), tree.count)) {
+                    ReadAhead::Ask(static_cast<const UAnimNode* const*>(tree.list) + place.node, sizeof(void*));
+                    // The tag lies beside bRelevant.
+                    ReadAhead::AskFor(place.seen, &UAnimNodeBlendList::NodeTickTag, &UAnimNodeBlendList::ActiveChildIndex);
+                }
+            }
+        }
+    }
+
     void IdleCapture::Watch(Model& model, int player, std::size_t place, const ATgPawn* pawn, bool own) {
+        places_ = (std::max)(places_, place + 1);
         const USkeletalMeshComponent* const meshes[]{pawn->Mesh, own ? HandsOf(pawn) : nullptr};
         for (std::size_t each = 0; each < std::size(meshes); ++each) {
             std::uint8_t move = IdleMoveRecord::None;

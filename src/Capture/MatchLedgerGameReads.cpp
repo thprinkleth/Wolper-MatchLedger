@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <utility>
 #include "Support/MatchLedgerMath.h"
+#include "Support/MatchLedgerReadAhead.h"
 
 namespace MatchLedger::GameReads {
     namespace {
@@ -693,6 +694,44 @@ namespace MatchLedger::GameReads {
         }
 
     } // namespace
+
+    void AskAhead(std::span<const Expected> players) noexcept {
+        using ReadAhead::Ask;
+        using ReadAhead::AskBetween;
+        using ReadAhead::AskFor;
+
+        Registry registry{};
+        if (UObject::GObjects) std::memcpy(&registry, UObject::GObjects, sizeof(registry));
+        const auto askForObject = [&registry](const UObject* object, int index) {
+            AskFor(object, &UObject::ObjectInternalInteger, &UObject::Class);
+            Ask(registry.data + index, sizeof(void*));
+        };
+
+        for (const Expected& player : players) {
+            askForObject(player.info, player.infoIndex);
+            AskFor(player.info, &ATgRepInfo_Player::RemoteRole, &ATgRepInfo_Player::PlayerName, &ATgRepInfo_Player::PlayerID, &ATgRepInfo_Player::r_nPlayerId, &ATgRepInfo_Player::r_nMaxArmor, &ATgRepInfo_Player::r_TaskForce, &ATgRepInfo_Player::r_Scores, &ATgRepInfo_Player::r_PawnOwner, &ATgRepInfo_Player::r_nUltimateCharge);
+            if (player.info) Ask(player.info->r_PlayerDeviceAmmo, (static_cast<std::size_t>(ETG_EQUIP_POINT::EQP_SUPPORT02) + 1) * sizeof(int));
+            if (!player.pawn) continue;
+
+            askForObject(player.pawn, player.pawnIndex);
+            AskFor(player.pawnClass, &UClass::SuperField);
+            // An actor's bits, which can't be pointed at, follow its timers.
+            AskFor(player.pawn, &ATgPawn::Location, &ATgPawn::Physics, &ATgPawn::Timers, &ATgPawn::WorldInfo, &ATgPawn::BaseEyeHeight, &ATgPawn::Health, &ATgPawn::PlayerReplicationInfo, &ATgPawn::Mesh);
+            AskFor(player.pawn, &ATgPawn::r_nPawnId, &ATgPawn::r_fCachedMaxHealth, &ATgPawn::r_EquipDeviceInfo, &ATgPawn::r_nFlashQueIndex, &ATgPawn::r_nFlashEvent, &ATgPawn::r_ObscuringDeployables, &ATgPawn::r_DeathInfo, &ATgPawn::r_CloneParentPRI);
+            AskFor(player.pawn, &ATgPawn_Character::r_nInHandMaxAmmo, &ATgPawn_Character::r_nEquippedEmotes);
+            // From the states to the bits behind them, and so on for what else lies close together.
+            AskBetween(&player.pawn->r_eGrabState, &player.pawn->r_nPhysTweenFlags);
+            AskBetween(&player.pawn->m_TargetNetReceiveRotation, &player.pawn->r_nPackedPitchYawForSpectate);
+            AskBetween(&player.pawn->m_rVisualRecoil, &player.pawn->m_VisualRecoilApplied + 1);
+            AskBetween(&player.pawn->m_fLastCapturePointReclaimedTime, &player.pawn->r_nCriticalHit + 1);
+            for (const auto property : {ETG_PAWN_PROPERTIES::TGPIDX_MANA, ETG_PAWN_PROPERTIES::TGPIDX_SHIELD, ETG_PAWN_PROPERTIES::TGPIDX_SOUL_ARMOR})
+                Ask(&player.pawn->r_CurrentPropValues[static_cast<std::size_t>(property)], sizeof(float));
+
+            askForObject(player.cylinder, player.cylinderIndex);
+            AskFor(player.cylinder, &UCylinderComponent::Bounds);
+            AskFor(player.mesh, &USkeletalMeshComponent::Animations, &USkeletalMeshComponent::AnimTickArray);
+        }
+    }
 
     float ReadRoundSetupTimer(const UUIGameMoviePlayer* movie, ClassName& scoreScene) noexcept {
         constexpr float LongestSetup = 600.0f;

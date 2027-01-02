@@ -153,7 +153,12 @@ namespace MatchLedger::Runtime {
             float recoilAppliedAt = 0.0f;
             const ATgPawn* ringPawn = nullptr;
             int ringObject = -1;
+            bool repeatsKept = false; // Whether repeatedShots holds anything.
             std::array<FireModes::RepeatedShots, EquipSlots> repeatedShots{};
+
+            void ForgetRepeats() {
+                if (std::exchange(repeatsKept, false)) repeatedShots.fill({});
+            }
 
             void Reset(int playerId) {
                 id = playerId;
@@ -162,7 +167,7 @@ namespace MatchLedger::Runtime {
                 recoilAppliedAt = 0.0f;
                 ringPawn = nullptr;
                 ringObject = -1;
-                repeatedShots.fill({});
+                ForgetRepeats();
             }
         };
 
@@ -233,6 +238,15 @@ namespace MatchLedger::Runtime {
             std::size_t count = 0;
             ATgPawn* localPawn = nullptr;
 
+            // The lists keep what is past their counts.
+            void Clear() {
+                pollRoster = {};
+                seenCount = 0;
+                teamScoreCount = 0;
+                count = 0;
+                localPawn = nullptr;
+            }
+
             bool WasSeen(int id) const {
                 return std::find(seen.begin(), seen.begin() + seenCount, id) != seen.begin() + seenCount;
             }
@@ -277,6 +291,8 @@ namespace MatchLedger::Runtime {
         double peakZ = 0.0;
         double lastJump = 0.0;
 
+        std::array<GameReads::Expected, MaximumPlayers> expected{};
+        std::size_t expectedCount = 0;
         std::array<Watched, MaximumPlayers> watched{};
         std::size_t watchedCount = 0;
         const AController* watchedController = nullptr;
@@ -1073,7 +1089,7 @@ namespace MatchLedger::Runtime {
 
             const bool ringContinuous = shooter.ringPawn == pawn && shooter.ringObject == pawn->ObjectInternalInteger && baselinesBefore == player.baselines && droppedBefore == player.dropped;
             // A poll without events starts over too, so that recordings keep the shots they always had.
-            if (!ringContinuous || count == 0) shooter.repeatedShots.fill({});
+            if (!ringContinuous || count == 0) shooter.ForgetRepeats();
             shooter.ringPawn = pawn;
             shooter.ringObject = pawn->ObjectInternalInteger;
 
@@ -1084,6 +1100,7 @@ namespace MatchLedger::Runtime {
                 if (equip >= EquipSlots) continue;
 
                 const int device = (range.changedDevices & (std::uint64_t{1} << equip)) ? 0 : sample.devices[equip];
+                shooter.repeatsKept = true;
                 const bool repeat = shooter.repeatedShots[equip].Take(memory, pawn, sequence, range.last, device, time, sinceLastPoll);
                 repeats[static_cast<std::size_t>(sequence - range.first)] = repeat;
                 if (equip == 1 && !repeat && (code == EventCode::Fire || code == EventCode::FireNoSim || code == EventCode::FireMulti)) ++primaryFires;
@@ -1183,7 +1200,7 @@ namespace MatchLedger::Runtime {
                             }
 
                             if (rayAvailable) {
-                                std::array<AimTarget, MaximumPlayers> enemies{};
+                                static std::array<AimTarget, MaximumPlayers> enemies{};
                                 std::size_t enemyCount = 0;
                                 for (const auto& observed : currentTargets) {
                                     if (observed.team == player.team) continue;
@@ -1232,6 +1249,25 @@ namespace MatchLedger::Runtime {
             }
         }
 
+        GameReads::Expected Expect(const ATgPawn* pawn, const ATgRepInfo_Player* info) {
+            GameReads::Expected again{static_cast<const ATgPawn_Character*>(pawn), info};
+            again.infoIndex = info->ObjectInternalInteger;
+            if (!pawn) return again;
+
+            again.pawnClass = pawn->Class;
+            again.pawnIndex = pawn->ObjectInternalInteger;
+            again.mesh = pawn->Mesh;
+            again.cylinder = pawn->CylinderComponent;
+            if (again.cylinder) GameReads::ReadObjectIndex(again.cylinder, &again.cylinderIndex);
+            return again;
+        }
+
+        void AskAhead() {
+            GameReads::AskAhead(std::span(expected.data(), std::exchange(expectedCount, 0)));
+            model.AskAhead();
+            idleCapture.AskAhead();
+        }
+
         // Whether everyone is still shown as they were a while ago.
         bool ShowsThePast(double time) {
             // A time lapse ends before everyone has been sent as they are now, and even a short one has to leave a gap in the tracks.
@@ -1263,14 +1299,20 @@ namespace MatchLedger::Runtime {
         }
 
         void Poll() {
+            // Clearing these for every poll would cost more than filling them.
+            static RosterPass roster;
+            static std::array<TargetObservation, MaximumPlayers> currentTargets{};
+            static std::array<Watched, MaximumPlayers> watchedBefore{};
+
             if (Combat::Apply(model) && !model.View().active) {
                 Publish();
                 Save();
             }
 
             memory.Reset();
-            const auto watchedBefore = watched;
+            AskAhead();
             std::size_t watchedBeforeCount = std::exchange(watchedCount, 0);
+            std::copy_n(watched.begin(), watchedBeforeCount, watchedBefore.begin());
             polledAims.clear();
             polledSteps.clear();
             polledAims.swap(keptAims);
@@ -1341,12 +1383,11 @@ namespace MatchLedger::Runtime {
 
             const ULONGLONG now = GetTickCount64();
             const bool namesDue = !lastNames || now - lastNames >= 1000;
-            RosterPass roster;
+            roster.Clear();
             if (!CollectRoster(game, namesDue, roster)) return;
 
             Combat::Collect(std::span(roster.entries.data(), roster.count), model.View().seconds);
 
-            std::array<TargetObservation, MaximumPlayers> currentTargets{};
             const std::size_t currentTargetCount = ObserveTargets(roster, world, time, currentTargets);
             const std::span<const TargetObservation> targetsSpan(currentTargets.data(), currentTargetCount);
 
@@ -1354,6 +1395,7 @@ namespace MatchLedger::Runtime {
             for (std::size_t i = 0; i < roster.count; ++i) {
                 const auto& entry = roster.entries[i];
                 auto* pawn = entry.pawn;
+                expected[expectedCount++] = Expect(pawn, entry.pri);
 
                 Sample sample;
                 sample.player = entry.id;

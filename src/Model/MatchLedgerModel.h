@@ -593,6 +593,9 @@ namespace MatchLedger {
 
         std::uint8_t StreamSlot(int player);
 
+        // Asks for what the coming poll uses of every player.
+        void AskAhead() const;
+
         bool KeepsStreams() const {
             return keeping_ == Keeping::Recording;
         }
@@ -624,10 +627,10 @@ namespace MatchLedger {
             bool known = false;
             bool ringKnown = false;
             bool respawnedThisPoll = false;
+            std::uint8_t actionsSinceTrack = 0;
             int streamSlot = -1;
             Sample previous;
             std::array<AbilityCycle, EquipSlots> cycles{};
-            std::uint8_t actionsSinceTrack = 0;
         };
 
         struct LifeCursor {
@@ -663,11 +666,13 @@ namespace MatchLedger {
             int healerBot = 0;
         };
 
+        // What every poll uses comes first, and AskAhead asks for it: up to the cursor's ability cycles.
         struct PlayerTrackState {
             int id = 0;
-            Cursor cursor{};
+            const Player* player = nullptr; // Only asked for ahead.
             LifeCursor life{};
             WalkedCell lastCell{};
+            Cursor cursor{};
             FlashEvents::VolleyHits primaryVolleys;
         };
 
@@ -688,7 +693,8 @@ namespace MatchLedger {
             bool hasZero_ = false;
         };
 
-        // Per-stream-slot last-written values and polling grids (preserved across cursor resets).
+        // Per-stream-slot last-written values and polling grids (preserved across cursor resets). What every poll compares
+        // comes first, and AskAhead asks for it: up to the abilities.
         struct Recorded {
             double nextPawnRead = 0;
             double nextInfoRead = 0;
@@ -700,6 +706,11 @@ namespace MatchLedger {
             bool hasVitals = false;
             std::uint16_t maxArmor = 0;
             PlayerStateRecord state{};
+            std::optional<AimRecord> aim;
+            std::optional<ManaRecord> mana;
+            std::optional<ChargesRecord> charges;
+            std::array<std::optional<std::uint8_t>, 2> idleMoves; // From outside, and of the hands.
+            std::array<int, 3> scoredKillsDeathsAssists{};
             std::array<std::int32_t, EmoteSlots> emotes{};
             std::array<AbilityRecord, AbilityEquipSlots.size()> abilities{};
             EffectList effects{};
@@ -711,7 +722,6 @@ namespace MatchLedger {
             ScoresRecord scores{};
             ScoresRecord scoresRead{};
             bool hasScores = false;
-            std::array<int, 3> scoredKillsDeathsAssists{};
             std::array<float, PingSlots> pingStarts{};
             std::array<float, 3> waypoint{};
             int instruction = 0;
