@@ -1,5 +1,12 @@
 # Changelog
 
+## 6.0.0
+
+- Update all Wolper mods to 6.0.0
+- Export any play as a video
+- Champion select intros are back
+- Fixed live match sound and clip exports
+
 ## 5.7.0
 
 - Replays look much closer to the real game

@@ -139,7 +139,7 @@ wolper_add_obfuscated_lib(WolperMatchLedgerPublic
 wolper_add_product(
     TARGET WolperMatchLedger OUTPUT WolperMatchLedger
     SETTINGS_FILE "match-ledger.json" MENU_ID "WolperMatchLedgerMenu"
-    VERSION 5.7.1-postrelease
+    VERSION 6.0.0
     PRODUCT_BIT 14 TAB 15
     PACKAGE WOLPER-MATCH-LEDGER.tempest ALL_IN_ONE PUBLIC
     PRIVATE_PART cheatcheck
